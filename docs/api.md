@@ -1,14 +1,14 @@
 # Takeaway API
 
-The endpoints of `apps/takeaway-api`. Every request carries `Authorization: Bearer <access token>` from the account service. The token must be an ES256 `at+jwt` for the audience the deployment sets in `AUDIENCE`, unexpired and not signed out.
+The endpoints of `apps/takeaway-api`. Every request carries `Authorization: Bearer <access token>` from the account service. The token must be an ES256 `at+jwt` for the audience the deployment sets in `AUDIENCE`, unexpired and not signed out. It must also be issued to one of the Takeaway apps' own clients. AI tools reach Takeaway through its connector instead.
 
 Every endpoint can return these errors.
 
-| Status | When                                                                                                 |
-| ------ | ---------------------------------------------------------------------------------------------------- |
-| 401    | The token is missing, malformed, forged, expired, for another audience, or signed out. Sign in again |
-| 403    | The token lacks the scope the endpoint needs. The `WWW-Authenticate` header names it                 |
-| 404    | No such endpoint                                                                                     |
+| Status | When                                                                                                                         |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| 401    | The token is missing, malformed, forged, expired, for another audience, or signed out. Sign in again                         |
+| 403    | The token lacks the scope the endpoint needs, and the `WWW-Authenticate` header names it. Or it was issued to another client |
+| 404    | No such endpoint                                                                                                             |
 
 ## GET /me
 

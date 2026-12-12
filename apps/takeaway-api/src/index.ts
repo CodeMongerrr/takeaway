@@ -992,6 +992,21 @@ async function verify(token: string, env: Env): Promise<AccessClaims> {
   return check();
 }
 
+/**
+ * Takeaway's own sign-in clients, as the account service's contract lists them. Outside AI tools
+ * can be granted this audience too, but they reach Takeaway through the connector instead.
+ */
+const CLIENTS = new Set([
+  "takeaway-desktop",
+  "takeaway-desktop-dev",
+  "takeaway-desktop-staging",
+  "takeaway-desktop-nightly",
+  "takeaway-mobile",
+  "takeaway-mobile-dev",
+  "takeaway-mobile-staging",
+  "takeaway-web",
+]);
+
 const signIn = () =>
   new Response("sign in again", {
     status: 401,
@@ -1009,6 +1024,10 @@ export default {
     } catch {
       return signIn();
     }
+    if (!CLIENTS.has(claims.client_id))
+      return new Response("only the Takeaway apps can use this API", {
+        status: 403,
+      });
     const route = `${req.method} ${new URL(req.url).pathname}`;
     const scope = ROUTES[route];
     if (!scope) return new Response("Not found", { status: 404 });

@@ -237,6 +237,19 @@ describe("tokens", () => {
       await (await call("/me", { claims: { sub: "usr_me" } })).json(),
     ).toMatchObject({ id: "usr_me" });
   });
+
+  it("refuses a token an outside client was given for Takeaway's audience", async () => {
+    // A self-registered AI tool's ids: a metadata URL, or a random one.
+    for (const client_id of [
+      "https://tool.example/client.json",
+      "Xq3_kd9-Lm2pQr7s",
+    ])
+      expect((await call("/me", { claims: { client_id } })).status).toBe(403);
+    expect(
+      (await call("/me", { claims: { client_id: "takeaway-desktop-staging" } }))
+        .status,
+    ).toBe(200);
+  });
 });
 
 describe("sign-out", () => {
@@ -555,7 +568,8 @@ describe("routes", () => {
 
   it("send a bearer token to a provider other than Anthropic", async () => {
     let sent:
-      { url: string; auth: string | null; key: string | null } | undefined;
+      | { url: string; auth: string | null; key: string | null }
+      | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const headers = new Headers(init?.headers);
       sent = {
@@ -1055,10 +1069,11 @@ describe("admitWork holds (v0.18)", () => {
   function instantWaits() {
     const waits: number[] = [];
     const run = globalThis.setTimeout;
-    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-      done: () => void,
-      ms?: number,
-    ) => (waits.push(ms ?? 0), run(done, 0))) as typeof setTimeout);
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(
+      ((done: () => void, ms?: number) => (
+        waits.push(ms ?? 0), run(done, 0)
+      )) as typeof setTimeout,
+    );
     return waits;
   }
 
@@ -1088,7 +1103,10 @@ describe("admitWork holds (v0.18)", () => {
 
   it("ends the hold with one zero usage report when Soniox fails", async () => {
     fakeSoniox(60, { transcript: true });
-    await platform.setAdmit("usr_hold_fail", admitted("usr_hold_fail", "hold_9"));
+    await platform.setAdmit(
+      "usr_hold_fail",
+      admitted("usr_hold_fail", "hold_9"),
+    );
     const res = await transcribe("usr_hold_fail", "meeting_id=m-9");
     expect(res.status).toBe(502);
     expect(await ledger("usr_hold_fail", 1)).toEqual([
