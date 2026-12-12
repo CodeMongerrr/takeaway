@@ -48,6 +48,10 @@ echo "== Bundle"
 BUNDLE="$APP/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
 DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
 [[ -f "$BUNDLE/update/latest.json" ]] || { echo "No update feed: the stable updater config has no feed or key"; exit 1; }
+# Signing succeeds even with the wrong key; stable installs would then reject every later update.
+(cd "$ROOT" && cargo run --locked -q -p updater-core --bin verify-updater-signature -- \
+  "$BUNDLE/update/Takeaway.app.tar.gz" "$BUNDLE/macos/Takeaway.app.tar.gz.sig" \
+  "$APP/packaging/config/desktop.conf.stable-macos.json")
 put() {
   (cd "$ROOT/apps/takeaway-api" && pnpm exec wrangler r2 object put "$PRODUCTION_BUCKET/$1" \
     --file "$2" --content-type "$3" --cache-control "$4" --remote)
