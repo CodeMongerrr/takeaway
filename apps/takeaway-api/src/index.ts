@@ -65,6 +65,33 @@ interface Hold {
 }
 
 const platform = (env: Env) => env.PLATFORM as unknown as AppApiRpc;
+
+/** What the operator is told to look at. Platform emails each at most once an hour. */
+type AlertKind =
+  /** A recording didn't transcribe: Soniox refused the upload or the job, the job failed, or the transcript couldn't be read. */
+  | "soniox_failed"
+  /** A job wasn't finished in time, Soniox slow or every poll failing. */
+  | "soniox_timeout"
+  /** The hourly sweep found recordings or jobs a request never deleted. */
+  | "soniox_leftovers"
+  /** The hourly sweep couldn't list or delete them. */
+  | "soniox_cleanup_failed";
+
+/**
+ * Tells the operator through Platform (v0.19). Never a secret, a person's words or who they are.
+ * Never rejects, so it can't fail a request; a copy without Platform, or one older than alert, skips it.
+ */
+const alert = (
+  env: Env,
+  kind: AlertKind,
+  detail?: Record<string, unknown>,
+): Promise<void> =>
+  env.PLATFORM
+    ? Promise.resolve()
+        .then(() => platform(env).alert(kind, detail))
+        .catch(() => {})
+    : Promise.resolve();
+
 const user = (env: Env, userId: string) =>
   env.USERS.get(env.USERS.idFromName(userId));
 
@@ -287,6 +314,10 @@ async function transcribe(
   const auth = { authorization: `Bearer ${env.SONIOX_API_KEY}` };
   const unavailable = () =>
     new Response("transcription is unavailable, try again", { status: 502 });
+  const fail = (kind: AlertKind, detail?: Record<string, unknown>) => {
+    ctx.waitUntil(alert(env, kind, detail));
+    return unavailable();
+  };
 
   // A multipart body by hand around the stream, since FormData would read it all into memory.
   const type = req.headers.get("content-type") ?? "";
@@ -322,7 +353,7 @@ async function transcribe(
   if (!uploaded) return unavailable();
   if (!uploaded.ok) {
     console.error("soniox upload failed", uploaded.status);
-    return unavailable();
+    return fail("soniox_failed", { step: "upload", status: uploaded.status });
   }
   const fileId = (await uploaded.json<{ id: string }>()).id;
   let jobId: string | undefined;
@@ -350,7 +381,7 @@ async function transcribe(
     }).catch(() => null);
     if (!created?.ok) {
       console.error("soniox transcription refused", created?.status);
-      return unavailable();
+      return fail("soniox_failed", { step: "create", status: created?.status });
     }
     jobId = (await created.json<{ id: string }>()).id;
 
@@ -365,12 +396,12 @@ async function transcribe(
       if (polled?.ok) job = await polled.json();
       else console.error("soniox poll failed", polled?.status);
       if (job?.status === "completed" || job?.status === "error") break;
-      if (Date.now() > until) return unavailable();
+      if (Date.now() > until) return fail("soniox_timeout");
       await new Promise((done) => setTimeout(done, wait));
     }
     if (job.status !== "completed") {
       console.error("soniox transcription failed");
-      return unavailable();
+      return fail("soniox_failed", { step: "job" });
     }
     const transcript = await fetch(
       `${SONIOX}/transcriptions/${jobId}/transcript`,
@@ -378,7 +409,10 @@ async function transcribe(
     ).catch(() => null);
     if (!transcript?.ok) {
       console.error("soniox transcript failed", transcript?.status);
-      return unavailable();
+      return fail("soniox_failed", {
+        step: "transcript",
+        status: transcript?.status,
+      });
     }
     const { tokens } = await transcript.json<{ tokens: SonioxToken[] }>();
 
@@ -488,6 +522,9 @@ async function admitRecording(
       ref: meetingRef(new URL(req.url).searchParams),
       limit: "transcribe_seconds",
       quantity,
+      // So Platform holds the most the piece can cost on the spend ceilings too (v0.19).
+      provider: "soniox",
+      model: env.SONIOX_MODEL || SONIOX_MODEL,
     });
   try {
     // busy: two of this person's pieces are already held. One finishes soon, so wait here.
@@ -539,6 +576,11 @@ function refusedResponse(
   pool: Pool = "transcribe_seconds",
 ): Response {
   const ai = pool === "ai_tokens";
+  // A paused day ends at the next UTC midnight.
+  const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
+  const untilMidnight = {
+    "Retry-After": String(Math.ceil((midnight - Date.now()) / 1000)),
+  };
   switch (refused.reason) {
     case "signed_out":
       return signIn();
@@ -559,15 +601,13 @@ function refusedResponse(
     case "paused":
       return new Response(
         `hosted ${ai ? "AI" : "transcription"} is paused until tomorrow, or use your own key`,
-        // Until the next UTC midnight.
-        {
-          status: 503,
-          headers: {
-            "Retry-After": String(
-              86400 - (Math.floor(Date.now() / 1000) % 86400),
-            ),
-          },
-        },
+        { status: 503, headers: untilMidnight },
+      );
+    case "app_paused":
+      // Everyone's, not this person's: the apps say so, with the time it ends.
+      return Response.json(
+        { error: "app_paused", resetsAt: new Date(midnight).toISOString() },
+        { status: 503, headers: untilMidnight },
       );
     default: // unavailable, and busy once the retries are spent: the same 503 the apps retry
       return new Response(
@@ -583,23 +623,27 @@ function refusedResponse(
 /** One retry for a ledger send. At-least-once is fine: the platform drops repeats by id. */
 const twice = <T>(send: () => Promise<T>) => send().catch(() => send());
 
+/** True once it's gone from Soniox. */
 async function removeAtSoniox(env: Env, path: string) {
   const res = await fetch(`${SONIOX}/${path}`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${env.SONIOX_API_KEY}` },
     signal: AbortSignal.timeout(SONIOX_CALL_MS),
   }).catch(() => null);
-  if (res && (res.ok || res.status === 404)) return;
+  if (res && (res.ok || res.status === 404)) return true;
   console.error(
     `soniox cleanup failed: DELETE ${path.split("/")[0]}`,
     res?.status,
   );
+  return false;
 }
 
 /** Deletes every file and job on Soniox older than any request could still be using. */
 export async function sweepSoniox(env: Env) {
   const auth = { authorization: `Bearer ${env.SONIOX_API_KEY}` };
   const before = Date.now() - ORPHAN_AGE_MS;
+  const leftovers: Record<string, number> = {};
+  let undeleted = 0;
   // Jobs first, since a job holds on to its file.
   for (const kind of ["transcriptions", "files"] as const) {
     let cursor: string | null | undefined;
@@ -613,6 +657,11 @@ export async function sweepSoniox(env: Env) {
       }).catch(() => null);
       if (!res?.ok) {
         console.error(`soniox sweep failed: GET ${kind}`, res?.status);
+        await alert(env, "soniox_cleanup_failed", {
+          step: "list",
+          kind,
+          status: res?.status,
+        });
         break;
       }
       const page = await res.json<
@@ -621,11 +670,17 @@ export async function sweepSoniox(env: Env) {
         }
       >();
       for (const item of page[kind] ?? [])
-        if (Date.parse(item.created_at) < before)
-          await removeAtSoniox(env, `${kind}/${item.id}`);
+        if (Date.parse(item.created_at) < before) {
+          leftovers[kind] = (leftovers[kind] ?? 0) + 1;
+          if (!(await removeAtSoniox(env, `${kind}/${item.id}`))) undeleted++;
+        }
       cursor = page.next_page_cursor;
     } while (cursor);
   }
+  if (Object.keys(leftovers).length)
+    await alert(env, "soniox_leftovers", leftovers);
+  if (undeleted)
+    await alert(env, "soniox_cleanup_failed", { step: "delete", undeleted });
 }
 
 type Pool = "transcribe_seconds" | "ai_tokens";

@@ -15,8 +15,9 @@ const { kty, crv, x, y, d } = await crypto.subtle.exportKey(
 // Stands in for platform-metering: AppApi with per-user limits the tests set (userId:ai for AI
 // tokens) less what the ledger has received, and the ledger queue's consumer, which keeps what
 // arrives so the tests can read it. admitWork answers what a test set for the user (one answer or a
-// list in turn), or ok with no hold as before v0.18, and keeps what it was asked. OldAppApi is a platform from before admitWork. GenAppApi adds generate, which
-// streams a fixed reply or answers what a test set, and keeps what it was asked.
+// list in turn), or ok with no hold as before v0.18, and keeps what it was asked. OldAppApi is a platform from before admitWork. AppApi has no alert, as
+// before v0.19. GenAppApi adds generate, which streams a fixed reply or answers what a test set and keeps what it was asked, and
+// alert, which keeps each alert until a test reads them.
 const fakePlatform = `
 import { WorkerEntrypoint } from 'cloudflare:workers';
 const limits = new Map();
@@ -25,6 +26,7 @@ const admits = new Map();
 const asked = [];
 const generates = new Map();
 const generated = [];
+const alerts = [];
 const SSE = 'event: message_start\\ndata: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}\\n\\n' +
   'event: content_block_delta\\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Routed"}}\\n\\n';
 const allowance = (userId) => {
@@ -63,6 +65,7 @@ export class AppApi extends OldAppApi {
   async asked(userId) { return asked.filter((a) => a.userId === userId).map((a) => a.work); }
   async setGenerate(userId, answer) { generates.set(userId, answer); }
   async generated(userId) { return generated.filter((g) => g.userId === userId).map((g) => g.work); }
+  async alerts() { return alerts.splice(0); }
 }
 export class GenAppApi extends AppApi {
   async generate(token, work) {
@@ -71,6 +74,7 @@ export class GenAppApi extends AppApi {
     generated.push({ userId, work });
     return generates.get(userId) ?? { ok: true, provider: 'openrouter', model: 'anthropic/claude-haiku-5.5', body: new Response(SSE).body };
   }
+  async alert(kind, detail) { alerts.push([kind, detail]); }
 }
 export default {
   fetch() { return new Response('ok'); },

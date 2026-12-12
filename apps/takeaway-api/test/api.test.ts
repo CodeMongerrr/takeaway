@@ -26,6 +26,8 @@ const platform = env.PLATFORM as unknown as {
   asked(userId: string): Promise<object[]>;
   setGenerate(userId: string, answer: object): Promise<void>;
   generated(userId: string): Promise<Record<string, unknown>[]>;
+  /** Every alert since the last read, from any test. */
+  alerts(): Promise<[string, Record<string, unknown>?][]>;
   received(userId: string): Promise<
     {
       kind: string;
@@ -219,6 +221,18 @@ async function ledger(userId: string, count: number) {
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+/** Platform paused the whole app: a 503 the apps can tell apart, until the next UTC midnight. */
+function expectAppPaused(res: Response, body: unknown) {
+  const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
+  expect(res.status).toBe(503);
+  expect(body).toEqual({
+    error: "app_paused",
+    resetsAt: new Date(midnight).toISOString(),
+  });
+  const wait = Number(res.headers.get("Retry-After"));
+  expect(Math.abs(wait - (midnight - Date.now()) / 1000)).toBeLessThan(5);
+}
 
 describe("tokens", () => {
   it("refuses a missing, foreign or under-scoped token", async () => {
@@ -972,6 +986,8 @@ describe("admitWork", () => {
         ref: "m-7",
         limit: "transcribe_seconds",
         quantity: 1,
+        provider: "soniox",
+        model: "stt-async-v6",
       },
     ]);
     expect(soniox.jobs).toBe(1);
@@ -1006,6 +1022,7 @@ describe("admitWork", () => {
       ],
       ["no_plan", { checkoutUrl }, 402],
       ["paused", {}, 503],
+      ["app_paused", {}, 503],
       ["unavailable", {}, 503],
     ];
     for (const [reason, rest, status] of cases) {
@@ -1024,6 +1041,7 @@ describe("admitWork", () => {
         });
       if (status === 503)
         expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+      if (reason === "app_paused") expectAppPaused(res, await res.json());
     }
     expect(soniox.jobs).toBe(0);
     expect(soniox.uploaded).toBe(0);
@@ -1336,6 +1354,7 @@ describe("generate", () => {
       ],
       ["no_plan", { checkoutUrl }, 402],
       ["paused", {}, 503],
+      ["app_paused", {}, 503],
       ["unavailable", {}, 503],
     ];
     for (const [reason, rest, status] of cases) {
@@ -1364,6 +1383,7 @@ describe("generate", () => {
       }
       if (reason === "unavailable")
         expect(res.headers.get("Retry-After")).toBe("60");
+      if (reason === "app_paused") expectAppPaused(res, JSON.parse(text));
     }
     expect(upstream).not.toHaveBeenCalled();
   });
@@ -1406,5 +1426,80 @@ describe("generate", () => {
       expect(await ledger(userId, 1)).toEqual([["usage", "ai_tokens", 10]]);
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe("alerts (v0.19)", () => {
+  /** A recording through `PLATFORM`, waiting for everything it left running. */
+  async function record(userId: string, PLATFORM: unknown) {
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/stt/listen`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${await token({ sub: userId })}`,
+          "content-type": "audio/mpeg",
+          "content-length": "14",
+        },
+        body: "recorded audio",
+      }),
+      { ...env, PLATFORM } as Env,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    return res.status;
+  }
+
+  it("tell the operator when Soniox fails, and stay quiet when it works", async () => {
+    await platform.alerts();
+    fakeSoniox(60);
+    expect(await record("usr_alert_ok", env.GEN_PLATFORM)).toBe(200);
+    expect(await platform.alerts()).toEqual([]);
+    vi.restoreAllMocks();
+    fakeSoniox(60, { transcript: true });
+    expect(await record("usr_alert_fail", env.GEN_PLATFORM)).toBe(502);
+    expect(await platform.alerts()).toEqual([
+      ["soniox_failed", { step: "transcript", status: 502 }],
+    ]);
+  });
+
+  it("still answer and end the hold with a Platform from before alert, or none", async () => {
+    await platform.setAdmit("usr_no_alert", {
+      ok: true,
+      allowance: { plan: "test", remaining: { transcribe_seconds: 7200 } },
+      hold: "hold_10",
+    });
+    for (const [userId, PLATFORM] of [
+      ["usr_no_alert", env.PLATFORM],
+      ["usr_no_alert_old", env.OLD_PLATFORM],
+      ["usr_no_alert_none", undefined],
+    ] as const) {
+      fakeSoniox(60, { transcript: true });
+      expect(await record(userId, PLATFORM), userId).toBe(502);
+      vi.restoreAllMocks();
+    }
+    expect(await ledger("usr_no_alert", 1)).toEqual([
+      ["usage", "transcribe_batch_seconds", 0],
+    ]);
+  });
+
+  it("tell the operator what the hourly sweep found and what it couldn't delete", async () => {
+    await platform.alerts();
+    const old = new Date(Date.now() - 31 * 60_000).toISOString();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "DELETE")
+        return new Response(null, {
+          status: url.pathname === "/v1/files/f1" ? 500 : 204,
+        });
+      return url.pathname === "/v1/transcriptions"
+        ? Response.json({ transcriptions: [{ id: "j1", created_at: old }] })
+        : Response.json({ files: [{ id: "f1", created_at: old }] });
+    });
+    await sweepSoniox({ ...env, PLATFORM: env.GEN_PLATFORM } as Env);
+    expect(await platform.alerts()).toEqual([
+      ["soniox_leftovers", { transcriptions: 1, files: 1 }],
+      ["soniox_cleanup_failed", { step: "delete", undeleted: 1 }],
+    ]);
   });
 });

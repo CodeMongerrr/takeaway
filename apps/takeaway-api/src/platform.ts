@@ -169,12 +169,18 @@ export interface AppApiRpc {
   /**
    * Plan and spend checks before work Takeaway pays its own provider for. With `quantity` (v0.18,
    * at most 4 hours of audio) the piece is held against the allowance until a usage message
-   * carries `hold` back (a zero report for a piece that failed), or for 30 minutes. A refusal is
-   * an answer, never a throw.
+   * carries `hold` back (a zero report for a piece that failed), or for 60 minutes. With
+   * `provider` and `model` (v0.19) the most it can cost is held on the spend ceilings too, until
+   * that report swaps it for the real cost. A refusal is an answer, never a throw.
    */
   admitWork(
     accessToken: string,
-    work: Work & { limit: string; quantity?: number },
+    work: Work & {
+      limit: string;
+      quantity?: number;
+      provider?: string;
+      model?: string;
+    },
   ): Promise<{ ok: true; allowance: Allowance; hold?: string } | Refused>;
   /**
    * A model reply in Messages API format. Platform picks the model, holds the limits and writes
@@ -184,6 +190,11 @@ export interface AppApiRpc {
     accessToken: string,
     work: Work & Generate,
   ): Promise<Generated | Refused>;
+  /**
+   * Something a person should look at (v0.19): logged, and emailed to the operator at most once
+   * per kind per hour. Never a secret or a person's words.
+   */
+  alert(kind: string, detail?: Record<string, unknown>): Promise<void>;
 }
 
 /** Takeaway's model features. */
@@ -220,7 +231,8 @@ export interface Work {
 export interface Refused {
   ok: false;
   /**
-   * `paused`: hosted work is stopped for this person or app until the next UTC day.
+   * `paused`: hosted work is stopped for this person until the next UTC day.
+   * `app_paused`: it is stopped for everyone in the app, or every trial, until then. Not their doing.
    * `busy`: two of this person's pieces are already held; try again when one finishes.
    */
   reason:
@@ -229,6 +241,7 @@ export interface Refused {
     | "limit"
     | "daily_limit"
     | "paused"
+    | "app_paused"
     | "unavailable"
     | "busy";
   allowance?: Allowance;
