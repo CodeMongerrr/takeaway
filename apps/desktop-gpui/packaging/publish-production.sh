@@ -54,9 +54,11 @@ put() {
 }
 
 echo "== Upload"
-# A copy under its version first, so a rollback can point the website at it. Then the installer
-# and the update archive, the feed last, so no app sees a version before its files are there.
-put "Takeaway-$VERSION.dmg" "$DMG" application/x-apple-diskimage "public, max-age=31536000, immutable"
+# Copies under the version first, so a rollback can put this release back in place. Then the
+# installer and the update archive, the feed last, so no app sees a version before its files are there.
+put "releases/$VERSION/Takeaway.dmg" "$DMG" application/x-apple-diskimage "public, max-age=31536000, immutable"
+put "releases/$VERSION/Takeaway.app.tar.gz" "$BUNDLE/update/Takeaway.app.tar.gz" application/gzip no-cache
+put "releases/$VERSION/latest.json" "$BUNDLE/update/latest.json" application/json no-cache
 put Takeaway.dmg "$DMG" application/x-apple-diskimage no-cache
 put Takeaway.app.tar.gz "$BUNDLE/update/Takeaway.app.tar.gz" application/gzip no-cache
 put latest.json "$BUNDLE/update/latest.json" application/json no-store
