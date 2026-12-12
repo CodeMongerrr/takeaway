@@ -99,6 +99,8 @@ struct RepairContext {
 
 /// Recordings started without a signed-in library still need one consistent owner.
 const LOCAL_ACCOUNT: &str = "local";
+/// Hosted start makes at most a few 30-second requests; past this something is stuck.
+const START_RESOLVE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Serializes tests that spawn `CaptureService` so `listener-core`'s process-global
 /// `ractor::registry` actor names never collide under parallel `cargo test`.
@@ -4864,7 +4866,16 @@ async fn start(
         state.revision += 1;
     }
     let outcome = async {
-        let mut config = match resolver(session.clone()).await {
+        // A stalled sign-in or settings read must not hold the capture worker: Stop, and so Quit,
+        // waits behind it.
+        let resolved = tokio::time::timeout(START_RESOLVE_TIMEOUT, resolver(session.clone()))
+            .await
+            .unwrap_or_else(|_| {
+                Err(failure(
+                    "Recording couldn't get ready. Check your connection and try again.",
+                ))
+            });
+        let mut config = match resolved {
             Ok(config) => config,
             Err(error) => {
                 report_start_failure("capture_start", &error, None);

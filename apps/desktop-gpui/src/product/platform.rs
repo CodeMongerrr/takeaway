@@ -624,13 +624,13 @@ impl Platform {
         slot: &Mutex<Option<(String, u64)>>,
         path: &str,
     ) -> Result<std::result::Result<String, StatusCode>> {
-        let mut cached = slot.lock().await;
-        if let Some((token, expires_at)) = cached.as_ref()
+        if let Some((token, expires_at)) = slot.lock().await.as_ref()
             && *expires_at > now() + 60
         {
             return Ok(Ok(token.clone()));
         }
-        *cached = None;
+        // The slot stays unlocked from here: a refused refresh forgets the sign-in, which clears
+        // this slot, and would wait forever on a lock held across it.
         let Ok(access) = self.access_token().await else {
             return Ok(Err(StatusCode::UNAUTHORIZED));
         };
@@ -658,7 +658,10 @@ impl Platform {
             .json()
             .await
             .map_err(|_| failure("Takeaway's server sent an answer it couldn't read."))?;
-        *cached = Some((granted.access_token.clone(), granted.expires_at));
+        // A sign-out that landed meanwhile must not leave this token cached.
+        if self.tokens.lock().await.is_some() {
+            *slot.lock().await = Some((granted.access_token.clone(), granted.expires_at));
+        }
         Ok(Ok(granted.access_token))
     }
 
@@ -1238,6 +1241,35 @@ mod tests {
         assert_eq!(
             platform.google_calendar().await.unwrap(),
             GoogleCalendar::SignIn
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_refresh_during_a_calendar_token_signs_out_instead_of_hanging() {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "old", "refresh_token": "refresh-1", "expires_at": 1 })
+                .to_string(),
+        );
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        let platform = platform(&server, store.clone()).await;
+        let calendar = tokio::time::timeout(Duration::from_secs(5), platform.google_calendar())
+            .await
+            .expect("the calendar token must not wait on itself");
+        assert_eq!(calendar.unwrap(), GoogleCalendar::SignIn);
+        // Every hosted request, recording start included, waits on this lock.
+        tokio::time::timeout(Duration::from_secs(5), platform.access_token())
+            .await
+            .expect("the refresh lock is released")
+            .unwrap_err();
+        assert!(
+            store.0.lock().unwrap().is_none(),
+            "the sign-in is forgotten"
         );
     }
 
