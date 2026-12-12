@@ -1703,7 +1703,8 @@ impl ApplicationView {
         );
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let result: desktop_runtime::Result<()> = async {
+            let mut drain_cx = cx.clone();
+            let drain = async {
                 // Every started save finishes before the first error stops the quit: dropping
                 // the template save would cancel it, and its failed edits restore only from it.
                 let mut saved = Vec::new();
@@ -1713,30 +1714,32 @@ impl ApplicationView {
                 saved.into_iter().collect::<desktop_runtime::Result<()>>()?;
                 if let Some(services) = services {
                     services.playback.send(playback::Command::Pause)?;
-                    let update = services.capture.take_update();
-                    if matches!(update.phase, Phase::Loading | Phase::Listening | Phase::Finalizing) {
-                        services.capture.stop()?.await.map_err(|_| ServiceError::Closed)??;
-                        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-                        loop {
-                            let update = services.capture.take_update();
-                            match update.phase {
-                                Phase::Idle => break,
-                                Phase::Failed => return Err(update.error.unwrap_or(ServiceError::Closed)),
-                                _ if std::time::Instant::now() >= deadline => return Err(ServiceError::Failed("Capture is still finalizing; retry after it completes.".into())),
-                                _ => { cx.background_executor().timer(Duration::from_millis(50)).await; }
-                            }
-                        }
-                    }
+                    stop_capture_for_quit(&services.capture, &drain_cx).await?;
                 }
-                let runtime = this.update(cx, |this, cx| {
+                let runtime = this.update(&mut drain_cx, |this, cx| {
                     if !this.workspace.update(cx, |workspace, cx| workspace.can_close(cx)) {
                         return Err(ServiceError::Failed("Save or restore the title and finish pending work before quitting.".into()));
                     }
                     Ok(this.runtime.clone())
                 }).map_err(|_| ServiceError::Closed)??;
-                let drain = cx.update(|cx| runtime_bridge::drain_before_quit(runtime, cx));
+                let drain = drain_cx.update(|cx| runtime_bridge::drain_before_quit(runtime, cx));
                 drain.await
-            }.await;
+            };
+            let stuck = cx.background_executor().timer(QUIT_STUCK_AFTER);
+            let result = match futures::future::select(std::pin::pin!(drain), stuck).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right(((), drain)) => {
+                    // A drain this slow may never end: the next Quit, or "Quit anyway", exits.
+                    let _ = this.update(cx, |this, cx| {
+                        if this.closing && !this.drain_timed_out {
+                            this.drain_timed_out = true;
+                            this.show_quit_paused_toast(&ServiceError::Failed("Saves and capture are still finishing.".into()), cx);
+                            cx.notify();
+                        }
+                    });
+                    drain.await
+                }
+            };
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => {
                     this.closing = false;
@@ -1774,8 +1777,7 @@ impl ApplicationView {
                             });
                         }
                     }
-                    toasts::dismiss("quit", cx);
-                    this.status(&format!("Quit paused: {error}"), cx);
+                    this.show_quit_paused_toast(&error, cx);
                 }
             });
         }).detach();
@@ -1792,7 +1794,8 @@ impl ApplicationView {
     fn show_quit_paused_toast(&self, error: &ServiceError, cx: &mut Context<Self>) {
         let app = cx.entity().downgrade();
         toasts::show(
-            toasts::Toast::error(format!("Quit paused: {error}"))
+            toasts::Toast::error("Quit paused")
+                .description(error.to_string())
                 .id("quit")
                 .sticky()
                 .action("Quit anyway", move |_, cx| {
@@ -2231,6 +2234,47 @@ fn interrupted_recovery_toast(
     .sticky()
     .dismissible(false)
     .localized_action(discard_label, on_discard)
+}
+
+/// A quit drain this slow offers "Quit anyway" while it keeps going.
+const QUIT_STUCK_AFTER: Duration = Duration::from_secs(15);
+
+/// Stops a real recording before quit, waiting a bounded time for it to finalize. A start still
+/// getting ready has no audio, and a Stop would queue behind it, so quit skips it; a capture
+/// that failed keeps its audio for recovery and does not hold quit either.
+async fn stop_capture_for_quit(
+    capture: &CaptureService,
+    cx: &gpui::AsyncApp,
+) -> desktop_runtime::Result<()> {
+    if !matches!(
+        capture.take_update().phase,
+        Phase::Listening | Phase::Finalizing
+    ) {
+        return Ok(());
+    }
+    let finalizing =
+        || ServiceError::Failed("Capture is still finalizing; retry after it completes.".into());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let stop = capture.stop()?;
+    let timeout = cx.background_executor().timer(Duration::from_secs(30));
+    let stopped = match futures::future::select(stop, timeout).await {
+        futures::future::Either::Left((stopped, _)) => {
+            stopped.unwrap_or(Err(ServiceError::Closed))
+        }
+        futures::future::Either::Right(_) => Err(finalizing()),
+    };
+    loop {
+        match capture.take_update().phase {
+            Phase::Idle | Phase::Failed => return Ok(()),
+            _ => stopped.clone()?,
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(finalizing());
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
 }
 
 /// Quits after the drain, starting a requested restart first on macOS, where quitting ends

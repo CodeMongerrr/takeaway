@@ -384,6 +384,18 @@ impl ApplicationView {
         })
     }
 
+    /// What holds back an install: any capture for an automatic one, but only a recording
+    /// with audio for a restart the person chose, since a start still getting ready has none.
+    fn capture_holds_install(&self, automatic: bool) -> bool {
+        if automatic {
+            self.meeting_live()
+        } else {
+            self.capture_phase().is_some_and(|(phase, ..)| {
+                matches!(phase, Phase::Listening | Phase::Finalizing)
+            })
+        }
+    }
+
     pub fn tray_model(&self) -> TrayModel {
         let (phase, session) = self.capture_phase().unwrap_or((Phase::Idle, None));
         let recording = matches!(phase, Phase::Loading | Phase::Listening);
@@ -915,7 +927,7 @@ impl ApplicationView {
             .as_ref()
             .is_some_and(|view| matches!(view.read(cx).route, ProductRoute::Onboarding));
         let installer = NativeUpdater::permit_install(InstallConditions {
-            meeting_active: self.meeting_live(),
+            meeting_active: self.capture_holds_install(automatic),
             onboarding,
             automatic,
         })
@@ -1051,7 +1063,7 @@ impl ApplicationView {
         !(self.closing
             || self.drained
             || self.shutdown_begun()
-            || self.meeting_live()
+            || self.capture_holds_install(automatic)
             || (automatic
                 && (self.product.is_some()
                     || self.notifications.automatic_updates() != Some(true)))
@@ -2562,7 +2574,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn capture_guards_block_start_during_pause_or_quit_and_defer_manual_update(
+    fn capture_guards_block_start_during_pause_or_quit_and_hold_automatic_update(
         cx: &mut gpui::TestAppContext,
     ) {
         use std::sync::{
@@ -2766,7 +2778,8 @@ mod tests {
             let _ = futures::executor::block_on(fixture.runtime.shutdown());
         }
 
-        // Subcase 2: manual install defers and preserves update bytes if capture starts during feed recheck.
+        // Subcase 2: a start still getting ready holds back an automatic install, not a restart
+        // the person chose.
         {
             let fixture = open_app_with_detached_note(cx);
             let mut gated = install_gated_capture(&fixture, cx);
@@ -2818,11 +2831,11 @@ mod tests {
                             .update(cx, |this, cx| this.can_install_now(false, cx))
                             .map_err(|_| ServiceError::Closed)
                     },
-                    |_| async { panic!("manual install must defer when capture goes live") },
+                    |_| async { Ok(Restart::App) },
                 )
                 .await
                 .unwrap();
-                assert_eq!(outcome, InstallOutcome::Deferred("bytes"));
+                assert_eq!(outcome, InstallOutcome::Installed(Restart::App));
                 app_for_task
                     .update(&mut cx, |this, cx| {
                         if this.writers_paused {
@@ -2853,9 +2866,10 @@ mod tests {
                     && cx.read(|cx| fixture.app_entity.read(cx).meeting_live())
             });
             cx.update(|cx| {
-                fixture
-                    .app_entity
-                    .update(cx, |app, cx| assert!(!app.can_install_now(false, cx)));
+                fixture.app_entity.update(cx, |app, cx| {
+                    assert!(app.capture_holds_install(true));
+                    assert!(!app.capture_holds_install(false) && app.can_install_now(false, cx));
+                });
             });
 
             check2_release_tx.send(()).unwrap();
@@ -3770,6 +3784,93 @@ mod tests {
             let _ = release_flush.send(());
             let _ = futures::executor::block_on(fixture.runtime.shutdown());
         }
+    }
+
+    /// A start still getting ready has no audio, and its Stop would wait behind it.
+    #[gpui::test]
+    fn quit_does_not_wait_on_a_start_still_getting_ready(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        let mut gated = install_gated_capture(&fixture, cx);
+        let _start = gated.capture.start(fixture.session_id.clone()).unwrap();
+        wait_until(cx, |cx| {
+            gated
+                .resolver_started_rx
+                .try_recv()
+                .ok()
+                .flatten()
+                .is_some()
+                && cx.read(|cx| fixture.app_entity.read(cx).meeting_live())
+        });
+        cx.update(|cx| {
+            fixture
+                .app_entity
+                .update(cx, |app, cx| app.request_quit(cx));
+        });
+        wait_until(cx, |cx| cx.read(|cx| fixture.app_entity.read(cx).drained));
+        drop(gated.resolver_release_tx.take());
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A save that never finishes holds quit before shutdown begins, where the 12-second
+    /// runtime deadline can't help; past 15 seconds the next Quit exits.
+    #[gpui::test]
+    fn quit_stuck_before_shutdown_offers_quit_anyway(cx: &mut gpui::TestAppContext) {
+        use futures::channel::oneshot;
+
+        let fixture = open_app_with_detached_note(cx);
+        let (gate_started_tx, mut gate_started_rx) = oneshot::channel::<()>();
+        let (gate_release_tx, gate_release_rx) = oneshot::channel::<()>();
+        fixture
+            .runtime
+            .submit(move |_| async move {
+                let _ = gate_started_tx.send(());
+                let _ = gate_release_rx.await;
+                Ok(())
+            })
+            .unwrap();
+        wait_until(cx, |_| gate_started_rx.try_recv().ok().flatten().is_some());
+        assert!(try_edit(
+            fixture.detached_window,
+            &fixture.detached_memo,
+            " stuck-draft",
+            cx
+        ));
+        cx.update(|cx| {
+            fixture
+                .app_entity
+                .update(cx, |app, cx| app.request_quit(cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let app = fixture.app_entity.read(cx);
+            assert!(app.closing && !app.shutdown_begun() && !app.drain_timed_out);
+        });
+
+        cx.executor().advance_clock(Duration::from_secs(16));
+        wait_until(cx, |cx| {
+            cx.read(|cx| {
+                let app = fixture.app_entity.read(cx);
+                app.closing && app.drain_timed_out && !app.drained
+            })
+        });
+        cx.read(|cx| {
+            assert!(
+                fixture
+                    .app_entity
+                    .read(cx)
+                    .toasts
+                    .read(cx)
+                    .has_active_action("quit")
+            );
+        });
+        cx.update(|cx| {
+            fixture
+                .app_entity
+                .update(cx, |app, cx| app.request_quit(cx));
+        });
+        wait_until(cx, |cx| cx.read(|cx| fixture.app_entity.read(cx).drained));
+        let _ = gate_release_tx.send(());
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
     }
 
     #[test]
