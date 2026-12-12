@@ -28,7 +28,7 @@ Takeaway reminds you when 7 days and 3 days are left, and again when the trial e
 
 - **Light** is $8 a month for 15 hours of meetings.
 - **Medium** is $14 a month for 35 hours.
-- **Heavy** is $24 a month for heavy use, up to 150 hours a month under fair use.
+- **Heavy** is $24 a month for heavy use, up to 150 hours a month and 10 hours a day under fair use.
 
 Hours count the length of each recording that Takeaway transcribes for you. Clean notes and chat come with every plan.
 
@@ -64,6 +64,12 @@ Your notes stay on your Mac. Sign in again to get hosted transcripts and notes.
 
 ## Delete your account
 
-Email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) from the address you sign in with, and ask us to delete your account. Deleting it cancels your subscription.
+1. Go to [account.theconveniencestore.ai/account/delete](https://account.theconveniencestore.ai/account/delete) and sign in.
+2. Download your data first if you want a copy.
+3. Select **Delete my account**.
+
+Deleting it ends your paid plan now. It also deletes your account in our other apps.
+
+If that page doesn't work, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) from the address you sign in with.
 
 Your notes on your Mac are not touched. To remove them, delete the meetings in Takeaway. See [Your data and privacy](privacy.md).

@@ -16,9 +16,7 @@ Takeaway records your voice and everyone else on the call. Click **Allow** besid
 - **System audio** is everyone else on the call.
 - **Accessibility** lets Takeaway read the meeting controls and the visible chat.
 
-Only the microphone is required. System audio and Accessibility are recommended. Without system audio, a recording has only your side of the call.
-
-A row shows **Allowed** when it is done. If a button reads **Open System Settings**, click it, allow Takeaway there and come back. You can go on once **Microphone** shows **Allowed**.
+A row shows **Allowed** when it is done. If a button reads **Open System Settings**, click it, allow Takeaway there and come back. Setup moves on by itself once all three rows show **Allowed**.
 
 ## Make your account
 
