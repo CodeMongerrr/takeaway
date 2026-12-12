@@ -1,6 +1,6 @@
 # Run by hand: signs a throwaway file with the production update key and checks that the public
-# key compiled into stable Mac builds accepts it. Manual only, so no fork or pull request can
-# reach the production environment's secret.
+# key compiled into stable Mac builds accepts it. Manual and from main only. The production
+# environment's main-only branch policy is what keeps other refs away from its secret.
 name: Check production update key
 
 on:
@@ -15,6 +15,7 @@ env:
 
 jobs:
   check:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
