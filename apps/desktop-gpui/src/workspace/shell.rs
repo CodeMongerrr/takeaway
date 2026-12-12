@@ -1183,7 +1183,7 @@ impl WorkspaceView {
                             this.auto_start = listen.then_some(id);
                             this.note.update(cx, |note, cx| {
                                 if listen {
-                                    note.mark_starting(cx);
+                                    note.mark_starting(session.summary.id.clone(), cx);
                                 }
                                 note.show(session, cx)
                             });

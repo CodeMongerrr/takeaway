@@ -421,6 +421,12 @@ impl Platform {
         }
     }
 
+    /// No sign-in is stored. Callers answer at once instead of queuing work that only finds
+    /// this out.
+    pub fn signed_out(&self) -> bool {
+        self.tokens.try_lock().is_ok_and(|tokens| tokens.is_none())
+    }
+
     /// A token that is good for at least a minute, refreshed when it is about to run out.
     pub async fn access_token(&self) -> Result<String> {
         self.renewed_token(None).await
@@ -1025,6 +1031,22 @@ mod tests {
             assert_eq!(claims.offer(), offer, "trialAvailable {available:?}");
             assert_eq!(claims.trial(), available == Some(true));
         }
+    }
+
+    #[tokio::test]
+    async fn signed_out_means_no_stored_sign_in() {
+        let server = MockServer::start().await;
+        assert!(
+            platform(&server, Arc::new(MemoryStore::default()))
+                .await
+                .signed_out()
+        );
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "old", "refresh_token": "refresh-1", "expires_at": 1 })
+                .to_string(),
+        );
+        assert!(!platform(&server, store).await.signed_out());
     }
 
     #[tokio::test]

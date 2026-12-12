@@ -406,6 +406,12 @@ impl NativeServices {
                 let account = provider_account.clone();
                 Box::pin(async move {
                     let account = account.ok_or_else(|| failure("Sign in to continue"))?;
+                    // The check runs in one of the runtime's four service slots, and an open
+                    // browser sign-in holds one for up to 15 minutes; without a sign-in a start
+                    // must not wait behind it.
+                    if account.platform.signed_out() {
+                        return Err(failure("Sign in to continue"));
+                    }
                     let platform = account.platform.clone();
                     account
                         .runtime

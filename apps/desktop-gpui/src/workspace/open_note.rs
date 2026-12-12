@@ -135,8 +135,8 @@ pub struct NoteView {
     standalone: bool,
     /// Whether the main window's sidebar is open; when it is collapsed its toggle sits over the header.
     sidebar_expanded: bool,
-    /// Recording was asked for and the microphone is still starting.
-    starting: bool,
+    /// The note whose recording was asked for here and is still getting ready.
+    starting: Option<SessionId>,
     /// The ⌘F / ⌘H find & replace bar over the shown tab.
     find: Entity<FindBar>,
     /// The open note's pre-meeting brief sources, and a brief being written.
@@ -614,7 +614,7 @@ impl NoteView {
             versions: Default::default(),
             standalone: false,
             sidebar_expanded: true,
-            starting: false,
+            starting: None,
             find: cx.new(FindBar::new),
             brief: None,
             brief_job: None,
@@ -630,19 +630,56 @@ impl NoteView {
         self.sidebar_expanded = expanded;
     }
 
-    /// Shows "Starting…" until the recording is live, or for ten seconds if it never starts.
-    pub fn mark_starting(&mut self, cx: &mut Context<Self>) {
-        self.starting = true;
+    /// Shows "Starting…" on `session` until its recording is live or its start fails.
+    pub fn mark_starting(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.starting = Some(session);
+        self.message.clear();
         cx.notify();
+    }
+
+    /// A start for the shown note failed: "Starting…" ends and the status line says why, in
+    /// whichever window shows it. `false` when this view shows another note.
+    pub fn start_failed(
+        &mut self,
+        session: &SessionId,
+        error: &desktop_runtime::ServiceError,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.session_id() != Some(session) {
+            return false;
+        }
+        self.starting = None;
+        let error = error.to_string();
+        self.message = if error.starts_with("Sign in") {
+            crate::i18n::t("Sign in to record", cx).into()
+        } else {
+            error
+        };
+        cx.notify();
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_state(&self) -> (bool, &str) {
+        (self.starting.is_some(), &self.message)
+    }
+
+    /// Opens the browser to sign in; the status line clears once it is done.
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = cx
+            .try_global::<crate::application_services::PlatformAccount>()
+            .map(|account| account.sign_in())
+        else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(10))
-                .await;
+            let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                if this.starting {
-                    this.starting = false;
-                    cx.notify();
-                }
+                this.message = result
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_default();
+                cx.notify();
             });
         })
         .detach();
@@ -662,7 +699,7 @@ impl NoteView {
         let mode = LiveState::mode(cx, &session.summary.id);
         let ended = mode == SessionMode::Inactive && self.mode != SessionMode::Inactive;
         if mode != SessionMode::Inactive {
-            self.starting = false;
+            self.starting = None;
         }
         if mode != self.mode || mode != SessionMode::Inactive {
             self.mode = mode;
@@ -1951,8 +1988,11 @@ impl NoteView {
     }
 
     fn toggle_recording(&mut self, cx: &mut Context<Self>) {
-        if self.mode == SessionMode::Inactive {
-            self.mark_starting(cx);
+        if let Some(id) = self
+            .session_id()
+            .filter(|_| self.mode == SessionMode::Inactive)
+        {
+            self.mark_starting(id.clone(), cx);
         }
         if let Some(session) = &self.current {
             cx.emit(WorkspaceEvent::Meeting(
@@ -2856,7 +2896,8 @@ impl NoteView {
 
     fn meeting_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let recording = self.mode == SessionMode::Active;
-        let starting = self.starting && !recording;
+        let starting =
+            !recording && self.starting.is_some() && self.starting.as_ref() == self.session_id();
         let control = crate::i18n::t_resolved(
             if recording {
                 "Stop"
@@ -3534,6 +3575,22 @@ impl Render for NoteView {
                         .text_sm()
                         .text_color(colors.muted_foreground)
                         .child(self.message.clone())
+                        .when(
+                            self.message == crate::i18n::t("Sign in to record", cx),
+                            |view| {
+                                let sign_in = crate::i18n::t_resolved("Sign in", cx);
+                                view.child(
+                                    div()
+                                        .id("sign-in-to-record")
+                                        .a11y_button(sign_in.text)
+                                        .a11y_language(sign_in.locale)
+                                        .cursor_pointer()
+                                        .text_color(colors.foreground)
+                                        .child(sign_in.text)
+                                        .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
+                                )
+                            },
+                        )
                         .when(self.rename_error, |view| {
                             let retry = crate::i18n::t_resolved("Retry", cx);
                             let restore = crate::i18n::t_resolved("Restore", cx);

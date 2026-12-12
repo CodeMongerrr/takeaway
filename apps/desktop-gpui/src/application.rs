@@ -1426,11 +1426,13 @@ impl ApplicationView {
         if matches!(intent, MeetingIntent::Start { .. })
             && (self.writers_paused || self.closing || self.drained || self.shutdown_begun())
         {
-            self.status("Finish pending work before starting capture.", cx);
+            let error = ServiceError::Failed("Finish pending work before starting capture.".into());
+            self.meeting_failed(&intent, &error, cx);
             return;
         }
         let Some(services) = self.services.clone() else {
-            self.status("Meeting services are still starting or recovery failed. Retry after resolving the startup error.", cx);
+            let error = ServiceError::Failed("Meeting services are still starting or recovery failed. Retry after resolving the startup error.".into());
+            self.meeting_failed(&intent, &error, cx);
             return;
         };
         self.pending_product = None;
@@ -1441,9 +1443,10 @@ impl ApplicationView {
             MeetingIntent::Open(_) => None,
         };
         if let Some(reply) = reply {
+            let intent = intent.clone();
             cx.spawn(async move |this, cx| {
                 if let Err(error) = host::acknowledged(reply).await {
-                    let _ = this.update(cx, |this, cx| this.status(&error.to_string(), cx));
+                    let _ = this.update(cx, |this, cx| this.meeting_failed(&intent, &error, cx));
                 }
             })
             .detach();
@@ -1478,6 +1481,29 @@ impl ApplicationView {
         self.meeting = Some(meeting);
         self.meeting_open = true;
         cx.notify();
+    }
+
+    /// A start's failure shows in every note showing that note, in whichever window; anything
+    /// else, or a note no window shows, is a toast.
+    fn meeting_failed(
+        &mut self,
+        intent: &MeetingIntent,
+        error: &ServiceError,
+        cx: &mut Context<Self>,
+    ) {
+        let mut shown = false;
+        if let MeetingIntent::Start { session_id } = intent {
+            let mut notes = vec![self.workspace.read(cx).note().clone()];
+            for window in self.note_windows.values() {
+                notes.extend(window.update(cx, |view, _, _| view.note()));
+            }
+            for note in notes {
+                shown |= note.update(cx, |note, cx| note.start_failed(session_id, error, cx));
+            }
+        }
+        if !shown {
+            self.status(&error.to_string(), cx);
+        }
     }
 
     fn open_product(&mut self, route: ProductRoute, window: &mut Window, cx: &mut Context<Self>) {

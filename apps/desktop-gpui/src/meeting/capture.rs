@@ -4751,7 +4751,11 @@ impl CaptureService {
 }
 
 fn report_start_failure(stage: &'static str, error: &ServiceError, provider: Option<&str>) {
-    if matches!(error, ServiceError::Cancelled | ServiceError::Busy) {
+    if matches!(error, ServiceError::Cancelled) {
+        return;
+    }
+    tracing::warn!(stage, %error, "recording did not start");
+    if matches!(error, ServiceError::Busy) {
         return;
     }
     crate::telemetry::track("session_start_failed", &[("failure_stage", json!(stage))]);

@@ -3785,6 +3785,63 @@ mod tests {
         }
     }
 
+    /// A start that fails says why in each note showing it, the detached window included,
+    /// instead of a toast in the main window.
+    #[gpui::test]
+    fn a_failed_start_shows_in_the_note_that_asked(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        let resolver: crate::meeting::capture::StartResolver = Arc::new(|_| {
+            Box::pin(async { Err(ServiceError::Failed("Sign in to continue".into())) })
+        });
+        let storage = Arc::new(super::super::ProfileStorage {
+            root: fixture._profile.path().to_path_buf(),
+            vault: fixture._profile.path().to_path_buf(),
+        });
+        let capture = crate::meeting::capture::CaptureService::spawn(
+            fixture.runtime.clone(),
+            Arc::new(takeaway_audio_mock::MockAudio::new(1)),
+            storage,
+            resolver,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            fixture.app_entity.update(cx, |app, _| {
+                app.services.as_mut().unwrap().capture = capture.clone();
+            });
+            cx.global_mut::<crate::meeting::MeetingServices>().capture = capture.clone();
+        });
+        let detached = cx.update(|cx| {
+            let window = fixture
+                .app_entity
+                .read(cx)
+                .note_windows
+                .get(&fixture.session_id)
+                .copied()
+                .unwrap();
+            window.update(cx, |view, _, _| view.note()).unwrap()
+        });
+        let session = fixture.session_id.clone();
+        cx.update(|cx| detached.update(cx, |note, cx| note.mark_starting(session, cx)));
+        cx.update(|cx| {
+            cx.update_window(fixture.main_window, |_, window, cx| {
+                fixture.app_entity.update(cx, |app, cx| {
+                    app.open_meeting(
+                        MeetingIntent::Start {
+                            session_id: fixture.session_id.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        });
+        wait_until(cx, |cx| {
+            cx.read(|cx| detached.read(cx).start_state() == (false, "Sign in to record"))
+        });
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
     /// A start still getting ready has no audio, and its Stop would wait behind it.
     #[gpui::test]
     fn quit_does_not_wait_on_a_start_still_getting_ready(cx: &mut gpui::TestAppContext) {
