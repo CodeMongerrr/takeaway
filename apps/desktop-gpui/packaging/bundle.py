@@ -59,12 +59,13 @@ VERIFIED_BUNDLES = {
     "windows": ["nsis"],
 }
 
-# Developer ID designated requirement (see `codesign -d -r-` on a release).
+# Developer ID designated requirement (see `codesign -d -r-` on a release). codesign quotes the
+# team only when it starts with a digit, so the check drops those quotes before comparing.
 DESIGNATED_REQUIREMENT = (
     'identifier "{identifier}" and anchor apple generic and '
     "certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and "
     "certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and "
-    'certificate leaf[subject.OU] = "{team}"'
+    "certificate leaf[subject.OU] = {team}"
 )
 
 RELEASE_SECRETS = {
@@ -1485,7 +1486,9 @@ def check_binary(binary, expected, args, checks, extra_env=None):
             False, f"{binary.name} can't report its package (--print-package)"
         )
         return
-    # The app runs every third-party crate it links, so it never sees the release secrets.
+    # The app runs every third-party crate it links, so its env drops the release secrets.
+    # shortcut: on macOS it can still read the env bundle.py started with (`ps eww`); run this
+    # check from a step without secrets if the dependency tree stops being trusted.
     env = {
         key: value
         for key, value in os.environ.items()
@@ -1653,7 +1656,9 @@ def verify_macos_signature(config, args, app, checks, *, packaging_dir=PACKAGING
     if args.team_id:
         requirement = run("codesign", "-d", "-r-", str(app)).stdout.strip()
         checks.equal(
-            requirement.removeprefix("designated => "),
+            requirement.removeprefix("designated => ").replace(
+                f'"{args.team_id}"', args.team_id
+            ),
             DESIGNATED_REQUIREMENT.format(
                 identifier=config["identifier"], team=args.team_id
             ),

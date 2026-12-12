@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds Takeaway (the stable channel) from this checkout and publishes it, one version above the
 # live one. A copy of publish-staging.sh with the stable names, so a change here can't break
-# staging's deploys. Three stages, so third-party build code never runs beside a secret:
+# staging's deploys. Three stages, so third-party build code never gets a secret in its env:
 #
 #   build   compiles everything. Needs TAKEAWAY_ISSUER_URL, TAKEAWAY_API_URL and
 #           PRODUCTION_DOWNLOADS. The first release has no feed to read, so it needs APP_VERSION
@@ -12,6 +12,11 @@
 #           PRODUCTION_BUCKET, PRODUCTION_DOWNLOADS and Cloudflare credentials.
 #
 # The deploy-production workflow runs each stage as its own step. With no argument, all three run.
+# shortcut: on macOS a process can read the env another process of the same user started with
+# (`ps eww`). So with no argument, cargo, Swift and node can read every secret exported to this
+# script, and in CI the app that bundle.py runs to check itself can read the sign step's
+# secrets. If the dependency tree stops being trusted, run that check in a step with no secrets
+# and give signing its own job on a fresh runner.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)

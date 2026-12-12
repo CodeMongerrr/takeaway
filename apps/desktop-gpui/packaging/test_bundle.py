@@ -385,6 +385,47 @@ class ConfigAndGeneratorTests(unittest.TestCase):
         # Ad-hoc and staging builds still bundle without Apple credentials.
         self.assertIsNone(bundle.notarize_macos_app(app, {}))
 
+    def test_verify_macos_signature_reads_the_team_as_codesign_prints_it(self):
+        config = bundle.load_config("stable", "aarch64-apple-darwin")
+        entitlements = (
+            bundle.PACKAGING / config["bundle"]["macOS"]["entitlements"]
+        ).read_text()
+        # codesign quotes a team that starts with a digit, not one that starts with a letter.
+        for team, printed, ok in [
+            ("SKPPFK72C6", "SKPPFK72C6", True),
+            ("89PS65RKC6", '"89PS65RKC6"', True),
+            ("SKPPFK72C6", "Q6L2SF6YDW", False),
+        ]:
+            outputs = {
+                "--verify": SimpleNamespace(returncode=0, stderr=""),
+                "-dvvv": SimpleNamespace(
+                    stderr=f"Identifier={config['identifier']}\n"
+                    "CodeDirectory v=20500 flags=0x10000(runtime)\n"
+                    f"TeamIdentifier={team}\n"
+                ),
+                "--entitlements": SimpleNamespace(stdout=entitlements),
+                "-r-": SimpleNamespace(
+                    stdout=f'designated => identifier "{config["identifier"]}" and '
+                    "anchor apple generic and "
+                    "certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and "
+                    "certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and "
+                    f"certificate leaf[subject.OU] = {printed}\n"
+                ),
+            }
+            checks = bundle.Checks()
+            with mock.patch.object(
+                bundle,
+                "run",
+                side_effect=lambda *command: next(
+                    out for flag, out in outputs.items() if flag in command
+                ),
+            ):
+                bundle.verify_macos_signature(
+                    config, SimpleNamespace(team_id=team), Path("Takeaway.app"), checks
+                )
+            with self.subTest(team=team, printed=printed):
+                self.assertEqual(checks.failures == [], ok, checks.failures)
+
     def test_check_binary_keeps_release_secrets_from_the_app(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "takeaway"
