@@ -33,6 +33,9 @@ use overlay::{BarEvent, DictationBar, Panel};
 use recorder::{Recorder, Update};
 use shortcut::{ConfigureOutcome, ShortcutEvent, Shortcuts};
 
+/// Off for the 14 Dec release; dictation inserts the final transcript without it.
+const LIVE_PREVIEW: bool = false;
+
 const MISSING_PORTAL_TRIGGER_ERROR: &str = "Your desktop did not assign a key for the dictation shortcut. Retry setup and approve it in the system prompt.";
 
 /// What the Dictation settings page reads, and its requests.
@@ -1012,7 +1015,7 @@ impl Dictation {
             return;
         };
         let owner = format!("system-dictation:{}", uuid::Uuid::new_v4());
-        let live_preview = self.flag("dictation_live_preview");
+        let live_preview = LIVE_PREVIEW && self.flag("dictation_live_preview");
         let microphone = self.text("microphone_device");
         let panel = Panel {
             owner: owner.clone(),

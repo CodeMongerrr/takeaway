@@ -1011,9 +1011,6 @@ msgstr "Listening…"
 msgid "Little steps worth keeping. Collect them at your own pace."
 msgstr "Little steps worth keeping. Collect them at your own pace."
 
-msgid "Live transcript preview"
-msgstr "Live transcript preview"
-
 msgid "Living library"
 msgstr "Living library"
 

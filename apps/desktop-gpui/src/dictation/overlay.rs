@@ -40,7 +40,7 @@ impl Panel {
         if self.preview_unavailable {
             "Live preview is unavailable. Your text will appear when you finish."
         } else if !self.preview_enabled {
-            "Enable Live transcript preview in Settings → Dictation to see words as you speak."
+            "Your text will appear when you finish."
         } else {
             match self.phase {
                 Phase::Transcribing => "Finishing…",

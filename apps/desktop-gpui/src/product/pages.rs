@@ -2050,14 +2050,6 @@ impl PreferencesView {
                     )
                     .child(self.microphone_row(window, cx))
                     .child(self.switch_row(
-                        "dictation_live_preview",
-                        i18n::t_resolved("Live transcript preview", cx),
-                        None,
-                        true,
-                        &colors,
-                        cx,
-                    ))
-                    .child(self.switch_row(
                         "dictation_hands_free",
                         i18n::t_resolved("Hands-free dictation", cx),
                         None,

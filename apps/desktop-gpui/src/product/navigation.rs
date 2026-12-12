@@ -117,7 +117,6 @@ pub const PAGES: &[Page] = &[
         &[
             "Enable dictation",
             "Microphone",
-            "Live transcript preview",
             "Hands-free dictation",
             "Click here, then use your dictation shortcut.",
             "Last dictation",
