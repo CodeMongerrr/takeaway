@@ -353,13 +353,19 @@ class ConfigAndGeneratorTests(unittest.TestCase):
 
             stable = bundle.load_config("stable", "aarch64-apple-darwin")
             stable_feed = bundle.write_macos_update_feed(
-                stable, "aarch64-apple-darwin", "1.2.3", archive, root / "stable"
+                stable,
+                "aarch64-apple-darwin",
+                "1.2.3",
+                archive,
+                root / "stable",
+                versioned=True,
             )
             self.assertEqual(stable_feed, root / "stable" / "latest.json")
             stable_platforms = json.loads(stable_feed.read_text())["platforms"]
+            # The overwritten root archive would fail an update found before the next publish.
             self.assertEqual(
                 stable_platforms["darwin-aarch64"]["url"],
-                "https://takeaway-downloads.theconveniencestore.ai/Takeaway.app.tar.gz",
+                "https://takeaway-downloads.theconveniencestore.ai/releases/1.2.3/Takeaway.app.tar.gz",
             )
             self.assertTrue((root / "stable" / "Takeaway.app.tar.gz").is_file())
 
@@ -369,6 +375,33 @@ class ConfigAndGeneratorTests(unittest.TestCase):
                     nightly, "aarch64-apple-darwin", "1.2.3", archive, root / "nightly"
                 )
             )
+
+    def test_notarize_macos_app_refuses_a_required_notarisation_without_credentials(
+        self,
+    ):
+        app = Path("Takeaway.app")
+        with self.assertRaisesRegex(SystemExit, "must be notarised"):
+            bundle.notarize_macos_app(app, {"APPLE_ID": "a@example.com"}, required=True)
+        # Ad-hoc and staging builds still bundle without Apple credentials.
+        self.assertIsNone(bundle.notarize_macos_app(app, {}))
+
+    def test_check_binary_keeps_release_secrets_from_the_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "takeaway"
+            log = Path(tmp) / "env.json"
+            binary.write_text(
+                f"#!{sys.executable}\n# --print-package\n"
+                "import json, os, sys\n"
+                "open(os.environ['TEST_ENV_LOG'], 'w').write(json.dumps(sorted(os.environ)))\n"
+                "sys.exit(1)\n"
+            )
+            binary.chmod(0o755)
+            secrets = {name: "secret" for name in bundle.RELEASE_SECRETS}
+            with mock.patch.dict(os.environ, {**secrets, "TEST_ENV_LOG": str(log)}):
+                bundle.check_binary(binary, {}, make_args(Path(tmp)), bundle.Checks())
+            seen = set(json.loads(log.read_text()))
+            self.assertIn("TEST_ENV_LOG", seen)
+            self.assertFalse(seen & bundle.RELEASE_SECRETS)
 
     def test_bundle_linux_shared_libs_copies_libthai_transitive_and_libkeyutils_while_skipping_host_libs(
         self,

@@ -40,7 +40,8 @@ jobs:
           WRANGLER_PRODUCTION: ${{ secrets.TAKEAWAY_API_PRODUCTION_WRANGLER }}
         run: |
           printf '%s' "$WRANGLER_PRODUCTION" > wrangler.production.local.jsonc
-          pnpm exec wrangler deploy -c wrangler.production.local.jsonc
+          # Its output names the account; errors still reach the log.
+          pnpm exec wrangler deploy -c wrangler.production.local.jsonc > /dev/null
 
   mac:
     needs: api
@@ -48,20 +49,32 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 150
     environment: production
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/pnpm_install
+      # Downloaded sources only. A release compiles from clean, and staging keeps the cache budget.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ~/Library/Caches/takeaway-production-ci
           key: production-rust-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
           restore-keys: production-rust-${{ runner.os }}-
       - run: xcodebuild -downloadComponent MetalToolchain
+      # Cargo build scripts, Swift and Node run here, so this step gets no secret and no keychain.
+      # shortcut: a build script can still leave files that later steps run; move signing to its
+      # own job on a fresh runner if the dependency tree stops being trusted.
+      - id: build
+        env:
+          APP_VERSION: ${{ inputs.version }}
+          TAKEAWAY_ISSUER_URL: ${{ vars.TAKEAWAY_PRODUCTION_ISSUER_URL }}
+          TAKEAWAY_API_URL: ${{ vars.TAKEAWAY_PRODUCTION_API_URL }}
+          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
+        run: apps/desktop-gpui/packaging/publish-production.sh build
       - name: Import the Developer ID certificate
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -78,21 +91,34 @@ jobs:
           rm -f "$RUNNER_TEMP/developer-id.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-      - name: Build and publish the production Mac app
-        env:
-          APP_VERSION: ${{ inputs.version }}
+      - env:
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TAKEAWAY_ISSUER_URL: ${{ vars.TAKEAWAY_PRODUCTION_ISSUER_URL }}
-          TAKEAWAY_API_URL: ${{ vars.TAKEAWAY_PRODUCTION_API_URL }}
-          PRODUCTION_BUCKET: ${{ vars.TAKEAWAY_PRODUCTION_BUCKET }}
-          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
           UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.TAKEAWAY_PRODUCTION_UPDATER_KEY }}
-        run: apps/desktop-gpui/packaging/publish-production.sh
+        run: apps/desktop-gpui/packaging/publish-production.sh sign
       - name: Remove the signing keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      # Checks the signatures, then uploads. An R2-only token, once the owner adds one, keeps
+      # wrangler away from the token that can deploy Workers.
+      - env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TAKEAWAY_PRODUCTION_R2_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PRODUCTION_BUCKET: ${{ vars.TAKEAWAY_PRODUCTION_BUCKET }}
+          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
+        run: apps/desktop-gpui/packaging/publish-production.sh upload
+
+  # A tag per published version, on the commit it was built from.
+  tag:
+    needs: mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.mac.outputs.version }}
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" > /dev/null

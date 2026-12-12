@@ -67,6 +67,14 @@ DESIGNATED_REQUIREMENT = (
     'certificate leaf[subject.OU] = "{team}"'
 )
 
+RELEASE_SECRETS = {
+    "APPLE_ID",
+    "APPLE_PASSWORD",
+    "UPDATER_SIGNING_PRIVATE_KEY",
+    "UPDATER_SIGNING_PRIVATE_KEY_PASSWORD",
+    "CLOUDFLARE_API_TOKEN",
+}
+
 BUNDLE_TYPE_PREFIX = b"__TAKEAWAY_BUNDLE_TYPE_VAR_"
 BUNDLE_TYPE_CODES = {
     "deb": b"DEB",
@@ -376,10 +384,13 @@ def keychain_signing_key(channel):
     return result.stdout.strip() or None
 
 
-def write_macos_update_feed(config, target, version, archive: Path, out_dir: Path):
+def write_macos_update_feed(
+    config, target, version, archive: Path, out_dir: Path, versioned=False
+):
     """Writes the channel's feed and a copy of the signed archive into `out_dir`, under the names
-    the feed's URLs use, so the folder uploads as is. Returns the feed path, or None when the
-    channel has no feed."""
+    the feed's URLs use. Returns the feed path, or None when the channel has no feed. A
+    `versioned` feed points at releases/<version>/ beside the feed, which never changes, so an
+    update found just before the next publish still downloads the archive it was signed for."""
     updater = config.get("updater", {})
     endpoints = updater.get("endpoints", [])
     # shortcut: one fixed feed URL and one architecture per feed; merge platforms when a
@@ -396,7 +407,9 @@ def write_macos_update_feed(config, target, version, archive: Path, out_dir: Pat
         "pub_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "platforms": {
             f"darwin-{target_arch(target)}": {
-                "url": urllib.parse.urljoin(feed_url, name),
+                "url": urllib.parse.urljoin(
+                    feed_url, f"releases/{version}/{name}" if versioned else name
+                ),
                 "signature": signature,
             }
         },
@@ -461,7 +474,7 @@ def codesign_target(path: Path, identity: str, entitlements: Path | None = None)
     subprocess.run(command, check=True)
 
 
-def notarize_macos_app(app: Path, env: dict):
+def notarize_macos_app(app: Path, env: dict, required=False):
     apple_id = env.get("APPLE_ID")
     apple_password = env.get("APPLE_PASSWORD")
     apple_team_id = env.get("APPLE_TEAM_ID")
@@ -470,7 +483,19 @@ def notarize_macos_app(app: Path, env: dict):
     if profile:
         auth = ["--keychain-profile", profile]
     elif apple_id and apple_password and apple_team_id:
-        auth = ["--apple-id", apple_id, "--password", apple_password, "--team-id", apple_team_id]
+        auth = [
+            "--apple-id",
+            apple_id,
+            "--password",
+            apple_password,
+            "--team-id",
+            apple_team_id,
+        ]
+    elif required:
+        sys.exit(
+            f"{app.name} must be notarised: set APPLE_NOTARY_PROFILE, "
+            "or APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID"
+        )
     else:
         return
     auth += ["--output-format", "json", "--no-progress"]
@@ -721,7 +746,7 @@ def create_macos_dmg(
         subprocess.run(command, check=True)
         # A notarised image opens without a warning once downloaded.
         if identity != "-":
-            notarize_macos_app(final_dmg, run_env)
+            notarize_macos_app(final_dmg, run_env, required=args.channel == "stable")
     return final_dmg
 
 
@@ -836,7 +861,8 @@ def bundle_macos(
             codesign_target(capture_dest, identity, entitlements=entitlements)
         codesign_target(app, identity, entitlements=entitlements)
         if identity != "-":
-            notarize_macos_app(app, run_env)
+            # A stable build reaches the public, and Gatekeeper blocks it unless notarised.
+            notarize_macos_app(app, run_env, required=args.channel == "stable")
 
     # 9. Updater tarball + signature.
     updater = macos_dir / f"{product}.app.tar.gz"
@@ -846,8 +872,14 @@ def bundle_macos(
         run_env.get("UPDATER_SIGNER") or run_env.get("UPDATER_SIGNING_PRIVATE_KEY")
     ):
         sign_updater_artifact(updater, version=args.version, env=run_env)
+        # Production keeps every release under releases/<version>/ (publish-production.sh).
         write_macos_update_feed(
-            config, args.target, args.version, updater, bundle_dir / "update"
+            config,
+            args.target,
+            args.version,
+            updater,
+            bundle_dir / "update",
+            versioned=args.channel == "stable",
         )
 
     # 10. DMG.
@@ -1453,10 +1485,12 @@ def check_binary(binary, expected, args, checks, extra_env=None):
             False, f"{binary.name} can't report its package (--print-package)"
         )
         return
+    # The app runs every third-party crate it links, so it never sees the release secrets.
     env = {
         key: value
         for key, value in os.environ.items()
         if key not in ("TAKEAWAY_NATIVE_RESOURCES", "APPDIR", "APPIMAGE")
+        and key not in RELEASE_SECRETS
     }
     if extra_env:
         env.update(extra_env)
