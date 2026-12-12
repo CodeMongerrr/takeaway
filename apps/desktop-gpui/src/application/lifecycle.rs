@@ -390,9 +390,8 @@ impl ApplicationView {
         if automatic {
             self.meeting_live()
         } else {
-            self.capture_phase().is_some_and(|(phase, ..)| {
-                matches!(phase, Phase::Listening | Phase::Finalizing)
-            })
+            self.capture_phase()
+                .is_some_and(|(phase, ..)| matches!(phase, Phase::Listening | Phase::Finalizing))
         }
     }
 

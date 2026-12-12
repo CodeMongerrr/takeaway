@@ -300,7 +300,10 @@ impl ApplicationView {
         if let Some(mut terminates) = crate::platform::terminate::install() {
             cx.spawn(async move |this, cx| {
                 while terminates.next().await.is_some() {
-                    if this.update(cx, |this, cx| this.quit_for_system(cx)).is_err() {
+                    if this
+                        .update(cx, |this, cx| this.quit_for_system(cx))
+                        .is_err()
+                    {
                         crate::platform::terminate::reply(true);
                     }
                 }
@@ -2286,9 +2289,7 @@ async fn stop_capture_for_quit(
     let stop = capture.stop()?;
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     let stopped = match futures::future::select(stop, timeout).await {
-        futures::future::Either::Left((stopped, _)) => {
-            stopped.unwrap_or(Err(ServiceError::Closed))
-        }
+        futures::future::Either::Left((stopped, _)) => stopped.unwrap_or(Err(ServiceError::Closed)),
         futures::future::Either::Right(_) => Err(finalizing()),
     };
     loop {
