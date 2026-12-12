@@ -3197,6 +3197,11 @@ impl NoteView {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.choose_menu(action, window, cx)
                                         }))
+                                        // GPUI answers a press with a pointer click at the row's
+                                        // center, which misses rows past the window's edge.
+                                        .a11y_press(cx, move |this, window, cx| {
+                                            this.choose_menu(action, window, cx)
+                                        })
                                 },
                             )
                             .child(icon(
@@ -4247,5 +4252,72 @@ mod tests {
         let kept_first = summary_editor(&note, "first", cx);
         assert_eq!(kept_first.entity_id(), dirty_first_id);
         assert!(kept_first.read_with(cx, |editor, _| editor.is_dirty()));
+    }
+
+    /// Assistive technology reaches every More menu row, including those past the bottom of a
+    /// short window, where a pointer press at the row's center lands outside the window.
+    #[test]
+    fn more_menu_rows_answer_the_accessibility_press() {
+        use gpui::Role;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let open = futures::executor::block_on(
+            runtime
+                .create_note("Design critique".into())
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        let session = open.summary.id.clone();
+        let level = std::rc::Rc::new(FakeLevel(std::cell::Cell::new(false)));
+        let view_runtime = runtime.clone();
+        let setup_level = level.clone();
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(900.), px(200.)),
+            move |cx| {
+                cx.set_global(crate::i18n::LocaleState::new("en"));
+                cx.set_global(crate::platform::window_level::WindowLevels(setup_level));
+            },
+            move |window, cx| {
+                let mut note = NoteView::new(view_runtime, window, cx);
+                note.open(session, cx);
+                note
+            },
+        );
+        let open_menu = || {
+            let mut more = None;
+            for _ in 0..400 {
+                more = window
+                    .draw_tree()
+                    .try_find(Role::Button, "More")
+                    .map(|node| node.id);
+                if more.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            window.press(more.expect("the note shows its More button"));
+            assert!(window.update_view(|note, _, _| note.menu));
+            window.draw_tree()
+        };
+        let tree = open_menu();
+        window.press(tree.find(Role::MenuItemCheckBox, "Always on top").id);
+        assert!(level.0.get(), "Always on top was not pressed");
+        let tree = window.draw_tree();
+        window.press(tree.find(Role::MenuItem, "Delete").id);
+        assert!(
+            window.update_view(|note, _, _| !note.menu),
+            "Delete was not pressed"
+        );
+        let tree = open_menu();
+        window.press(tree.find(Role::MenuItem, "Export").id);
+        assert!(window.update_view(|note, _, _| !note.menu && note.export.is_some()));
+        drop(window);
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }
