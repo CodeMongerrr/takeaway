@@ -9,7 +9,7 @@ Takeaway is a Mac app that keeps everything on the person's computer, plus one s
 | Mac app | `apps/desktop-gpui` | The window, the recorder, the editor and Settings. Rust, drawn with GPUI |
 | App runtime | `apps/desktop-gpui/runtime` | One background runtime that owns the database and runs network and file work off the UI thread |
 | Shared crates | `crates/` | Audio capture and echo cancelling, speech provider adapters, the SQLite schema and migrations, export, calendars, on-device models |
-| Takeaway API | `apps/takeaway-api` | A Cloudflare Worker. Checks sign-in tokens, relays live audio to the speech provider and summary requests to the language model, meters usage |
+| Takeaway API | `apps/takeaway-api` | A Cloudflare Worker. Checks sign-in tokens, relays finished recordings to the speech provider and summary requests to the language model, meters usage |
 | Account service | Another repository | Signs people in and keeps each account's allowance. Takeaway talks to it only through the contract below |
 | CLI and MCP server | `apps/cli` | Lets a person's AI agent read meetings and propose changes |
 
@@ -37,7 +37,7 @@ Meeting content leaves the Mac only for the providers the person chose. The app 
 
 1. The app records during the call. When it stops, it posts the recording to the Takeaway API at `/stt/listen` with the person's access token.
 2. The Worker checks the token and asks the account service how much transcription time is left. It sends the recording to Soniox with speaker labels, the meeting's languages and its own words.
-3. The Worker deletes the file and the job at Soniox before it answers, and puts a usage message for the recording's length on the account service's queue.
+3. The Worker deletes the file and the job at Soniox as soon as the transcription is done. An hourly cleanup removes anything left behind. The Worker puts a usage message for the recording's length on the account service's queue.
 4. The Worker stores no audio and no transcript. The words go back to the app, which saves them locally.
 5. For clean notes and for chat, the app posts to `/llm/messages`. The Worker hands the request to the account service, which picks the model, checks the plan and spending limits, and counts the tokens. A self-run Worker without the account service relays it with the operator's key and counts the tokens itself.
 
@@ -52,7 +52,7 @@ Meeting content leaves the Mac only for the providers the person chose. The app 
 | Browser to app (sign-in) | A one-time code | PKCE, a random `state`, loopback only, one request accepted, 15-minute window |
 | App to Takeaway API | Access token, audio | The Worker verifies the token's signature (ES256), issuer, audience, expiry and scope on every request, then checks sign-outs |
 | Takeaway API to account service | User id, usage | A service binding and a queue. Neither has a public address |
-| Takeaway API to Soniox | A finished recording | TLS, the operator's key, deleted at Soniox before the API answers |
+| Takeaway API to Soniox | A finished recording | TLS, the operator's key, deleted at Soniox once transcribed, with an hourly cleanup |
 | Agent to app (MCP) | Reads and proposals | Local only. Writes need the person's approval |
 | App to error reporting | Crash reports | Off by default. Reports are stripped of messages, paths, emails and ids before they are kept or sent |
 
@@ -74,4 +74,4 @@ Names only. No value is in this repository.
 
 ## The contract with the account service
 
-`apps/takeaway-api/src/platform.ts` holds the app-facing part: the token check, the sign-out record, the allowance shape and the usage message. The Worker exports `PlatformHooks` (`revoke`, `deleteUser`, `exportUser`) for the account service to call. A sign-out reaches a person's Durable Object in about a second and ends their live calls.
+`apps/takeaway-api/src/platform.ts` holds the app-facing part: the token check, the sign-out record, the allowance shape and the usage message. The Worker exports `PlatformHooks` (`revoke`, `deleteUser`, `exportUser`) for the account service to call. A sign-out reaches a person's Durable Object in about a second, and their next request is refused.
