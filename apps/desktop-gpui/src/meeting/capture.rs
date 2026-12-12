@@ -1090,7 +1090,13 @@ mod callback_tests {
         let capture: Arc<str> = "fixture-transcript".into();
         let error = |state: &Arc<Mutex<State>>| {
             let state = state.lock().unwrap();
-            state.lifecycle.active().unwrap().error.as_ref().map(ToString::to_string)
+            state
+                .lifecycle
+                .active()
+                .unwrap()
+                .error
+                .as_ref()
+                .map(ToString::to_string)
         };
         let mut shown = None;
 
@@ -1109,8 +1115,9 @@ mod callback_tests {
         assert_eq!(error(&state), None);
 
         record_repair_result(&state, &capture, Err(failure("disk full")), &mut shown);
-        state.lock().unwrap().lifecycle.active_mut().unwrap().error =
-            Some(failure("Microphone dropouts detected; transcript may be incomplete."));
+        state.lock().unwrap().lifecycle.active_mut().unwrap().error = Some(failure(
+            "Microphone dropouts detected; transcript may be incomplete.",
+        ));
         record_repair_result(&state, &capture, Ok(()), &mut shown);
         assert!(error(&state).unwrap().starts_with("Microphone dropouts"));
     }
