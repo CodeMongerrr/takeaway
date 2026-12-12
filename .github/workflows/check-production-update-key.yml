@@ -1,0 +1,38 @@
+# Run by hand: signs a throwaway file with the production update key and checks that the public
+# key compiled into stable Mac builds accepts it. Manual only, so no fork or pull request can
+# reach the production environment's secret.
+name: Check production update key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign with the production key and verify with the stable public key
+        env:
+          UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.TAKEAWAY_PRODUCTION_UPDATER_KEY }}
+          UPDATER_RELEASE_VERSION: 0.0.1
+        run: |
+          work="$RUNNER_TEMP/update-key-check"
+          mkdir -p "$work"
+          echo "production update key check" > "$work/artifact"
+          cargo run --locked -p updater-core --bin sign-updater-artifact -- "$work/artifact"
+          cargo run --locked -p updater-core --bin verify-updater-signature -- \
+            "$work/artifact" "$work/artifact.sig" apps/desktop-gpui/packaging/config/desktop.conf.stable-macos.json
+          base64 --decode < "$work/artifact.sig" | grep -Eq "^trusted comment: .*[[:space:]]version:${UPDATER_RELEASE_VERSION}\$" \
+            || { echo "The signature's trusted comment does not carry version:$UPDATER_RELEASE_VERSION"; exit 1; }
+          echo "The production key signs updates that stable Mac builds accept"
