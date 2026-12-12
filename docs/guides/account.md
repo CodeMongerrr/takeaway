@@ -20,19 +20,20 @@ During setup, the same step offers **Continue with email** and **Continue with G
 
 ## Your free trial
 
-A new account gets a 14-day free trial, which starts when you first sign in. Friends you invite get 30 days. If the **Billing** page in **Settings** shows **Start a trial**, select it to begin.
+A new account gets a 14-day free trial, which starts when you first sign in. The trial covers up to 30 hours of meetings, and up to 7.5 hours a day. Friends you invite get 30 days. If the **Billing** page in **Settings** shows **Start a trial**, select it to begin.
 
 Takeaway reminds you when 7 days and 3 days are left, and again when the trial ends. After that your notes and recordings stay on your Mac. Choose a plan to keep hosted transcripts and notes, or switch to an on-device model or your own key.
 
 ## Plans
 
-- **Light** is $8 a month for 15 hours of meetings.
-- **Medium** is $14 a month for 35 hours.
-- **Heavy** is $24 a month for 150 hours a month, up to 10 hours a day.
+- **Light** is $8 a month for 15 hours of meetings, up to 3.75 hours a day.
+- **Medium** is $14 a month for 35 hours, up to 8.75 hours a day.
+- **Heavy** is $24 a month for 150 hours, up to 10 hours a day.
+- **Teams** is $18 a seat a month, at least 3 seats. Each person gets 35 hours a month, up to 8.75 hours a day. Hours aren't shared between people.
 
-Hours count the length of each recording that Takeaway transcribes for you. Clean notes and chat come with every plan.
+Hours count the length of each recording that Takeaway transcribes for you. The daily limit resets at midnight UTC. Clean notes and chat come with every plan.
 
-For a team, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai).
+If you're on a team plan, the **Billing** page in **Settings** has **Manage team**, where the person who pays invites and removes people. For help with a team, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai).
 
 ## Choose a plan
 
