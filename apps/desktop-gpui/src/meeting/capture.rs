@@ -1080,6 +1080,42 @@ mod callback_tests {
     }
 
     #[test]
+    fn a_later_repair_pass_clears_its_error_and_busy_answers_stay_quiet() {
+        let activities = Activities::default();
+        let state = Arc::new(Mutex::new(sync_listening_state(
+            SessionId("fixture".into()),
+            "cap-repair-error",
+            &activities,
+        )));
+        let capture: Arc<str> = "fixture-transcript".into();
+        let error = |state: &Arc<Mutex<State>>| {
+            let state = state.lock().unwrap();
+            state.lifecycle.active().unwrap().error.as_ref().map(ToString::to_string)
+        };
+        let mut shown = None;
+
+        for busy in [
+            r#"UnexpectedStatus { status: 503, body: "transcription is unavailable, try again" }"#,
+            "Rate limit exceeded. Wait a few minutes or check your provider plan's quota, then try again.",
+        ] {
+            record_repair_result(&state, &capture, Err(failure(busy)), &mut shown);
+            assert_eq!(error(&state), None);
+        }
+
+        let paused = r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#;
+        record_repair_result(&state, &capture, Err(failure(paused)), &mut shown);
+        assert_eq!(error(&state).as_deref(), Some(paused));
+        record_repair_result(&state, &capture, Ok(()), &mut shown);
+        assert_eq!(error(&state), None);
+
+        record_repair_result(&state, &capture, Err(failure("disk full")), &mut shown);
+        state.lock().unwrap().lifecycle.active_mut().unwrap().error =
+            Some(failure("Microphone dropouts detected; transcript may be incomplete."));
+        record_repair_result(&state, &capture, Ok(()), &mut shown);
+        assert!(error(&state).unwrap().starts_with("Microphone dropouts"));
+    }
+
+    #[test]
     fn lifecycle_overload_never_waits_and_marks_recovery() {
         let (events, _receiver) = mpsc::channel(1);
         let activities = Activities::default();
@@ -5148,6 +5184,7 @@ async fn start(
                 let background_runtime = runtime.clone();
                 let capture = transcript.clone();
                 tokio::spawn(async move {
+                    let mut shown = None;
                     loop {
                         tokio::time::sleep(Duration::from_secs(5)).await;
                         {
@@ -5168,19 +5205,7 @@ async fn start(
                             Ok(()) => release_chunks(&background_state, false).await,
                             error => error,
                         };
-                        if let Err(error) = result
-                            && !matches!(error, ServiceError::Cancelled)
-                        {
-                            let mut state = background_state
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            if let Some(active) = state.lifecycle.active_mut()
-                                && active.transcript == capture
-                            {
-                                active.error = Some(error);
-                                state.revision += 1;
-                            }
-                        }
+                        record_repair_result(&background_state, &capture, result, &mut shown);
                     }
                 });
                 // Process inherited chunks on an independent, cancellable task that never holds the
@@ -6287,6 +6312,56 @@ async fn repair_current_once(
         }
     }
     Ok(())
+}
+
+/// Shows a background repair failure on the recording, and clears the one it showed (`shown`)
+/// once a later pass succeeds. A busy or unavailable answer is left quiet: the chunk stays and
+/// the next pass retries it.
+fn record_repair_result(
+    shared: &Arc<Mutex<State>>,
+    capture: &Arc<str>,
+    result: Result<()>,
+    shown: &mut Option<String>,
+) {
+    let error = match result {
+        Err(ServiceError::Cancelled) => return,
+        Err(error) if is_transient_repair_error(&error) => return,
+        Err(error) => Some(error),
+        Ok(()) if shown.is_none() => return,
+        Ok(()) => None,
+    };
+    let mut state = shared.lock().unwrap_or_else(|poison| poison.into_inner());
+    let Some(active) = state
+        .lifecycle
+        .active_mut()
+        .filter(|active| active.transcript == *capture)
+    else {
+        return;
+    };
+    match error {
+        Some(error) => {
+            *shown = Some(error.to_string());
+            active.error = Some(error);
+        }
+        None => {
+            // Leave an error another part of capture wrote since.
+            if active.error.as_ref().map(ToString::to_string) != shown.take() {
+                return;
+            }
+            active.error = None;
+        }
+    }
+    state.revision += 1;
+}
+
+/// A 429 or 503 the transcription service asks to retry, as the batch client words it; a pause
+/// until tomorrow is not one.
+fn is_transient_repair_error(error: &ServiceError) -> bool {
+    let text = error.to_string();
+    ["status: 503", "status: 429", "Rate limit exceeded"]
+        .iter()
+        .any(|answer| text.contains(answer))
+        && !text.contains("paused")
 }
 
 /// Best-effort, cancellable background repair for inherited targets while a retry is recording.
