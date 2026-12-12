@@ -102,9 +102,16 @@ async function call(
 /** Plays Soniox: takes the upload, finishes the job and remembers what the Worker asked and deleted. */
 function fakeSoniox(
   seconds = 125,
-  fail: { polls?: number; transcript?: boolean; until?: Promise<void> } = {},
+  fail: {
+    polls?: number;
+    /** Polls that never answer, as when a call times out. */
+    lostPolls?: number;
+    transcript?: boolean;
+    until?: Promise<void>;
+  } = {},
 ) {
   let polls = fail.polls ?? 0;
+  let lostPolls = fail.lostPolls ?? 0;
   const seen = {
     auth: "",
     request: {} as Record<string, unknown>,
@@ -134,6 +141,8 @@ function fakeSoniox(
       return Response.json({ id: "job_1", status: "queued" }, { status: 201 });
     }
     if (url.pathname === "/v1/transcriptions/job_1") await fail.until;
+    if (url.pathname === "/v1/transcriptions/job_1" && lostPolls-- > 0)
+      throw new DOMException("The operation timed out.", "TimeoutError");
     if (url.pathname === "/v1/transcriptions/job_1" && polls-- > 0)
       return new Response("<html>Bad gateway</html>", { status: 502 });
     if (url.pathname === "/v1/transcriptions/job_1")
@@ -418,6 +427,12 @@ describe("routes", () => {
     expect(res.status).toBe(200);
     expect(await ledger("usr_poll", 2)).toHaveLength(2);
     await vi.waitFor(() => expect(soniox.deleted).toHaveLength(2));
+  });
+
+  it("wait out a poll that timed out too", async () => {
+    fakeSoniox(60, { lostPolls: 1 });
+    expect((await transcribe("usr_poll_lost")).status).toBe(200);
+    expect(await ledger("usr_poll_lost", 2)).toHaveLength(2);
   });
 
   it("say transcription is unavailable when the transcript can't be read, and still clean up", async () => {

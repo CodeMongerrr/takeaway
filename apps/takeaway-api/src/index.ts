@@ -28,6 +28,8 @@ const SONIOX = "https://api.soniox.com/v1";
 const SONIOX_MODEL = "stt-async-v6";
 /** A recording Soniox hasn't finished by then is reported as failed, so the app can retry. */
 const TRANSCRIBE_TIMEOUT_MS = 15 * 60_000;
+/** Every Soniox call but the upload, so a hung one fails instead of holding the request. */
+const SONIOX_CALL_MS = 30_000;
 const POLL_MS = 1_000;
 const MAX_POLL_MS = 5_000;
 /** Just under Cloudflare's 100 MB request body limit. The apps compress or refuse anything bigger. */
@@ -314,6 +316,8 @@ async function transcribe(
       "content-type": `multipart/form-data; boundary=${boundary}`,
     },
     body: readable,
+    // As long as the app's own upload may take, which is bounded by the app's connection.
+    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   }).catch(() => null); // the app hung up, or sent less than its Content-Length
   if (!uploaded) return unavailable();
   if (!uploaded.ok) {
@@ -342,9 +346,10 @@ async function transcribe(
         ...(languages.length ? { language_hints: languages } : {}),
         ...(terms.length ? { context: { terms } } : {}),
       }),
-    });
-    if (!created.ok) {
-      console.error("soniox transcription refused", created.status);
+      signal: AbortSignal.timeout(SONIOX_CALL_MS),
+    }).catch(() => null);
+    if (!created?.ok) {
+      console.error("soniox transcription refused", created?.status);
       return unavailable();
     }
     jobId = (await created.json<{ id: string }>()).id;
@@ -354,10 +359,11 @@ async function transcribe(
     for (let wait = POLL_MS; ; wait = Math.min(wait * 2, MAX_POLL_MS)) {
       const polled = await fetch(`${SONIOX}/transcriptions/${jobId}`, {
         headers: auth,
-      });
+        signal: AbortSignal.timeout(SONIOX_CALL_MS),
+      }).catch(() => null);
       // A failed poll is often a passing gateway error, and the job is already paid for, so wait on.
-      if (polled.ok) job = await polled.json();
-      else console.error("soniox poll failed", polled.status);
+      if (polled?.ok) job = await polled.json();
+      else console.error("soniox poll failed", polled?.status);
       if (job?.status === "completed" || job?.status === "error") break;
       if (Date.now() > until) return unavailable();
       await new Promise((done) => setTimeout(done, wait));
@@ -368,10 +374,10 @@ async function transcribe(
     }
     const transcript = await fetch(
       `${SONIOX}/transcriptions/${jobId}/transcript`,
-      { headers: auth },
-    );
-    if (!transcript.ok) {
-      console.error("soniox transcript failed", transcript.status);
+      { headers: auth, signal: AbortSignal.timeout(SONIOX_CALL_MS) },
+    ).catch(() => null);
+    if (!transcript?.ok) {
+      console.error("soniox transcript failed", transcript?.status);
       return unavailable();
     }
     const { tokens } = await transcript.json<{ tokens: SonioxToken[] }>();
@@ -581,6 +587,7 @@ async function removeAtSoniox(env: Env, path: string) {
   const res = await fetch(`${SONIOX}/${path}`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${env.SONIOX_API_KEY}` },
+    signal: AbortSignal.timeout(SONIOX_CALL_MS),
   }).catch(() => null);
   if (res && (res.ok || res.status === 404)) return;
   console.error(
@@ -600,9 +607,12 @@ export async function sweepSoniox(env: Env) {
       const url = new URL(`${SONIOX}/${kind}`);
       url.searchParams.set("limit", "1000");
       if (cursor) url.searchParams.set("cursor", cursor);
-      const res = await fetch(url, { headers: auth });
-      if (!res.ok) {
-        console.error(`soniox sweep failed: GET ${kind}`, res.status);
+      const res = await fetch(url, {
+        headers: auth,
+        signal: AbortSignal.timeout(SONIOX_CALL_MS),
+      }).catch(() => null);
+      if (!res?.ok) {
+        console.error(`soniox sweep failed: GET ${kind}`, res?.status);
         break;
       }
       const page = await res.json<
