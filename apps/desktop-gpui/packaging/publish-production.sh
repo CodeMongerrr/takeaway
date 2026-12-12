@@ -15,14 +15,23 @@ CACHE="$HOME/Library/Caches/takeaway-production-ci"
 mkdir -p "$CACHE"
 
 feed_version() { curl -fsS "$PRODUCTION_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'; }
+bump() { python3 -c 'import sys; a,b,c=sys.argv[1].split("."); print(f"{a}.{b}.{int(c)+1}")' "$1"; }
+# A rolled-back release keeps its copy under releases/, and apps already on it never take a fix
+# that reuses its number.
+published() { [[ $(curl -sI -o /dev/null -w '%{http_code}' "$PRODUCTION_DOWNLOADS/releases/$1/latest.json") == 200 ]]; }
 live=$(feed_version 2>/dev/null || true)
 if [[ -n "${APP_VERSION:-}" ]]; then
   VERSION=$APP_VERSION
+  # The app parses its version as semver; anything else turns its updater off for good.
+  [[ $VERSION =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] \
+    || { echo "APP_VERSION $VERSION must be MAJOR.MINOR.PATCH"; exit 1; }
   # The updater never moves down, so a release at or below the live one would reach nobody.
   [[ -z "$live" ]] || python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) <= v(sys.argv[2]))' "$VERSION" "$live" \
     || { echo "APP_VERSION $VERSION is not above the live $live"; exit 1; }
+  ! published "$VERSION" || { echo "APP_VERSION $VERSION was published before; choose a higher one"; exit 1; }
 elif [[ -n "$live" ]]; then
-  VERSION=$(python3 -c 'import sys; a,b,c=sys.argv[1].split("."); print(f"{a}.{b}.{int(c)+1}")' "$live")
+  VERSION=$(bump "$live")
+  while published "$VERSION"; do VERSION=$(bump "$VERSION"); done
 else
   echo "No live feed at $PRODUCTION_DOWNLOADS; set APP_VERSION for the first release"; exit 1
 fi
