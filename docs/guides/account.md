@@ -28,7 +28,7 @@ Takeaway reminds you when 7 days and 3 days are left, and again when the trial e
 
 - **Light** is $8 a month for 15 hours of meetings.
 - **Medium** is $14 a month for 35 hours.
-- **Heavy** is $24 a month for heavy use, up to 150 hours a month and 10 hours a day under fair use.
+- **Heavy** is $24 a month for 150 hours a month, up to 10 hours a day.
 
 Hours count the length of each recording that Takeaway transcribes for you. Clean notes and chat come with every plan.
 

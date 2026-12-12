@@ -58,3 +58,5 @@ If the app closes by itself, the next launch says **Takeaway quit unexpectedly.*
 ## Get help
 
 Email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai). Say what happened and which version of Takeaway you use. You find the version under **About Takeaway** in the **Takeaway** menu.
+
+If transcripts or notes stop for everyone, or Takeaway says it's paused, we post status updates on X at [@AayushStack](https://x.com/AayushStack).
