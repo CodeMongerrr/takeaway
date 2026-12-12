@@ -47,7 +47,7 @@ You can send a report yourself, whatever the switches say.
 3. Read the preview under your text. It shows everything the report holds. That is your words, the Takeaway version and build, your macOS version, your processor type and the recent app log with personal details removed.
 4. Press **Send**.
 
-When it goes through, you see **Sent. Thank you.** If you see **This build can't send reports.**, the **Send** button is off.
+When it goes through, you see **Sent. Thank you.** If you see **Reports can't be sent from this version.**, the **Send** button is off. Email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) instead.
 
 ## What leaves your Mac
 
@@ -55,7 +55,7 @@ That depends on how you transcribe and summarise. See [Models and keys](models.m
 
 - With an on-device model, audio stays on your Mac.
 - With your own provider key, Takeaway works with that provider and does not need our servers.
-- When you sign in, we run the transcripts and summaries for you. After the meeting, the recording and the names of the people in it go through our servers on Cloudflare to Soniox, which writes the transcript. Soniox deletes the recording and the transcript before our servers answer. The transcript then goes through OpenRouter to Anthropic's Claude, which writes the summary.
+- When you sign in, we run the transcripts and summaries for you. After the meeting, the recording and the names of the people in it go through our servers on Cloudflare to Soniox, which writes the transcript. Soniox deletes the recording and transcript as soon as the transcription is done. An hourly cleanup removes anything left behind. The transcript then goes through OpenRouter to Anthropic's Claude, which writes the summary.
 
 Takeaway also connects to a few services whatever you choose.
 

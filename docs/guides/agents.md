@@ -29,6 +29,16 @@ takeaway --json meetings list
 
 Open Takeaway at least once first so your meetings exist on the Mac. After that the command works while the app is closed.
 
+### If the terminal can't find `takeaway`
+
+A new Mac doesn't look in `~/.local/bin` for commands, so the terminal may say `command not found`. Add the folder to your PATH, then open a new terminal window.
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
+
+You can also run the command by its full path, `~/.local/bin/takeaway`. The MCP setup and **Connect** below use the full path, so the MCP server works either way.
+
 ## Connect the MCP server
 
 1. Install the command-line tool first. **Copy config** works only after that.
@@ -36,18 +46,15 @@ Open Takeaway at least once first so your meetings exist on the Mac. After that 
 3. Paste the configuration into your AI app's MCP settings.
 4. Restart the AI app.
 
-The configuration tells the AI app to start the server with this command.
+The configuration tells the AI app to start the server with `takeaway mcp`, using the full path to the command.
 
-```bash
-takeaway mcp
-```
+## Connect a coding agent
 
-## Add the agent skill
+1. In **Developers**, under **Coding agents**, find your agent.
+2. Select **Connect**. Takeaway installs the command-line tool if needed, adds the MCP server to the agent and adds the agent skill.
+3. Restart the agent.
 
-1. In **Developers**, next to **Agent skills**, select **Add skill to…**.
-2. Pick one agent from the list, or choose **Install to all agents**.
-
-The list shows Claude Code, Codex, Cursor and OpenCode. You can pick an agent only when Takeaway finds it on your Mac.
+The list shows Claude Code, Codex, Cursor and OpenCode. An agent that Takeaway can't find shows **Not found on this Mac**. Once connected, **Reconnect** sets it up again.
 
 ## What an agent can do
 

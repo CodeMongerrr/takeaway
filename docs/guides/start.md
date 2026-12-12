@@ -12,18 +12,22 @@ The first time you open Takeaway, it takes you through setup. Setup has four ste
 
 Takeaway records your voice and everyone else on the call. Click **Allow** beside each row.
 
-- **Microphone** is your voice.
+- **Microphone** is your voice. Takeaway needs it to record.
 - **System audio** is everyone else on the call.
 - **Accessibility** lets Takeaway read the meeting controls and the visible chat.
 
-A row shows **Allowed** when it is done. If a button reads **Open System Settings**, click it, allow Takeaway there and come back. Setup moves on by itself once all three rows show **Allowed**.
+Only the microphone is required. System audio and Accessibility are recommended. Without system audio, a recording has only your side of the call.
+
+A row shows **Allowed** when it is done. If a button reads **Open System Settings**, click it, allow Takeaway there and come back. You can go on once **Microphone** shows **Allowed**.
 
 ## Make your account
 
 With an account, Takeaway runs the transcripts and summaries for you. Your audio and transcripts go to our servers and to the speech and AI providers we use.
 
-1. Click **Get started**. Your browser opens.
+1. Click **Continue with email** or **Continue with Google**. Your browser opens.
 2. Sign in, then press Allow in the browser to come back to Takeaway.
+
+A new account comes with a 14-day free trial. See [Account and plans](account.md).
 
 You can leave this step out. Click **Skip for now** to use your own provider key or keep audio on this Mac. You pick a provider in **Settings**. See [Models and keys](models.md).
 
@@ -31,7 +35,7 @@ You can leave this step out. Click **Skip for now** to use your own provider key
 
 With a calendar connected, Takeaway reminds you when a meeting starts and names the note after it.
 
-Click **Connect Apple Calendar** and allow access when your Mac asks. Takeaway turns on every calendar it finds and moves to the next step. You can change which calendars it follows later in the calendar sidebar.
+Click **Connect Apple Calendar** and allow access when your Mac asks. Takeaway turns on every calendar it finds. If you signed in, you can also click **Connect Google Calendar**. You can change which calendars it follows later in the calendar sidebar.
 
 You can also click **Skip for now**.
 
@@ -53,6 +57,7 @@ When you stop, Takeaway transcribes the recording with who said what, then write
 - [Recording a meeting](recording.md)
 - [Transcript, clean copy and clean notes](notes.md)
 - [Models and keys](models.md)
+- [Account and plans](account.md)
 - [Finding and organising notes](organise.md)
 - [Using Takeaway with your AI](agents.md)
 - [Your data and privacy](privacy.md)

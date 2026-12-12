@@ -1,0 +1,69 @@
+---
+title: Account and plans
+order: 45
+summary: Start a free trial, pick a plan, manage billing, sign out and delete your account.
+---
+
+## You don't need an account
+
+Recording, search, folders, templates, export, Apple Calendar, the CLI and MCP all work without one. Use an on-device model or your own provider key. See [Models and keys](models.md).
+
+With an account, Takeaway runs the transcripts and clean notes for you.
+
+## Sign in
+
+1. Open **Settings** and choose **Account**.
+2. Select **Get started**. Your browser opens.
+3. Sign in, then press Allow to come back to Takeaway.
+
+During setup, the same step offers **Continue with email** and **Continue with Google**.
+
+## Your free trial
+
+A new account gets a 14-day free trial, which starts when you first sign in. Friends you invite get 30 days. If the **Billing** page in **Settings** shows **Start a trial**, select it to begin.
+
+Takeaway reminds you when 7 days and 3 days are left, and again when the trial ends. After that your notes and recordings stay on your Mac. Choose a plan to keep hosted transcripts and notes, or switch to an on-device model or your own key.
+
+## Plans
+
+- **Light** is $8 a month for 15 hours of meetings.
+- **Medium** is $14 a month for 35 hours.
+- **Heavy** is $24 a month for heavy use, up to 150 hours a month under fair use.
+
+Hours count the length of each recording that Takeaway transcribes for you. Clean notes and chat come with every plan.
+
+For a team, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai).
+
+## Choose a plan
+
+During your trial, the sidebar shows the days left and an **Upgrade** button. Once the trial ends, it shows **Choose a plan**, and so does the **Billing** page in **Settings**.
+
+1. Select **Upgrade** or **Choose a plan**. Your browser opens.
+2. Pick a plan and pay.
+
+Paying starts your plan today and ends your free trial.
+
+The **Billing** page shows your plan. Under **Usage**, it shows the hours you have left.
+
+## Manage billing or cancel
+
+1. Open **Settings** and choose **Billing**.
+2. Select **Manage billing**. The billing portal opens in your browser.
+3. Update your card or cancel your subscription there.
+
+After you cancel, the **Billing** page shows the date your plan ends.
+
+For a refund, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai).
+
+## Sign out
+
+1. Open **Settings** and choose **Account**.
+2. Select **Sign out**, then **Sign out** again to confirm.
+
+Your notes stay on your Mac. Sign in again to get hosted transcripts and notes.
+
+## Delete your account
+
+Email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) from the address you sign in with, and ask us to delete your account. Deleting it cancels your subscription.
+
+Your notes on your Mac are not touched. To remove them, delete the meetings in Takeaway. See [Your data and privacy](privacy.md).

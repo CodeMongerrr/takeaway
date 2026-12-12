@@ -43,7 +43,7 @@ In **Intelligence**, it lists OpenAI, Anthropic, Google Gemini, OpenRouter, Veni
 
 ## Signing in is optional
 
-Takeaway is also a provider under **Model being used** on both pages. Sign in to use it for cloud transcription and AI models. In **Intelligence**, the Takeaway provider also needs a plan. With this provider, your audio and transcripts go to our servers and to the speech and AI providers we use.
+Takeaway is also a provider under **Model being used** on both pages. Sign in to use it for cloud transcription and AI models. We choose the models it uses. In **Intelligence**, the Takeaway provider also needs a plan. With this provider, your audio and transcripts go to our servers and to the speech and AI providers we use.
 
 1. Open **Settings** and choose **Account**.
 2. Select **Get started**. Your browser opens.

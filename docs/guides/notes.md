@@ -33,7 +33,7 @@ The clean copy follows the transcript, so a fix shows up there too.
 
 ## Write or rewrite the clean notes
 
-If a note has a transcript and no clean notes, the **Clean notes** tab shows **Write my notes**. Select it and they are written while you watch.
+If a note has a transcript and no clean notes, the **Clean notes** tab shows **Generate clean notes**. Select it and they are written while you watch.
 
 To write them again, right-click the open **Clean notes** tab and choose **Regenerate**. They are rewritten in the same format.
 
