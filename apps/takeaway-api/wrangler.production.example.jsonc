@@ -1,0 +1,37 @@
+// Copy to wrangler.production.local.jsonc (gitignored) and fill in the account service's production
+// values. The deploy-production workflow writes the same file from a secret of the production
+// environment, so its contents never reach the repository.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "takeaway-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Reached on its custom domain and over service bindings only.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "REPLACE_WITH_API_HOSTNAME", "custom_domain": true }],
+  "vars": {
+    // Pinned: a production Worker never accepts a staging or local issuer or key.
+    "PLATFORM_ISSUER": "https://account.theconveniencestore.ai",
+    "AUDIENCE": "https://takeaway.theconveniencestore.ai",
+    "LLM_MODEL": "anthropic/claude-haiku-5.5",
+    "LLM_BASE_URL": "https://openrouter.ai/api/v1",
+    // The production public keys `production:up` prints, never staging's.
+    "PLATFORM_JWKS": "{\"keys\":[]}",
+  },
+  "kv_namespaces": [{ "binding": "PLATFORM_REVOCATIONS", "id": "REPLACE_WITH_PRODUCTION_REVOCATIONS_KV_ID" }],
+  "durable_objects": { "bindings": [{ "name": "USERS", "class_name": "UserState" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserState"] }],
+  "services": [
+    { "binding": "PLATFORM", "service": "platform-metering", "entrypoint": "AppApi", "props": { "app": "takeaway" } },
+  ],
+  "queues": { "producers": [{ "binding": "PLATFORM_LEDGER", "queue": "platform-ledger-takeaway" }] },
+  // Production's own namespaces; staging uses 1003 and 1004.
+  "ratelimits": [
+    { "name": "STT_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "LLM_LIMITER", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } },
+  ],
+  // Hourly: delete Soniox files and jobs a cut-off request left behind.
+  "triggers": { "crons": ["0 * * * *"] },
+  "observability": { "enabled": true, "redact_query_string": true },
+}
