@@ -39,7 +39,6 @@ pub const PAGES: &[Page] = &[
             "Show in menu bar",
             "Language & region",
             "Main language",
-            "Use main language for summaries",
             "Additional spoken languages",
             "Timezone",
             "Week starts on",

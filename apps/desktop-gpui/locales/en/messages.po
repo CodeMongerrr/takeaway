@@ -2012,9 +2012,6 @@ msgstr "Use Touch ID or enter your password to view."
 msgid "Use Windows Hello face, PIN, or password to view."
 msgstr "Use Windows Hello face, PIN, or password to view."
 
-msgid "Use main language for summaries"
-msgstr "Use main language for summaries"
-
 msgid "Use the other version"
 msgstr "Use the other version"
 

@@ -175,17 +175,6 @@ impl PreferencesView {
                                     .child(
                                         controls::nested(&colors)
                                             .pt_2()
-                                            .child(self.switch_row(
-                                                "summary_use_main_language",
-                                                i18n::t_resolved(
-                                                    "Use main language for summaries",
-                                                    cx,
-                                                ),
-                                                None,
-                                                true,
-                                                &colors,
-                                                cx,
-                                            ))
                                             .child(self.spoken_languages(&colors, window, cx)),
                                     ),
                             )
