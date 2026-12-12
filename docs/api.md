@@ -33,7 +33,7 @@ Starts the one trial an account gets. Asks the account service to confirm the se
 
 ## POST /signout-everywhere
 
-Signs the person out on every device within about a second. The API hands the account service the caller's own access token as proof, so only the app's own sign-in can do this.
+Signs the person out on every device. The API hands the account service the caller's own access token as proof, so only the app's own sign-in can do this.
 
 - **Scope:** `takeaway:write`
 - **Response:** 204, no body.

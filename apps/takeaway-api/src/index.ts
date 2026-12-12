@@ -316,8 +316,8 @@ async function transcribe(
       "content-type": `multipart/form-data; boundary=${boundary}`,
     },
     body: readable,
-    // As long as the app's own upload may take, which is bounded by the app's connection.
-    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
+    // This also times the app's own upload, so a slow uplink gets 32 kB a second (size / 32 ms), never under 15 minutes.
+    signal: AbortSignal.timeout(Math.max(TRANSCRIBE_TIMEOUT_MS, size / 32)),
   }).catch(() => null); // the app hung up, or sent less than its Content-Length
   if (!uploaded) return unavailable();
   if (!uploaded.ok) {
