@@ -39,7 +39,7 @@ To write them again, right-click the open **Clean notes** tab and choose **Regen
 
 Clean notes are ordinary text. Click into them and type to change them.
 
-Clean notes need an AI model. See [models.md](models.md) if the app asks you to set one up.
+Clean notes need an AI model. See [Models and keys](models.md) if the app asks you to set one up.
 
 ## Use a template
 

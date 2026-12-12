@@ -51,7 +51,7 @@ When it goes through, you see **Sent. Thank you.** If you see **This build can't
 
 ## What leaves your Mac
 
-That depends on how you transcribe and summarise. See [models.md](models.md) for how to choose.
+That depends on how you transcribe and summarise. See [Models and keys](models.md) for how to choose.
 
 - With an on-device model, audio stays on your Mac.
 - With your own provider key, Takeaway works with that provider and does not need our servers.

@@ -60,7 +60,7 @@ Ask your AI something like "What did we decide in the last launch meeting?" The 
 - Suggest a replacement for clean notes or a memo
 - Import a recording from your Mac while Takeaway is open
 
-An imported recording uses your speech-to-text and summary settings, so its audio can go to the provider you chose. See [models.md](models.md) and [privacy.md](privacy.md).
+An imported recording uses your speech-to-text and summary settings, so its audio can go to the provider you chose. See [Models and keys](models.md) and [Your data and privacy](privacy.md).
 
 ## Review suggested edits
 
