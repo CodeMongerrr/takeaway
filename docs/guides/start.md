@@ -51,7 +51,7 @@ When you stop, Takeaway transcribes the recording with who said what, then write
 ## Where to go next
 
 - [Recording a meeting](recording.md)
-- [Transcript, clean copy and summary](notes.md)
+- [Transcript, clean copy and clean notes](notes.md)
 - [Models and keys](models.md)
 - [Finding and organising notes](organise.md)
 - [Using Takeaway with your AI](agents.md)

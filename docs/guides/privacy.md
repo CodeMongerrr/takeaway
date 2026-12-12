@@ -62,7 +62,7 @@ Takeaway also connects to a few services whatever you choose.
 - It checks our website for updates.
 - It reads release notes from GitHub.
 - When you download an on-device model, it comes from Hugging Face, which sees your internet address.
-- When you sign in with Google, it reads your calendar from Google.
+- If you connect Google Calendar, it reads your calendar from Google.
 - Usage data goes to PostHog and error reports to Sentry, only when you turn them on.
 
 ## Deleting a meeting

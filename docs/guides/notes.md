@@ -57,6 +57,6 @@ The clean notes are rewritten with that template. Select **See all templates** t
 2. Select **Ask anything** at the bottom of the window.
 3. Type a question about the meeting, or pick a suggestion such as **List action items.**
 
-With clean notes open, the suggestions include **Make the summary shorter.** and **Make the summary longer.** During a recording they include **Recap the last 5 minutes.** and **Suggest what to ask next.**
+With clean notes open, the suggestions include **Make the summary shorter.** and **Make the summary longer.**
 
 When the chat proposes a change to your clean notes, nothing is changed until you agree. Select **Apply to summary** to accept it, or **Decline** to keep the text as it is. A note with waiting changes shows **Review clean notes**.
