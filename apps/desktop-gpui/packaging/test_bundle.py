@@ -197,7 +197,7 @@ class ConfigAndGeneratorTests(unittest.TestCase):
         self.assertEqual(bundle.deep_link_schemes(arm_stable), ["takeaway"])
         self.assertEqual(
             arm_stable["updater"]["endpoints"],
-            [],
+            ["https://takeaway-downloads.theconveniencestore.ai/latest.json"],
         )
         self.assertIn(
             "Resources/mlx-swift_Cmlx.bundle/default.metallib",
@@ -352,9 +352,21 @@ class ConfigAndGeneratorTests(unittest.TestCase):
             )
 
             stable = bundle.load_config("stable", "aarch64-apple-darwin")
+            stable_feed = bundle.write_macos_update_feed(
+                stable, "aarch64-apple-darwin", "1.2.3", archive, root / "stable"
+            )
+            self.assertEqual(stable_feed, root / "stable" / "latest.json")
+            stable_platforms = json.loads(stable_feed.read_text())["platforms"]
+            self.assertEqual(
+                stable_platforms["darwin-aarch64"]["url"],
+                "https://takeaway-downloads.theconveniencestore.ai/Takeaway.app.tar.gz",
+            )
+            self.assertTrue((root / "stable" / "Takeaway.app.tar.gz").is_file())
+
+            nightly = bundle.load_config("nightly", "aarch64-apple-darwin")
             self.assertIsNone(
                 bundle.write_macos_update_feed(
-                    stable, "aarch64-apple-darwin", "1.2.3", archive, root / "stable"
+                    nightly, "aarch64-apple-darwin", "1.2.3", archive, root / "nightly"
                 )
             )
 

@@ -361,9 +361,13 @@ fn replace_url_tokens(
     Ok(replaced.parse()?)
 }
 
+/// The updater's public key from its config form, base64 of a minisign `.pub` file.
+pub fn decode_pubkey(pubkey: &str) -> Result<PublicKey> {
+    Ok(PublicKey::decode(&base64_to_utf8(pubkey)?)?)
+}
+
 pub fn verify_signature(data: &[u8], release_signature: &str, pubkey: &str) -> Result<()> {
-    let pubkey_decoded = base64_to_utf8(pubkey)?;
-    let public_key = PublicKey::decode(&pubkey_decoded)?;
+    let public_key = decode_pubkey(pubkey)?;
     let signature_decoded = base64_to_utf8(release_signature)?;
     let signature = Signature::decode(&signature_decoded)?;
     public_key.verify(data, &signature, true)?;

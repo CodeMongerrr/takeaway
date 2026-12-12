@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use updater_core::UpdateChecker;
-pub use updater_core::UpdateConfig;
+pub use updater_core::{UpdateConfig, decode_pubkey};
 
 use crate::{CancellationToken, Reply, Result, RuntimeHandle, ServiceError, types::failure};
 

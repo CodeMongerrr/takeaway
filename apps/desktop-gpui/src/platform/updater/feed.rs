@@ -59,9 +59,9 @@ fn configs(channel: Channel, os: Os) -> &'static [&'static str] {
     }
 }
 
-/// Feed for this channel and package, or `None` where updates are off (all but staging) and in a
-/// `--profile` run (not `channel_run`), which shares the package with the channel's own runs. An
-/// override endpoint replaces the feed even there.
+/// Feed for this channel and package, or `None` where updates are off (all but staging and stable
+/// on macOS) and in a `--profile` run (not `channel_run`), which shares the package with the
+/// channel's own runs. An override endpoint replaces the feed even there.
 pub fn feed(
     channel: Channel,
     channel_run: bool,
@@ -123,28 +123,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_staging_updates_from_a_feed_we_host() {
+    fn staging_and_stable_on_macos_update_from_a_feed_we_host() {
         for channel in Channel::ALL {
             for os in [Os::MacOs, Os::Windows, Os::Linux] {
                 let feed = feed(channel, true, os, "aarch64", BundleType::App, None);
-                assert_eq!(feed.is_some(), channel == Channel::Staging);
+                let hosted =
+                    channel == Channel::Staging || (channel == Channel::Stable && os == Os::MacOs);
+                assert_eq!(feed.is_some(), hosted, "{channel:?} on {os:?}");
             }
         }
-        let staging = feed(
-            Channel::Staging,
-            true,
-            Os::MacOs,
-            "aarch64",
-            BundleType::App,
-            None,
-        )
-        .unwrap();
+        let mac =
+            |channel| feed(channel, true, Os::MacOs, "aarch64", BundleType::App, None).unwrap();
+        let staging = mac(Channel::Staging);
         assert_eq!(
             staging.endpoints,
             ["https://takeaway-staging.theconveniencestore.ai/latest.json"]
         );
         assert_eq!(staging.target, "darwin-aarch64");
         assert!(!staging.pubkey.is_empty());
+        let stable = mac(Channel::Stable);
+        assert_eq!(
+            stable.endpoints,
+            ["https://takeaway-downloads.theconveniencestore.ai/latest.json"]
+        );
+        assert_eq!(stable.target, "darwin-aarch64");
+        assert!(!stable.pubkey.is_empty());
+        assert_ne!(stable.pubkey, staging.pubkey);
         assert!(
             feed(
                 Channel::Staging,
@@ -156,5 +160,32 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// A key the updater can't parse, such as one of another algorithm, would leave that channel
+    /// unable to install any update.
+    #[test]
+    fn every_shipped_updater_key_parses() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/packaging/config");
+        let mut keys = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let config: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let Some(pubkey) = config
+                .pointer("/updater/pubkey")
+                .and_then(Value::as_str)
+                .filter(|pubkey| !pubkey.is_empty())
+            else {
+                continue;
+            };
+            desktop_runtime::updater::decode_pubkey(pubkey)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            keys += 1;
+        }
+        assert!(keys >= 2, "only {keys} updater keys in {dir}");
     }
 }
