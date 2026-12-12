@@ -1086,6 +1086,41 @@ describe("admitWork holds (v0.18)", () => {
     });
   });
 
+  it("ends the hold with one zero usage report when Soniox fails", async () => {
+    fakeSoniox(60, { transcript: true });
+    await platform.setAdmit("usr_hold_fail", admitted("usr_hold_fail", "hold_9"));
+    const res = await transcribe("usr_hold_fail", "meeting_id=m-9");
+    expect(res.status).toBe(502);
+    expect(await ledger("usr_hold_fail", 1)).toEqual([
+      ["usage", "transcribe_batch_seconds", 0],
+    ]);
+    const [zero] = await platform.received("usr_hold_fail");
+    expect(zero).toMatchObject({
+      quantity: 0,
+      units: { audio_seconds: 0 },
+      hold: "hold_9",
+      ref: "m-9",
+    });
+    expect((zero as { id?: string }).id).toMatch(/^[0-9a-f-]{36}$/);
+    // Exactly one, and nothing more after the request has finished.
+    await new Promise((done) => setTimeout(done, 200));
+    expect(await platform.received("usr_hold_fail")).toHaveLength(1);
+  });
+
+  it("sends no zero report on success or without a hold", async () => {
+    fakeSoniox(60, { transcript: true });
+    expect((await transcribe("usr_nohold_fail")).status).toBe(502);
+    vi.restoreAllMocks();
+    fakeSoniox(60);
+    await platform.setAdmit("usr_hold_ok", admitted("usr_hold_ok", "hold_8"));
+    expect((await transcribe("usr_hold_ok")).status).toBe(200);
+    await new Promise((done) => setTimeout(done, 200));
+    expect(await platform.received("usr_nohold_fail")).toEqual([]);
+    expect(
+      (await platform.received("usr_hold_ok")).map((m) => m.quantity),
+    ).toEqual([60, undefined]);
+  });
+
   it("leaves the time and the two-at-once cap to Platform when it holds", async () => {
     // One second left by the Worker's own count, which would let only one of three through.
     await platform.setLimit("usr_held", 1);

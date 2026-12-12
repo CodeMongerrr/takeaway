@@ -169,7 +169,8 @@ export interface AppApiRpc {
   /**
    * Plan and spend checks before work Takeaway pays its own provider for. With `quantity` (v0.18,
    * at most 4 hours of audio) the piece is held against the allowance until a usage message
-   * carries `hold` back, or for 30 minutes. A refusal is an answer, never a throw.
+   * carries `hold` back (a zero report for a piece that failed), or for 30 minutes. A refusal is
+   * an answer, never a throw.
    */
   admitWork(
     accessToken: string,

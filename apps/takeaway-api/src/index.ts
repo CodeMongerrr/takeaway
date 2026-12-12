@@ -466,8 +466,7 @@ const BUSY_RETRY_MS = [1000, 2000, 4000, 8000];
  * for it. Null on a copy without Platform, or with one older than admitWork, which goes ahead on
  * the operator's own key. No hold in the answer means a Platform from before v0.18.
  *
- * A hold whose usage never arrives (Soniox failed, or the app hung up) is left to expire: Platform
- * has no release call, and stops counting it after 30 minutes.
+ * A piece that fails after a hold ends it with endHold.
  */
 async function admitRecording(
   req: Request,
@@ -498,6 +497,34 @@ async function admitRecording(
     if (String(e).includes("does not implement")) return null;
     throw e;
   }
+}
+
+/** Ends a failed piece's hold: a zero usage report bills nothing and never pauses anyone (v0.18). */
+function endHold(
+  req: Request,
+  env: Env,
+  userId: string,
+  hold: string,
+): Promise<unknown> {
+  const body: LedgerMessage = {
+    v: 1,
+    kind: "usage",
+    id: crypto.randomUUID(),
+    app: "takeaway",
+    userId,
+    metric: "transcribe_batch_seconds",
+    quantity: 0,
+    at: new Date().toISOString(),
+    ref: meetingRef(new URL(req.url).searchParams),
+    feature: "recorded_transcript",
+    provider: "soniox",
+    model: env.SONIOX_MODEL || SONIOX_MODEL,
+    units: { audio_seconds: 0 },
+    hold,
+  };
+  return twice(() => env.PLATFORM_LEDGER.send(body)).catch((e) =>
+    console.error("ledger send failed", e),
+  );
 }
 
 /** Platform's refusal, in the answers the apps already know. */
@@ -1037,9 +1064,18 @@ export default {
         release = () => void me.release(id).catch(() => {});
       }
       // Under waitUntil, so the usage is reported and any hold let go even when the app hangs up.
-      const work = transcribe(req, env, ctx, claims.sub, admitted?.hold).finally(
-        release,
-      );
+      const hold = admitted?.hold;
+      // Only a 200 reported real usage; anything else, thrown or answered, ends the hold at zero.
+      const failed = () => hold && endHold(req, env, claims.sub, hold);
+      const work = transcribe(req, env, ctx, claims.sub, hold)
+        .then(
+          async (res) => (res.ok || (await failed()), res),
+          async (e) => {
+            await failed();
+            throw e;
+          },
+        )
+        .finally(release);
       ctx.waitUntil(work);
       return work;
     }
