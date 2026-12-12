@@ -36,7 +36,8 @@ jobs:
           WRANGLER_STAGING: ${{ secrets.TAKEAWAY_API_STAGING_WRANGLER }}
         run: |
           printf '%s' "$WRANGLER_STAGING" > wrangler.staging.local.jsonc
-          pnpm exec wrangler deploy -c wrangler.staging.local.jsonc
+          # Its output names the account and the workers.dev host; errors still reach the log.
+          pnpm exec wrangler deploy -c wrangler.staging.local.jsonc > /dev/null
 
   mac:
     needs: api
