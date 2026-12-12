@@ -13,6 +13,7 @@ pub mod single_instance;
 pub mod sounds;
 pub mod spellcheck;
 pub mod system_settings;
+pub mod terminate;
 pub mod tray;
 pub mod updater;
 pub mod window_level;

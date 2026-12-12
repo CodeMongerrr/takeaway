@@ -297,6 +297,16 @@ impl ApplicationView {
         #[cfg(test)]
         let host_effects = effects.clone();
         let host = NativeHost::install(cx);
+        if let Some(mut terminates) = crate::platform::terminate::install() {
+            cx.spawn(async move |this, cx| {
+                while terminates.next().await.is_some() {
+                    if this.update(cx, |this, cx| this.quit_for_system(cx)).is_err() {
+                        crate::platform::terminate::reply(true);
+                    }
+                }
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             while let Some(command) = commands.next().await {
                 match command {
@@ -1625,6 +1635,23 @@ impl ApplicationView {
         self.request_quit_inner(true, cx);
     }
 
+    /// A quit macOS asked for runs the same drain. One held back by edits that can't close yet
+    /// is cancelled so the window says why, and one stuck past the limit goes through anyway.
+    fn quit_for_system(&mut self, cx: &mut Context<Self>) {
+        self.request_quit(cx);
+        if !self.closing && !self.drained {
+            crate::platform::terminate::reply(false);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(QUIT_STUCK_AFTER).await;
+            if crate::platform::terminate::pending() {
+                let _ = this.update(cx, |this, cx| this.force_quit_after_drain(cx));
+            }
+        })
+        .detach();
+    }
+
     fn request_quit_inner(&mut self, release_writer_pause_on_abort: bool, cx: &mut Context<Self>) {
         if self.closing {
             if self.drain_timed_out {
@@ -1777,6 +1804,7 @@ impl ApplicationView {
                             });
                         }
                     }
+                    crate::platform::terminate::reply(false);
                     this.show_quit_paused_toast(&error, cx);
                 }
             });
@@ -2292,7 +2320,10 @@ fn quit_drained(cx: &mut gpui::App) {
         );
         tracing::error!(%error, "the app could not relaunch");
     }
-    cx.quit();
+    crate::platform::terminate::drained();
+    if !crate::platform::terminate::reply(true) {
+        cx.quit();
+    }
 }
 
 #[cfg(test)]
