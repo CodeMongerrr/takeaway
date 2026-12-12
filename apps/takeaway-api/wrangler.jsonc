@@ -30,8 +30,8 @@
   // Per user, keyed by the account id. A recording takes minutes, so ten a minute is already far
   // past real use; the cap only stops one account firing hundreds of jobs at once.
   "ratelimits": [
-    { "name": "STT_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
-    { "name": "LLM_LIMITER", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } },
+    { "name": "STT_LIMITER", "namespace_id": "3001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "LLM_LIMITER", "namespace_id": "3002", "simple": { "limit": 60, "period": 60 } },
   ],
   // Hourly, deletes recordings and jobs left on Soniox by a request that never reached its cleanup.
   "triggers": { "crons": ["0 * * * *"] },

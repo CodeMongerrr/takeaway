@@ -26,10 +26,10 @@
     { "binding": "PLATFORM", "service": "platform-metering", "entrypoint": "AppApi", "props": { "app": "takeaway" } },
   ],
   "queues": { "producers": [{ "binding": "PLATFORM_LEDGER", "queue": "platform-ledger-takeaway" }] },
-  // Production's own namespaces; staging uses 1003 and 1004.
+  // Production's own namespaces; staging uses 4001 and 4002. The account service uses 1001 to 2004.
   "ratelimits": [
-    { "name": "STT_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
-    { "name": "LLM_LIMITER", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } },
+    { "name": "STT_LIMITER", "namespace_id": "3001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "LLM_LIMITER", "namespace_id": "3002", "simple": { "limit": 60, "period": 60 } },
   ],
   // Hourly: delete Soniox files and jobs a cut-off request left behind.
   "triggers": { "crons": ["0 * * * *"] },
