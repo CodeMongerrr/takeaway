@@ -445,17 +445,17 @@ async function transcribe(
       },
     });
   } finally {
-    // The recording leaves Soniox whatever happened, even if the app has hung up by now. A request
-    // cut off before this line is caught by the hourly sweep.
-    ctx.waitUntil(
-      (async () => {
-        for (const path of [
-          jobId && `transcriptions/${jobId}`,
-          `files/${fileId}`,
-        ])
-          if (path) await removeAtSoniox(env, path);
-      })(),
-    );
+    // The recording leaves Soniox before the app gets its answer, and under waitUntil if the app
+    // has hung up by now. A request cut off before this line is caught by the hourly sweep.
+    const removed = (async () => {
+      for (const path of [
+        jobId && `transcriptions/${jobId}`,
+        `files/${fileId}`,
+      ])
+        if (path) await removeAtSoniox(env, path);
+    })();
+    ctx.waitUntil(removed);
+    await removed;
   }
 }
 

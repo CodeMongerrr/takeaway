@@ -108,6 +108,7 @@ function fakeSoniox(
     lostPolls?: number;
     transcript?: boolean;
     until?: Promise<void>;
+    slowDelete?: boolean;
   } = {},
 ) {
   let polls = fail.polls ?? 0;
@@ -124,6 +125,7 @@ function fakeSoniox(
     const method = init?.method ?? "GET";
     seen.auth = new Headers(init?.headers).get("authorization") ?? "";
     if (method === "DELETE") {
+      if (fail.slowDelete) await new Promise((done) => setTimeout(done, 50));
       seen.deleted.push(url.pathname);
       return new Response(null, { status: 204 });
     }
@@ -387,13 +389,17 @@ describe("Soniox words", () => {
 });
 
 describe("routes", () => {
-  it("transcribe a finished recording, report its length and delete it at Soniox", async () => {
-    const soniox = fakeSoniox(125);
+  it("transcribe a finished recording, report its length and delete it at Soniox before answering", async () => {
+    const soniox = fakeSoniox(125, { slowDelete: true });
     const res = await transcribe(
       "usr_rec",
       "language=en-US&language=hi&keyword=Falcon&meeting_id=m-1",
     );
     expect(res.status).toBe(200);
+    expect(soniox.deleted).toEqual([
+      "/v1/transcriptions/job_1",
+      "/v1/files/file_1",
+    ]);
     const body: any = await res.json();
     const alt = body.results.channels[0].alternatives[0];
     expect(alt.transcript).toBe("Hello, Falcon");
@@ -413,12 +419,6 @@ describe("routes", () => {
       ["usage", "transcribe_batch_seconds", 125],
       ["event", "meeting.recorded", undefined],
     ]);
-    await vi.waitFor(() =>
-      expect(soniox.deleted).toEqual([
-        "/v1/transcriptions/job_1",
-        "/v1/files/file_1",
-      ]),
-    );
   });
 
   it("wait out a failed poll instead of losing the job", async () => {
@@ -1138,6 +1138,34 @@ describe("admitWork holds (v0.18)", () => {
     // Exactly one, and nothing more after the request has finished.
     await new Promise((done) => setTimeout(done, 200));
     expect(await platform.received("usr_hold_fail")).toHaveLength(1);
+  });
+
+  it("ends the hold at zero when the app hangs up mid-upload, and starts nothing at Soniox", async () => {
+    const soniox = fakeSoniox(60);
+    await platform.setAdmit("usr_hangup", admitted("usr_hangup", "hold_7"));
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode("half a recording"));
+        c.error(new Error("the app hung up"));
+      },
+    });
+    const res = await exports.default.fetch(
+      new Request(`${ORIGIN}/stt/listen`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${await token({ sub: "usr_hangup" })}`,
+          "content-type": "audio/mpeg",
+          "content-length": "960000",
+        },
+        body,
+      }),
+    );
+    expect(res.status).toBe(502);
+    expect(await ledger("usr_hangup", 1)).toEqual([
+      ["usage", "transcribe_batch_seconds", 0],
+    ]);
+    expect((await platform.received("usr_hangup"))[0].hold).toBe("hold_7");
+    expect(soniox.jobs).toBe(0);
   });
 
   it("sends no zero report on success or without a hold", async () => {

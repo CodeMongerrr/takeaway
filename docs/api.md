@@ -33,7 +33,7 @@ Starts the one trial an account gets. Asks the account service to confirm the se
 
 ## POST /signout-everywhere
 
-Signs the person out on every device. Live calls end within about a second. The API hands the account service the caller's own access token as proof, so only the app's own sign-in can do this.
+Signs the person out on every device within about a second. The API hands the account service the caller's own access token as proof, so only the app's own sign-in can do this.
 
 - **Scope:** `takeaway:write`
 - **Response:** 204, no body.
@@ -81,7 +81,7 @@ A finished recording, transcribed after the meeting. `/stt/listen` is the path t
   | `meeting_id` | The app's id for the meeting, used in the usage record                  |
 
 - **Metering:** the recording's length counts against `transcribe_seconds`. While it runs, about its length (from `Content-Length`, up to 4 hours) is held against what's left, and one person may have two recordings running at once. A third waits up to about 15 seconds for one to finish, then gets the 503 below. A recording that fails lets go of its share at once, so a retry isn't held up.
-- **Privacy:** the speech provider deletes the recording and its transcript before the API answers.
+- **Privacy:** the speech provider deletes the recording and its transcript before the API answers. If the request is cut off first, an hourly clean-up deletes them.
 - **Response:** a file transcript: `results.channels[0].alternatives[0]` holds `transcript` and `words`, each word with `word`, `punctuated_word`, `start` and `end` in seconds, `confidence` and `speaker` (0, 1, ...).
 - **Errors:**
 
