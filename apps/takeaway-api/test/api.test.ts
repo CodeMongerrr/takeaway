@@ -22,7 +22,7 @@ const enc = new TextEncoder();
 /** The fake platform-metering from vitest.config.ts. */
 const platform = env.PLATFORM as unknown as {
   setLimit(userId: string, seconds: number): Promise<void>;
-  setAdmit(userId: string, answer: object): Promise<void>;
+  setAdmit(userId: string, answer: object | object[]): Promise<void>;
   asked(userId: string): Promise<object[]>;
   setGenerate(userId: string, answer: object): Promise<void>;
   generated(userId: string): Promise<Record<string, unknown>[]>;
@@ -38,6 +38,7 @@ const platform = env.PLATFORM as unknown as {
       provider?: string;
       model?: string;
       units?: Record<string, number>;
+      hold?: string;
     }[]
   >;
 };
@@ -941,6 +942,7 @@ describe("admitWork", () => {
         waiting: false,
         ref: "m-7",
         limit: "transcribe_seconds",
+        quantity: 1,
       },
     ]);
     expect(soniox.jobs).toBe(1);
@@ -1036,8 +1038,107 @@ describe("admitWork", () => {
       await waitOnExecutionContext(ctx);
       expect(soniox.auth).toBe("Bearer sx_test");
       expect(await ledger(userId, 2)).toHaveLength(2);
+      expect((await platform.received(userId))[0].hold).toBeUndefined();
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe("admitWork holds (v0.18)", () => {
+  const admitted = (userId: string, hold: string) => ({
+    ok: true,
+    allowance: { plan: "test", remaining: { transcribe_seconds: 7200 } },
+    hold,
+  });
+  const busy = { ok: false, reason: "busy" };
+  /** Runs the Worker's waits at once and keeps how long each one asked for. */
+  function instantWaits() {
+    const waits: number[] = [];
+    const run = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      done: () => void,
+      ms?: number,
+    ) => (waits.push(ms ?? 0), run(done, 0))) as typeof setTimeout);
+    return waits;
+  }
+
+  it("asks with the chunk's seconds and carries the hold to its usage, on the retried send too", async () => {
+    fakeSoniox(60);
+    await platform.setAdmit("usr_hold", admitted("usr_hold", "hold_1"));
+    vi.spyOn(env.PLATFORM_LEDGER, "sendBatch").mockRejectedValueOnce(
+      new Error("queue unavailable"),
+    );
+    const res = await call("/stt/listen", {
+      method: "POST",
+      headers: { "content-type": "audio/mpeg" },
+      claims: { sub: "usr_hold" },
+      body: "x".repeat(960_000),
+    });
+    expect(res.status).toBe(200);
+    expect(await platform.asked("usr_hold")).toMatchObject([{ quantity: 60 }]);
+    await ledger("usr_hold", 2);
+    expect((await platform.received("usr_hold"))[0]).toMatchObject({
+      kind: "usage",
+      feature: "recorded_transcript",
+      provider: "soniox",
+      units: { audio_seconds: 60 },
+      hold: "hold_1",
+    });
+  });
+
+  it("leaves the time and the two-at-once cap to Platform when it holds", async () => {
+    // One second left by the Worker's own count, which would let only one of three through.
+    await platform.setLimit("usr_held", 1);
+    await platform.setAdmit("usr_held", admitted("usr_held", "hold_2"));
+    let finish!: () => void;
+    const soniox = fakeSoniox(60, {
+      until: new Promise<void>((done) => (finish = done)),
+    });
+    const pending = Array.from({ length: 3 }, () => transcribe("usr_held"));
+    await vi.waitFor(() => expect(soniox.jobs).toBe(3));
+    finish();
+    const statuses = (await Promise.all(pending)).map((res) => res.status);
+    expect(statuses).toEqual([200, 200, 200]);
+  });
+
+  it("waits out busy inside the Worker and goes ahead when a piece finishes", async () => {
+    const soniox = fakeSoniox(60);
+    const waits = instantWaits();
+    await platform.setAdmit("usr_busy", [
+      busy,
+      busy,
+      admitted("usr_busy", "hold_3"),
+    ]);
+    expect((await transcribe("usr_busy")).status).toBe(200);
+    expect(waits.slice(0, 2)).toEqual([1000, 2000]);
+    expect(await platform.asked("usr_busy")).toHaveLength(3);
+    expect(soniox.jobs).toBe(1);
+    await ledger("usr_busy", 2);
+    expect((await platform.received("usr_busy"))[0].hold).toBe("hold_3");
+  });
+
+  it("answers the quiet 503 when Platform stays busy, without reaching Soniox", async () => {
+    const soniox = fakeSoniox(60);
+    const waits = instantWaits();
+    await platform.setAdmit("usr_still_busy", [busy]);
+    const res = await transcribe("usr_still_busy");
+    expect(res.status).toBe(503);
+    expect(await res.text()).toBe("transcription is unavailable, try again");
+    expect(waits).toEqual([1000, 2000, 4000, 8000]);
+    expect(await platform.asked("usr_still_busy")).toHaveLength(5);
+    expect(soniox.jobs).toBe(0);
+  });
+
+  it("asks for nothing and holds nothing for a bad body", async () => {
+    fakeSoniox();
+    const res = await call("/stt/listen", {
+      method: "POST",
+      claims: { sub: "usr_bad_body" },
+      headers: { "content-length": String(MAX_UPLOAD_BYTES + 1) },
+      body: "x",
+    });
+    expect(res.status).toBe(413);
+    expect(await platform.asked("usr_bad_body")).toEqual([]);
   });
 });
 

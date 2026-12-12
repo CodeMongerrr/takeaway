@@ -14,8 +14,8 @@ const { kty, crv, x, y, d } = await crypto.subtle.exportKey(
 
 // Stands in for platform-metering: AppApi with per-user limits the tests set (userId:ai for AI
 // tokens) less what the ledger has received, and the ledger queue's consumer, which keeps what
-// arrives so the tests can read it. admitWork answers what a test set for the user, or ok, and keeps
-// what it was asked. OldAppApi is a platform from before admitWork. GenAppApi adds generate, which
+// arrives so the tests can read it. admitWork answers what a test set for the user (one answer or a
+// list in turn), or ok with no hold as before v0.18, and keeps what it was asked. OldAppApi is a platform from before admitWork. GenAppApi adds generate, which
 // streams a fixed reply or answers what a test set, and keeps what it was asked.
 const fakePlatform = `
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -54,7 +54,10 @@ export class AppApi extends OldAppApi {
     proof(token);
     const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
     asked.push({ userId, work });
-    return admits.get(userId) ?? { ok: true, allowance: allowance(userId) };
+    const set = admits.get(userId);
+    // A list is answered in turn, its last answer from then on.
+    if (Array.isArray(set)) return set.length > 1 ? set.shift() : set[0];
+    return set ?? { ok: true, allowance: allowance(userId) };
   }
   async setAdmit(userId, answer) { admits.set(userId, answer); }
   async asked(userId) { return asked.filter((a) => a.userId === userId).map((a) => a.work); }

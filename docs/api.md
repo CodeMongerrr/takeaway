@@ -80,15 +80,18 @@ A finished recording, transcribed after the meeting. `/stt/listen` is the path t
   | `keyword`    | A name or term the meeting uses. Up to 100, each up to 100 characters   |
   | `meeting_id` | The app's id for the meeting, used in the usage record                  |
 
-- **Metering:** the recording's length counts against `transcribe_seconds`.
+- **Metering:** the recording's length counts against `transcribe_seconds`. While it runs, about its length (from `Content-Length`, up to 4 hours) is held against what's left, and one person may have two recordings running at once. A third waits up to about 15 seconds for one to finish, then gets the 503 below.
 - **Privacy:** the speech provider deletes the recording and its transcript before the API answers.
 - **Response:** a file transcript: `results.channels[0].alternatives[0]` holds `transcript` and `words`, each word with `word`, `punctuated_word`, `start` and `end` in seconds, `confidence` and `speaker` (0, 1, ...).
 - **Errors:**
 
-  | Status | When                                                          |
-  | ------ | ------------------------------------------------------------- |
-  | 400    | The body was empty                                            |
-  | 401    | The person signed out or the account was deleted              |
-  | 402    | No transcription time is left                                 |
-  | 502    | The speech provider couldn't transcribe it, try again         |
-  | 503    | Paused until tomorrow (UTC) or unavailable. See `Retry-After` |
+  | Status | When                                                                                               |
+  | ------ | -------------------------------------------------------------------------------------------------- |
+  | 400    | The body was empty                                                                                 |
+  | 401    | The person signed out or the account was deleted                                                   |
+  | 402    | No transcription time is left                                                                      |
+  | 411    | The request had no `Content-Length`                                                                |
+  | 413    | The recording is over 95 MB                                                                        |
+  | 429    | Too many recordings this minute, or at once, on a self-run copy                                    |
+  | 502    | The speech provider couldn't transcribe it, try again                                              |
+  | 503    | Paused until tomorrow (UTC), unavailable, or two recordings are already running. See `Retry-After` |

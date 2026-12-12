@@ -166,11 +166,15 @@ export interface AppApiRpc {
     emails: string[],
     fromName?: string,
   ): Promise<InviteResult>;
-  /** Plan and spend checks before work Takeaway pays its own provider for. A refusal is an answer, never a throw. */
+  /**
+   * Plan and spend checks before work Takeaway pays its own provider for. With `quantity` (v0.18,
+   * at most 4 hours of audio) the piece is held against the allowance until a usage message
+   * carries `hold` back, or for 30 minutes. A refusal is an answer, never a throw.
+   */
   admitWork(
     accessToken: string,
-    work: Work & { limit: string },
-  ): Promise<{ ok: true; allowance: Allowance } | Refused>;
+    work: Work & { limit: string; quantity?: number },
+  ): Promise<{ ok: true; allowance: Allowance; hold?: string } | Refused>;
   /**
    * A model reply in Messages API format. Platform picks the model, holds the limits and writes
    * the ledger, so the app reports no usage for it. A refusal is an answer, never a throw.
@@ -214,14 +218,18 @@ export interface Work {
 
 export interface Refused {
   ok: false;
-  /** `paused`: hosted work is stopped for this person or app until the next UTC day. */
+  /**
+   * `paused`: hosted work is stopped for this person or app until the next UTC day.
+   * `busy`: two of this person's pieces are already held; try again when one finishes.
+   */
   reason:
     | "signed_out"
     | "no_plan"
     | "limit"
     | "daily_limit"
     | "paused"
-    | "unavailable";
+    | "unavailable"
+    | "busy";
   allowance?: Allowance;
   /** With `limit` and `daily_limit`, the limit that ran out. */
   ranOut?: string;
@@ -272,6 +280,8 @@ export type LedgerMessage =
           number
         >
       >;
+      /** The hold admitWork returned for this work. Reporting it ends the hold. */
+      hold?: string;
     }
   | {
       v: 1;

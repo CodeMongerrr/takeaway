@@ -248,17 +248,8 @@ export function toWords(tokens: SonioxToken[]): Word[] {
   }));
 }
 
-/**
- * A finished recording, sent as the request body. Soniox transcribes it with speaker labels and the
- * meeting's own words, and both the uploaded file and the job are deleted on Soniox once it's done.
- * The body is streamed through, never held whole, so a long recording fits in the Worker's memory.
- */
-async function transcribe(
-  req: Request,
-  env: Env,
-  ctx: ExecutionContext,
-  userId: string,
-): Promise<Response> {
+/** Refuses a recording body before anything is admitted or held for it. */
+function badUpload(req: Request): Response | null {
   const size = Number(req.headers.get("content-length") ?? NaN);
   if (!req.body || size === 0)
     return new Response("send the recording as the request body", {
@@ -273,6 +264,23 @@ async function transcribe(
       `the recording is over ${MAX_UPLOAD_BYTES / 1024 / 1024} MB, too large to transcribe`,
       { status: 413 },
     );
+  return null;
+}
+
+/**
+ * A finished recording, sent as the request body, already checked by badUpload. Soniox transcribes it with speaker labels and the
+ * meeting's own words, and both the uploaded file and the job are deleted on Soniox once it's done.
+ * The body is streamed through, never held whole, so a long recording fits in the Worker's memory.
+ */
+async function transcribe(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  userId: string,
+  /** Platform's hold for this piece, ended by the usage message that carries it back. */
+  hold?: string,
+): Promise<Response> {
+  const size = Number(req.headers.get("content-length"));
   const query = new URL(req.url).searchParams;
   const auth = { authorization: `Bearer ${env.SONIOX_API_KEY}` };
   const unavailable = () =>
@@ -387,6 +395,7 @@ async function transcribe(
         provider: "soniox",
         model: env.SONIOX_MODEL || SONIOX_MODEL,
         units: { audio_seconds: (job.audio_duration_ms ?? 0) / 1000 },
+        ...(hold ? { hold } : {}),
       },
       {
         v: 1,
@@ -449,23 +458,41 @@ const meetingRef = (query: URLSearchParams) => {
   return /^[\w-]{1,64}$/.test(meeting) ? meeting : undefined;
 };
 
+/** Waits before asking again while Platform says busy: about 15 s in all, then a quiet 503. */
+const BUSY_RETRY_MS = [1000, 2000, 4000, 8000];
+
 /**
- * Platform's plan and spend checks before a recording goes to Soniox. Null on a copy without
- * Platform, or with one older than admitWork, which goes ahead on the operator's own key.
+ * Platform's plan and spend checks before a recording goes to Soniox, holding `quantity` seconds
+ * for it. Null on a copy without Platform, or with one older than admitWork, which goes ahead on
+ * the operator's own key. No hold in the answer means a Platform from before v0.18.
+ *
+ * A hold whose usage never arrives (Soniox failed, or the app hung up) is left to expire: Platform
+ * has no release call, and stops counting it after 30 minutes.
  */
 async function admitRecording(
   req: Request,
   env: Env,
   token: string,
-): Promise<{ ok: true } | Refused | null> {
+  quantity: number,
+): Promise<{ ok: true; hold?: string } | Refused | null> {
   if (!env.PLATFORM) return null;
-  try {
-    return await platform(env).admitWork(token, {
+  const admit = () =>
+    platform(env).admitWork(token, {
       feature: "recorded_transcript",
       waiting: false,
       ref: meetingRef(new URL(req.url).searchParams),
       limit: "transcribe_seconds",
+      quantity,
     });
+  try {
+    // busy: two of this person's pieces are already held. One finishes soon, so wait here.
+    let answer = await admit();
+    for (const wait of BUSY_RETRY_MS) {
+      if (answer.ok || answer.reason !== "busy") break;
+      await new Promise((done) => setTimeout(done, wait));
+      answer = await admit();
+    }
+    return answer;
   } catch (e) {
     // Only a missing method means an older Platform. Anything else must not let work through.
     if (String(e).includes("does not implement")) return null;
@@ -509,7 +536,7 @@ function refusedResponse(
           },
         },
       );
-    default:
+    default: // unavailable, and busy once the retries are spent: the same 503 the apps retry
       return new Response(
         `${ai ? "the model" : "transcription"} is unavailable, try again`,
         {
@@ -981,32 +1008,37 @@ export default {
       return tooMany();
     const me = user(env, claims.sub);
 
-    // Through the user's Durable Object, which hears a sign-out within seconds and holds a guess of
-    // each request's use until the real use is on the ledger. shortcut: a request is let in while
-    // anything is left and counted in full, so one request can overrun by its own size, and the
-    // platform sees the use only once it reads the queue, seconds later; upgrade to metering as
-    // the work runs if that overrun starts to matter.
     if (route === "POST /listen" || route === "POST /stt/listen") {
-      // Before the hold, since a refusal here has nothing to let go of.
-      const admitted = await admitRecording(req, env, token);
-      if (admitted && !admitted.ok) return refusedResponse(admitted);
-      const size = Number(req.headers.get("content-length"));
-      const held = await me.reserve(
-        claims,
-        "transcribe_seconds",
-        size > 0
-          ? Math.min(Math.ceil(size / AUDIO_BYTES_PER_SECOND), MAX_HOLD_SECONDS)
-          : 1,
+      // Before any hold, since a bad body has nothing to transcribe.
+      const bad = badUpload(req);
+      if (bad) return bad;
+      const seconds = Math.min(
+        Math.ceil(
+          Number(req.headers.get("content-length")) / AUDIO_BYTES_PER_SECOND,
+        ),
+        MAX_HOLD_SECONDS,
       );
-      if (!held) return signIn();
-      const { allowance, id } = held;
-      if (!id)
-        return spent(allowance, "transcribe_seconds")
-          ? limitReached(env, allowance, "transcribe_seconds")
-          : tooMany();
-      // Under waitUntil, so the hold is let go even when the app hangs up mid-request.
-      const work = transcribe(req, env, ctx, claims.sub).finally(() =>
-        me.release(id).catch(() => {}),
+      const admitted = await admitRecording(req, env, token, seconds);
+      if (admitted && !admitted.ok) return refusedResponse(admitted);
+      let release = () => {};
+      // With Platform's hold (v0.18) Platform holds the time and caps two at once. Without it,
+      // the user's Durable Object does both: it hears a sign-out within seconds and holds a guess
+      // of each request's use until the real use is on the ledger. shortcut: a request is let in
+      // while anything is left and counted in full, so one request can overrun by its own size;
+      // upgrade to metering as the work runs if that overrun starts to matter.
+      if (!admitted?.hold) {
+        const held = await me.reserve(claims, "transcribe_seconds", seconds);
+        if (!held) return signIn();
+        const { allowance, id } = held;
+        if (!id)
+          return spent(allowance, "transcribe_seconds")
+            ? limitReached(env, allowance, "transcribe_seconds")
+            : tooMany();
+        release = () => void me.release(id).catch(() => {});
+      }
+      // Under waitUntil, so the usage is reported and any hold let go even when the app hangs up.
+      const work = transcribe(req, env, ctx, claims.sub, admitted?.hold).finally(
+        release,
       );
       ctx.waitUntil(work);
       return work;
