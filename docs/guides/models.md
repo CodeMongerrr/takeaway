@@ -25,7 +25,7 @@ On-device transcription keeps audio on your Mac. Soniqo requires Apple Silicon. 
 
 Select **Delete** on the same row to remove a model.
 
-For summaries on your Mac, choose Apple Intelligence, Ollama or LM Studio in **Intelligence**. None of them needs a key. On-device models can take a few minutes to warm up before summary text appears.
+For summaries on your Mac, choose Apple Intelligence (macOS 26 or later), Ollama or LM Studio in **Intelligence**. None of them needs a key. On-device models can take a few minutes to warm up before summary text appears.
 
 ## Add a provider key
 
