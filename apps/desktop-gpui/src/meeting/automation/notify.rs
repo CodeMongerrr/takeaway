@@ -174,6 +174,24 @@ pub fn summary_ready_for_locale(
         .build()
 }
 
+/// Sleep ended a recording; on wake this says so, and that what was recorded is kept.
+pub fn stopped_for_sleep(session: &SessionId) -> Notification {
+    let locale = crate::i18n::active_locale();
+    Notification::builder()
+        .key(format!("stopped-for-sleep:{}", session.0))
+        .title(crate::i18n::t_static(locale, "Recording stopped"))
+        .message(crate::i18n::t_static(
+            locale,
+            "Your computer went to sleep, so the recording stopped. What was recorded is saved.",
+        ))
+        .timeout(BRIEF)
+        .source(NotificationSource::Session {
+            session_id: session.0.to_string(),
+        })
+        .action_label(crate::i18n::t_static(locale, "Open Takeaway"))
+        .build()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ReminderEvent {
     pub id: String,

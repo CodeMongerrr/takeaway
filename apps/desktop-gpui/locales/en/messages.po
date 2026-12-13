@@ -837,6 +837,9 @@ msgstr "Future meetings"
 msgid "General"
 msgstr "General"
 
+msgid "Recording stopped"
+msgstr "Recording stopped"
+
 msgid "Stop recording and quit?"
 msgstr "Stop recording and quit?"
 
@@ -1845,6 +1848,9 @@ msgstr "Couldn't write your notes"
 
 msgid "You're out of hours"
 msgstr "You're out of hours"
+
+msgid "Your computer went to sleep, so the recording stopped. What was recorded is saved."
+msgstr "Your computer went to sleep, so the recording stopped. What was recorded is saved."
 
 msgid "Your notes are ready"
 msgstr "Your notes are ready"

@@ -119,6 +119,8 @@ pub struct MeetingAutomation {
     detection_timer: Option<Task<()>>,
     reminders: Reminders,
     prompting: bool,
+    /// The recording sleep stopped, to mention on wake.
+    stopped_for_sleep: Option<SessionId>,
     triggers: Vec<String>,
     live: bool,
     window_active: bool,
@@ -196,6 +198,7 @@ impl MeetingAutomation {
             detection_timer: None,
             reminders: Reminders::default(),
             prompting: false,
+            stopped_for_sleep: None,
             triggers: Vec::new(),
             live: false,
             window_active: window.is_window_active(),
@@ -291,7 +294,10 @@ impl MeetingAutomation {
             Signal::Sleep(asleep) => {
                 cx.emit(Observed::Sleep(asleep));
                 if asleep && self.capturing(cx) {
+                    self.stopped_for_sleep = Self::capture(cx).and_then(|(_, session)| session);
                     cx.emit(Request::Stop);
+                } else if !asleep && let Some(session) = self.stopped_for_sleep.take() {
+                    self.post(notify::stopped_for_sleep(&session));
                 }
             }
             Signal::Notification(key, action) => self.notification_action(key, action, cx),
