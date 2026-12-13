@@ -655,7 +655,8 @@ where
                 continue;
             };
             let current = RetentionCandidate::from_row(fresh_row, retention, cutoff)?;
-            if !current.eligible() {
+            // Undo can still bring a deleted note back, so its audio stays until the delete is final.
+            if !current.eligible() || super::recovery::is_pending_deletion(&session) {
                 continue;
             }
 

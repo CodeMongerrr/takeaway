@@ -5722,6 +5722,56 @@ async fn retention_cleanup_records_the_evicted_version_of_a_nested_recording() {
 }
 
 #[tokio::test]
+async fn retention_keeps_audio_of_a_deleted_note_while_undo_can_restore_it() {
+    let fixture = Fixture::new().await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let audio = directory.join("audio.mp3");
+    std::fs::write(&audio, b"ID3-recording").unwrap();
+    super::upload::catalog_session_audio(
+        &fixture.runtime,
+        directory.clone(),
+        fixture.session.clone(),
+    )
+    .await
+    .unwrap();
+    let sweep = || {
+        super::retention::cleanup(
+            &fixture.runtime,
+            fixture.directory.clone(),
+            Activities::default(),
+            Retention::Forever,
+            i64::MAX,
+        )
+    };
+
+    let tombstone: Arc<str> = "2026-12-13T00:00:00.000Z".into();
+    let hold = super::recovery::PendingDeletionHold::acquire(&fixture.session);
+    crate::workspace::undo_delete::soft_delete(
+        &fixture.runtime,
+        fixture.session.clone(),
+        tombstone.clone(),
+    )
+    .unwrap()
+    .receive()
+    .await
+    .unwrap();
+    assert!(sweep().await.unwrap().is_empty());
+    assert!(audio.exists(), "the sweep waits for the delete to be final");
+
+    crate::workspace::undo_delete::restore(&fixture.runtime, fixture.session.clone(), tombstone)
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
+    drop(hold);
+    assert!(sweep().await.unwrap().is_empty());
+    assert!(audio.exists(), "an undone delete keeps its recording");
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn failed_unlink_stays_retryable_under_forever_and_preserves_newer_version() {
     let fixture = Fixture::new().await;
     let directory =

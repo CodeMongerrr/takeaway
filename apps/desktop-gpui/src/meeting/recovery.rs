@@ -70,7 +70,6 @@ fn pending_deletion_epoch(session: &SessionId) -> Option<u64> {
     (!state.holds.contains_key(session.0.as_ref())).then_some(state.epoch)
 }
 
-#[cfg(test)]
 pub(crate) fn is_pending_deletion(session: &SessionId) -> bool {
     pending_deletion_epoch(session).is_none()
 }
