@@ -2572,3 +2572,12 @@ msgstr "Source code"
 
 msgid "{0} is installed. To run it in a terminal, add ~/.local/bin to your PATH."
 msgstr "{0} is installed. To run it in a terminal, add ~/.local/bin to your PATH."
+
+msgid "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Add them in Settings once you're in."
+msgstr "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Add them in Settings once you're in."
+
+msgid "Your notes are right where you left them."
+msgstr "Your notes are right where you left them."
+
+msgid "You'll need to sign in again to use Takeaway. Your notes stay on this Mac."
+msgstr "You'll need to sign in again to use Takeaway. Your notes stay on this Mac."

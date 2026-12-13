@@ -533,7 +533,11 @@ impl ProductPane {
         let confirm_hover = colors.destructive.opacity(0.9);
         let title = crate::i18n::t_resolved("Sign out of Takeaway?", cx);
         let description = crate::i18n::t(
-            "You'll need to sign in again to get transcripts and notes.",
+            if crate::product::account::required(cx) {
+                "You'll need to sign in again to use Takeaway. Your notes stay on this Mac."
+            } else {
+                "You'll need to sign in again to get transcripts and notes."
+            },
             cx,
         );
         let cancel_label = crate::i18n::t_resolved("Cancel", cx);

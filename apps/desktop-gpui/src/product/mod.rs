@@ -209,6 +209,7 @@ impl ProductPane {
         };
         self.onboarding = None;
         self.onboarding_root = None;
+        let sign_in_only = matches!(route, ProductRoute::SignIn);
         let (page, surface) = match route {
             ProductRoute::Settings => ("app", None),
             ProductRoute::Transcription => ("transcription", None),
@@ -221,11 +222,12 @@ impl ProductPane {
             ProductRoute::Models => ("transcription", Some(Surface::Models)),
             ProductRoute::Integrations => ("developers", Some(Surface::Developers)),
             ProductRoute::Calendar => ("calendar", Some(Surface::Calendar)),
-            ProductRoute::Onboarding => {
+            ProductRoute::Onboarding | ProductRoute::SignIn => {
                 let view = cx.new(|cx| {
                     OnboardingView::new(
                         self.services.clone(),
                         self.context.runtime.clone(),
+                        sign_in_only,
                         window,
                         cx,
                     )

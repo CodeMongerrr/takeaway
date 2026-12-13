@@ -583,13 +583,14 @@ impl ApplicationView {
         cx: &mut gpui::AsyncApp,
     ) -> Result<Outcome> {
         let closed = || desktop_runtime::ServiceError::Closed;
-        let check = |this: &mut Self| -> Option<Outcome> {
+        let check = |this: &mut Self, cx: &gpui::App| -> Option<Outcome> {
             // A storage move or quit holds writers paused; a new note would land in the old
             // profile.
             if !this.auto_start_enabled()
                 || this.services.is_none()
                 || this.writers_paused
                 || this.closing
+                || crate::product::account::gated(cx)
             {
                 return Some(Outcome::Blocked);
             }
@@ -599,8 +600,8 @@ impl ApplicationView {
                 _ => None,
             }
         };
-        let (runtime, viewer) = match this.update(cx, |this, _| {
-            check(this).map_or(Ok((this.runtime.clone(), this.viewer())), Err)
+        let (runtime, viewer) = match this.update(cx, |this, cx| {
+            check(this, cx).map_or(Ok((this.runtime.clone(), this.viewer())), Err)
         }) {
             Ok(Ok(found)) => found,
             Ok(Err(outcome)) => return Ok(outcome),
@@ -625,7 +626,7 @@ impl ApplicationView {
             return Ok(Outcome::Ineligible);
         }
         this.update(cx, |this, cx| {
-            if let Some(outcome) = check(this) {
+            if let Some(outcome) = check(this, cx) {
                 return Ok(outcome);
             }
             if this.schedule.flag("auto_join_scheduled_meetings", false)

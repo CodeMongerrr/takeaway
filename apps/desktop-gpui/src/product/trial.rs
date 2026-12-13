@@ -439,6 +439,7 @@ mod tests {
                 created_at: None,
             }),
             claims: Some(claims),
+            stored_sign_in: true,
         }
     }
 

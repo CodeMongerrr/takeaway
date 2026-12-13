@@ -25,7 +25,7 @@ A build from source is a sandbox run. It keeps everything in one profile folder 
 cargo run --locked -- --profile /absolute/path/to/profile
 ```
 
-A packaged build is a channel run. The channel is compiled in from `TAKEAWAY_CHANNEL` and is one of `stable`, `nightly`, `staging` or `dev`. A channel run keeps its data in that channel's own folders, which `crates/desktop-identity` names. `--profile` still selects a sandbox, even in a channel build. A `stable` or `nightly` build must be a release build and a `dev` build must be a debug build, or the app refuses to start. `src/launch.rs` holds these rules.
+A packaged build is a channel run. The channel is compiled in from `TAKEAWAY_CHANNEL` and is one of `stable`, `nightly`, `staging` or `dev`. A channel run keeps its data in that channel's own folders, which `crates/desktop-identity` names. `--profile` still selects a sandbox, even in a channel build. A `stable` or `nightly` build must be a release build and a `dev` build must be a debug build, or the app refuses to start. `src/launch.rs` holds these rules. A `staging` or `stable` build with hosted sign-in opens only once someone signs in, whatever AI they use. Other builds run without an account.
 
 ## Environment variables
 

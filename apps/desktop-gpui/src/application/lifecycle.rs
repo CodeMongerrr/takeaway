@@ -4988,4 +4988,190 @@ mod tests {
             cx.update(|cx| cx.update_window(main_window, |_, window, _| window.remove_window()));
         let _ = futures::executor::block_on(runtime.shutdown());
     }
+
+    fn product_route(
+        fixture: &DetachedNoteFixture,
+        cx: &gpui::TestAppContext,
+    ) -> Option<ProductRoute> {
+        cx.read(|cx| fixture.app_entity.read(cx).product_route(cx))
+    }
+
+    fn set_account(official: bool, stored_sign_in: bool, cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if official {
+                cx.set_global(crate::product::account::Required);
+            }
+            crate::product::account::set(
+                crate::product::account::Account {
+                    stored_sign_in,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+    }
+
+    /// Signed out, by signing out or a refused refresh, an official build opens nothing but the
+    /// sign-in step: no other page, no recording. Signing in returns to the note it showed.
+    #[gpui::test]
+    fn an_official_build_signed_out_shows_only_the_sign_in_step(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        let note = cx.read(|cx| {
+            fixture
+                .app_entity
+                .read(cx)
+                .workspace
+                .read(cx)
+                .current_route()
+        });
+        set_account(true, false, cx);
+        wait_until(cx, |cx| {
+            matches!(product_route(&fixture, cx), Some(ProductRoute::SignIn))
+        });
+
+        cx.update(|cx| {
+            cx.update_window(fixture.main_window, |_, window, cx| {
+                fixture.app_entity.update(cx, |app, cx| {
+                    app.leave_product(crate::workspace::navigation::Route::Empty, cx);
+                    app.open_product(ProductRoute::Settings, window, cx);
+                    app.open_meeting(
+                        MeetingIntent::Start {
+                            session_id: fixture.session_id.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(matches!(
+            product_route(&fixture, cx),
+            Some(ProductRoute::SignIn)
+        ));
+        cx.read(|cx| assert!(!fixture.app_entity.read(cx).meeting_live()));
+
+        set_account(true, true, cx);
+        wait_until(cx, |cx| product_route(&fixture, cx).is_none());
+        cx.read(|cx| {
+            assert_eq!(
+                fixture
+                    .app_entity
+                    .read(cx)
+                    .workspace
+                    .read(cx)
+                    .current_route(),
+                note
+            )
+        });
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A fresh install of an official build signs in during onboarding: leaving it signed out
+    /// lands on the sign-in step, never the app.
+    #[gpui::test]
+    fn a_fresh_official_install_cannot_leave_onboarding_signed_out(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        futures::executor::block_on(
+            fixture
+                .runtime
+                .submit(|services| async move {
+                    sqlx::query("UPDATE app_settings SET value_json = 'true' WHERE id = ?")
+                        .bind(crate::product::onboarding::NEEDED_KEY)
+                        .execute(services.db.pool())
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            fixture
+                .app_entity
+                .update(cx, |app, cx| app.open_onboarding_if_needed(cx))
+        });
+        wait_until(cx, |cx| {
+            matches!(product_route(&fixture, cx), Some(ProductRoute::Onboarding))
+        });
+        set_account(true, false, cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+        }
+        assert!(matches!(
+            product_route(&fixture, cx),
+            Some(ProductRoute::Onboarding)
+        ));
+        cx.update(|cx| {
+            fixture.app_entity.update(cx, |app, cx| {
+                app.leave_product(crate::workspace::navigation::Route::Empty, cx)
+            })
+        });
+        wait_until(cx, |cx| {
+            matches!(product_route(&fixture, cx), Some(ProductRoute::SignIn))
+        });
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// Offline, or with the platform down, the account can't load but the sign-in is kept: the
+    /// app opens as usual.
+    #[gpui::test]
+    fn an_official_build_signed_in_offline_opens_the_app(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        set_account(true, true, cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+        }
+        assert!(product_route(&fixture, cx).is_none());
+        cx.read(|cx| assert!(!cx.global::<crate::product::account::Account>().signed_in()));
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A build from source runs signed out, with its own keys.
+    #[gpui::test]
+    fn a_build_from_source_opens_signed_out(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        set_account(false, false, cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+        }
+        assert!(product_route(&fixture, cx).is_none());
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A sign-in refused mid-meeting lets the recording finish, then shows the sign-in step.
+    #[gpui::test]
+    fn signing_out_while_recording_waits_for_the_recording_to_end(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        let mut gated = install_gated_capture(&fixture, cx);
+        let _start = gated.capture.start(fixture.session_id.clone()).unwrap();
+        wait_until(cx, |cx| {
+            gated
+                .resolver_started_rx
+                .try_recv()
+                .ok()
+                .flatten()
+                .is_some()
+                && cx.read(|cx| fixture.app_entity.read(cx).meeting_live())
+        });
+        let tick = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| fixture.app_entity.update(cx, |app, cx| app.native_tick(cx)))
+        };
+        tick(cx);
+        set_account(true, false, cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+        }
+        assert!(product_route(&fixture, cx).is_none());
+        cx.read(|cx| assert!(fixture.app_entity.read(cx).meeting_live()));
+
+        drop(gated.resolver_release_tx.take());
+        wait_until(cx, |cx| {
+            tick(cx);
+            matches!(product_route(&fixture, cx), Some(ProductRoute::SignIn))
+        });
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
 }

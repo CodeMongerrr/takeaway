@@ -93,13 +93,19 @@ pub struct OnboardingView {
 impl EventEmitter<ProductEvent> for OnboardingView {}
 
 impl OnboardingView {
+    /// `sign_in_only` shows the account step alone, for a finished onboarding that is signed out.
     pub fn new(
         services: Arc<dyn ProductServices>,
         runtime: RuntimeHandle,
+        sign_in_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let steps = steps(cfg!(target_os = "macos"));
+        let steps = if sign_in_only {
+            &[Step::Login]
+        } else {
+            steps(cfg!(target_os = "macos"))
+        };
         let live = !cx.has_global::<OnboardingPreview>();
         let mut this = Self {
             services,
@@ -120,7 +126,10 @@ impl OnboardingView {
             _subscriptions: Vec::new(),
         };
         if live {
-            Self::track_step_event("onboarding_step_viewed", this.current);
+            // The sign-in step shown after onboarding isn't part of the onboarding funnel.
+            if !sign_in_only {
+                Self::track_step_event("onboarding_step_viewed", this.current);
+            }
             this._subscriptions
                 .push(cx.observe_window_activation(window, |this, window, cx| {
                     // Grants are made in System Settings while the app is in the background.
@@ -294,6 +303,9 @@ impl OnboardingView {
     }
 
     fn skip(&mut self, cx: &mut Context<Self>) {
+        if self.current == Step::Login && crate::product::account::required(cx) {
+            return;
+        }
         if self.live {
             if self.current == Step::Login {
                 crate::telemetry::track("onboarding_login_skipped", &[]);

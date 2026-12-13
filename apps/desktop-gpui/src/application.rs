@@ -24,7 +24,7 @@ use std::{
 use desktop_runtime::{DocumentSnapshot, Reply, RuntimeHandle, ServiceError, SessionId};
 use futures::{StreamExt, future::BoxFuture};
 use gpui::{
-    AppContext, Context, Entity, Focusable, Render, Subscription, Window, div, prelude::*, px,
+    App, AppContext, Context, Entity, Focusable, Render, Subscription, Window, div, prelude::*, px,
 };
 
 use crate::ui::a11y::Accessible;
@@ -93,6 +93,8 @@ pub struct ApplicationView {
     _recording_shortcut: Entity<crate::recording_shortcut::RecordingShortcut>,
     product: Option<Entity<ProductPane>>,
     pending_product: Option<PendingProduct>,
+    /// The onboarding flag was read, so a signed-out official build may show its sign-in step.
+    onboarding_checked: bool,
     startup_error: Option<String>,
     trial_dialogs: Entity<crate::product::trial::TrialDialogs>,
     services: Option<MeetingServices>,
@@ -234,7 +236,10 @@ impl ApplicationView {
                 }
             }),
             // Plan-gated surfaces read the account while rendering.
-            cx.observe_global::<crate::product::account::Account>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::product::account::Account>(|this, cx| {
+                this.follow_account_gate(cx);
+                cx.notify()
+            }),
             cx.subscribe_in(
                 &automation,
                 window,
@@ -621,6 +626,7 @@ impl ApplicationView {
             _recording_shortcut: recording_shortcut,
             product: None,
             pending_product: None,
+            onboarding_checked: false,
             startup_error: None,
             trial_dialogs,
             services: None,
@@ -763,6 +769,7 @@ impl ApplicationView {
                         crate::product::local::webhooks::Trigger::MeetingCompleted,
                         session,
                     );
+                    self.follow_account_gate(cx);
                 }
             }
             Phase::Failed => {
@@ -770,6 +777,7 @@ impl ApplicationView {
                     retry::kick(cx);
                     crate::telemetry::track("recording_failed", &[]);
                     lock::capture_ended(&session, cx);
+                    self.follow_account_gate(cx);
                 }
             }
         }
@@ -1124,6 +1132,11 @@ impl ApplicationView {
         cx: &mut Context<Self>,
     ) {
         cx.set_global(account.clone());
+        if crate::product::account::official(crate::platform::package::channel()) {
+            cx.set_global(crate::product::account::Required);
+        }
+        // Before the onboarding check reads it, so a kept sign-in never sees the sign-in step.
+        crate::product::account::set(account.platform.account(), cx);
         let mut accounts = account.platform.accounts();
         cx.spawn(async move |this, cx| {
             let load = account.refresh();
@@ -1480,6 +1493,15 @@ impl ApplicationView {
             self.meeting_failed(&intent, &error, cx);
             return;
         }
+        if matches!(intent, MeetingIntent::Start { .. }) && crate::product::account::gated(cx) {
+            self.meeting_failed(
+                &intent,
+                &ServiceError::Failed("Sign in to record".into()),
+                cx,
+            );
+            self.follow_account_gate(cx);
+            return;
+        }
         let Some(services) = self.services.clone() else {
             let error = ServiceError::Failed("Meeting services are still starting or recovery failed. Retry after resolving the startup error.".into());
             self.meeting_failed(&intent, &error, cx);
@@ -1597,6 +1619,28 @@ impl ApplicationView {
             .as_ref()
             .map(|account| account.scope())
             .unwrap_or_default();
+        // While an official build has no sign-in, onboarding or the sign-in step is all that
+        // opens.
+        let gated = crate::product::account::gated(cx) && !self.meeting_live();
+        let current = self.product_route(cx);
+        let route = match route {
+            ProductRoute::Onboarding => route,
+            ProductRoute::SignIn if gated && !matches!(current, Some(ProductRoute::SignIn)) => {
+                route
+            }
+            ProductRoute::SignIn => return,
+            _ if !gated => route,
+            _ if matches!(
+                current,
+                Some(ProductRoute::Onboarding | ProductRoute::SignIn)
+            ) =>
+            {
+                return;
+            }
+            _ => ProductRoute::SignIn,
+        };
+        // The sign-in step covers the workspace without closing it, so unsaved edits wait under it.
+        let sign_in = matches!(route, ProductRoute::SignIn);
         if self
             .product
             .as_ref()
@@ -1604,17 +1648,19 @@ impl ApplicationView {
         {
             return;
         }
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.read(cx).is_dirty())
+        if !sign_in
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).is_dirty())
         {
             self.status("Save the note before opening this service.", cx);
             return;
         }
-        if !self
-            .workspace
-            .update(cx, |workspace, cx| workspace.can_close(cx))
+        if !sign_in
+            && !self
+                .workspace
+                .update(cx, |workspace, cx| workspace.can_close(cx))
         {
             return;
         }
@@ -1669,13 +1715,51 @@ impl ApplicationView {
             let key = crate::product::onboarding::NEEDED_KEY.into();
             let stored = crate::product::local::data::setting_value(&runtime, key).await;
             // An unreadable flag skips onboarding.
-            if stored.is_ok_and(|value| crate::product::onboarding::needed(value.as_ref())) {
-                let _ = cx.update_window(window, |_, window, cx| {
-                    this.update(cx, |this, cx| {
+            let needed =
+                stored.is_ok_and(|value| crate::product::onboarding::needed(value.as_ref()));
+            let _ = cx.update_window(window, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.onboarding_checked = true;
+                    if needed {
                         this.open_product(ProductRoute::Onboarding, window, cx)
-                    })
-                });
+                    } else {
+                        this.follow_account_gate(cx)
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+
+    fn product_route(&self, cx: &App) -> Option<ProductRoute> {
+        self.product
+            .as_ref()
+            .map(|product| product.read(cx).route.clone())
+    }
+
+    /// Official builds keep the sign-in step in front while no sign-in is kept, so signing out
+    /// or a refused sign-in lands there and signing in returns to the app as it was. A
+    /// recording finishes first, and onboarding has its own account step.
+    fn follow_account_gate(&mut self, cx: &mut Context<Self>) {
+        let gated = crate::product::account::gated(cx);
+        match self.product_route(cx) {
+            Some(ProductRoute::SignIn) if !gated => {
+                self.close_product(cx);
             }
+            Some(ProductRoute::Onboarding | ProductRoute::SignIn) => {}
+            _ if gated && self.onboarding_checked && !self.meeting_live() => self.open_sign_in(cx),
+            _ => {}
+        }
+    }
+
+    fn open_sign_in(&mut self, cx: &mut Context<Self>) {
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let _ = cx.update_window(window, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.open_product(ProductRoute::SignIn, window, cx)
+                })
+            });
         })
         .detach();
     }
@@ -1685,12 +1769,28 @@ impl ApplicationView {
     }
 
     fn leave_product_to(&mut self, route: Route, new_slot: bool, cx: &mut Context<Self>) {
+        if self.close_product(cx) {
+            self.workspace.update(cx, |workspace, cx| {
+                workspace.open_route(route, new_slot, cx)
+            });
+        }
+    }
+
+    /// Closes the product pane over the workspace; `false` when it stays. While an official
+    /// build has no sign-in, closing it shows the sign-in step instead.
+    fn close_product(&mut self, cx: &mut Context<Self>) -> bool {
+        if crate::product::account::gated(cx) && !self.meeting_live() {
+            if !matches!(self.product_route(cx), Some(ProductRoute::SignIn)) {
+                self.open_sign_in(cx);
+            }
+            return false;
+        }
         if self
             .product
             .as_ref()
             .is_some_and(|product| !product.update(cx, |product, cx| product.can_close(cx)))
         {
-            return;
+            return false;
         }
         self.pending_product = None;
         if self
@@ -1703,9 +1803,6 @@ impl ApplicationView {
         }
         self.product = None;
         self.product_subscriptions.clear();
-        self.workspace.update(cx, |workspace, cx| {
-            workspace.open_route(route, new_slot, cx)
-        });
         let view = cx.entity().downgrade();
         cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| {
@@ -1718,6 +1815,7 @@ impl ApplicationView {
             });
         });
         cx.notify();
+        true
     }
 
     pub fn request_quit(&mut self, cx: &mut Context<Self>) {
@@ -2075,10 +2173,10 @@ impl Render for ApplicationView {
         let _ = &self.subscriptions;
         self.sync_notice(window, cx);
         let input_blocked = self.closing || self.writers_paused;
-        let onboarding = self
-            .product
-            .as_ref()
-            .is_some_and(|product| matches!(product.read(cx).route, ProductRoute::Onboarding));
+        let onboarding = matches!(
+            self.product_route(cx),
+            Some(ProductRoute::Onboarding | ProductRoute::SignIn)
+        );
         self.sync_input_blocked(cx);
         let startup_active = startup::is_active(cx);
         let lock_gate = (!startup_active).then(|| lock::gate(window, cx)).flatten();

@@ -164,19 +164,21 @@ impl OnboardingView {
             .w_full()
             .flex()
             .flex_col()
-            .child(
-                text(13., 18.)
-                    .font_weight(crate::ui::theme::MEDIUM)
-                    .text_color(colors.muted_foreground)
-                    .child(i18n::tf(
-                        "Step {step} of {total}",
-                        &[
-                            ("step", &(position + 1).to_string()),
-                            ("total", &self.steps.len().to_string()),
-                        ],
-                        cx,
-                    )),
-            )
+            .when(self.steps.len() > 1, |column| {
+                column.child(
+                    text(13., 18.)
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .text_color(colors.muted_foreground)
+                        .child(i18n::tf(
+                            "Step {step} of {total}",
+                            &[
+                                ("step", &(position + 1).to_string()),
+                                ("total", &self.steps.len().to_string()),
+                            ],
+                            cx,
+                        )),
+                )
+            })
             .child(
                 text(30., 34.)
                     .id("onboarding-step-title")
@@ -934,10 +936,12 @@ impl Render for OnboardingView {
                             "Your transcripts and notes are written for you, free during your trial.",
                             cx,
                         ),
-                        detail: Some(
-                            "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Skip this step and add them in Settings.",
-                        ),
-                        skippable: true,
+                        detail: Some(if crate::product::account::required(cx) {
+                            "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Add them in Settings once you're in."
+                        } else {
+                            "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Skip this step and add them in Settings."
+                        }),
+                        skippable: !crate::product::account::required(cx),
                     }
                 },
                 self.login(&colors, cx),
@@ -1040,20 +1044,26 @@ impl Render for OnboardingView {
                                     .mt_2()
                                     .text_color(colors.muted_foreground)
                                     .child(i18n::t(
-                                        "A few short steps, then your first meeting.",
+                                        if self.steps.len() > 1 {
+                                            "A few short steps, then your first meeting."
+                                        } else {
+                                            "Your notes are right where you left them."
+                                        },
                                         cx,
                                     )),
                             )
                             .child(div().mt_10().max_w(px(640.)).mx_auto().child(open_step)),
                     )
-                    .child(
-                        div().px_10().pb_6().child(
-                            div()
-                                .max_w(px(640.))
-                                .mx_auto()
-                                .child(self.step_list(&colors, cx)),
-                        ),
-                    ),
+                    .when(self.steps.len() > 1, |column| {
+                        column.child(
+                            div().px_10().pb_6().child(
+                                div()
+                                    .max_w(px(640.))
+                                    .mx_auto()
+                                    .child(self.step_list(&colors, cx)),
+                            ),
+                        )
+                    }),
             )
     }
 }

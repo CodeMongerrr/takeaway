@@ -1878,6 +1878,7 @@ mod tests {
                         created_at: None,
                     }),
                     claims: Some(Claims::stocked()),
+                    stored_sign_in: true,
                 },
                 cx,
             );
@@ -2172,6 +2173,7 @@ mod tests {
                         created_at: None,
                     }),
                     claims: Some(Claims::stocked()),
+                    stored_sign_in: true,
                 },
                 cx,
             );

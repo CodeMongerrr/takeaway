@@ -413,6 +413,49 @@ fn onboarding_steps_have_headings_and_named_actions() {
     app.tree().find(Role::Button, "Connect Apple Calendar");
 }
 
+/// The downloaded app needs an account even with your own keys, so only a build from source can
+/// skip the account step.
+#[test]
+fn only_a_build_from_source_can_skip_the_account_step() {
+    use desktop_gpui::product::{
+        account::Required,
+        onboarding::{Access, OnboardingPreview, State, Step},
+    };
+
+    let app = Harness::start();
+    app.app.update(|cx| {
+        cx.set_global(Required);
+        cx.set_global(OnboardingPreview {
+            step: Some(Step::Login),
+            state: State {
+                microphone: Access::Authorized,
+                system_audio: Access::Authorized,
+                accessibility: Access::Authorized,
+                ..State::default()
+            },
+        })
+    });
+    app.open(Route::Onboarding);
+    let tree = app.tree();
+    tree.find(Role::Heading, "Sign in to Takeaway");
+    tree.find(Role::Button, "Continue with email");
+    tree.find(Role::Button, "Continue with Google");
+    assert!(
+        tree.try_find(Role::Button, "Skip for now").is_none(),
+        "{}",
+        tree.outline()
+    );
+
+    app.app.update(|cx| {
+        cx.remove_global::<Required>();
+        cx.refresh_windows();
+    });
+    app.settle();
+    let skip = app.tree().find(Role::Button, "Skip for now").id;
+    app.press(skip);
+    app.tree().find(Role::Heading, "Connect your calendar");
+}
+
 #[test]
 fn calendar_names_its_navigation_days_and_events() {
     let app = Harness::start();

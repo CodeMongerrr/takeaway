@@ -253,6 +253,7 @@ fn account_from(me: &Me, allowance: &Allowance) -> Account {
             trial_available: allowance.trial_available,
             team_id: allowance.team_id.clone(),
         }),
+        stored_sign_in: true,
     }
 }
 
@@ -304,9 +305,15 @@ pub enum OutlookCalendar {
 impl Platform {
     /// Loads a saved sign-in, if there is one. The account fills in after `refresh_account`.
     pub async fn new(config: Config, store: Arc<dyn SecureStore>) -> Arc<Self> {
-        let tokens = match store.read(TOKENS_KEY.into()).await {
-            Ok(Some(saved)) => serde_json::from_str(&saved).ok(),
+        let read = store.read(TOKENS_KEY.into()).await;
+        let tokens: Option<Tokens> = match &read {
+            Ok(Some(saved)) => serde_json::from_str(saved).ok(),
             _ => None,
+        };
+        // A Keychain that can't be read isn't a sign-out, so the app still opens.
+        let account = Account {
+            stored_sign_in: tokens.is_some() || read.is_err(),
+            ..Account::default()
         };
         Arc::new(Self {
             config,
@@ -320,7 +327,7 @@ impl Platform {
             tokens: Mutex::new(tokens),
             refreshing: Mutex::new(()),
             signing_in: Mutex::new(()),
-            account: watch::channel(Account::default()).0,
+            account: watch::channel(account).0,
             google: Mutex::new(None),
             outlook: Mutex::new(None),
             checked_at: std::sync::Mutex::new(None),
@@ -430,7 +437,11 @@ impl Platform {
         // Memory first: a refresh has already spent the old refresh token, so a failed Keychain
         // write must not lose the new one.
         let saved = tokens.as_ref().map(serde_json::to_string);
+        let stored = tokens.is_some();
         *self.tokens.lock().await = tokens;
+        self.account.send_if_modified(|account| {
+            std::mem::replace(&mut account.stored_sign_in, stored) != stored
+        });
         let result = match saved {
             Some(Ok(saved)) => {
                 self.store
@@ -577,7 +588,10 @@ impl Platform {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
         if self.tokens.lock().await.is_none() {
-            self.account.send_replace(Account::default());
+            self.account.send_modify(|account| {
+                account.user = None;
+                account.claims = None;
+            });
             return Ok(());
         }
         let me: Me = self.api(reqwest::Method::GET, "/me").await?;
@@ -593,7 +607,11 @@ impl Platform {
                 allowance.trial_available = Some(false);
             }
         }
-        self.account.send_replace(account_from(&me, &allowance));
+        // Held while publishing, so a sign-out during the load can't be undone by it.
+        let tokens = self.tokens.lock().await;
+        if tokens.is_some() {
+            self.account.send_replace(account_from(&me, &allowance));
+        }
         Ok(())
     }
 
@@ -1166,6 +1184,61 @@ mod tests {
         assert!(!platform(&server, store).await.signed_out());
     }
 
+    struct Unreadable;
+
+    impl SecureStore for Unreadable {
+        fn read(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+            Box::pin(async { Err(failure("locked")) })
+        }
+        fn write(&self, _: String, _: Zeroizing<String>) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Err(failure("locked")) })
+        }
+        fn remove(&self, _: String) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Offline, or with the platform down, an expired access token keeps the sign-in: the app
+    /// stays open on it. So does a Keychain it can't read. Only a refused refresh or signing out
+    /// ends it.
+    #[tokio::test]
+    async fn a_kept_sign_in_survives_an_unreachable_or_failing_server() {
+        let expired = serde_json::json!({ "access_token": "old", "refresh_token": "refresh-1", "expires_at": 1 })
+            .to_string();
+        let fresh = MockServer::start().await;
+        let none = platform(&fresh, Arc::new(MemoryStore::default())).await;
+        assert!(!none.account().stored_sign_in);
+        none.refresh_account().await.unwrap();
+        assert!(!none.account().stored_sign_in);
+        let config = Config::new(&fresh.uri(), &fresh.uri(), None).unwrap();
+        let locked = Platform::new(config, Arc::new(Unreadable)).await;
+        locked.refresh_account().await.unwrap();
+        assert!(locked.account().stored_sign_in);
+
+        let offline = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(expired.clone());
+        let platform_offline = platform(&offline, store.clone()).await;
+        drop(offline);
+        assert!(platform_offline.access_token().await.is_err());
+        assert!(platform_offline.refresh_account().await.is_err());
+        assert!(platform_offline.account().stored_sign_in);
+        assert!(store.0.lock().unwrap().is_some());
+
+        let down = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&down)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(expired);
+        let platform_down = platform(&down, store.clone()).await;
+        assert!(platform_down.access_token().await.is_err());
+        assert!(platform_down.account().stored_sign_in);
+        assert!(store.0.lock().unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn an_expired_token_is_refreshed_and_a_refused_refresh_signs_out() {
         let server = MockServer::start().await;
@@ -1194,6 +1267,7 @@ mod tests {
                 .unwrap()
                 .contains("refresh-1")
         );
+        assert!(platform.account().stored_sign_in);
         drop(refresh);
 
         Mock::given(method("POST"))
@@ -1210,6 +1284,7 @@ mod tests {
             "the sign-in is forgotten"
         );
         assert!(!platform.account().signed_in());
+        assert!(!platform.account().stored_sign_in);
     }
 
     #[tokio::test]
@@ -1487,8 +1562,10 @@ mod tests {
                 .to_string(),
         );
         let platform = platform(&server, store.clone()).await;
+        assert!(platform.account().stored_sign_in);
         platform.sign_out().await.unwrap();
         assert!(store.0.lock().unwrap().is_none());
+        assert!(!platform.account().stored_sign_in);
         assert!(platform.access_token().await.is_err());
     }
 

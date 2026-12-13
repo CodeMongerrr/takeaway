@@ -1603,6 +1603,7 @@ fn account_states(
             created_at: None,
         }),
         claims: Some(claims),
+        stored_sign_in: true,
     };
     let allowance = |left: f64| [("transcribe_seconds".to_owned(), left)].into();
     // The trial was used, so Billing offers checkout.
@@ -2123,13 +2124,18 @@ fn finish_onboarding(runtime: &RuntimeHandle) {
     futures::executor::block_on(reply.receive()).unwrap();
 }
 
-/// Each onboarding step from seeded state, so no permission, account or audio is touched.
+/// Each onboarding step from seeded state, so no permission, account or audio is touched. The
+/// downloaded app's path first, which can't skip the account step, then a build from source's.
 fn capture_onboarding(
     cx: &mut HeadlessAppContext,
     window: WindowHandle<ApplicationView>,
     out: &std::path::Path,
 ) {
-    use desktop_gpui::product::onboarding::{Access, OnboardingPreview, State, Step, TrialPhase};
+    use desktop_gpui::product::{
+        account::Required,
+        onboarding::{Access, OnboardingPreview, State, Step, TrialPhase},
+    };
+    cx.update(|cx| cx.set_global(Required));
     let fresh = State::default();
     let granted = State {
         microphone: Access::Authorized,
@@ -2188,9 +2194,21 @@ fn capture_onboarding(
                 ..signed_in.clone()
             },
         ),
+        (
+            "onboarding-calendar-signed-in",
+            Step::Calendar,
+            signed_in.clone(),
+        ),
+        ("onboarding-final", Step::Final, signed_in),
+    ] {
+        preview(cx, step, state);
+        capture(cx, window, out, name);
+    }
+    cx.update(|cx| cx.remove_global::<Required>());
+    for (name, step, state) in [
+        ("onboarding-login-source", Step::Login, granted),
         ("onboarding-calendar", Step::Calendar, skipped.clone()),
-        ("onboarding-calendar-signed-in", Step::Calendar, signed_in),
-        ("onboarding-final", Step::Final, skipped),
+        ("onboarding-final-source", Step::Final, skipped),
     ] {
         preview(cx, step, state);
         capture(cx, window, out, name);

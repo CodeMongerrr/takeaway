@@ -467,7 +467,12 @@ impl ApplicationView {
         }
         self.notifications.preferences.as_ref()?;
         let product = self.product.as_ref().map(|product| product.read(cx));
-        if product.is_some_and(|product| matches!(product.route, ProductRoute::Onboarding)) {
+        if product.is_some_and(|product| {
+            matches!(
+                product.route,
+                ProductRoute::Onboarding | ProductRoute::SignIn
+            )
+        }) {
             return None;
         }
         let cloud = self
@@ -477,7 +482,8 @@ impl ApplicationView {
         let account = cx
             .try_global::<crate::product::account::Account>()
             .filter(|_| cloud);
-        let signed_in = account.map(|account| account.signed_in());
+        // A kept sign-in whose account can't load offline is still signed in.
+        let signed_in = account.map(|account| account.signed_in() || account.stored_sign_in);
         let hosted = self
             .notifications
             .preferences

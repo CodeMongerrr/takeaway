@@ -197,9 +197,34 @@ pub struct User {
 pub struct Account {
     pub user: Option<User>,
     pub claims: Option<Claims>,
+    /// A sign-in is kept on this device. Set even while `user` can't load because the server
+    /// is out of reach; only signing out or a refused sign-in clears it.
+    pub stored_sign_in: bool,
 }
 
 impl Global for Account {}
+
+/// Set in staging and stable builds that sign in through the platform: the app needs an
+/// account before it opens, whatever AI it uses.
+pub struct Required;
+
+impl Global for Required {}
+
+/// The builds people download. A build from source, with no channel, runs signed out.
+pub fn official(channel: Option<takeaway_desktop_identity::Channel>) -> bool {
+    use takeaway_desktop_identity::Channel;
+    matches!(channel, Some(Channel::Staging | Channel::Stable))
+}
+
+pub fn required(cx: &App) -> bool {
+    cx.has_global::<Required>()
+}
+
+/// The app shows only the sign-in step: an official build with no sign-in kept. A kept sign-in
+/// the server can't be reached to check still opens the app.
+pub fn gated(cx: &App) -> bool {
+    required(cx) && !current(cx).stored_sign_in
+}
 
 impl Account {
     pub fn signed_in(&self) -> bool {
@@ -411,6 +436,14 @@ mod tests {
     }
 
     #[test]
+    fn only_downloaded_builds_need_an_account() {
+        use takeaway_desktop_identity::Channel;
+        assert!(official(Some(Channel::Staging)) && official(Some(Channel::Stable)));
+        assert!(!official(Some(Channel::Dev)) && !official(Some(Channel::Nightly)));
+        assert!(!official(None));
+    }
+
+    #[test]
     fn signed_out_or_loading_accounts_have_no_hosted_access() {
         let mut account = Account {
             user: Some(User {
@@ -419,6 +452,7 @@ mod tests {
                 created_at: None,
             }),
             claims: Some(left(LANGUAGE, 1.)),
+            stored_sign_in: true,
         };
         assert!(account.has(LANGUAGE) && account.has_any());
         account.user = None;
