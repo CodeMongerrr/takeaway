@@ -57,6 +57,8 @@ mod imp {
     static DRAINED: AtomicBool = AtomicBool::new(false);
     static PENDING: AtomicBool = AtomicBool::new(false);
 
+    // Never hold a terminate gpui sent for `cx.quit()`: it arrives inside a main-queue block,
+    // and no reply can run until that block returns. So every `cx.quit()` follows `drained()`.
     extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
         let drained = DRAINED.load(Ordering::SeqCst);
         // One drain answers every terminate asked while it runs.

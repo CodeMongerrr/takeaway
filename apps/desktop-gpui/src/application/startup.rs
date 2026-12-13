@@ -386,7 +386,11 @@ pub fn gate(window: &mut Window, cx: &mut App) -> Option<Div> {
                                             quit_focus.focus(window, cx);
                                             cx.stop_propagation();
                                         })
-                                        .on_click(|_, _, cx| cx.quit())
+                                        .on_click(|_, _, cx| {
+                                            // A refused library has no runtime to drain.
+                                            crate::platform::terminate::drained();
+                                            cx.quit()
+                                        })
                                         .child(quit.text)
                                 }),
                         )

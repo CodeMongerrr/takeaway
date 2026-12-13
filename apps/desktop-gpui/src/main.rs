@@ -203,6 +203,7 @@ fn main() -> anyhow::Result<()> {
             }
             Err(error) => {
                 tracing::error!(%error, "native window could not open");
+                desktop_gpui::platform::terminate::drained();
                 cx.quit();
             }
         }
