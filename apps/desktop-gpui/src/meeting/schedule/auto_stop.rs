@@ -68,18 +68,30 @@ pub fn shows_active_meeting(inspections: &[Inspection], app_ids: &[String]) -> b
     inspections.iter().any(|inspection| {
         app_ids.contains(&inspection.app.id)
             && inspection.active_call
-            && inspection.accessibility_trusted
+            && certain(inspection)
             && inspection.platform != MeetingPlatform::Unknown
             && inspection
                 .window_title
                 .as_deref()
                 .is_some_and(|title| !title.trim().is_empty())
-            && !inspection.warnings.iter().any(|warning| {
-                let warning = warning.to_lowercase();
-                warning.contains("ambiguous")
-                    || warning.contains("incomplete")
-                    || warning.contains("no uniquely validated")
-            })
+    })
+}
+
+/// The window was read with accessibility and nothing about it was ambiguous.
+fn certain(inspection: &Inspection) -> bool {
+    inspection.accessibility_trusted
+        && !inspection.warnings.iter().any(|warning| {
+            let warning = warning.to_lowercase();
+            warning.contains("ambiguous")
+                || warning.contains("incomplete")
+                || warning.contains("no uniquely validated")
+        })
+}
+
+/// Whether an inspection reads a meeting app's window with certainty and finds no call.
+fn shows_ended_meeting(inspections: &[Inspection], app_ids: &[String]) -> bool {
+    inspections.iter().any(|inspection| {
+        app_ids.contains(&inspection.app.id) && !inspection.active_call && certain(inspection)
     })
 }
 
@@ -178,8 +190,14 @@ impl Pending {
             {
                 Verdict::Recheck
             }
-            // A browser tab closing does not prove the call ended, so ask first.
-            Some(_) if !self.candidates.iter().any(|id| is_browser(id)) => Verdict::Stop,
+            // A browser tab closing does not prove the call ended, and neither does a window
+            // Takeaway couldn't read with certainty, so those ask first.
+            Some(inspections)
+                if !self.candidates.iter().any(|id| is_browser(id))
+                    && shows_ended_meeting(inspections, &self.candidates) =>
+            {
+                Verdict::Stop
+            }
             _ => Verdict::Prompt,
         }
     }
@@ -328,6 +346,20 @@ mod tests {
             Verdict::Recheck
         );
         assert_eq!(pending.decide(&triggers, None), Verdict::Prompt);
+        // Unsure readings ask instead: no window, no accessibility, or an ambiguous one.
+        assert_eq!(pending.decide(&triggers, Some(&[])), Verdict::Prompt);
+        let mut untrusted = inspection(&zoom(), false);
+        untrusted.accessibility_trusted = false;
+        assert_eq!(
+            pending.decide(&triggers, Some(&[untrusted])),
+            Verdict::Prompt
+        );
+        let mut ambiguous = inspection(&zoom(), false);
+        ambiguous.warnings = vec!["Ambiguous meeting window".into()];
+        assert_eq!(
+            pending.decide(&triggers, Some(&[ambiguous])),
+            Verdict::Prompt
+        );
     }
 
     #[test]
