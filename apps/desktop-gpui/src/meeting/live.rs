@@ -114,26 +114,29 @@ impl LiveState {
 
 /// The warning for the capture's health, if any.
 pub fn capture_warning(health: &Health, interrupted: bool) -> Option<&'static str> {
-    let warning =
-        if health.unavailable || (health.mic == Some(false) && health.speaker == Some(false)) {
-            "No audio is being captured"
-        } else if health.mic == Some(false) {
-            if health.speaker == Some(true) {
-                "Microphone unavailable. System audio continues"
-            } else {
-                "Microphone unavailable"
-            }
-        } else if health.speaker == Some(false) {
-            if health.mic == Some(true) {
-                "System audio unavailable. Microphone capture continues"
-            } else {
-                "System audio unavailable"
-            }
-        } else if interrupted {
-            "Audio capture was interrupted"
+    let warning = if health.disk_full {
+        "Your disk is full, so audio isn't being saved. Free up space to record."
+    } else if health.unavailable || (health.mic == Some(false) && health.speaker == Some(false)) {
+        "No audio is being captured"
+    } else if health.mic == Some(false) {
+        if health.speaker == Some(true) {
+            "Microphone unavailable. System audio continues"
         } else {
-            return None;
-        };
+            "Microphone unavailable"
+        }
+    } else if health.speaker == Some(false) {
+        if health.mic == Some(true) {
+            "System audio unavailable. Microphone capture continues"
+        } else {
+            "System audio unavailable"
+        }
+    } else if interrupted {
+        "Audio capture was interrupted"
+    } else if health.disk_low {
+        "Your disk is almost full. Free up space to keep recording."
+    } else {
+        return None;
+    };
     Some(warning)
 }
 
@@ -165,7 +168,7 @@ mod tests {
         listening.health = Health {
             mic: Some(false),
             speaker: Some(true),
-            unavailable: false,
+            ..Health::default()
         };
         let live = state.apply(listening).unwrap();
         assert_eq!(live.mode, SessionMode::Active);
@@ -173,6 +176,20 @@ mod tests {
         assert_eq!(
             live.warning.as_deref(),
             Some("Microphone unavailable. System audio continues")
+        );
+
+        // The disk filling up is a warning, not an interruption, until audio stops saving.
+        let mut low = update(Phase::Listening);
+        low.health.disk_low = true;
+        assert_eq!(
+            state.apply(low).unwrap().warning.as_deref(),
+            Some("Your disk is almost full. Free up space to keep recording.")
+        );
+        let mut full = update(Phase::Listening);
+        full.health.disk_full = true;
+        assert_eq!(
+            state.apply(full).unwrap().warning.as_deref(),
+            Some("Your disk is full, so audio isn't being saved. Free up space to record.")
         );
 
         let finalizing = state.apply(update(Phase::Finalizing)).unwrap();

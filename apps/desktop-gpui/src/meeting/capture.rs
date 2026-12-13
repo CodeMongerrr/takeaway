@@ -57,6 +57,10 @@ pub struct Health {
     pub mic: Option<bool>,
     pub speaker: Option<bool>,
     pub unavailable: bool,
+    /// The disk is nearly full; audio is still saved.
+    pub disk_low: bool,
+    /// The disk is full and audio is no longer saved.
+    pub disk_full: bool,
 }
 
 impl Health {
@@ -863,6 +867,12 @@ fn update_health(health: &mut Health, error: &str) -> Option<bool> {
         }
         "audio_mic_ready" => health.mic = Some(true),
         "audio_speaker_ready" => health.speaker = Some(true),
+        "audio_disk_low" => health.disk_low = true,
+        "audio_disk_ok" => health.disk_low = false,
+        _ if error.contains("Disk is full") => {
+            health.disk_full = true;
+            return Some(true);
+        }
         _ if error.starts_with("audio_mic_unavailable:") => {
             health.mic = Some(false);
             return Some(true);
@@ -1367,6 +1377,23 @@ mod callback_tests {
                     && active.error.is_none()
                     && !active.audio_interrupted
             );
+        }
+        // A nearly full disk is a warning that clears, with no raw error and no interruption.
+        adapter.emit_error(audio("audio_disk_low"));
+        {
+            let state = state.lock().unwrap();
+            let active = state.lifecycle.active().unwrap();
+            assert!(active.health.disk_low && active.error.is_none() && !active.audio_interrupted);
+        }
+        adapter.emit_error(audio("audio_disk_ok"));
+        adapter.emit_error(audio(
+            "audio_storage_unavailable: Disk is full: audio saving stopped",
+        ));
+        {
+            let state = state.lock().unwrap();
+            let active = state.lifecycle.active().unwrap();
+            assert!(!active.health.disk_low && active.health.disk_full);
+            assert!(active.error.is_none());
         }
         adapter.emit_error(audio("audio_stream_failed"));
         let state = state.lock().unwrap();
