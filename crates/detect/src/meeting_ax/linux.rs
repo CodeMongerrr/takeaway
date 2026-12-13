@@ -1069,12 +1069,12 @@ mod tests {
 
         let roots = slack_chat_roots_from_windows(vec![
             (
-                Some("test (Channel) - Jino Labs - Slack".to_string()),
+                Some("test (Channel) - Acme - Slack".to_string()),
                 main,
                 true,
             ),
             (
-                Some("test - Jino Labs - Slack".to_string()),
+                Some("test - Acme - Slack".to_string()),
                 vec![composer, message],
                 true,
             ),

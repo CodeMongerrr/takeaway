@@ -26,7 +26,7 @@ fn test_slack_huddle_requires_huddle_label_and_enabled_leave_control() {
 fn test_slack_huddle_rejects_channel_window_title_without_huddle_identity() {
     assert_eq!(
         slack_huddle_context(&[
-            node(0, "AXWindow", "test - Jino Labs - Slack", None),
+            node(0, "AXWindow", "test - Acme - Slack", None),
             node(1, "AXToolbar", "Huddles actions", None),
             node(2, "AXButton", "Leave Huddle", None),
         ]),
@@ -35,7 +35,7 @@ fn test_slack_huddle_rejects_channel_window_title_without_huddle_identity() {
 
     assert_eq!(
         slack_huddle_context(&[
-            node(0, "AXWindow", "test - Jino Labs - Slack", None),
+            node(0, "AXWindow", "test - Acme - Slack", None),
             node(1, "AXButton", "Leave Huddle", None),
         ]),
         None
