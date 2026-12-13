@@ -464,3 +464,12 @@ fn apply_stored_preferences_keeps_english_for_another_main_language(cx: &mut gpu
     );
     block_on(runtime.shutdown()).unwrap();
 }
+
+#[test]
+fn recording_others_starts_only_once_someone_turns_it_on() {
+    let snapshot = decode(&[]).unwrap();
+    assert_eq!(
+        snapshot["auto_start_scheduled_meetings"].value,
+        json!(false)
+    );
+}

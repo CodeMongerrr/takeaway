@@ -39,7 +39,7 @@ With **Event notifications** turned on in **Settings** under **Notifications**, 
 
 **Settings** under **Meetings** has three switches for this.
 
-- **Start when meeting begins** starts recording when a calendar meeting with a link begins.
+- **Start when meeting begins** is off until you turn it on. Then it starts recording when a calendar meeting with a link begins.
 - **Join scheduled meetings** also opens the meeting link for you.
 - **Stop when meeting ends** stops recording when the calling app lets go of the microphone. If Takeaway is unsure, it asks first and stops after 30 seconds.
 
