@@ -19,7 +19,17 @@ const DB_OPEN_LOCK_RETRIES: u32 = 12;
 const DB_OPEN_LOCK_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 pub(crate) struct ProfileLease {
-    _files: Vec<File>,
+    files: Vec<File>,
+}
+
+impl Drop for ProfileLease {
+    fn drop(&mut self) {
+        // A child spawned meanwhile shares these files until it execs, so closing them alone
+        // can leave the profile held for a moment after shutdown. Unlocking frees it at once.
+        for file in &self.files {
+            let _ = file.unlock();
+        }
+    }
 }
 
 fn suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -114,7 +124,7 @@ impl ProfileLease {
                 None => return Ok(Err(path)),
             }
         }
-        Ok(Ok(Self { _files: files }))
+        Ok(Ok(Self { files }))
     }
 }
 
@@ -162,4 +172,27 @@ pub(crate) async fn open(
         return Err(failure(error));
     }
     Ok(db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_lease_frees_the_profile_while_a_child_still_shares_its_files() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Profile {
+            database: root.path().join("library.sqlite"),
+        };
+        let lease = ProfileLease::try_acquire(&profile, None).unwrap().unwrap();
+        // What a child spawned while the lease is held keeps until it execs.
+        let shared: Vec<File> = lease
+            .files
+            .iter()
+            .map(|file| file.try_clone().unwrap())
+            .collect();
+        drop(lease);
+        assert!(ProfileLease::try_acquire(&profile, None).unwrap().is_ok());
+        drop(shared);
+    }
 }
