@@ -75,17 +75,17 @@ pub fn tier_screen(dialog: &Dialog) -> Option<(&'static str, &'static str, &'sta
             &[AddWorkEmail, KeepGoing],
         ),
         Dialog::NoTrial(NoTrial::Disposable) => (
-            "This email can't start a hosted trial.",
+            "This email can't start a hosted trial",
             NO_TRIAL_LINE,
             &[OnDevice, OwnKey, SeePlans],
         ),
         Dialog::NoTrial(NoTrial::Used) => (
-            "This Mac or email already had a free trial.",
+            "This Mac or email already had a free trial",
             NO_TRIAL_LINE,
             &[OnDevice, OwnKey, SeePlans],
         ),
         Dialog::Ended => (
-            "Your free hours are used up.",
+            "Your free hours are used up",
             "Add a work or school email for more. Or pick a plan.",
             &[AddWorkEmail, SeePlans, OnDevice, OwnKey],
         ),
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(
             screen(Dialog::NoTrial(NoTrial::Disposable)),
             (
-                "This email can't start a hosted trial.",
+                "This email can't start a hosted trial",
                 line,
                 &[OnDevice, OwnKey, SeePlans][..]
             )
@@ -703,7 +703,7 @@ mod tests {
         assert_eq!(
             screen(Dialog::NoTrial(NoTrial::Used)),
             (
-                "This Mac or email already had a free trial.",
+                "This Mac or email already had a free trial",
                 line,
                 &[OnDevice, OwnKey, SeePlans][..]
             )
@@ -711,7 +711,7 @@ mod tests {
         assert_eq!(
             screen(Dialog::Ended),
             (
-                "Your free hours are used up.",
+                "Your free hours are used up",
                 "Add a work or school email for more. Or pick a plan.",
                 &[AddWorkEmail, SeePlans, OnDevice, OwnKey][..]
             )

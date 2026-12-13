@@ -1239,7 +1239,7 @@ mod tests {
         let used = TrialPhase::NoTrial(crate::product::account::NoTrial::Used);
         assert_eq!(
             tier_screen(Some(&used)).map(|(title, _)| title),
-            Some("This Mac or email already had a free trial.")
+            Some("This Mac or email already had a free trial")
         );
         assert_eq!(tier_screen(Some(&TrialPhase::AlreadyPaid)), None);
     }

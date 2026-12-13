@@ -873,11 +873,11 @@ msgstr "See plans"
 msgid "Stop recording and quit?"
 msgstr "Stop recording and quit?"
 
-msgid "This email can't start a hosted trial."
-msgstr "This email can't start a hosted trial."
+msgid "This email can't start a hosted trial"
+msgstr "This email can't start a hosted trial"
 
-msgid "This Mac or email already had a free trial."
-msgstr "This Mac or email already had a free trial."
+msgid "This Mac or email already had a free trial"
+msgstr "This Mac or email already had a free trial"
 
 msgid "Use on-device"
 msgstr "Use on-device"
@@ -1900,8 +1900,8 @@ msgstr "Your computer went to sleep, so the recording stopped. What was recorded
 msgid "Your account is ready."
 msgstr "Your account is ready."
 
-msgid "Your free hours are used up."
-msgstr "Your free hours are used up."
+msgid "Your free hours are used up"
+msgstr "Your free hours are used up"
 
 msgid "Your free trial was used. Choose a plan to keep getting transcripts and notes."
 msgstr "Your free trial was used. Choose a plan to keep getting transcripts and notes."
