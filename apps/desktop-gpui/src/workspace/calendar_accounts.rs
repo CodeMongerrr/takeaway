@@ -166,12 +166,19 @@ impl CalendarAccounts for HostCalendarAccounts {
             if apple {
                 accounts.push((CalendarProviderType::Apple, "apple".to_owned()));
             }
-            // Offline or not connected: Google simply isn't part of this sync.
-            if let Ok(GoogleCalendar::Token(_)) = calendar.google_calendar().await {
-                accounts.push((
+            // Offline or signed out: Google simply isn't part of this sync.
+            match calendar.google_calendar().await {
+                Ok(GoogleCalendar::Token(_)) => accounts.push((
                     CalendarProviderType::Google,
                     crate::product::local::calendar::GOOGLE_CONNECTION.to_owned(),
-                ));
+                )),
+                // Disconnected or revoked: its cached events are deleted, not kept.
+                Ok(GoogleCalendar::NotConnected) => {
+                    if let Err(error) = calendar.forget_google(&runtime).await {
+                        tracing::warn!(%error, "could not delete Google Calendar events");
+                    }
+                }
+                _ => {}
             }
             if let Ok(OutlookCalendar::Token(_)) = calendar.outlook_calendar().await {
                 accounts.push((

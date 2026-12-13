@@ -552,6 +552,47 @@ impl CalendarService {
             .await
     }
 
+    /// Google access ended (disconnected at the account page or revoked at Google): deletes
+    /// every cached Google event and its hidden flag, like `discover` does for a removed
+    /// calendar but for good. Notes made from those events keep their own copy, and calendar
+    /// rows stay so connecting again keeps each calendar's switch.
+    pub async fn forget_google(&self, runtime: &RuntimeHandle) -> Result<()> {
+        const GOOGLE: &str = "(provider='google' OR calendar_id IN (SELECT id FROM calendars WHERE provider='google'))";
+        let mut statements = Vec::new();
+        for (setting, key, column) in [
+            ("ignored_events", "$.tracking_id", "tracking_id_event"),
+            ("ignored_recurring_series", "$.id", "recurrence_series_id"),
+        ] {
+            // Never fails on a malformed list, so the events below always go.
+            let list = "json_each(CASE WHEN json_valid(app_settings.value_json) AND json_type(app_settings.value_json)='array' THEN app_settings.value_json ELSE '[]' END)";
+            let google_entry = format!(
+                "coalesce(CASE WHEN item.type='object' THEN json_extract(item.value,'{key}') END,'') IN (SELECT {column} FROM events WHERE {GOOGLE} AND {column}<>'')"
+            );
+            // shortcut: a list holding anything but objects (never written by the app) is left as is.
+            statements.push(DbStatement {
+                expected_rows_affected: None,
+                sql: format!("UPDATE app_settings SET value_json=(SELECT json_group_array(json(item.value)) FROM {list} AS item WHERE NOT {google_entry}),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id='{setting}' AND id NOT IN (SELECT id FROM managed_app_settings) AND NOT EXISTS(SELECT 1 FROM {list} AS item WHERE item.type<>'object') AND EXISTS(SELECT 1 FROM {list} AS item WHERE {google_entry})"),
+                params: vec![],
+            });
+        }
+        statements.push(DbStatement {
+            expected_rows_affected: None,
+            sql: format!("DELETE FROM events WHERE {GOOGLE}"),
+            params: vec![],
+        });
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute_transaction(statements)
+                    .await
+                    .map_err(failure)?;
+                Ok(())
+            })?
+            .receive()
+            .await
+    }
+
     pub async fn toggle(
         &self,
         runtime: &RuntimeHandle,
@@ -828,6 +869,87 @@ ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn forgetting_google_deletes_its_events_and_hidden_flags_but_keeps_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: root.path().join("test.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let seed = [
+            "INSERT INTO calendars (id,provider,enabled) VALUES ('g','google',1),('a','apple',1)",
+            "INSERT INTO events (id,calendar_id,provider,tracking_id_event,recurrence_series_id,title,deleted_at) VALUES
+                ('g1','g','google','gt1','gs','Google planning',NULL),
+                ('g2','g','google','gt2','','Old Google event','2026-09-01T00:00:00Z'),
+                ('a1','a','apple','at1','as','Apple standup',NULL)",
+            r#"INSERT INTO app_settings (id,value_json) VALUES
+                ('ignored_events','[{"tracking_id":"gt1","last_seen":"x"},{"tracking_id":"at1","last_seen":"x"},{"last_seen":"x"}]'),
+                ('ignored_recurring_series','[{"id":"gs","last_seen":"x"},"legacy"]')"#,
+            "INSERT INTO sessions (id,title,event_id) VALUES ('note','Google planning','g1')",
+        ];
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute_transaction(
+                        seed.into_iter()
+                            .map(|sql| DbStatement {
+                                expected_rows_affected: None,
+                                sql: sql.into(),
+                                params: vec![],
+                            })
+                            .collect(),
+                    )
+                    .await
+                    .map_err(failure)
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        CalendarService::new()
+            .forget_google(&runtime)
+            .await
+            .unwrap();
+        let read = |sql: &'static str| {
+            let reply = runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(sql.into(), vec![])
+                        .await
+                        .map_err(failure)
+                })
+                .unwrap();
+            async move { reply.receive().await.unwrap() }
+        };
+        let events = read("SELECT id FROM events ORDER BY id").await;
+        assert_eq!(events, vec![json!({"id":"a1"})]);
+        let settings =
+            read("SELECT value_json FROM app_settings WHERE id LIKE 'ignored_%' ORDER BY id").await;
+        let lists: Vec<Value> = settings
+            .iter()
+            .map(|row| serde_json::from_str(row["value_json"].as_str().unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            lists,
+            vec![
+                json!([{"tracking_id":"at1","last_seen":"x"},{"last_seen":"x"}]),
+                json!([{"id":"gs","last_seen":"x"},"legacy"]),
+            ]
+        );
+        assert_eq!(
+            read("SELECT id FROM sessions WHERE deleted_at IS NULL").await,
+            vec![json!({"id":"note"})]
+        );
+        assert_eq!(
+            read("SELECT count(*) AS n FROM calendars").await,
+            vec![json!({"n":2})]
+        );
+        runtime.shutdown().await.unwrap();
+    }
 
     #[tokio::test]
     async fn event_aliases_preserve_ignore_state_and_unrecognized_fields() {
