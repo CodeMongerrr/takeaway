@@ -455,30 +455,7 @@ impl OnboardingView {
         if self.state.signed_in {
             self.check_calendars(cx);
         }
-        let trial_days = account
-            .claims
-            .as_ref()
-            .and_then(|claims| claims.trial_days_left(crate::product::account::now()));
-        let claims = account.claims.clone().unwrap_or_default();
-        let phase = id.map(|_| {
-            if let Some(why) = claims.no_trial() {
-                TrialPhase::NoTrial(why)
-            } else if trial_days.is_some() && claims.small_trial() {
-                TrialPhase::Small
-            } else if trial_days.is_some() {
-                TrialPhase::Started {
-                    days: trial_days.map(|days| days as u32),
-                }
-            } else if account.has_any() {
-                TrialPhase::AlreadyPaid
-            } else if account.claims.as_ref().and_then(|claims| claims.offer())
-                == Some(crate::product::account::Offer::Checkout)
-            {
-                TrialPhase::Checkout
-            } else {
-                TrialPhase::NotEligible
-            }
-        });
+        let phase = id.map(|_| TrialPhase::of(&account, crate::product::account::now()));
         self.state.trial = phase.clone();
         cx.notify();
         let Some(delay) = phase.and_then(|phase| phase.continue_after_ms()) else {

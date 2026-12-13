@@ -1823,4 +1823,77 @@ mod tests {
         assert!(store.0.lock().unwrap().is_none());
         assert!(platform.access_token().await.is_err());
     }
+
+    /// Platform's live staging trial matrix, 13 Dec: each real allowance through the parser to
+    /// the account step and the trial dialog. A refused trial reports the calendar month with
+    /// nothing left, so only its tier may decide the screen.
+    #[test]
+    fn each_staging_trial_payload_picks_its_screen() {
+        use crate::product::account::NoTrial;
+        use crate::product::onboarding::TrialPhase;
+        use crate::product::trial::Dialog;
+        // 2026-12-13T17:00:00Z, just after the matrix ran.
+        let now = 1_797_181_200;
+        let me = Me {
+            id: "user".into(),
+            email: None,
+        };
+        let cases = [
+            (
+                "own domain",
+                r#"{"plan":"trial","status":"trialing","period":{"start":"2026-12-13T16:22:56.174Z","end":"2026-12-27T16:22:56.174Z"},"limits":{"transcribe_seconds":108000,"ai_tokens":1000000},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":108000,"ai_tokens":1000000},"trialAvailable":false,"trial":{"tier":"full"}}"#,
+                TrialPhase::Started { days: Some(14) },
+                Some(Dialog::Started { days: 14 }),
+            ),
+            (
+                ".edu",
+                r#"{"plan":"trial","status":"trialing","period":{"start":"2026-12-13T16:23:01.691Z","end":"2026-12-27T16:23:01.691Z"},"limits":{"transcribe_seconds":108000,"ai_tokens":1000000},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":108000,"ai_tokens":1000000},"trialAvailable":false,"trial":{"tier":"full"}}"#,
+                TrialPhase::Started { days: Some(14) },
+                Some(Dialog::Started { days: 14 }),
+            ),
+            (
+                "gmail",
+                r#"{"plan":"trial","status":"trialing","period":{"start":"2026-12-13T16:23:07.674Z","end":"2026-12-27T16:23:07.674Z"},"limits":{"transcribe_seconds":18000,"ai_tokens":1000000},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":18000,"ai_tokens":1000000},"trialAvailable":false,"trial":{"tier":"small","growUrl":"https://account.example.com/account/work-email?app=takeaway"}}"#,
+                TrialPhase::Small,
+                Some(Dialog::Small),
+            ),
+            (
+                "same gmail, new Mac",
+                r#"{"plan":"none","status":"none","period":{"start":"2026-12-01T00:00:00.000Z","end":"2027-01-01T00:00:00.000Z"},"limits":{"transcribe_seconds":0,"ai_tokens":0},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":0,"ai_tokens":0},"trialAvailable":false,"trial":{"tier":"none","why":"used"}}"#,
+                TrialPhase::NoTrial(NoTrial::Used),
+                Some(Dialog::NoTrial(NoTrial::Used)),
+            ),
+            (
+                "Apple relay",
+                r#"{"plan":"trial","status":"trialing","period":{"start":"2026-12-13T16:23:18.050Z","end":"2026-12-27T16:23:18.050Z"},"limits":{"transcribe_seconds":18000,"ai_tokens":1000000},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":18000,"ai_tokens":1000000},"trialAvailable":false,"trial":{"tier":"small","growUrl":"https://account.example.com/account/work-email?app=takeaway"}}"#,
+                TrialPhase::Small,
+                Some(Dialog::Small),
+            ),
+            (
+                "mailinator",
+                r#"{"plan":"none","status":"none","period":{"start":"2026-12-01T00:00:00.000Z","end":"2027-01-01T00:00:00.000Z"},"limits":{"transcribe_seconds":0,"ai_tokens":0},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":0,"ai_tokens":0},"trialAvailable":false,"trial":{"tier":"none","why":"disposable"}}"#,
+                TrialPhase::NoTrial(NoTrial::Disposable),
+                Some(Dialog::NoTrial(NoTrial::Disposable)),
+            ),
+            (
+                "second account, used Mac",
+                r#"{"plan":"none","status":"none","period":{"start":"2026-12-01T00:00:00.000Z","end":"2027-01-01T00:00:00.000Z"},"limits":{"transcribe_seconds":0,"ai_tokens":0},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":0,"ai_tokens":0},"trialAvailable":false,"trial":{"tier":"none","why":"used"}}"#,
+                TrialPhase::NoTrial(NoTrial::Used),
+                Some(Dialog::NoTrial(NoTrial::Used)),
+            ),
+            (
+                "small grown to full",
+                r#"{"plan":"trial","status":"trialing","period":{"start":"2026-12-13T16:23:07.674Z","end":"2026-12-27T16:23:07.674Z"},"limits":{"transcribe_seconds":108000,"ai_tokens":1000000},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":108000,"ai_tokens":1000000},"trialAvailable":false,"trial":{"tier":"full"}}"#,
+                TrialPhase::Started { days: Some(14) },
+                Some(Dialog::Started { days: 14 }),
+            ),
+        ];
+        for (name, json, phase, dialog) in cases {
+            let allowance: Allowance = serde_json::from_str(json).unwrap();
+            let account = account_from(&me, &allowance);
+            assert_eq!(TrialPhase::of(&account, now), phase, "{name}");
+            let shown = crate::product::trial::next(&account, now, &Default::default());
+            assert_eq!(shown.map(|(dialog, _)| dialog), dialog, "{name}");
+        }
+    }
 }
