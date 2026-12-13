@@ -854,7 +854,7 @@ mod tests {
         serde_json::json!({
             "plan": plan, "status": status,
             "period": { "start": "2026-12-01T00:00:00Z", "end": "2099-01-01T00:00:00Z" },
-            "limits": { "transcribe_seconds": 7200 }, "used": {},
+            "limits": { "transcribe_seconds": 108000 }, "used": {},
             "remaining": { "transcribe_seconds": left }, "asOf": "2026-12-06T00:00:00Z"
         })
     }
@@ -966,7 +966,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/trial"))
             .respond_with(
-                ResponseTemplate::new(200).set_body_json(allowance("Trial", "trialing", 7200)),
+                ResponseTemplate::new(200).set_body_json(allowance("trial", "trialing", 108000)),
             )
             .expect(1)
             .mount(&server)
@@ -1062,7 +1062,7 @@ mod tests {
         use crate::product::account::Offer;
         // (trialAvailable, what startTrial returns, starts asked for, the offer after)
         let cases = [
-            (Some(true), allowance("trial", "trialing", 7200), 1, None),
+            (Some(true), allowance("trial", "trialing", 108000), 1, None),
             (
                 Some(false),
                 serde_json::Value::Null,
