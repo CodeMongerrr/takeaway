@@ -368,6 +368,17 @@ fn onboarding_steps_have_headings_and_named_actions() {
             tree.outline()
         );
         assert_named(&tree, "permissions");
+        // The microphone alone is enough to go on; the other two grants are recommended.
+        assert!(tree.try_find(Role::Button, "Continue").is_none());
+        preview(
+            Step::Permissions,
+            State {
+                microphone: Access::Authorized,
+                ..State::default()
+            },
+        );
+        app.settle();
+        app.tree().find(Role::Button, "Continue");
     } else {
         preview(Step::Login, granted.clone());
         app.open(Route::Onboarding);

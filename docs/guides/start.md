@@ -13,10 +13,12 @@ The first time you open Takeaway, it takes you through setup. Setup has four ste
 Takeaway records your voice and everyone else on the call. Click **Allow** beside each row.
 
 - **Microphone** is your voice. Takeaway needs it to record.
-- **System audio** is everyone else on the call.
-- **Accessibility** lets Takeaway read the meeting controls and the visible chat.
+- **System audio** is recommended. It adds everyone else on the call.
+- **Accessibility** is recommended. It lets Takeaway read the meeting controls and the visible chat.
 
-A row shows **Allowed** when it is done. If a button reads **Open System Settings**, click it, allow Takeaway there and come back. Setup moves on by itself once all three rows show **Allowed**.
+A row shows **Allowed** when it is done. If a button reads **Open System Settings**, click it, allow Takeaway there and come back. Once the microphone shows **Allowed**, click **Continue**. Setup moves on by itself once all three rows show **Allowed**. You can allow the other two later in **Settings** under **Permissions**.
+
+Tell people on the call when you record them. Some places require their consent.
 
 ## Make your account
 

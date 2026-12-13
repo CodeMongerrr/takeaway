@@ -420,24 +420,46 @@ impl OnboardingView {
             .child(row(
                 Permission::Microphone,
                 "Microphone",
-                "Your voice",
+                "Your voice. Takeaway needs this one.",
                 "product/Mic01Icon.svg",
                 cx,
             ))
             .child(row(
                 Permission::SystemAudio,
                 "System audio",
-                "Everyone else on the call",
+                "Recommended. Adds everyone else on the call.",
                 "product/VolumeHighIcon.svg",
                 cx,
             ))
             .child(row(
                 Permission::Accessibility,
                 "Accessibility",
-                "Meeting controls and the visible chat",
+                "Recommended. Adds the meeting controls and the visible chat.",
                 "product/Cursor01Icon.svg",
                 cx,
             ))
+            .child(
+                text(13., 18.)
+                    .mt_4()
+                    .text_color(colors.muted_foreground)
+                    .child(i18n::t(
+                        "Tell people on the call when you record them. Some places require their consent.",
+                        cx,
+                    )),
+            )
+            // Only the microphone is required; all three allowed still moves on by itself.
+            .when(self.state.microphone == Access::Authorized, |column| {
+                let next = i18n::t_resolved("Continue", cx);
+                column.child(
+                    div().mt_5().flex().child(
+                        primary_button("onboarding-permissions-continue", colors)
+                            .a11y_button(next.text)
+                            .a11y_language(next.locale)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.advance(cx)))
+                            .child(next.text),
+                    ),
+                )
+            })
             .into_any_element()
     }
 
@@ -853,7 +875,7 @@ impl Render for OnboardingView {
                 Heading {
                     title: "Let Takeaway listen",
                     why: i18n::t(
-                        "Takeaway records your voice and everyone else on the call. Accessibility lets it read the meeting controls and the visible chat.",
+                        "Allow the microphone to start. The other two are recommended.",
                         cx,
                     ),
                     detail: None,

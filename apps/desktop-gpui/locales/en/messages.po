@@ -152,6 +152,9 @@ msgstr "All time"
 msgid "Allow"
 msgstr "Allow"
 
+msgid "Allow the microphone to start. The other two are recommended."
+msgstr "Allow the microphone to start. The other two are recommended."
+
 msgid "Allowed"
 msgstr "Allowed"
 
@@ -851,6 +854,15 @@ msgstr "Waiting to transcribe. Sign in to start."
 
 msgid "What you've recorded so far is saved."
 msgstr "What you've recorded so far is saved."
+
+msgid "Recommended. Adds everyone else on the call."
+msgstr "Recommended. Adds everyone else on the call."
+
+msgid "Recommended. Adds the meeting controls and the visible chat."
+msgstr "Recommended. Adds the meeting controls and the visible chat."
+
+msgid "Tell people on the call when you record them. Some places require their consent."
+msgstr "Tell people on the call when you record them. Some places require their consent."
 
 msgid "Write my notes"
 msgstr "Write my notes"
@@ -1882,9 +1894,6 @@ msgstr "Takeaway is locked"
 msgid "Takeaway quit unexpectedly."
 msgstr "Takeaway quit unexpectedly."
 
-msgid "Takeaway records your voice and everyone else on the call. Accessibility lets it read the meeting controls and the visible chat."
-msgstr "Takeaway records your voice and everyone else on the call. Accessibility lets it read the meeting controls and the visible chat."
-
 msgid "Takeaway reminds you when a meeting starts and names the note after it."
 msgstr "Takeaway reminds you when a meeting starts and names the note after it."
 
@@ -2182,6 +2191,9 @@ msgstr "Your trial has ended"
 
 msgid "Your trial just started"
 msgstr "Your trial just started"
+
+msgid "Your voice. Takeaway needs this one."
+msgstr "Your voice. Takeaway needs this one."
 
 msgid "Your week at a glance"
 msgstr "Your week at a glance"
