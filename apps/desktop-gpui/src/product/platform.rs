@@ -256,6 +256,8 @@ pub struct Platform {
     google: Mutex<Option<(String, u64)>>,
     /// The same for Microsoft Graph.
     outlook: Mutex<Option<(String, u64)>>,
+    /// When the plan was last asked for, so rechecks stay occasional.
+    checked_at: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// Whether Takeaway can read the person's Google Calendar right now.
@@ -304,6 +306,7 @@ impl Platform {
             account: watch::channel(Account::default()).0,
             google: Mutex::new(None),
             outlook: Mutex::new(None),
+            checked_at: std::sync::Mutex::new(None),
         })
     }
 
@@ -552,6 +555,10 @@ impl Platform {
 
     /// Loads who is signed in and their plan, and starts the trial for a new account.
     pub async fn refresh_account(&self) -> Result<()> {
+        *self
+            .checked_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
         if self.tokens.lock().await.is_none() {
             self.account.send_replace(Account::default());
             return Ok(());
@@ -571,6 +578,19 @@ impl Platform {
         }
         self.account.send_replace(account_from(&me, &allowance));
         Ok(())
+    }
+
+    /// Reloads the plan unless it was asked for within `within`.
+    pub async fn refresh_if_older(&self, within: Duration) -> Result<()> {
+        let fresh = self
+            .checked_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|at| at.elapsed() < within);
+        if fresh {
+            return Ok(());
+        }
+        self.refresh_account().await
     }
 
     /// Ends this sign-in at the platform (RFC 7009) and forgets it here.
@@ -713,8 +733,12 @@ impl Platform {
     pub async fn provider_access(&self) -> Result<CloudAccess> {
         let access_token = self.access_token().await?;
         // Right after launch the plan may not be loaded yet; an unloaded plan isn't an empty one.
-        if self.account().claims.is_none() {
+        // A spent one may have been bought since, on the website or after the checkout poll.
+        let loaded = self.account();
+        if loaded.claims.is_none() {
             let _ = self.refresh_account().await;
+        } else if !loaded.has(TRANSCRIPTION) || !loaded.has(LANGUAGE) {
+            let _ = self.refresh_if_older(Duration::from_secs(60)).await;
         }
         let account = self.account();
         Ok(CloudAccess {
@@ -993,6 +1017,41 @@ mod tests {
         let access = platform.provider_access().await.unwrap();
         assert!(access.speech && !access.language);
         assert_eq!(access.user_id, "usr_1");
+    }
+
+    #[tokio::test]
+    async fn a_plan_bought_elsewhere_reaches_the_app_before_a_refusal() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "usr_1" })),
+            )
+            .mount(&server)
+            .await;
+        let spent = Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(allowance("light", "active", 0)))
+            .mount_as_scoped(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let platform = platform(&server, store).await;
+        platform.refresh_account().await.unwrap();
+        assert!(!platform.provider_access().await.unwrap().speech);
+        drop(spent);
+        // Bought on the website meanwhile, and a minute has passed since the last look.
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(allowance("medium", "active", 126_000)),
+            )
+            .mount(&server)
+            .await;
+        *platform.checked_at.lock().unwrap() = None;
+        assert!(platform.provider_access().await.unwrap().speech);
     }
 
     #[tokio::test]

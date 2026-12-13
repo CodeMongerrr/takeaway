@@ -181,6 +181,17 @@ impl ApplicationView {
                     this.main_window_active = active;
                     if active {
                         this.floating_pinned_session = None;
+                        // A plan bought on the website shows when the person comes back.
+                        if let Some(account) =
+                            cx.try_global::<crate::application_services::PlatformAccount>()
+                        {
+                            let recheck = account.recheck(std::time::Duration::from_secs(300));
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = recheck.await;
+                                })
+                                .detach();
+                        }
                     } else if let Some(product) = &this.product {
                         product.update(cx, |product, cx| product.cancel_shortcut_capture(cx));
                     }

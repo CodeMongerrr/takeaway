@@ -164,6 +164,30 @@ impl PlatformAccount {
         })
     }
 
+    /// Reloads the plan unless it was asked for within `within`.
+    pub fn recheck(&self, within: std::time::Duration) -> BoxFuture<'static, Result<()>> {
+        let platform = self.platform.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .service(move |_| async move { platform.refresh_if_older(within).await })?
+                .receive()
+                .await
+        })
+    }
+
+    /// Whether a Google Calendar is connected, or offered at all.
+    pub fn google(&self) -> BoxFuture<'static, Result<crate::product::platform::GoogleCalendar>> {
+        let platform = self.platform.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .service(move |_| async move { platform.google_calendar().await })?
+                .receive()
+                .await
+        })
+    }
+
     /// Whether an Outlook calendar is connected, or offered at all.
     pub fn outlook(&self) -> BoxFuture<'static, Result<crate::product::platform::OutlookCalendar>> {
         let platform = self.platform.clone();
@@ -263,13 +287,14 @@ impl PlatformAccount {
                             .map_err(|_| failure("Invalid billing address"))?;
                         host.open_url(url).await?;
                         if action == Action::Checkout {
-                            // Payment lands through a webhook, so watch the plan for a few minutes.
+                            // Payment lands through a webhook and checkout can take a while, so
+                            // watch the plan for about 15 minutes.
                             let plan = |account: crate::product::account::Account| {
                                 account.claims.map(|claims| (claims.plan, claims.status))
                             };
                             let before = plan(platform.account());
                             tokio::spawn(async move {
-                                for _ in 0..10 {
+                                for _ in 0..30 {
                                     tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                                     if platform.refresh_account().await.is_ok()
                                         && plan(platform.account()) != before
