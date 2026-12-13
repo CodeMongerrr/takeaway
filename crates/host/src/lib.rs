@@ -37,6 +37,11 @@ fn format_os_version(distro: Option<&str>, version: Option<&str>) -> String {
     }
 }
 
+/// The machine's own ID: IOPlatformUUID on a Mac. Hash it before it leaves memory.
+pub fn machine_uid() -> Option<String> {
+    machine_uid::get().ok()
+}
+
 pub fn fingerprint() -> String {
     fingerprint_from(&machine_uid::get().unwrap_or_default())
 }

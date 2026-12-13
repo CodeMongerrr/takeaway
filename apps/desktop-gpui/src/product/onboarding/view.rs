@@ -459,8 +459,13 @@ impl OnboardingView {
             .claims
             .as_ref()
             .and_then(|claims| claims.trial_days_left(crate::product::account::now()));
+        let claims = account.claims.clone().unwrap_or_default();
         let phase = id.map(|_| {
-            if trial_days.is_some() {
+            if let Some(why) = claims.no_trial() {
+                TrialPhase::NoTrial(why)
+            } else if trial_days.is_some() && claims.small_trial() {
+                TrialPhase::Small
+            } else if trial_days.is_some() {
                 TrialPhase::Started {
                     days: trial_days.map(|days| days as u32),
                 }
@@ -490,6 +495,14 @@ impl OnboardingView {
             });
         })
         .detach();
+    }
+
+    /// Opens the page that adds a work or school email and moves on.
+    fn grow_trial(&mut self, cx: &mut Context<Self>) {
+        if self.live {
+            crate::product::account::grow_trial(cx);
+        }
+        self.advance(cx);
     }
 
     /// Opens checkout in the browser and moves on.

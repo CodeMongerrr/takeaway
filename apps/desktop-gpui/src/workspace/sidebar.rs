@@ -217,8 +217,11 @@ fn upgrade_message(
         };
         return Some((line, "Upgrade"));
     }
-    (claims.plan == crate::product::account::NO_PLAN && claims.trial_available == Some(false))
-        .then(|| ("Your trial has ended".to_owned(), "Choose a plan"))
+    // A trial refused at start never ended.
+    (claims.plan == crate::product::account::NO_PLAN
+        && claims.trial_available == Some(false)
+        && claims.no_trial().is_none())
+    .then(|| ("Your trial has ended".to_owned(), "Choose a plan"))
 }
 
 fn upgrade_card(colors: Theme, cx: &mut Context<WorkspaceView>) -> Option<gpui::Div> {
@@ -659,6 +662,15 @@ mod upgrade_tests {
             super::upgrade_message(&ended, now),
             Some(("Your trial has ended".into(), "Choose a plan"))
         );
+        let refused = Claims {
+            tier: Some(crate::product::account::TrialTier {
+                tier: "none".into(),
+                grow_url: None,
+                why: Some("used".into()),
+            }),
+            ..ended
+        };
+        assert_eq!(super::upgrade_message(&refused, now), None);
         let paid = Claims {
             plan: "medium".into(),
             status: "active".into(),

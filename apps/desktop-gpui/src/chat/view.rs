@@ -1122,6 +1122,28 @@ impl ChatView {
                                     )
                                 },
                             )
+                            .when(
+                                error.as_str() == crate::product::account::TRIAL_PAUSED,
+                                |pill| {
+                                    let local = crate::i18n::t_resolved("Use on-device", cx);
+                                    pill.child(
+                                        div()
+                                            .id("chat-error-on-device")
+                                            .a11y_button(local.text)
+                                            .a11y_language(local.locale)
+                                            .mt_1()
+                                            .underline()
+                                            .font_weight(crate::ui::theme::MEDIUM)
+                                            .cursor_pointer()
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.open_settings(cx)
+                                                }),
+                                            )
+                                            .child(local.text),
+                                    )
+                                },
+                            )
                             .child(
                                 div()
                                     .id("chat-retry")

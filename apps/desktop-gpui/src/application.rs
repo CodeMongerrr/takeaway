@@ -583,6 +583,12 @@ impl ApplicationView {
         .detach();
         let trial_dialogs =
             cx.new(|cx| crate::product::trial::TrialDialogs::new(runtime.clone(), cx));
+        subscriptions.push(cx.subscribe(
+            &trial_dialogs,
+            |this, _, event: &crate::product::OpenWorkspaceSection, cx| {
+                this.leave_product(Route::settings(event.0), cx)
+            },
+        ));
         #[cfg(not(target_os = "macos"))]
         cx.set_global(QuitDrainClosing(false));
         let app_weak = cx.weak_entity();
@@ -1286,6 +1292,16 @@ impl ApplicationView {
                 .localized_action(crate::i18n::t_resolved("Choose a plan", cx), |_, cx| {
                     crate::product::account::open_checkout(cx)
                 });
+        } else if message == crate::product::account::TRIAL_PAUSED {
+            let app = cx.weak_entity();
+            toast = toast.localized_action(
+                crate::i18n::t_resolved("Use on-device", cx),
+                move |_, cx| {
+                    let _ = app.update(cx, |this, cx| {
+                        this.leave_product(Route::settings("transcription"), cx)
+                    });
+                },
+            );
         }
         toasts::show(toast, cx);
     }

@@ -113,6 +113,10 @@ pub enum TrialPhase {
     Started {
         days: Option<u32>,
     },
+    /// A personal email's five-hour trial: the step offers thirty and waits.
+    Small,
+    /// Platform refused a hosted trial: the step says why and waits.
+    NoTrial(crate::product::account::NoTrial),
     /// No plan and the trial was used: checkout instead, and the step waits.
     Checkout,
     NotEligible,
@@ -124,7 +128,7 @@ impl TrialPhase {
         match self {
             Self::Started { .. } => Some(2500),
             Self::AlreadyPaid => Some(1500),
-            Self::Checkout => None,
+            Self::Small | Self::NoTrial(_) | Self::Checkout => None,
             Self::NotEligible => Some(0),
         }
     }

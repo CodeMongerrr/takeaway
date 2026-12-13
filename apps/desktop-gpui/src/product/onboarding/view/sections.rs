@@ -112,8 +112,22 @@ const GOOGLE_SIGN_IN_DISCLOSURE: &str = "Continue with Google also lets Takeaway
 /// Under "Connect Google Calendar", in the words Google's review expects.
 const GOOGLE_CALENDAR_DISCLOSURE: &str = "Takeaway can read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar.";
 
+/// The trial dialog's screen for a phase the trial's tier decides.
+fn tier_screen(trial: Option<&TrialPhase>) -> Option<(&'static str, &'static str)> {
+    use crate::product::trial::{Dialog, tier_screen};
+    let dialog = match trial? {
+        TrialPhase::Small => Dialog::Small,
+        TrialPhase::NoTrial(why) => Dialog::NoTrial(*why),
+        _ => return None,
+    };
+    tier_screen(&dialog).map(|(title, line, _)| (title, line))
+}
+
 /// What the signed-in account step says about the plan it found.
 fn signed_in_why(trial: Option<&TrialPhase>) -> &'static str {
+    if let Some((_, line)) = tier_screen(trial) {
+        return line;
+    }
     match trial {
         Some(TrialPhase::Started { .. }) => {
             "Your free trial is on. Transcripts and notes are included."
@@ -122,7 +136,9 @@ fn signed_in_why(trial: Option<&TrialPhase>) -> &'static str {
         Some(TrialPhase::Checkout) => {
             "Your free trial was used. Choose a plan to keep getting transcripts and notes."
         }
-        Some(TrialPhase::NotEligible) | None => "Your account is ready.",
+        Some(TrialPhase::NotEligible | TrialPhase::Small | TrialPhase::NoTrial(_)) | None => {
+            "Your account is ready."
+        }
     }
 }
 
@@ -557,6 +573,73 @@ impl OnboardingView {
                 })
                 .into_any_element();
         }
+        // A small or refused trial: the way to more, and the way on.
+        if let Some(phase @ (TrialPhase::Small | TrialPhase::NoTrial(_))) =
+            self.state.trial.as_ref()
+        {
+            let small = *phase == TrialPhase::Small;
+            let (first, second) = if small {
+                ("Add work email", "Keep going")
+            } else {
+                ("Keep going", "See plans")
+            };
+            let first = i18n::t_resolved(first, cx);
+            let second = i18n::t_resolved(second, cx);
+            return div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(
+                            primary_button("onboarding-trial-first", colors)
+                                .a11y_button(first.text)
+                                .a11y_language(first.locale)
+                                .py_2()
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if small {
+                                        this.grow_trial(cx)
+                                    } else {
+                                        this.advance(cx)
+                                    }
+                                }))
+                                .child(first.text),
+                        )
+                        .child(
+                            button("onboarding-trial-second")
+                                .py_2()
+                                .border_1()
+                                .border_color(colors.input)
+                                .bg(colors.card)
+                                .text_color(colors.foreground)
+                                .hover({
+                                    let accent = colors.accent;
+                                    move |style| style.bg(accent)
+                                })
+                                .a11y_button(second.text)
+                                .a11y_language(second.locale)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if small {
+                                        this.advance(cx)
+                                    } else {
+                                        this.checkout(cx)
+                                    }
+                                }))
+                                .child(second.text),
+                        ),
+                )
+                .when(small, |column| {
+                    column.child(
+                        text(13., 18.)
+                            .text_color(colors.muted_foreground)
+                            .child(i18n::t("On-device and your own key are always free.", cx)),
+                    )
+                })
+                .into_any_element();
+        }
         // Signed in: one calm line saying what they have, and the way on.
         let status = match self.state.trial.as_ref() {
             None => Some(i18n::t("Signed in", cx).into()),
@@ -656,7 +739,10 @@ impl OnboardingView {
         let label = match phase {
             TrialPhase::AlreadyPaid => "You have an active plan",
             TrialPhase::Started { .. } => "Trial started",
-            TrialPhase::Checkout | TrialPhase::NotEligible => "Continuing without trial",
+            TrialPhase::Checkout
+            | TrialPhase::NotEligible
+            | TrialPhase::Small
+            | TrialPhase::NoTrial(_) => "Continuing without trial",
         };
         let started = matches!(phase, TrialPhase::Started { .. });
         div()
@@ -924,7 +1010,8 @@ impl Render for OnboardingView {
             Step::Login => (
                 if self.state.signed_in {
                     Heading {
-                        title: "You're in",
+                        title: tier_screen(self.state.trial.as_ref())
+                            .map_or("You're in", |(title, _)| title),
                         why: i18n::t(signed_in_why(self.state.trial.as_ref()), cx),
                         detail: None,
                         skippable: false,
@@ -1079,5 +1166,15 @@ mod tests {
             assert!(!signed_in_why(Some(&phase)).contains("trial"), "{phase:?}");
         }
         assert!(!signed_in_why(None).contains("trial"));
+        assert_eq!(
+            signed_in_why(Some(&TrialPhase::Small)),
+            "Five free hours are ready. Add a work or school email and get thirty."
+        );
+        let used = TrialPhase::NoTrial(crate::product::account::NoTrial::Used);
+        assert_eq!(
+            tier_screen(Some(&used)).map(|(title, _)| title),
+            Some("This Mac or email already had a free trial.")
+        );
+        assert_eq!(tier_screen(Some(&TrialPhase::AlreadyPaid)), None);
     }
 }

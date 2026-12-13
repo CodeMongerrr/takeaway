@@ -65,6 +65,10 @@ Takeaway also connects to a few services whatever you choose.
 - If you connect Google Calendar, it reads your calendar from Google.
 - Usage data goes to PostHog and error reports to Sentry, only when you turn them on.
 
+## One free trial per Mac
+
+When your free trial starts, Takeaway sends a one-way scrambled code made from your Mac's hardware ID. It never sends or keeps the ID itself, and the code can't be turned back into it. The code is used only to allow one free trial per Mac. It's kept after you delete your account, with nothing linking it to you, so a trial can't be claimed twice.
+
 ## Deleting a meeting
 
 Deleting a meeting removes it, its recording and its transcript from Takeaway. Copies can remain in your Mac's backups, such as Time Machine, until those expire.

@@ -1,5 +1,6 @@
-//! The trial dialogs: trial started, a reminder to choose a plan as the end comes close, and trial
-//! ended. Each shows once per account, kept in `app_settings`.
+//! The trial dialogs: trial started (or the small trial's offer to grow), a reminder to choose a
+//! plan as the end comes close, no hosted trial, and trial used up. Each shows once per account,
+//! kept in `app_settings`.
 
 use std::collections::BTreeSet;
 
@@ -9,16 +10,87 @@ use serde_json::json;
 
 use crate::ui::theme::{Theme, radius, theme};
 
-use super::account::{self, Account};
+use super::account::{self, Account, NoTrial};
 use crate::ui::a11y::Accessible;
 
 const SEEN_KEY: &str = "gpui_trial_dialogs_seen";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialog {
-    Started { days: i64 },
-    Reminder { days: i64 },
+    Started {
+        days: i64,
+    },
+    /// A personal email's five-hour trial started, with the way to thirty.
+    Small,
+    Reminder {
+        days: i64,
+    },
+    /// Platform refused a hosted trial at start.
+    NoTrial(NoTrial),
+    /// The trial's time or hours are gone, on any tier.
     Ended,
+}
+
+/// A button on the trial-tier screens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    AddWorkEmail,
+    KeepGoing,
+    SeePlans,
+    OnDevice,
+    OwnKey,
+}
+
+impl Choice {
+    fn id(self) -> &'static str {
+        match self {
+            Self::AddWorkEmail => "trial-add-work-email",
+            Self::KeepGoing => "trial-keep-going",
+            Self::SeePlans => "trial-see-plans",
+            Self::OnDevice => "trial-on-device",
+            Self::OwnKey => "trial-own-key",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::AddWorkEmail => "Add work email",
+            Self::KeepGoing => "Keep going",
+            Self::SeePlans => "See plans",
+            Self::OnDevice => "Use on-device",
+            Self::OwnKey => "Use your own key",
+        }
+    }
+}
+
+const NO_TRIAL_LINE: &str = "Your account works. Use on-device or your own key, or pick a plan.";
+
+/// The title, the line under it and the buttons of the screens a trial's tier decides.
+pub fn tier_screen(dialog: &Dialog) -> Option<(&'static str, &'static str, &'static [Choice])> {
+    use Choice::*;
+    Some(match dialog {
+        Dialog::Small => (
+            "You're in.",
+            "Five free hours are ready. Add a work or school email and get thirty.",
+            &[AddWorkEmail, KeepGoing],
+        ),
+        Dialog::NoTrial(NoTrial::Disposable) => (
+            "This email can't start a hosted trial.",
+            NO_TRIAL_LINE,
+            &[OnDevice, OwnKey, SeePlans],
+        ),
+        Dialog::NoTrial(NoTrial::Used) => (
+            "This Mac or email already had a free trial.",
+            NO_TRIAL_LINE,
+            &[OnDevice, OwnKey, SeePlans],
+        ),
+        Dialog::Ended => (
+            "Your free hours are used up.",
+            "Add a work or school email for more. Or pick a plan.",
+            &[AddWorkEmail, SeePlans, OnDevice, OwnKey],
+        ),
+        Dialog::Started { .. } | Dialog::Reminder { .. } => return None,
+    })
 }
 
 /// Signed in with the plan loaded.
@@ -34,9 +106,23 @@ pub fn next(account: &Account, now: i64, seen: &BTreeSet<String>) -> Option<(Dia
     let user = &account.user.as_ref()?.id;
     let claims = account.claims.as_ref()?;
     let unseen = |key: String| (!seen.contains(&key)).then_some(key);
+    if let Some(why) = claims.no_trial() {
+        let key = unseen(format!("trial_refused_seen:{user}"))?;
+        return Some((Dialog::NoTrial(why), key));
+    }
+    let ended = || unseen(format!("trial_ended_seen:{user}")).map(|key| (Dialog::Ended, key));
     if let Some(days) = claims.trial_days_left(now) {
+        // A small trial is over once its hours are, days and AI left or not.
+        if claims.small_trial() && !claims.has(account::TRANSCRIPTION) {
+            return ended();
+        }
         if let Some(key) = unseen(format!("trial_started_seen:{user}")) {
-            return Some((Dialog::Started { days }, key));
+            let dialog = if claims.small_trial() {
+                Dialog::Small
+            } else {
+                Dialog::Started { days }
+            };
+            return Some((dialog, key));
         }
         let threshold = if days <= 3 {
             3
@@ -51,9 +137,8 @@ pub fn next(account: &Account, now: i64, seen: &BTreeSet<String>) -> Option<(Dia
         ))?;
         return Some((Dialog::Reminder { days }, key));
     }
-    if claims.trial() && !claims.has_any() {
-        let key = unseen(format!("trial_ended_seen:{user}"))?;
-        return Some((Dialog::Ended, key));
+    if claims.trial_used_up() {
+        return ended();
     }
     None
 }
@@ -105,7 +190,11 @@ impl TrialDialogs {
                 .claims
                 .as_ref()
                 .is_some_and(|claims| claims.trial_days_left(account::now()).is_some());
-            if matches!(open, Dialog::Started { .. } | Dialog::Reminder { .. }) && !in_trial {
+            if matches!(
+                open,
+                Dialog::Started { .. } | Dialog::Small | Dialog::Reminder { .. }
+            ) && !in_trial
+            {
                 self.open = None;
                 cx.notify();
             }
@@ -135,7 +224,7 @@ impl TrialDialogs {
                     ],
                 );
             }
-            Dialog::Started { .. } => {}
+            Dialog::Started { .. } | Dialog::Small | Dialog::NoTrial(_) => {}
         }
         self.open = Some(dialog);
         let write = self.runtime.submit(move |services| async move {
@@ -173,13 +262,34 @@ impl TrialDialogs {
         self.close(cx);
     }
 
-    /// Onboarding already says the trial started, so its dialog is dropped there.
+    fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        match choice {
+            Choice::AddWorkEmail => account::grow_trial(cx),
+            Choice::SeePlans => {
+                if self.open == Some(Dialog::Ended) {
+                    crate::telemetry::track("upgrade_clicked", &[("source", json!("trial_ended"))]);
+                }
+                account::open_checkout(cx)
+            }
+            Choice::OnDevice => cx.emit(super::OpenWorkspaceSection("transcription")),
+            Choice::OwnKey => cx.emit(super::OpenWorkspaceSection("intelligence")),
+            Choice::KeepGoing => {}
+        }
+        self.close(cx);
+    }
+
+    /// Onboarding already says what the trial is, so its dialog is dropped there.
     pub fn skip_started(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.open, Some(Dialog::Started { .. })) {
+        if matches!(
+            self.open,
+            Some(Dialog::Started { .. } | Dialog::Small | Dialog::NoTrial(_))
+        ) {
             self.close(cx);
         }
     }
 }
+
+impl gpui::EventEmitter<super::OpenWorkspaceSection> for TrialDialogs {}
 
 fn button(
     id: &'static str,
@@ -274,18 +384,14 @@ impl Render for TrialDialogs {
                 .to_owned();
                 (true, title, desc)
             }
-            Dialog::Ended => {
-                let heading = crate::i18n::t_resolved("Your trial has ended", cx);
-                let desc = crate::i18n::t(
-                    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-                        "Your notes and recordings are safe. Free local transcription still works. Choose a plan anytime to keep hosted transcription and summaries."
-                    } else {
-                        "Your notes and recordings are safe. Choose a plan anytime to keep hosted transcription and summaries, or configure your own transcription provider."
-                    },
-                    cx,
+            screen => {
+                let (title, line, _) = tier_screen(screen).unwrap_or_default();
+                let heading = crate::i18n::t_resolved(title, cx);
+                (
+                    *screen == Dialog::Small,
+                    (heading.text.to_owned(), heading.locale),
+                    crate::i18n::t(line, cx).to_owned(),
                 )
-                .to_owned();
-                (false, (heading.text.to_owned(), heading.locale), desc)
             }
         };
         let footer = match dialog {
@@ -333,34 +439,36 @@ impl Render for TrialDialogs {
                         })),
                     )
             }
-            Dialog::Ended => div()
-                .grid()
-                .grid_cols(2)
-                .gap_2()
-                .child(
-                    button(
-                        "trial-later",
-                        crate::i18n::t_resolved("Maybe later", cx),
-                        false,
-                        &colors,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                )
-                .child(
-                    button(
-                        "trial-upgrade",
-                        crate::i18n::t_resolved("Choose a plan", cx),
-                        true,
-                        &colors,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        crate::telemetry::track(
-                            "upgrade_clicked",
-                            &[("source", json!("trial_ended"))],
-                        );
-                        this.choose_plan(cx)
-                    })),
-                ),
+            screen => {
+                let (_, _, choices) = tier_screen(&screen).unwrap_or_default();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(choices.iter().enumerate().map(|(index, &choice)| {
+                        button(
+                            choice.id(),
+                            crate::i18n::t_resolved(choice.label(), cx),
+                            index == 0,
+                            &colors,
+                        )
+                        .w_full()
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose(choice, cx)))
+                    }))
+                    .when(screen == Dialog::Small, |footer| {
+                        footer.child(
+                            div()
+                                .pt_1()
+                                .text_center()
+                                .text_xs()
+                                .text_color(colors.muted_foreground)
+                                .child(crate::i18n::t(
+                                    "On-device and your own key are always free.",
+                                    cx,
+                                )),
+                        )
+                    })
+            }
         };
         let size = window.viewport_size();
         gpui::deferred(
@@ -473,6 +581,125 @@ mod tests {
             next(&account(ended), now, &seen),
             Some((Dialog::Ended, _))
         ));
+    }
+
+    #[test]
+    fn each_trial_tier_gets_its_screen_and_buttons() {
+        use crate::product::account::{LANGUAGE, NO_PLAN, TRANSCRIPTION, TrialTier};
+        let now = 1_000_000;
+        let tier = |tier: &str, why: Option<&str>| {
+            Some(TrialTier {
+                tier: tier.into(),
+                grow_url: Some("https://account.example/account/work-email?app=takeaway".into()),
+                why: why.map(Into::into),
+            })
+        };
+        let trialing = |tier, hours: f64| Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            period_end: Some(now + 14 * 86_400 - 60),
+            remaining: [
+                (TRANSCRIPTION.to_owned(), hours),
+                (LANGUAGE.to_owned(), 1000.),
+            ]
+            .into(),
+            tier,
+            ..Claims::default()
+        };
+        let refused = |why| Claims {
+            plan: NO_PLAN.into(),
+            status: "none".into(),
+            trial_available: Some(false),
+            tier: tier("none", Some(why)),
+            ..Claims::default()
+        };
+        let none = BTreeSet::new();
+        let shown = |claims: Claims| next(&account(claims), now, &none).map(|(dialog, _)| dialog);
+        assert_eq!(
+            shown(trialing(tier("small", None), 18000.)),
+            Some(Dialog::Small)
+        );
+        assert_eq!(
+            shown(trialing(tier("full", None), 108000.)),
+            Some(Dialog::Started { days: 14 })
+        );
+        assert_eq!(
+            shown(refused("disposable")),
+            Some(Dialog::NoTrial(NoTrial::Disposable))
+        );
+        assert_eq!(shown(refused("used")), Some(Dialog::NoTrial(NoTrial::Used)));
+        // The small trial's hours are gone with days and AI left.
+        assert_eq!(
+            shown(trialing(tier("small", None), 0.)),
+            Some(Dialog::Ended)
+        );
+        // A trial that ran out: no tier, no plan, no new trial.
+        let ran_out = Claims {
+            plan: NO_PLAN.into(),
+            trial_available: Some(false),
+            ..Claims::default()
+        };
+        assert_eq!(shown(ran_out), Some(Dialog::Ended));
+
+        use Choice::*;
+        let screen = |dialog: Dialog| tier_screen(&dialog).unwrap();
+        assert_eq!(
+            screen(Dialog::Small),
+            (
+                "You're in.",
+                "Five free hours are ready. Add a work or school email and get thirty.",
+                &[AddWorkEmail, KeepGoing][..]
+            )
+        );
+        let line = "Your account works. Use on-device or your own key, or pick a plan.";
+        assert_eq!(
+            screen(Dialog::NoTrial(NoTrial::Disposable)),
+            (
+                "This email can't start a hosted trial.",
+                line,
+                &[OnDevice, OwnKey, SeePlans][..]
+            )
+        );
+        assert_eq!(
+            screen(Dialog::NoTrial(NoTrial::Used)),
+            (
+                "This Mac or email already had a free trial.",
+                line,
+                &[OnDevice, OwnKey, SeePlans][..]
+            )
+        );
+        assert_eq!(
+            screen(Dialog::Ended),
+            (
+                "Your free hours are used up.",
+                "Add a work or school email for more. Or pick a plan.",
+                &[AddWorkEmail, SeePlans, OnDevice, OwnKey][..]
+            )
+        );
+        assert_eq!(
+            [AddWorkEmail, KeepGoing, SeePlans, OnDevice, OwnKey].map(Choice::label),
+            [
+                "Add work email",
+                "Keep going",
+                "See plans",
+                "Use on-device",
+                "Use your own key"
+            ]
+        );
+        for dialog in [
+            Dialog::Small,
+            Dialog::NoTrial(NoTrial::Used),
+            Dialog::NoTrial(NoTrial::Disposable),
+            Dialog::Ended,
+        ] {
+            let (title, line, _) = screen(dialog);
+            for words in [title, line] {
+                assert!(!words.contains(':'), "{words}");
+                for banned in ["unlimited", "no account", "without an account", "daily"] {
+                    assert!(!words.to_lowercase().contains(banned), "{words}");
+                }
+            }
+        }
     }
 
     /// Created before the runtime was ready, the dialogs read their seen state as busy and showed

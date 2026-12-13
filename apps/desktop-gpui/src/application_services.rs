@@ -176,6 +176,24 @@ impl PlatformAccount {
         })
     }
 
+    /// Opens the page that adds a work or school email. The next return to the app reads the
+    /// plan again, so a grown trial shows.
+    pub fn grow_trial(&self) -> BoxFuture<'static, Result<()>> {
+        let platform = self.platform.clone();
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .service(move |_| async move {
+                    host.open_url(platform.grow_url()?).await?;
+                    platform.recheck_on_return();
+                    Ok(())
+                })?
+                .receive()
+                .await
+        })
+    }
+
     /// Whether a Google Calendar is connected, or offered at all.
     pub fn google(&self) -> BoxFuture<'static, Result<crate::product::platform::GoogleCalendar>> {
         let platform = self.platform.clone();

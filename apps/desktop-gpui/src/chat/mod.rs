@@ -85,7 +85,7 @@ impl Phase {
         }
         let plain = [
             crate::product::account::PLAN_LIMIT,
-            crate::product::account::DAILY_AI_LIMIT,
+            crate::product::account::TRIAL_PAUSED,
             crate::product::account::UNAVAILABLE,
         ];
         if plain.contains(&raw.as_str()) {

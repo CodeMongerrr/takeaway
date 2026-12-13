@@ -1622,6 +1622,7 @@ fn account_states(
         period_end: Some(now + 5 * day - 60),
         trial_available: Some(false),
         team_id: None,
+        tier: None,
     });
     let paid = signed_in(Claims {
         plan: "light".into(),
@@ -1631,6 +1632,7 @@ fn account_states(
         period_end: Some(now + 20 * day),
         trial_available: Some(false),
         team_id: None,
+        tier: None,
     });
     let teams = signed_in(Claims {
         plan: "teams".into(),

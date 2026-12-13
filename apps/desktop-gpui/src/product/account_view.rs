@@ -490,6 +490,33 @@ impl ProductPane {
                     .into_any_element(),
                 ),
             ))
+            // Another email on this account. Today it grows a small trial.
+            .when(
+                account.claims.as_ref().is_some_and(account::Claims::small_trial),
+                |page| {
+                    page.child(container(
+                        crate::i18n::t_resolved("Add a work or school email", cx),
+                        Some(
+                            text_sm(colors, true)
+                                .child(crate::i18n::t(
+                                    "We'll send a link. Your trial grows once you tap it.",
+                                    cx,
+                                ))
+                                .into_any_element(),
+                        ),
+                        Some(
+                            controls::outline_button(
+                                "account-add-work-email",
+                                crate::i18n::t("Add work email", cx),
+                                true,
+                                colors,
+                                Some(Box::new(|_, _, cx| account::grow_trial(cx))),
+                            )
+                            .into_any_element(),
+                        ),
+                    ))
+                },
+            )
             .when_some(
                 cx.try_global::<crate::application_services::PlatformAccount>()
                     .and_then(|account| account.platform.delete_account_url().ok()),

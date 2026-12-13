@@ -29,6 +29,8 @@ Takeaway needs a free account, even if you use your own provider key or a model 
 
 A new account comes with a 14-day free trial. It covers 30 hours with a work or school email and 5 with a personal one. See [Account and plans](account.md).
 
+With a personal email, the next screen offers more. Click **Add work email** to verify a work or school address in your browser and grow your trial to 30 hours, or **Keep going**. You can add one later in **Settings**, under **Account**.
+
 Prefer your own provider key or keeping audio on this Mac? Pick a provider in **Settings** once you're in. Your audio then goes only to the provider you chose. See [Models and keys](models.md).
 
 ## Connect your calendar

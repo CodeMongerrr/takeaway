@@ -65,6 +65,15 @@ msgstr "A little more history will help"
 msgid "A to Z"
 msgstr "A to Z"
 
+msgid "Add a work or school email"
+msgstr "Add a work or school email"
+
+msgid "Add a work or school email for more. Or pick a plan."
+msgstr "Add a work or school email for more. Or pick a plan."
+
+msgid "Add work email"
+msgstr "Add work email"
+
 msgid "API key"
 msgstr "API key"
 
@@ -198,11 +207,20 @@ msgstr "Coming up"
 msgid "Delete this recording for good?"
 msgstr "Delete this recording for good?"
 
+msgid "Five free hours are ready. Add a work or school email and get thirty."
+msgstr "Five free hours are ready. Add a work or school email and get thirty."
+
+msgid "Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow."
+msgstr "Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow."
+
 msgid "It hasn't been transcribed, and there's no other copy."
 msgstr "It hasn't been transcribed, and there's no other copy."
 
 msgid "Keep"
 msgstr "Keep"
+
+msgid "Keep going"
+msgstr "Keep going"
 
 msgid "Keep recording"
 msgstr "Keep recording"
@@ -215,6 +233,9 @@ msgstr "Manage team"
 
 msgid "Me"
 msgstr "Me"
+
+msgid "On-device and your own key are always free."
+msgstr "On-device and your own key are always free."
 
 msgid "Proposed change"
 msgstr "Proposed change"
@@ -852,14 +873,29 @@ msgstr "General"
 msgid "Recording stopped"
 msgstr "Recording stopped"
 
+msgid "See plans"
+msgstr "See plans"
+
 msgid "Stop recording and quit?"
 msgstr "Stop recording and quit?"
+
+msgid "This email can't start a hosted trial."
+msgstr "This email can't start a hosted trial."
+
+msgid "This Mac or email already had a free trial."
+msgstr "This Mac or email already had a free trial."
+
+msgid "Use on-device"
+msgstr "Use on-device"
 
 msgid "Waiting to transcribe"
 msgstr "Waiting to transcribe"
 
 msgid "Waiting to transcribe. Sign in to start."
 msgstr "Waiting to transcribe. Sign in to start."
+
+msgid "We'll send a link. Your trial grows once you tap it."
+msgstr "We'll send a link. Your trial grows once you tap it."
 
 msgid "What you've recorded so far is saved."
 msgstr "What you've recorded so far is saved."
@@ -1130,9 +1166,6 @@ msgstr "Materials"
 
 msgid "Maximize"
 msgstr "Maximize"
-
-msgid "Maybe later"
-msgstr "Maybe later"
 
 msgid "Median transcribed time across {0} conversations with timing."
 msgstr "Median transcribed time across {0} conversations with timing."
@@ -1867,8 +1900,14 @@ msgstr "Summary format cannot be empty."
 msgid "Couldn't write your notes"
 msgstr "Couldn't write your notes"
 
+msgid "You're in."
+msgstr "You're in."
+
 msgid "You're out of hours"
 msgstr "You're out of hours"
+
+msgid "Your account works. Use on-device or your own key, or pick a plan."
+msgstr "Your account works. Use on-device or your own key, or pick a plan."
 
 msgid "Your computer went to sleep, so the recording stopped. What was recorded is saved."
 msgstr "Your computer went to sleep, so the recording stopped. What was recorded is saved."
@@ -1878,6 +1917,9 @@ msgstr "Your account is ready."
 
 msgid "Your browser opens. Sign in, then press Allow to come back to Takeaway. If we email you a link, open it on this Mac."
 msgstr "Your browser opens. Sign in, then press Allow to come back to Takeaway. If we email you a link, open it on this Mac."
+
+msgid "Your free hours are used up."
+msgstr "Your free hours are used up."
 
 msgid "Your free trial was used. Choose a plan to keep getting transcripts and notes."
 msgstr "Your free trial was used. Choose a plan to keep getting transcripts and notes."
@@ -2173,12 +2215,6 @@ msgstr "Your info"
 
 msgid "Your insights"
 msgstr "Your insights"
-
-msgid "Your notes and recordings are safe. Choose a plan anytime to keep hosted transcription and summaries, or configure your own transcription provider."
-msgstr "Your notes and recordings are safe. Choose a plan anytime to keep hosted transcription and summaries, or configure your own transcription provider."
-
-msgid "Your notes and recordings are safe. Free local transcription still works. Choose a plan anytime to keep hosted transcription and summaries."
-msgstr "Your notes and recordings are safe. Free local transcription still works. Choose a plan anytime to keep hosted transcription and summaries."
 
 msgid "Your payment didn't go through. Update your card to keep your plan."
 msgstr "Your payment didn't go through. Update your card to keep your plan."

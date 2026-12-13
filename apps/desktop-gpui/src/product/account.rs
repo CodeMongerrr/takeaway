@@ -20,17 +20,20 @@ pub const NO_PLAN: &str = "none";
 /// Shown when the plan's hours or AI use ran out. Views offer "Choose a plan" next to it.
 pub const PLAN_LIMIT: &str =
     "You've used everything your plan includes. Choose a plan to keep going.";
-/// The daily cap on notes and Ask anything. Hours have no daily cap.
-pub const DAILY_AI_LIMIT: &str =
-    "You've reached today's limit for notes and questions. It resets tomorrow.";
+/// Today's pool for every free trial is spent. Paid plans never see it. Views offer on-device.
+pub const TRIAL_PAUSED: &str =
+    "Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow.";
 /// Shown when the hosted service is briefly unavailable or busy.
 pub const UNAVAILABLE: &str = "Takeaway is busy right now. Try again shortly.";
 
 /// Turns the hosted API's `limit_reached` refusal, or its 503 pause, into a sentence a person
 /// can act on.
 pub fn limit_message(error: &str) -> Option<String> {
-    if [PLAN_LIMIT, DAILY_AI_LIMIT, UNAVAILABLE].contains(&error) {
+    if [PLAN_LIMIT, TRIAL_PAUSED, UNAVAILABLE].contains(&error) {
         return None;
+    }
+    if error.contains("trial_paused") {
+        return Some(TRIAL_PAUSED.into());
     }
     // Both pauses end at the next UTC midnight, which the Worker's Retry-After counts down to.
     let until = || {
@@ -57,14 +60,8 @@ pub fn limit_message(error: &str) -> Option<String> {
         return Some(UNAVAILABLE.into());
     }
     // Unquoted: the batch path hands over the error's Debug form, where quotes are escaped.
-    error.contains("limit_reached").then(|| {
-        if error.contains("daily_limit") {
-            DAILY_AI_LIMIT
-        } else {
-            PLAN_LIMIT
-        }
-        .into()
-    })
+    // Platform has no daily limits, so a stray daily_limit reads as the plan one.
+    error.contains("limit_reached").then(|| PLAN_LIMIT.into())
 }
 
 /// Opens checkout in the browser. The account refreshes on its own while payment finishes.
@@ -78,6 +75,24 @@ pub fn open_checkout(cx: &App) {
             .spawn(async move {
                 if let Err(error) = open.await {
                     tracing::warn!(%error, "checkout did not open");
+                }
+            })
+            .detach();
+    }
+}
+
+/// Opens the page that adds a work or school email, which grows a small trial. The plan is read
+/// again when the person comes back.
+pub fn grow_trial(cx: &App) {
+    if let Some(account) = cx
+        .try_global::<crate::application_services::PlatformAccount>()
+        .cloned()
+    {
+        let open = account.grow_trial();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = open.await {
+                    tracing::warn!(%error, "work email page did not open");
                 }
             })
             .detach();
@@ -115,6 +130,27 @@ pub struct Claims {
     pub trial_available: Option<bool>,
     /// Set when the plan is a seat on a team's plan.
     pub team_id: Option<String>,
+    /// Which trial the email earned. `None` on plans, trials that ran out and older services.
+    pub tier: Option<TrialTier>,
+}
+
+/// The trial Platform sorted the email into: `full`, `small` (with `growUrl`) or `none` (with
+/// `why`, `disposable` or `used`). Strings, so a new tier never breaks reading the plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct TrialTier {
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default, rename = "growUrl")]
+    pub grow_url: Option<String>,
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+/// Why an account has no hosted trial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoTrial {
+    Disposable,
+    Used,
 }
 
 impl Claims {
@@ -138,6 +174,30 @@ impl Claims {
     pub fn trial_days_left(&self, now: i64) -> Option<i64> {
         let left = self.period_end.filter(|_| self.trial())? - now;
         (left > 0).then_some((left + 86_399) / 86_400)
+    }
+
+    /// A five-hour trial a work or school email can grow.
+    pub fn small_trial(&self) -> bool {
+        self.tier.as_ref().is_some_and(|tier| tier.tier == "small")
+    }
+
+    /// Why Platform refused a hosted trial at start, if it did.
+    pub fn no_trial(&self) -> Option<NoTrial> {
+        let tier = self.tier.as_ref().filter(|tier| tier.tier == "none")?;
+        Some(if tier.why.as_deref() == Some("disposable") {
+            NoTrial::Disposable
+        } else {
+            NoTrial::Used
+        })
+    }
+
+    /// The trial is over: its time or hours ran out. A small trial is over once its hours are,
+    /// though its AI is left.
+    pub fn trial_used_up(&self) -> bool {
+        if self.trial() {
+            return !self.has_any() || (self.small_trial() && !self.has(TRANSCRIPTION));
+        }
+        self.plan == NO_PLAN && self.trial_available == Some(false) && self.tier.is_none()
     }
 
     /// The trial while the service says it's there, checkout once it says it's used.
@@ -290,14 +350,13 @@ pub fn set(account: Account, cx: &mut App) {
 mod tests {
     #[test]
     fn a_limit_refusal_reads_as_a_sentence() {
-        use super::{DAILY_AI_LIMIT, PLAN_LIMIT, limit_message};
+        use super::{PLAN_LIMIT, limit_message};
         let body = r#"unexpected response status 402 Payment Required: {"error":"limit_reached","reason":"limit","plan":"light"}"#;
         assert_eq!(limit_message(body).as_deref(), Some(PLAN_LIMIT));
-        // Hours have no daily cap, so a daily refusal is always the AI one.
-        assert_eq!(
-            limit_message(&body.replace("\"limit\",", "\"daily_limit\",")).as_deref(),
-            Some(DAILY_AI_LIMIT)
-        );
+        // No plan has a daily limit, so a stray one never says "today" or "daily".
+        let daily = limit_message(&body.replace("\"limit\",", "\"daily_limit\",")).unwrap();
+        assert_eq!(daily, PLAN_LIMIT);
+        assert!(!daily.contains("today") && !daily.contains("daily"));
         assert_eq!(limit_message("timed out"), None);
         assert_eq!(limit_message(PLAN_LIMIT), None);
         assert_eq!(
@@ -310,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_hosted_pause_or_outage_reads_as_a_sentence() {
-        use super::{UNAVAILABLE, limit_message};
+        use super::{TRIAL_PAUSED, UNAVAILABLE, limit_message};
         for paused in [
             r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#,
             "Provider returned HTTP 503. hosted AI is paused until tomorrow, or use your own key",
@@ -337,6 +396,18 @@ mod tests {
             )),
             Some(shown)
         );
+        let trials = r#"Provider returned HTTP 503. {"error":"trial_paused","resetsAt":"2026-12-14T00:00:00.000Z"}"#;
+        assert_eq!(limit_message(trials).as_deref(), Some(TRIAL_PAUSED));
+        assert_eq!(
+            limit_message(&format!(
+                "UnexpectedStatus {{ status: 503, body: {:?} }}",
+                trials
+            ))
+            .as_deref(),
+            Some(TRIAL_PAUSED)
+        );
+        assert_eq!(limit_message(TRIAL_PAUSED), None);
+        assert!(!TRIAL_PAUSED.contains(':') && !TRIAL_PAUSED.contains('$'));
         let down =
             r#"UnexpectedStatus { status: 503, body: "transcription is unavailable, try again" }"#;
         assert_eq!(limit_message(down).as_deref(), Some(UNAVAILABLE));
@@ -404,6 +475,48 @@ mod tests {
             ..Claims::default()
         };
         assert_eq!(on_a_plan.offer(), None);
+    }
+
+    #[test]
+    fn the_trial_tier_says_small_refused_or_used_up() {
+        let tier = |tier: &str, why: Option<&str>| TrialTier {
+            tier: tier.into(),
+            grow_url: None,
+            why: why.map(Into::into),
+        };
+        let trialing = |tier: Option<TrialTier>, hours: f64, ai: f64| Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            remaining: [(TRANSCRIPTION.to_owned(), hours), (LANGUAGE.to_owned(), ai)].into(),
+            tier,
+            ..Claims::default()
+        };
+        let small = trialing(Some(tier("small", None)), 600., 1000.);
+        assert!(small.small_trial() && !small.trial_used_up());
+        // A small trial's hours are gone though its AI is left.
+        assert!(trialing(Some(tier("small", None)), 0., 1000.).trial_used_up());
+        assert!(!trialing(Some(tier("full", None)), 0., 1000.).trial_used_up());
+        assert!(trialing(None, 0., 0.).trial_used_up());
+        let refused = |why| Claims {
+            plan: NO_PLAN.into(),
+            status: "none".into(),
+            trial_available: Some(false),
+            tier: Some(tier("none", why)),
+            ..Claims::default()
+        };
+        assert_eq!(
+            refused(Some("disposable")).no_trial(),
+            Some(NoTrial::Disposable)
+        );
+        assert_eq!(refused(Some("used")).no_trial(), Some(NoTrial::Used));
+        assert!(!refused(Some("used")).trial_used_up());
+        // Ran out: Platform drops the tier.
+        let ran_out = Claims {
+            tier: None,
+            ..refused(None)
+        };
+        assert!(ran_out.trial_used_up() && ran_out.no_trial().is_none());
+        assert!(!Claims::stocked().trial_used_up());
     }
 
     #[test]

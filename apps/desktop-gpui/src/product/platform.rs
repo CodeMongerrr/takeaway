@@ -25,7 +25,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use super::{
-    account::{Account, Claims, LANGUAGE, NO_PLAN, TRANSCRIPTION, User},
+    account::{Account, Claims, LANGUAGE, NO_PLAN, TRANSCRIPTION, TrialTier, User},
     secure_store::SecureStore,
 };
 use crate::meeting::config::CloudAccess;
@@ -181,12 +181,30 @@ pub struct Allowance {
     /// Set when the plan is a seat on a team's plan.
     #[serde(default, rename = "teamId")]
     pub team_id: Option<String>,
+    /// Which trial the email earned, while it runs or when one was refused at start.
+    #[serde(default)]
+    pub trial: Option<TrialTier>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Period {
     #[serde(default)]
     pub end: String,
+}
+
+/// Platform's fixed public salt for the one-trial-per-Mac key.
+const TRIAL_DEVICE_SALT: &str = "takeaway-trial-device-v1:";
+
+/// The Mac's trial key: lower-case hex sha256 of the salt and its IOPlatformUUID. The raw ID is
+/// never stored, logged or sent.
+fn trial_device(machine_uid: &str) -> Option<String> {
+    let machine_uid = machine_uid.trim();
+    (!machine_uid.is_empty()).then(|| {
+        Sha256::digest(format!("{TRIAL_DEVICE_SALT}{machine_uid}"))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    })
 }
 
 /// The PKCE pair: a random verifier and its SHA-256 challenge, both base64url.
@@ -252,6 +270,7 @@ fn account_from(me: &Me, allowance: &Allowance) -> Account {
                 .map(|end| end.timestamp()),
             trial_available: allowance.trial_available,
             team_id: allowance.team_id.clone(),
+            tier: allowance.trial.clone(),
         }),
         stored_sign_in: true,
     }
@@ -274,6 +293,8 @@ pub struct Platform {
     outlook: Mutex<Option<(String, u64)>>,
     /// When the plan was last asked for, so rechecks stay occasional.
     checked_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Reads the machine's own ID for the trial key. Swapped in tests.
+    machine_uid: fn() -> Option<String>,
 }
 
 /// Whether Takeaway can read the person's Google Calendar right now.
@@ -331,6 +352,7 @@ impl Platform {
             google: Mutex::new(None),
             outlook: Mutex::new(None),
             checked_at: std::sync::Mutex::new(None),
+            machine_uid: takeaway_host::machine_uid,
         })
     }
 
@@ -599,7 +621,13 @@ impl Platform {
         // Unknown counts as available: an older service only says by starting it or not.
         if allowance.plan == NO_PLAN
             && allowance.trial_available != Some(false)
-            && let Ok(started) = self.api::<Allowance>(reqwest::Method::POST, "/trial").await
+            && let Ok(started) = self
+                .api_with::<Allowance>(
+                    reqwest::Method::POST,
+                    "/trial",
+                    Some(serde_json::json!({ "device": self.trial_device().await })),
+                )
+                .await
         {
             allowance = started;
             // A start that comes back with no plan means the trial was used.
@@ -613,6 +641,42 @@ impl Platform {
             self.account.send_replace(account_from(&me, &allowance));
         }
         Ok(())
+    }
+
+    /// This Mac's trial key, read off the async threads since `ioreg` is a process.
+    async fn trial_device(&self) -> Option<String> {
+        let read = self.machine_uid;
+        tokio::task::spawn_blocking(read)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|uid| trial_device(&uid))
+    }
+
+    /// Where a small trial grows: Platform's `growUrl` on its own site, else the page it names.
+    pub fn grow_url(&self) -> Result<Url> {
+        let issuer = &self.config.issuer;
+        self.account()
+            .claims
+            .and_then(|claims| claims.tier?.grow_url)
+            .and_then(|url| Url::parse(&url).ok())
+            .filter(|url| url.origin() == issuer.origin())
+            .map_or_else(
+                || {
+                    issuer
+                        .join("/account/work-email?app=takeaway")
+                        .map_err(|_| failure("Invalid sign-in address"))
+                },
+                Ok,
+            )
+    }
+
+    /// The next return to the app reads the plan again, e.g. after the browser added an email.
+    pub fn recheck_on_return(&self) {
+        *self
+            .checked_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Reloads the plan unless it was asked for within `within`.
@@ -1166,6 +1230,118 @@ mod tests {
             assert_eq!(claims.offer(), offer, "trialAvailable {available:?}");
             assert_eq!(claims.trial(), available == Some(true));
         }
+    }
+
+    #[test]
+    fn the_trial_key_is_a_salted_sha256_of_the_machine_id() {
+        let key = trial_device("RAW-MAC-UUID-1234").unwrap();
+        // printf 'takeaway-trial-device-v1:RAW-MAC-UUID-1234' | shasum -a 256
+        assert_eq!(
+            key,
+            "d2be5cafcd94897814952c26f1d8880086d1ffcb16a84d17314e057f78f0ea31" // gitleaks:allow
+        );
+        assert!(key.len() == 64 && key.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        assert_eq!(trial_device(" \n"), None);
+    }
+
+    #[tokio::test]
+    async fn the_trial_start_sends_the_macs_key_never_its_id_and_reads_the_tier() {
+        const RAW: &str = "RAW-MAC-UUID-1234";
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "usr_1" })),
+            )
+            .mount(&server)
+            .await;
+        let mut none = allowance("none", "none", 0);
+        none["trialAvailable"] = true.into();
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(none))
+            .mount(&server)
+            .await;
+        let grow = format!(
+            "{}/account/work-email?app=takeaway&from=platform",
+            server.uri()
+        );
+        let mut small = allowance("trial", "trialing", 18000);
+        small["trial"] = serde_json::json!({ "tier": "small", "growUrl": grow });
+        Mock::given(method("POST"))
+            .and(path("/trial"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "device": trial_device(RAW).unwrap()
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(small))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let mut platform = platform(&server, store).await;
+        Arc::get_mut(&mut platform).unwrap().machine_uid = || Some(RAW.into());
+        platform.refresh_account().await.unwrap();
+        for request in server.received_requests().await.unwrap() {
+            let seen = format!(
+                "{} {:?} {}",
+                request.url,
+                request.headers,
+                String::from_utf8_lossy(&request.body)
+            );
+            assert!(!seen.contains(RAW), "{seen}");
+        }
+        let claims = platform.account().claims.unwrap();
+        assert!(claims.small_trial() && claims.trial());
+        assert_eq!(platform.grow_url().unwrap().as_str(), grow);
+    }
+
+    #[tokio::test]
+    async fn the_grow_page_stays_on_the_sign_in_site_and_reads_the_plan_on_return() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "usr_1" })),
+            )
+            .mount(&server)
+            .await;
+        let mut small = allowance("trial", "trialing", 18000);
+        small["trial"] =
+            serde_json::json!({ "tier": "small", "growUrl": "https://elsewhere.example/grow" });
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(small))
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let platform = platform(&server, store).await;
+        platform.refresh_account().await.unwrap();
+        assert_eq!(
+            platform.grow_url().unwrap().as_str(),
+            format!("{}/account/work-email?app=takeaway", server.uri())
+        );
+        let reads = || async { server.received_requests().await.unwrap().len() };
+        let before = reads().await;
+        platform
+            .refresh_if_older(Duration::from_secs(300))
+            .await
+            .unwrap();
+        assert_eq!(reads().await, before, "a fresh plan isn't read again");
+        platform.recheck_on_return();
+        platform
+            .refresh_if_older(Duration::from_secs(300))
+            .await
+            .unwrap();
+        assert!(
+            reads().await > before,
+            "after the grow page, coming back reads it"
+        );
     }
 
     #[tokio::test]
