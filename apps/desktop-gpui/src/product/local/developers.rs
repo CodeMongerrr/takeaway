@@ -400,23 +400,22 @@ fn login_path_has(shell: &Path, directory: &Path) -> bool {
     else {
         return true;
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while matches!(child.try_wait(), Ok(None)) {
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return true;
+    // Read on a thread: a background job the profile starts can hold the pipe open after the
+    // shell exits, so the deadline has to cover the read, not just the exit.
+    let stdout = child.stdout.take();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = String::new();
+        if stdout.is_some_and(|mut stdout| stdout.read_to_string(&mut output).is_ok()) {
+            let _ = sender.send(output);
         }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut output = String::new();
-    if child
-        .stdout
-        .take()
-        .is_none_or(|mut stdout| stdout.read_to_string(&mut output).is_err())
-    {
+    });
+    let output = receiver.recv_timeout(Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    let Ok(output) = output else {
         return true;
-    }
+    };
     let Some((_, path)) = output.rsplit_once(MARK) else {
         return true;
     };
@@ -1955,6 +1954,14 @@ mod tests {
         assert!(!login_path_has(&off, bin));
         assert!(login_path_has(&silent, bin), "unknown counts as yes");
         assert!(login_path_has(&root.path().join("missing"), bin));
+
+        let held = shell(
+            "held",
+            "sleep 30 &\nprintf '\\ntakeaway-path=/usr/bin:/bin'",
+        );
+        let started = std::time::Instant::now();
+        assert!(login_path_has(&held, bin), "a held pipe counts as unknown");
+        assert!(started.elapsed() < std::time::Duration::from_secs(7));
     }
 
     #[cfg(unix)]
