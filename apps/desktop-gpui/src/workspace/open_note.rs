@@ -637,18 +637,20 @@ impl NoteView {
         cx.notify();
     }
 
-    /// A start for the shown note failed: "Starting…" ends and the status line says why, in
-    /// whichever window shows it. `false` when this view shows another note.
+    /// A start failed: its "Starting…" ends even if this view moved to another note, and the
+    /// status line says why when this view shows it. `false` when it shows another note.
     pub fn start_failed(
         &mut self,
         session: &SessionId,
         error: &desktop_runtime::ServiceError,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.starting.as_ref() == Some(session) {
+            self.starting = None;
+        }
         if self.session_id() != Some(session) {
             return false;
         }
-        self.starting = None;
         let error = error.to_string();
         self.message = if error.starts_with("Sign in") {
             crate::i18n::t("Sign in to record", cx).into()
@@ -693,14 +695,18 @@ impl NoteView {
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
+        if self
+            .starting
+            .as_ref()
+            .is_some_and(|starting| LiveState::mode(cx, starting) != SessionMode::Inactive)
+        {
+            self.starting = None;
+        }
         let Some(session) = &self.current else {
             return;
         };
         let mode = LiveState::mode(cx, &session.summary.id);
         let ended = mode == SessionMode::Inactive && self.mode != SessionMode::Inactive;
-        if mode != SessionMode::Inactive {
-            self.starting = None;
-        }
         if mode != self.mode || mode != SessionMode::Inactive {
             self.mode = mode;
             cx.notify();
@@ -1988,6 +1994,15 @@ impl NoteView {
     }
 
     fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        // A second press while this note's start gets ready would only be refused as busy.
+        let getting_ready = cx.try_global::<MeetingServices>().is_some_and(|services| {
+            let update = services.capture.take_update();
+            update.phase == crate::meeting::capture::Phase::Loading
+                && update.session.as_ref() == self.session_id()
+        });
+        if getting_ready && self.starting.as_ref() == self.session_id() {
+            return;
+        }
         if let Some(id) = self
             .session_id()
             .filter(|_| self.mode == SessionMode::Inactive)
@@ -3197,8 +3212,8 @@ impl NoteView {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.choose_menu(action, window, cx)
                                         }))
-                                        // GPUI answers a press with a pointer click at the row's
-                                        // center, which misses rows past the window's edge.
+                                        // Without this, GPUI answers a press with a synthetic
+                                        // click at the row's center, which depends on hit testing.
                                         .a11y_press(cx, move |this, window, cx| {
                                             this.choose_menu(action, window, cx)
                                         })
@@ -4317,6 +4332,62 @@ mod tests {
         let tree = open_menu();
         window.press(tree.find(Role::MenuItem, "Export").id);
         assert!(window.update_view(|note, _, _| !note.menu && note.export.is_some()));
+        drop(window);
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    /// A start that fails or goes live while the view shows another note leaves no
+    /// "Starting…" waiting for when that note comes back.
+    #[test]
+    fn starting_ends_for_a_note_the_view_moved_away_from() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let create = |title: &str| {
+            futures::executor::block_on(runtime.create_note(title.into()).unwrap().receive())
+                .unwrap()
+        };
+        let (first, second, third) = (create("First"), create("Second"), create("Third"));
+        let level = std::rc::Rc::new(FakeLevel(std::cell::Cell::new(false)));
+        let view_runtime = runtime.clone();
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(900.), px(600.)),
+            move |cx| {
+                cx.set_global(crate::i18n::LocaleState::new("en"));
+                cx.set_global(crate::platform::window_level::WindowLevels(level));
+            },
+            move |window, cx| NoteView::new(view_runtime, window, cx),
+        );
+        window.update_view(move |note, _, cx| {
+            let failed = first.summary.id.clone();
+            note.show(first, cx);
+            note.mark_starting(failed.clone(), cx);
+            let live = second.summary.id.clone();
+            note.show(second, cx);
+            let error = desktop_runtime::ServiceError::Failed("Microphone unavailable".into());
+            assert!(!note.start_failed(&failed, &error, cx));
+            assert!(note.starting.is_none(), "a failed start kept Starting…");
+
+            note.mark_starting(live.clone(), cx);
+            note.show(third, cx);
+            LiveState::install(cx).update(cx, |state, cx| {
+                state.set(
+                    Some(crate::meeting::live::LiveMeeting::new(
+                        live,
+                        SessionMode::Active,
+                    )),
+                    cx,
+                )
+            });
+            note.live_changed(cx);
+            assert!(
+                note.starting.is_none(),
+                "a start that went live kept Starting…"
+            );
+        });
         drop(window);
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
