@@ -276,6 +276,17 @@ fn account_from(me: &Me, allowance: &Allowance) -> Account {
     }
 }
 
+impl Allowance {
+    /// The account of a person signed in with this allowance.
+    pub fn account(&self, id: &str, email: Option<&str>) -> Account {
+        let me = Me {
+            id: id.into(),
+            email: email.map(Into::into),
+        };
+        account_from(&me, self)
+    }
+}
+
 pub struct Platform {
     pub config: Config,
     store: Arc<dyn SecureStore>,

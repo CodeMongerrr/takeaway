@@ -155,6 +155,10 @@ fn main() {
         capture_onboarding(&mut cx, window, &out);
         return;
     }
+    if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("trial") {
+        trials(&mut cx, window, &out);
+        return;
+    }
     if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("settings") {
         settings_pages(&mut cx, window, &runtime, &out);
         developers(&mut cx, window, &runtime, &out);
@@ -1707,6 +1711,87 @@ fn account_states(
     capture(cx, window, out, "trial-used-up");
     click(cx, window, 1070., 710.);
     cx.update(|cx| account::set(Account::default(), cx));
+}
+
+/// The trial screens from Platform's staging allowance JSON of 13 Dec, read by the app's own
+/// parser; the grow link's host is a placeholder.
+fn trials(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<ApplicationView>,
+    out: &std::path::Path,
+) {
+    use desktop_gpui::product::{
+        account::{self, Required},
+        onboarding::{Access, OnboardingPreview, State, Step, TrialPhase},
+        platform::Allowance,
+    };
+    const FULL: &str = r#"{"plan":"trial","status":"trialing","period":{"start":"2026-12-13T16:22:56.174Z","end":"2026-12-27T16:22:56.174Z"},"limits":{"transcribe_seconds":108000,"ai_tokens":1000000},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":108000,"ai_tokens":1000000},"trialAvailable":false,"trial":{"tier":"full"}}"#;
+    const SMALL: &str = r#"{"plan":"trial","status":"trialing","period":{"start":"2026-12-13T16:23:07.674Z","end":"2026-12-27T16:23:07.674Z"},"limits":{"transcribe_seconds":18000,"ai_tokens":1000000},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":18000,"ai_tokens":1000000},"trialAvailable":false,"trial":{"tier":"small","growUrl":"https://account.example.com/account/work-email?app=takeaway"}}"#;
+    const DISPOSABLE: &str = r#"{"plan":"none","status":"none","period":{"start":"2026-12-01T00:00:00.000Z","end":"2027-01-01T00:00:00.000Z"},"limits":{"transcribe_seconds":0,"ai_tokens":0},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":0,"ai_tokens":0},"trialAvailable":false,"trial":{"tier":"none","why":"disposable"}}"#;
+    const USED: &str = r#"{"plan":"none","status":"none","period":{"start":"2026-12-01T00:00:00.000Z","end":"2027-01-01T00:00:00.000Z"},"limits":{"transcribe_seconds":0,"ai_tokens":0},"used":{"transcribe_seconds":0,"ai_tokens":0},"remaining":{"transcribe_seconds":0,"ai_tokens":0},"trialAvailable":false,"trial":{"tier":"none","why":"used"}}"#;
+    // The small trial with its five hours spent; the matrix has no spent case.
+    const USED_UP: &str = r#"{"plan":"trial","status":"trialing","period":{"start":"2026-12-13T16:23:07.674Z","end":"2026-12-27T16:23:07.674Z"},"limits":{"transcribe_seconds":18000,"ai_tokens":1000000},"used":{"transcribe_seconds":18000,"ai_tokens":0},"remaining":{"transcribe_seconds":0,"ai_tokens":1000000},"trialAvailable":false,"trial":{"tier":"small","growUrl":"https://account.example.com/account/work-email?app=takeaway"}}"#;
+    // admitWork's refusal while the day's trial pool is spent.
+    const PAUSED: &str = r#"{"ok":false,"reason":"trial_paused"}"#;
+    let account = |json: &str| {
+        serde_json::from_str::<Allowance>(json).unwrap().account(
+            "7f1c2a9e-3b4d-4e5f-8a6b-9c0d1e2f3a4b",
+            Some("alex@example.com"),
+        )
+    };
+    open(cx, window, Route::Empty);
+    cx.update(|cx| account::set(account(USED_UP), cx));
+    settle(cx);
+    capture(cx, window, out, "71-trial-used-up-paper");
+    // The backdrop closes it.
+    click(cx, window, 20., 700.);
+    let message = account::limit_message(PAUSED).unwrap();
+    cx.update(|cx| {
+        window
+            .update(cx, |root, _, cx| root.status(&message, cx))
+            .unwrap()
+    });
+    pointer(cx, window, 300., 300.);
+    capture(cx, window, out, "75-trial-paused-paper");
+    // Still signed in, so the account step isn't gated to sign-in alone.
+    cx.update(|cx| desktop_gpui::application::toasts::dismiss(&message, cx));
+    // Last: the window keeps drawing onboarding after its preview ends.
+    cx.update(|cx| cx.set_global(Required));
+    let signed_in = State {
+        microphone: Access::Authorized,
+        system_audio: Access::Authorized,
+        accessibility: Access::Authorized,
+        enabled_calendars: 1,
+        signed_in: true,
+        ..State::default()
+    };
+    for (name, json) in [
+        ("70-trial-personal-onboarding-paper", SMALL),
+        ("72-trial-disposable-paper", DISPOSABLE),
+        ("73-trial-used-paper", USED),
+        ("74-trial-full-paper", FULL),
+    ] {
+        let state = State {
+            trial: Some(TrialPhase::of(&account(json), account::now())),
+            ..signed_in.clone()
+        };
+        cx.update(|cx| {
+            cx.set_global(OnboardingPreview {
+                step: Some(Step::Login),
+                state,
+            })
+        });
+        // Opened once the preview is set, so the step shows it.
+        open(cx, window, Route::Onboarding);
+        // Drawn once first, so the step's painting has loaded by the capture.
+        pointer(cx, window, 905., 595.);
+        settle(cx);
+        capture(cx, window, out, name);
+    }
+    cx.update(|cx| {
+        cx.remove_global::<OnboardingPreview>();
+        cx.remove_global::<Required>();
+    });
 }
 
 /// Settings › Developers over a temporary home: the installed CLI, the skill menu and a new

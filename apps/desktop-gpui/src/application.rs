@@ -1285,7 +1285,7 @@ impl ApplicationView {
     }
 
     /// App errors appear as error toasts.
-    fn status(&mut self, message: &str, cx: &mut Context<Self>) {
+    pub fn status(&mut self, message: &str, cx: &mut Context<Self>) {
         let mut toast = toasts::Toast::error(message.to_owned()).id(message.to_owned());
         if message == crate::product::account::PLAN_LIMIT {
             toast = toast
