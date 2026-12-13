@@ -51,12 +51,12 @@ If you see **The update download failed**, press **Retry** on that message.
 3. Read the box below your words. It shows everything the report holds.
 4. Press **Send**. Nothing is sent until you do.
 
-When the report goes through you see **Sent. Thank you.** If you see **Reports can't be sent from this version.**, email us instead.
+When the report goes through you see **Sent. Thank you.** If your version can't send reports, you see **Email support** in place of **Send**. It opens an email to us with your words and your Takeaway and macOS versions.
 
 If the app closes by itself, the next launch says **Takeaway quit unexpectedly.** Choose **Send** to share a report of the crash, **Don't send** to skip it, or **Always send** to share these reports every time. The report has no meeting content. You can change this later with **Share error reports** on the **Privacy** page. See [Privacy](privacy.md) for what leaves your Mac.
 
 ## Get help
 
-Email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai). Say what happened and which version of Takeaway you use. You find the version under **About Takeaway** in the **Takeaway** menu.
+Open the **Help** menu and choose **Email support**. The email already holds your Takeaway and macOS versions. You can also write to [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) and say which version you use. You find the version under **About Takeaway** in the **Takeaway** menu.
 
 If transcripts or notes stop for everyone, or Takeaway says it's paused, we post status updates on X at [@AayushStack](https://x.com/AayushStack).

@@ -1804,18 +1804,43 @@ impl PreferencesView {
     }
 
     /// "Report a problem": the person's words and the diagnostics, shown in full and sent only
-    /// when they press Send, whatever the error report switch says.
+    /// when they press Send, whatever the error report switch says. A build that can't send
+    /// reports offers a support email with the person's words instead.
     fn report_a_problem(&mut self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let note = self.problem_note.read(cx).buffer.text.clone();
-        let report = crate::telemetry::problem_report(&note);
         let can_send = crate::telemetry::can_send_reports();
+        let report = can_send.then(|| crate::telemetry::problem_report(&note));
         let status = match (can_send, self.problem_sent) {
-            (false, _) => Some(i18n::t("Reports can't be sent from this version.", cx)),
             (true, Some(true)) => Some(i18n::t("Sent. Thank you.", cx)),
             (true, Some(false)) => Some(i18n::t("It couldn't be sent. Try again.", cx)),
-            (true, None) => None,
+            _ => None,
         };
-        let send = i18n::t_resolved("Send", cx);
+        let description = if can_send {
+            "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
+        } else {
+            "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
+        };
+        let action = if can_send {
+            controls::outline_button(
+                "send-problem-report",
+                i18n::t_resolved("Send", cx).text,
+                true,
+                colors,
+                Some(Box::new(
+                    cx.listener(|this, _, _, cx| this.send_problem_report(cx)),
+                )),
+            )
+        } else {
+            controls::outline_button(
+                "email-support",
+                i18n::t_resolved("Email support", cx).text,
+                true,
+                colors,
+                Some(Box::new(move |_, _, cx: &mut gpui::App| {
+                    cx.open_url(&crate::telemetry::support_mailto(&note))
+                })),
+            )
+        };
         div()
             .pt_10()
             .flex()
@@ -1824,53 +1849,37 @@ impl PreferencesView {
             .child(controls::section_title(
                 i18n::t_resolved("Report a problem", cx).text,
             ))
-            .child(controls::description(
-                i18n::t(
-                    "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds.",
-                    cx,
-                ),
-                colors,
-            ))
+            .child(controls::description(i18n::t(description, cx), colors))
             .child(div().text_sm().child(self.problem_note.clone()))
-            .child(
-                div()
-                    .id("problem-report-preview")
-                    .a11y_text(report.clone())
-                    .max_h(px(200.))
-                    .overflow_y_scroll()
-                    .p_3()
-                    .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.secondary)
-                    .text_xs()
-                    .line_height(px(16.))
-                    .text_color(colors.muted_foreground)
-                    .child(report),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(controls::outline_button(
-                        "send-problem-report",
-                        send.text,
-                        can_send,
-                        colors,
-                        Some(Box::new(cx.listener(|this, _, _, cx| {
-                            this.send_problem_report(cx)
-                        }))),
-                    ))
-                    .when_some(status, |row, status| {
-                        row.child(
-                            div()
-                                .text_sm()
-                                .text_color(colors.muted_foreground)
-                                .child(status),
-                        )
-                    }),
-            )
+            .when_some(report, |section, report| {
+                section.child(
+                    div()
+                        .id("problem-report-preview")
+                        .a11y_text(report.clone())
+                        .max_h(px(200.))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.secondary)
+                        .text_xs()
+                        .line_height(px(16.))
+                        .text_color(colors.muted_foreground)
+                        .child(report),
+                )
+            })
+            .child(div().flex().items_center().gap_3().child(action).when_some(
+                status,
+                |row, status| {
+                    row.child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.muted_foreground)
+                            .child(status),
+                    )
+                },
+            ))
             .into_any_element()
     }
 

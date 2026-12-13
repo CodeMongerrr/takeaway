@@ -726,6 +726,9 @@ msgstr "Edit date"
 msgid "Email"
 msgstr "Email"
 
+msgid "Email support"
+msgstr "Email support"
+
 msgid "Emojis"
 msgstr "Emojis"
 
@@ -1933,6 +1936,9 @@ msgstr "Team"
 msgid "Teams"
 msgstr "Teams"
 
+msgid "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
+msgstr "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
+
 msgid "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
 msgstr "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
 
@@ -1960,9 +1966,6 @@ msgstr "Theme"
 
 msgid "Thinking..."
 msgstr "Thinking..."
-
-msgid "Reports can't be sent from this version."
-msgstr "Reports can't be sent from this version."
 
 msgid "This edit is no longer pending."
 msgstr "This edit is no longer pending."

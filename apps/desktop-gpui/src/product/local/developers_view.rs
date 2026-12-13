@@ -27,8 +27,6 @@ use crate::{
     },
 };
 
-const GUIDE_URL: &str = "https://github.com/The-Convenience-Store/takeaway";
-
 /// The page's local services, installed once the native services start.
 #[derive(Clone)]
 pub struct Developers {
@@ -1014,7 +1012,7 @@ impl Render for DevelopersView {
                                 14.,
                                 colors.foreground,
                             ))
-                            .on_click(|_, _, cx| cx.open_url(GUIDE_URL)),
+                            .on_click(|_, _, cx| cx.open_url(crate::platform::package::DOCS_URL)),
                     ),
             )
             .child(self.agents_section(&colors, cx))

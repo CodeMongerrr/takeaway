@@ -14,7 +14,6 @@ use super::{data, failure};
 
 const IMPORTER_VERSION: i64 = 2;
 pub const EXTENSIONS: &[&str] = &["csv", "json", "md", "markdown", "srt", "txt", "vtt"];
-pub const DOCUMENTATION_URL: &str = "https://github.com/The-Convenience-Store/takeaway";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Provider {

@@ -12,6 +12,9 @@ use takeaway_desktop_identity::Channel;
 /// else Cargo's. Cargo's stays fixed so `--locked` builds keep working.
 pub const VERSION: &str = version(option_env!("APP_VERSION"), env!("CARGO_PKG_VERSION"));
 
+/// The user guide on the store's site.
+pub const DOCS_URL: &str = "https://theconveniencestore.ai/docs/takeaway";
+
 const fn version(release: Option<&'static str>, cargo: &'static str) -> &'static str {
     match release {
         Some(release) if !release.is_empty() => release,

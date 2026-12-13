@@ -47,7 +47,7 @@ You can send a report yourself, whatever the switches say.
 3. Read the preview under your text. It shows everything the report holds. That is your words, the Takeaway version and build, your macOS version, your processor type and the recent app log with personal details removed.
 4. Press **Send**.
 
-When it goes through, you see **Sent. Thank you.** If you see **Reports can't be sent from this version.**, the **Send** button is off. Email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) instead.
+When it goes through, you see **Sent. Thank you.** If your version can't send reports, you see **Email support** in place of **Send** and no preview. It opens an email to [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) with your words and your Takeaway and macOS versions. The app log stays on your Mac.
 
 ## What leaves your Mac
 

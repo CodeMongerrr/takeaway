@@ -30,6 +30,7 @@ enum Command {
     Sidebar,
     Fullscreen,
     Link(&'static str),
+    EmailSupport,
 }
 
 struct Entry {
@@ -138,7 +139,7 @@ const MENUS: [(&str, &[Option<Entry>]); 4] = [
             Some(Entry {
                 label: "Documentation",
                 shortcut: "",
-                command: Command::Link("https://github.com/The-Convenience-Store/takeaway"),
+                command: Command::Link(crate::platform::package::DOCS_URL),
             }),
             None,
             Some(Entry {
@@ -147,9 +148,14 @@ const MENUS: [(&str, &[Option<Entry>]); 4] = [
                 command: Command::Settings("privacy"),
             }),
             Some(Entry {
+                label: "Email support",
+                shortcut: "",
+                command: Command::EmailSupport,
+            }),
+            Some(Entry {
                 label: "Suggest a feature",
                 shortcut: "",
-                command: Command::Link("https://github.com/The-Convenience-Store/takeaway"),
+                command: Command::Link("https://github.com/The-Convenience-Store/takeaway/issues"),
             }),
         ],
     ),
@@ -202,6 +208,7 @@ impl ApplicationView {
                 .update(cx, |view, cx| view.toggle_sidebar(cx)),
             Command::Fullscreen => window.toggle_fullscreen(),
             Command::Link(url) => cx.open_url(url),
+            Command::EmailSupport => cx.open_url(&crate::telemetry::support_mailto("")),
         }
     }
 

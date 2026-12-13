@@ -145,19 +145,14 @@ pub fn can_send_reports() -> bool {
     sentry::can_send()
 }
 
-/// Exactly what "Report a problem" sends: the person's words, the app and system, and the
-/// recent log with emails, addresses, IDs and secrets removed.
-pub fn problem_report(note: &str) -> String {
-    let channel = CHANNEL.get().copied().unwrap_or("local");
-    let mut report = String::new();
-    let note = note.trim();
-    if !note.is_empty() {
-        report.push_str(note);
-        report.push_str("\n\n");
-    }
-    report.push_str(&format!(
-        "Takeaway {}, {channel} build\n{} {}, {}\n",
+pub const SUPPORT_EMAIL: &str = "support@takeaway.theconveniencestore.ai";
+
+/// The app and system lines a report or support email carries.
+fn build_details() -> String {
+    format!(
+        "Takeaway {}, {} build\n{} {}, {}\n",
         crate::platform::package::VERSION,
+        CHANNEL.get().copied().unwrap_or("local"),
         match std::env::consts::OS {
             "macos" => "macOS",
             "windows" => "Windows",
@@ -166,7 +161,36 @@ pub fn problem_report(note: &str) -> String {
         },
         takeaway_host::os_version(),
         std::env::consts::ARCH,
-    ));
+    )
+}
+
+/// A support email with the person's words and the app and system, for builds that can't
+/// send reports. The log stays out, as a mail link can't carry it.
+pub fn support_mailto(note: &str) -> String {
+    // mailto takes %20 for a space, never +.
+    let encode = |text: &str| {
+        url::form_urlencoded::byte_serialize(text.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    };
+    let body = format!("{}\n\n{}", note.trim(), build_details());
+    format!(
+        "mailto:{SUPPORT_EMAIL}?subject={}&body={}",
+        encode("Takeaway support"),
+        encode(&body)
+    )
+}
+
+/// Exactly what "Report a problem" sends: the person's words, the app and system, and the
+/// recent log with emails, addresses, IDs and secrets removed.
+pub fn problem_report(note: &str) -> String {
+    let mut report = String::new();
+    let note = note.trim();
+    if !note.is_empty() {
+        report.push_str(note);
+        report.push_str("\n\n");
+    }
+    report.push_str(&build_details());
     let log = sentry::recent_log();
     if !log.is_empty() {
         report.push_str("\nRecent log\n");
@@ -399,6 +423,22 @@ mod tests {
             "oversized": 0,
             "source_rank": 0,
         })
+    }
+
+    #[test]
+    fn the_support_email_carries_the_note_and_this_build() {
+        let link = support_mailto("  It froze.\nTwice + more  ");
+        assert!(!link.contains([' ', '\n', '+']), "{link}");
+        let url = url::Url::parse(&link).unwrap();
+        assert_eq!(url.scheme(), "mailto");
+        assert_eq!(url.path(), SUPPORT_EMAIL);
+        let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(pairs["subject"], "Takeaway support");
+        assert_eq!(
+            pairs["body"],
+            format!("It froze.\nTwice + more\n\n{}", build_details())
+        );
+        assert!(build_details().contains(crate::platform::package::VERSION));
     }
 
     #[test]

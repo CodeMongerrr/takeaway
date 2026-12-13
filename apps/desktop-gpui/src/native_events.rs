@@ -50,13 +50,15 @@ gpui::actions!(
         ReportProblem,
         SuggestFeature,
         WhatsNew,
+        Documentation,
+        EmailSupport,
     ]
 );
 
 /// Key equivalents shown in the menu bar. No view uses this context, so GPUI never matches
 /// them: the focused view handles the keys itself and the menu only acts on unhandled ones.
 const MENU_ONLY: &str = "TakeawayAppMenu";
-const FEEDBACK_URL: &str = "https://github.com/The-Convenience-Store/takeaway";
+const FEEDBACK_URL: &str = "https://github.com/The-Convenience-Store/takeaway/issues";
 
 pub enum NativeEvent {
     Action(TrayAction),
@@ -161,8 +163,10 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
             tr("Help"),
             vec![
                 MenuItem::action(tr("What's new"), WhatsNew),
+                MenuItem::action(tr("Documentation"), Documentation),
                 MenuItem::separator(),
                 MenuItem::action(tr("Report a problem"), ReportProblem),
+                MenuItem::action(tr("Email support"), EmailSupport),
                 MenuItem::action(tr("Suggest a feature"), SuggestFeature),
             ],
         ),
@@ -551,6 +555,8 @@ impl NativeEvents {
         });
         cx.on_action(move |_: &WhatsNew, _| events.send(NativeEvent::WhatsNew));
         cx.on_action(|_: &SuggestFeature, cx| cx.open_url(FEEDBACK_URL));
+        cx.on_action(|_: &Documentation, cx| cx.open_url(crate::platform::package::DOCS_URL));
+        cx.on_action(|_: &EmailSupport, cx| cx.open_url(&crate::telemetry::support_mailto("")));
         cx.bind_keys(menu_bindings());
         #[cfg(not(target_os = "macos"))]
         cx.bind_keys(quit_bindings());
@@ -965,6 +971,16 @@ mod tests {
                 })
                 .collect()
         }
+        assert_eq!(
+            action_names(&en_menus[5]),
+            vec![
+                "What's new",
+                "Documentation",
+                "Report a problem",
+                "Email support",
+                "Suggest a feature",
+            ]
+        );
         assert_eq!(
             action_names(&ko_menus[0]),
             vec![
