@@ -21,21 +21,40 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 APP="$ROOT/apps/desktop-gpui"
-CACHE="$HOME/Library/Caches/takeaway-production-ci"
+CACHE="${TAKEAWAY_PRODUCTION_CACHE:-$HOME/Library/Caches/takeaway-production-ci}"
 BUNDLE="$APP/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
 SECRETS=(APPLE_ID APPLE_PASSWORD UPDATER_SIGNING_PRIVATE_KEY CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID)
 mkdir -p "$CACHE"
 
-feed_version() { curl -fsS "$PRODUCTION_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'; }
+# The live version, or nothing when there's no feed yet (404). A DNS or network failure or any
+# other status fails, so an outage never reads as "no release".
+feed_version() {
+  local out code
+  out=$(curl -sS -w '\n%{http_code}' "$PRODUCTION_DOWNLOADS/latest.json") || true
+  code=${out##*$'\n'}
+  case $code in
+    200) print -r -- "${out%$'\n'*}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' ;;
+    404) ;;
+    *) echo "Couldn't read $PRODUCTION_DOWNLOADS/latest.json (HTTP ${code:-none}). Stopping." >&2; return 1 ;;
+  esac
+}
 bump() { python3 -c 'import sys; a,b,c=sys.argv[1].split("."); print(f"{a}.{b}.{int(c)+1}")' "$1"; }
 # A rolled-back release keeps its copy under releases/, and apps already on it never take a fix
-# that reuses its number.
-published() { [[ $(curl -sI -o /dev/null -w '%{http_code}' "$PRODUCTION_DOWNLOADS/releases/$1/latest.json") == 200 ]]; }
+# that reuses its number. Only 200 and 404 answer that; anything else stops the script.
+published() {
+  local code
+  code=$(curl -sSI -o /dev/null -w '%{http_code}' "$PRODUCTION_DOWNLOADS/releases/$1/latest.json") || true
+  case $code in
+    200) return 0 ;;
+    404) return 1 ;;
+    *) echo "Couldn't check $PRODUCTION_DOWNLOADS/releases/$1 (HTTP ${code:-none}). Stopping." >&2; exit 1 ;;
+  esac
+}
 
 build() (
   unset $SECRETS
   : "${TAKEAWAY_ISSUER_URL:?}" "${TAKEAWAY_API_URL:?}" "${PRODUCTION_DOWNLOADS:?}"
-  live=$(feed_version 2>/dev/null || true)
+  live=$(feed_version)
   if [[ -n "${APP_VERSION:-}" ]]; then
     VERSION=$APP_VERSION
     # The app parses its version as semver; anything else turns its updater off for good.

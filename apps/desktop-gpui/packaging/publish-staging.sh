@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 APP="$ROOT/apps/desktop-gpui"
 # Kept between runs so each build only recompiles what changed.
-CACHE="$HOME/Library/Caches/takeaway-staging-ci"
+CACHE="${TAKEAWAY_STAGING_CACHE:-$HOME/Library/Caches/takeaway-staging-ci}"
 mkdir -p "$CACHE"
 
 live=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
