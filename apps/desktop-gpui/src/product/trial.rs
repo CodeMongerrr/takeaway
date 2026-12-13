@@ -577,27 +577,6 @@ fn until_line_for(locale: &str, end: i64, now: i64) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn until_line_counts_down_to_today() {
-        use chrono::TimeZone;
-        let noon = chrono::Local
-            .with_ymd_and_hms(2026, 12, 13, 12, 0, 0)
-            .unwrap()
-            .timestamp();
-        let day = 86_400;
-        assert_eq!(
-            until_line_for("en", noon + 11 * day, noon),
-            "Free trial until Dec 24, 11 days left"
-        );
-        assert_eq!(
-            until_line_for("en", noon + day, noon),
-            "Free trial until Dec 14, 1 day left"
-        );
-        assert_eq!(
-            until_line_for("en", noon + 3600, noon),
-            "Free trial ends today"
-        );
-    }
     use crate::product::account::{Claims, User};
 
     fn account(claims: Claims) -> Account {
@@ -827,5 +806,27 @@ mod tests {
         );
         drop(dialogs);
         block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn until_line_counts_down_to_today() {
+        use chrono::TimeZone;
+        let noon = chrono::Local
+            .with_ymd_and_hms(2026, 12, 13, 12, 0, 0)
+            .unwrap()
+            .timestamp();
+        let day = 86_400;
+        assert_eq!(
+            until_line_for("en", noon + 11 * day, noon),
+            "Free trial until Dec 24, 11 days left"
+        );
+        assert_eq!(
+            until_line_for("en", noon + day, noon),
+            "Free trial until Dec 14, 1 day left"
+        );
+        assert_eq!(
+            until_line_for("en", noon + 3600, noon),
+            "Free trial ends today"
+        );
     }
 }
