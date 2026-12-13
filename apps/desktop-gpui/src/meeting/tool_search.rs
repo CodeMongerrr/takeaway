@@ -697,6 +697,8 @@ pub async fn contacts(
     Ok(json!({"query": query, "results": results}))
 }
 
+/// Calendar events matching `query`, newest first. Events the user deleted (hidden) never
+/// reach the AI.
 pub async fn calendar_events(
     runtime: &RuntimeHandle,
     query: String,
@@ -707,7 +709,7 @@ pub async fn calendar_events(
     let found = rows(
         runtime,
         &cancellation,
-        "SELECT event.id, event.title, event.started_at, event.ended_at, event.location, event.meeting_link, event.description, CASE WHEN json_valid(event.participants_json) AND json_type(event.participants_json) = 'array' THEN json_array_length(event.participants_json) ELSE 0 END AS participant_count, COALESCE((SELECT session.id FROM sessions AS session WHERE session.deleted_at IS NULL AND (session.event_id = event.id OR (event.tracking_id_event <> '' AND session.external_event_id = event.tracking_id_event) OR (json_valid(session.event_json) AND json_extract(session.event_json, '$.tracking_id') = event.tracking_id_event AND json_extract(session.event_json, '$.calendar_id') = event.calendar_id)) ORDER BY session.created_at, session.id LIMIT 1), '') AS linked_session_id FROM events AS event WHERE event.deleted_at IS NULL AND (?1 = '' OR instr(lower(event.title || char(10) || event.location || char(10) || event.meeting_link || char(10) || event.description), ?1) > 0) ORDER BY julianday(event.started_at) DESC, event.id LIMIT ?2",
+        "SELECT event.id, event.title, event.started_at, event.ended_at, event.location, event.meeting_link, event.description, CASE WHEN json_valid(event.participants_json) AND json_type(event.participants_json) = 'array' THEN json_array_length(event.participants_json) ELSE 0 END AS participant_count, COALESCE((SELECT session.id FROM sessions AS session WHERE session.deleted_at IS NULL AND (session.event_id = event.id OR (event.tracking_id_event <> '' AND session.external_event_id = event.tracking_id_event) OR (json_valid(session.event_json) AND json_extract(session.event_json, '$.tracking_id') = event.tracking_id_event AND json_extract(session.event_json, '$.calendar_id') = event.calendar_id)) ORDER BY session.created_at, session.id LIMIT 1), '') AS linked_session_id FROM events AS event WHERE event.deleted_at IS NULL AND NOT (event.tracking_id_event <> '' AND EXISTS(SELECT 1 FROM app_settings a, json_each(CASE WHEN json_valid(a.value_json) AND json_type(a.value_json) = 'array' THEN a.value_json ELSE '[]' END) ignored WHERE ignored.type = 'object' AND ((a.id = 'ignored_events' AND json_extract(ignored.value, '$.tracking_id') = event.tracking_id_event) OR (a.id = 'ignored_recurring_series' AND event.recurrence_series_id <> '' AND json_extract(ignored.value, '$.id') = event.recurrence_series_id)))) AND (?1 = '' OR instr(lower(event.title || char(10) || event.location || char(10) || event.meeting_link || char(10) || event.description), ?1) > 0) ORDER BY julianday(event.started_at) DESC, event.id LIMIT ?2",
         vec![json!(needle), json!(limit)],
     )
     .await?;
@@ -773,6 +775,50 @@ mod tests {
             ("Participants".into(), "Ana Kim".into())
         );
         assert!(search_note(&note("Sync", &[("Raw note", "nothing")]), "budget").is_none());
+    }
+
+    #[tokio::test]
+    async fn calendar_search_leaves_out_hidden_events() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("calendar.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        runtime
+            .submit(|services| async move {
+                for sql in [
+                    "INSERT INTO events (id, tracking_id_event, recurrence_series_id, title, started_at) VALUES
+                        ('shown', 't-shown', '', 'Sync', '2026-09-01T10:00:00Z'),
+                        ('hidden', 't-hidden', '', 'Sync', '2026-09-02T10:00:00Z'),
+                        ('series', 't-series', 's-weekly', 'Sync', '2026-09-03T10:00:00Z')",
+                    r#"INSERT INTO app_settings (id, value_json) VALUES
+                        ('ignored_events', '[{"tracking_id":"t-hidden","last_seen":"2026-09-02"}]'),
+                        ('ignored_recurring_series', '[{"id":"s-weekly","last_seen":"2026-09-03"}]')"#,
+                ] {
+                    services
+                        .executor
+                        .execute(sql.into(), vec![])
+                        .await
+                        .map_err(failure)?;
+                }
+                Ok(())
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let found = calendar_events(&runtime, "sync".into(), 8, CancellationToken::new())
+            .await
+            .unwrap();
+        let ids: Vec<_> = found["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].clone())
+            .collect();
+        assert_eq!(ids, ["shown"]);
+        runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]
