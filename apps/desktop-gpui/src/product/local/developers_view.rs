@@ -219,14 +219,22 @@ impl DevelopersView {
         };
         self.installing = true;
         self.run(
-            developers.blocking(|tools| tools.install_cli()),
+            developers.blocking(|tools| {
+                let status = tools.install_cli()?;
+                let on_path = status.state != CliState::Installed || tools.on_login_path();
+                Ok((status, on_path))
+            }),
             |this, result, cx| {
                 this.installing = false;
                 match result {
-                    Ok(status) => {
+                    Ok((status, on_path)) => {
                         if status.state == CliState::Installed {
                             let (message, locale) = i18n::tf_resolved(
-                                "{0} is ready to use",
+                                if on_path {
+                                    "{0} is ready to use"
+                                } else {
+                                    "{0} is installed. To run it in a terminal, add ~/.local/bin to your PATH."
+                                },
                                 &[("0", status.command_name.as_str())],
                                 cx,
                             );

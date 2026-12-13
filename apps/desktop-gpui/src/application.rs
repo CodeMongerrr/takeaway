@@ -467,6 +467,16 @@ impl ApplicationView {
                         runtime: native.local.runtime.clone(),
                         tools: native.local.developers.clone(),
                     });
+                    if cx.has_global::<lifecycle::ChannelRun>() {
+                        let tools = native.local.developers.clone();
+                        cx.background_executor()
+                            .spawn(async move {
+                                if let Err(error) = tools.refresh_after_update() {
+                                    tracing::warn!(%error, "agent tools were not refreshed");
+                                }
+                            })
+                            .detach();
+                    }
                     this.subscriptions
                         .push(crate::product::providers::configure_when_paid(
                             native.providers.clone(),

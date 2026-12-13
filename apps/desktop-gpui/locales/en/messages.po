@@ -2569,3 +2569,6 @@ msgstr "Free software under the AGPL-3.0 licence."
 
 msgid "Source code"
 msgstr "Source code"
+
+msgid "{0} is installed. To run it in a terminal, add ~/.local/bin to your PATH."
+msgstr "{0} is installed. To run it in a terminal, add ~/.local/bin to your PATH."

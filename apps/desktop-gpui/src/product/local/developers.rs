@@ -296,6 +296,45 @@ impl DeveloperTools {
         }
     }
 
+    /// After an update, points a command link Takeaway made for another version at this one
+    /// and rewrites outdated skill files, so connected agents run this version.
+    pub fn refresh_after_update(&self) -> Result<(), String> {
+        if self.cli_status().state == CliState::Missing
+            && std::fs::symlink_metadata(self.install_path()).is_ok()
+        {
+            self.install_cli()?;
+        }
+        for agent in SkillAgent::ALL {
+            let directory = agent.skill_dir(&self.home);
+            let outdated = SKILL_FILES.iter().any(|(relative, content)| {
+                std::fs::read_to_string(directory.join(relative))
+                    .ok()
+                    .as_deref()
+                    != Some(content)
+            });
+            if self.skill_status(agent).installed && outdated {
+                self.install_skill(agent)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a terminal finds the command by name. An app opened from the Finder doesn't get
+    /// the login PATH, so the person's shell is asked. When it can't tell, it says yes.
+    #[cfg(unix)]
+    pub fn on_login_path(&self) -> bool {
+        let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+        let install = self.install_path();
+        install
+            .parent()
+            .is_none_or(|directory| login_path_has(Path::new(&shell), directory))
+    }
+
+    #[cfg(not(unix))]
+    pub fn on_login_path(&self) -> bool {
+        true
+    }
+
     /// One click for an agent: the CLI, the agent's MCP entry and the skill.
     pub fn connect_agent(&self, agent: SkillAgent) -> Result<SkillAgentStatus, String> {
         if !agent.config_dir(&self.home).is_dir() {
@@ -343,6 +382,45 @@ pub fn mcp_configuration(command: &str) -> String {
         },
     })
     .unwrap_or_default()
+}
+
+/// Whether `shell`, started as a terminal starts it, has `directory` on its PATH. A shell
+/// that fails or takes over 5 seconds counts as yes, so a slow profile never blocks the toast.
+#[cfg(unix)]
+fn login_path_has(shell: &Path, directory: &Path) -> bool {
+    use std::{io::Read, process::Stdio, time::Duration};
+
+    const MARK: &str = "takeaway-path=";
+    let Ok(mut child) = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("printf '\\n{MARK}%s' \"$PATH\"")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return true;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while matches!(child.try_wait(), Ok(None)) {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut output = String::new();
+    if child
+        .stdout
+        .take()
+        .is_none_or(|mut stdout| stdout.read_to_string(&mut output).is_err())
+    {
+        return true;
+    }
+    let Some((_, path)) = output.rsplit_once(MARK) else {
+        return true;
+    };
+    std::env::split_paths(path.trim_end()).any(|entry| entry == directory)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1821,6 +1899,62 @@ mod tests {
         assert!(tools.install_cli().is_err());
         assert!(tools.uninstall_cli().is_err());
         assert_eq!(std::fs::read(&install).unwrap(), b"user binary");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_repoints_the_old_command_and_refreshes_installed_skills() {
+        let home = tempfile::tempdir().unwrap();
+        let tools = tools(home.path());
+        let install = tools.install_path();
+        tools.refresh_after_update().unwrap();
+        assert!(
+            std::fs::symlink_metadata(&install).is_err(),
+            "nothing is added"
+        );
+
+        let old = home.path().join(".local/bin/.takeaway-cli/takeaway/0.0.9");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"old").unwrap();
+        std::os::unix::fs::symlink(&old, &install).unwrap();
+        let skill = SkillAgent::ClaudeCode.skill_dir(home.path());
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "old skill").unwrap();
+        tools.refresh_after_update().unwrap();
+        assert_eq!(tools.cli_status().state, CliState::Installed);
+        assert_eq!(std::fs::read(&install).unwrap(), b"fixture-cli");
+        for (relative, content) in SKILL_FILES {
+            assert_eq!(
+                std::fs::read_to_string(skill.join(relative)).unwrap(),
+                *content
+            );
+        }
+        assert!(!SkillAgent::Codex.skill_dir(home.path()).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_path_is_read_after_whatever_the_shell_prints_first() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let shell = |name: &str, script: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let bin = Path::new("/Users/someone/.local/bin");
+        let on = shell(
+            "on",
+            "echo 'takeaway-path=/nowhere'; printf '\\ntakeaway-path=/usr/bin:/Users/someone/.local/bin'",
+        );
+        let off = shell("off", "printf '\\ntakeaway-path=/usr/bin:/bin'");
+        let silent = shell("silent", "exit 1");
+        assert!(login_path_has(&on, bin));
+        assert!(!login_path_has(&off, bin));
+        assert!(login_path_has(&silent, bin), "unknown counts as yes");
+        assert!(login_path_has(&root.path().join("missing"), bin));
     }
 
     #[cfg(unix)]

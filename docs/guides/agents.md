@@ -18,9 +18,9 @@ The CLI and MCP server read the library on your Mac, so reading meetings this wa
 
 1. Open **Settings** and choose **Developers**.
 2. Under **CLI & MCP**, find **Takeaway CLI** and select **Install**.
-3. Wait for the message that says `takeaway` is ready to use.
+3. Wait for the message that says `takeaway` is ready to use. If the message asks you to add `~/.local/bin` to your PATH, see [If the terminal can't find `takeaway`](#if-the-terminal-cant-find-takeaway).
 
-The command goes to `~/.local/bin/takeaway`. To check that it can read your meetings, run these two commands in a terminal.
+The command goes to `~/.local/bin/takeaway`. When Takeaway updates, it moves the command and any installed skill to the new version the next time it opens. To check that it can read your meetings, run these two commands in a terminal.
 
 ```bash
 takeaway --json doctor
