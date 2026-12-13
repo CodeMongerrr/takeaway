@@ -1,7 +1,8 @@
 //! "Stop when meeting ends". When an app that triggered the
 //! recording releases the microphone, the stop is confirmed five seconds later against the
 //! current microphone users and the meeting window; ambiguous cases ask "Did your meeting
-//! end?" and stop after a 30-second countdown.
+//! end?" and stop after a 30-second countdown. With prompts off, a native app's call stops
+//! without asking.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -182,8 +183,15 @@ impl Pending {
         }
     }
 
-    /// After the accessibility inspection (`None` when it failed or timed out).
-    pub fn decide(&self, triggers: &[String], inspections: Option<&[Inspection]>) -> Verdict {
+    /// After the accessibility inspection (`None` when it failed or timed out). `can_ask` is
+    /// false when recording prompts are off; then an unclear native-app window stops anyway,
+    /// since an unshown prompt would leave the room recording.
+    pub fn decide(
+        &self,
+        triggers: &[String],
+        inspections: Option<&[Inspection]>,
+        can_ask: bool,
+    ) -> Verdict {
         match inspections {
             Some(inspections)
                 if shows_active_meeting(inspections, &self.active_check(triggers)) =>
@@ -194,7 +202,7 @@ impl Pending {
             // Takeaway couldn't read with certainty, so those ask first.
             Some(inspections)
                 if !self.candidates.iter().any(|id| is_browser(id))
-                    && shows_ended_meeting(inspections, &self.candidates) =>
+                    && (!can_ask || shows_ended_meeting(inspections, &self.candidates)) =>
             {
                 Verdict::Stop
             }
@@ -338,27 +346,33 @@ mod tests {
         assert!(!pending.require_mic_snapshot);
         assert_eq!(pending.check_mic(&triggers, Ok(&[])), MicCheck::Inspect);
         assert_eq!(
-            pending.decide(&triggers, Some(&[inspection(&zoom(), false)])),
+            pending.decide(&triggers, Some(&[inspection(&zoom(), false)]), true),
             Verdict::Stop
         );
         assert_eq!(
-            pending.decide(&triggers, Some(&[inspection(&zoom(), true)])),
+            pending.decide(&triggers, Some(&[inspection(&zoom(), true)]), true),
             Verdict::Recheck
         );
-        assert_eq!(pending.decide(&triggers, None), Verdict::Prompt);
+        assert_eq!(pending.decide(&triggers, None, true), Verdict::Prompt);
         // Unsure readings ask instead: no window, no accessibility, or an ambiguous one.
-        assert_eq!(pending.decide(&triggers, Some(&[])), Verdict::Prompt);
+        assert_eq!(pending.decide(&triggers, Some(&[]), true), Verdict::Prompt);
         let mut untrusted = inspection(&zoom(), false);
         untrusted.accessibility_trusted = false;
         assert_eq!(
-            pending.decide(&triggers, Some(&[untrusted])),
+            pending.decide(&triggers, Some(&[untrusted.clone()]), true),
             Verdict::Prompt
         );
         let mut ambiguous = inspection(&zoom(), false);
         ambiguous.warnings = vec!["Ambiguous meeting window".into()];
         assert_eq!(
-            pending.decide(&triggers, Some(&[ambiguous])),
+            pending.decide(&triggers, Some(&[ambiguous]), true),
             Verdict::Prompt
+        );
+        // With recording prompts off nobody can be asked, so an unclear window still stops.
+        assert_eq!(pending.decide(&triggers, Some(&[]), false), Verdict::Stop);
+        assert_eq!(
+            pending.decide(&triggers, Some(&[untrusted]), false),
+            Verdict::Stop
         );
     }
 
@@ -374,7 +388,8 @@ mod tests {
             pending.check_mic(&triggers, Ok(&[chrome()])),
             MicCheck::StillActive
         );
-        assert_eq!(pending.decide(&triggers, Some(&[])), Verdict::Prompt);
+        assert_eq!(pending.decide(&triggers, Some(&[]), true), Verdict::Prompt);
+        assert_eq!(pending.decide(&triggers, Some(&[]), false), Verdict::Prompt);
         let weaker = Pending::after_stop(
             session(),
             &triggers,

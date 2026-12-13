@@ -767,7 +767,9 @@ impl ApplicationView {
                         if !current(this, cx) {
                             return;
                         }
-                        match pending.decide(&this.triggers(cx), inspections.as_deref()) {
+                        let can_ask = this.schedule.prompts_enabled()
+                            && crate::meeting::schedule::notices(cx).is_some();
+                        match pending.decide(&this.triggers(cx), inspections.as_deref(), can_ask) {
                             Verdict::Recheck => this.confirm_auto_stop(
                                 auto_stop::CONFIRM_DELAY,
                                 pending.clone(),
