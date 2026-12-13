@@ -13,7 +13,7 @@ use futures::{
 use gpui::{
     Animation, AnimationExt, App, Context, Entity, EventEmitter, FontWeight, Hsla, MouseButton,
     MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, Transformation, Window,
-    anchored, deferred, div, img, percentage, prelude::*, px, radians, svg,
+    anchored, deferred, div, percentage, prelude::*, px, radians, svg,
 };
 use serde_json::{Value, json};
 
@@ -633,16 +633,13 @@ impl CalendarSidebar {
 
     fn provider_icon(provider: Provider, colors: Theme) -> gpui::Div {
         let image = match provider {
-            Provider::Apple => img("workspace/AppleCalendar.png")
-                .size(px(20.))
-                .into_any_element(),
-            Provider::Google => svg()
-                .path("editor/GoogleLogo.svg")
+            Provider::Apple | Provider::Outlook => svg()
+                .path("editor/Calendar04Icon.svg")
                 .size(px(15.))
                 .text_color(colors.foreground)
                 .into_any_element(),
-            Provider::Outlook => svg()
-                .path("editor/Calendar04Icon.svg")
+            Provider::Google => svg()
+                .path("editor/GoogleLogo.svg")
                 .size(px(15.))
                 .text_color(colors.foreground)
                 .into_any_element(),

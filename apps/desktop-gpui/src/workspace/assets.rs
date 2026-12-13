@@ -75,22 +75,12 @@ const ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
-const IMAGES: &[(&str, &[u8])] = &[(
-    "AppleCalendar.png",
-    include_bytes!("icons/AppleCalendar.png"),
-)];
-
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         if let Some(name) = path
             .strip_prefix("workspace/")
             .and_then(|p| p.strip_suffix(".svg"))
             && let Some((_, bytes)) = ICONS.iter().find(|(key, _)| *key == name)
-        {
-            return Ok(Some(Cow::Borrowed(bytes)));
-        }
-        if let Some(name) = path.strip_prefix("workspace/")
-            && let Some((_, bytes)) = IMAGES.iter().find(|(key, _)| *key == name)
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
@@ -115,11 +105,6 @@ impl AssetSource for Assets {
             ICONS
                 .iter()
                 .map(|(name, _)| format!("workspace/{name}.svg").into()),
-        );
-        paths.extend(
-            IMAGES
-                .iter()
-                .map(|(name, _)| format!("workspace/{name}").into()),
         );
         paths.extend(
             crate::chat::assets::ICONS
