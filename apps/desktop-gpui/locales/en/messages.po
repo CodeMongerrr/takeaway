@@ -204,6 +204,9 @@ msgstr "Keep"
 msgid "Keep recording"
 msgstr "Keep recording"
 
+msgid "Continue with Google also lets Takeaway read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar."
+msgstr "Continue with Google also lets Takeaway read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar."
+
 msgid "Manage team"
 msgstr "Manage team"
 
@@ -861,8 +864,14 @@ msgstr "Recommended. Adds everyone else on the call."
 msgid "Recommended. Adds the meeting controls and the visible chat."
 msgstr "Recommended. Adds the meeting controls and the visible chat."
 
+msgid "Takeaway can read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar."
+msgstr "Takeaway can read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar."
+
 msgid "Tell people on the call when you record them. Some places require their consent."
 msgstr "Tell people on the call when you record them. Some places require their consent."
+
+msgid "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
+msgstr "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
 
 msgid "Write my notes"
 msgstr "Write my notes"
@@ -1864,6 +1873,15 @@ msgstr "You're out of hours"
 msgid "Your computer went to sleep, so the recording stopped. What was recorded is saved."
 msgstr "Your computer went to sleep, so the recording stopped. What was recorded is saved."
 
+msgid "Your account is ready."
+msgstr "Your account is ready."
+
+msgid "Your browser opens. Sign in, then press Allow to come back to Takeaway. If we email you a link, open it on this Mac."
+msgstr "Your browser opens. Sign in, then press Allow to come back to Takeaway. If we email you a link, open it on this Mac."
+
+msgid "Your free trial was used. Choose a plan to keep getting transcripts and notes."
+msgstr "Your free trial was used. Choose a plan to keep getting transcripts and notes."
+
 msgid "Your notes are ready"
 msgstr "Your notes are ready"
 
@@ -2075,9 +2093,6 @@ msgstr "View note"
 msgid "Voice input is unavailable while Takeaway is recording a meeting."
 msgstr "Voice input is unavailable while Takeaway is recording a meeting."
 
-msgid "Waiting for your browser. Press Allow there to finish."
-msgstr "Waiting for your browser. Press Allow there to finish."
-
 msgid "Webhooks"
 msgstr "Webhooks"
 
@@ -2144,9 +2159,6 @@ msgstr "Your account"
 msgid "Your badges"
 msgstr "Your badges"
 
-msgid "Your browser opens. Sign in, then press Allow to come back to Takeaway."
-msgstr "Your browser opens. Sign in, then press Allow to come back to Takeaway."
-
 msgid "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
 msgstr "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
 
@@ -2179,6 +2191,9 @@ msgstr "Your plan ends {formattedPeriodEnd}."
 
 msgid "Ready to read in Takeaway."
 msgstr "Ready to read in Takeaway."
+
+msgid "Your plan is active. Transcripts and notes are included."
+msgstr "Your plan is active. Transcripts and notes are included."
 
 msgid "Your trial ends in 1 day"
 msgstr "Your trial ends in 1 day"

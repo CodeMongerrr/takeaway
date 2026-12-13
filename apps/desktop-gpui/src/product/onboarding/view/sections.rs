@@ -106,6 +106,26 @@ struct Heading {
     skippable: bool,
 }
 
+/// Under "Continue with Google": Google sign-in also asks for the calendar.
+const GOOGLE_SIGN_IN_DISCLOSURE: &str = "Continue with Google also lets Takeaway read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar.";
+
+/// Under "Connect Google Calendar", in the words Google's review expects.
+const GOOGLE_CALENDAR_DISCLOSURE: &str = "Takeaway can read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar.";
+
+/// What the signed-in account step says about the plan it found.
+fn signed_in_why(trial: Option<&TrialPhase>) -> &'static str {
+    match trial {
+        Some(TrialPhase::Started { .. }) => {
+            "Your free trial is on. Transcripts and notes are included."
+        }
+        Some(TrialPhase::AlreadyPaid) => "Your plan is active. Transcripts and notes are included.",
+        Some(TrialPhase::Checkout) => {
+            "Your free trial was used. Choose a plan to keep getting transcripts and notes."
+        }
+        Some(TrialPhase::NotEligible) | None => "Your account is ready.",
+    }
+}
+
 /// The short name each step has in the step list.
 fn step_label(step: Step) -> &'static str {
     match step {
@@ -510,16 +530,24 @@ impl OnboardingView {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.sign_in(cx)))
                         .child(get_started.text),
                 ))
-                // The platform asks for one Allow click in the browser on every sign-in.
+                // Google's policy: say what the calendar access is for before it's asked.
+                .child(
+                    text(13., 18.)
+                        .max_w(px(520.))
+                        .text_color(colors.muted_foreground)
+                        .child(i18n::t(GOOGLE_SIGN_IN_DISCLOSURE, cx)),
+                )
+                // The platform asks for one Allow click in the browser on every sign-in. An
+                // email link only finds its way back to the app on this Mac.
                 .when(crate::product::platform::configured(), |column| {
                     column.child(
                         text(13., 18.)
                             .text_color(colors.muted_foreground)
                             .child(i18n::t(
                                 if self.state.signing_in {
-                                    "Waiting for your browser. Press Allow there to finish."
+                                    "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
                                 } else {
-                                    "Your browser opens. Sign in, then press Allow to come back to Takeaway."
+                                    "Your browser opens. Sign in, then press Allow to come back to Takeaway. If we email you a link, open it on this Mac."
                                 },
                                 cx,
                             )),
@@ -706,7 +734,7 @@ impl OnboardingView {
                             ),
                         )
                     })
-                    .when(self.state.signed_in, |row| {
+                    .when(self.state.signed_in && !self.state.google_off, |row| {
                         let google_connected = self
                             .state
                             .calendars
@@ -759,6 +787,14 @@ impl OnboardingView {
                         )
                     }),
             )
+            .when(self.state.signed_in && !self.state.google_off, |column| {
+                column.child(
+                    text(13., 18.)
+                        .max_w(px(520.))
+                        .text_color(colors.muted_foreground)
+                        .child(i18n::t(GOOGLE_CALENDAR_DISCLOSURE, cx)),
+                )
+            })
             .when(
                 self.state.enabled_calendars > 0 || apple_authorized || self.state.connect_opened,
                 |column| {
@@ -887,10 +923,7 @@ impl Render for OnboardingView {
                 if self.state.signed_in {
                     Heading {
                         title: "You're in",
-                        why: i18n::t(
-                            "Your free trial is on. Transcripts and notes are included.",
-                            cx,
-                        ),
+                        why: i18n::t(signed_in_why(self.state.trial.as_ref()), cx),
                         detail: None,
                         skippable: false,
                     }
@@ -1022,5 +1055,19 @@ impl Render for OnboardingView {
                         ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_running_trial_is_called_a_trial() {
+        assert!(signed_in_why(Some(&TrialPhase::Started { days: Some(14) })).contains("trial"));
+        for phase in [TrialPhase::AlreadyPaid, TrialPhase::NotEligible] {
+            assert!(!signed_in_why(Some(&phase)).contains("trial"), "{phase:?}");
+        }
+        assert!(!signed_in_why(None).contains("trial"));
     }
 }

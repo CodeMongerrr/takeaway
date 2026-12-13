@@ -269,6 +269,8 @@ pub enum GoogleCalendar {
     NotConnected,
     /// Not signed in, or signed in before Takeaway asked for calendar access.
     SignIn,
+    /// Google calendars aren't offered here.
+    Unavailable,
 }
 
 /// Whether Takeaway can read the person's Outlook calendar right now.
@@ -629,6 +631,7 @@ impl Platform {
             Ok(token) => Ok(GoogleCalendar::Token(token)),
             Err(StatusCode::CONFLICT) => Ok(GoogleCalendar::NotConnected),
             Err(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => Ok(GoogleCalendar::SignIn),
+            Err(StatusCode::NOT_FOUND) => Ok(GoogleCalendar::Unavailable),
             Err(_) => Err(failure("Google Calendar didn't answer. Try again soon.")),
         }
     }
@@ -1325,6 +1328,17 @@ mod tests {
             GoogleCalendar::NotConnected
         );
         drop(gone);
+        // Google calendars switched off in this environment: the button hides.
+        let off = Mock::given(method("POST"))
+            .and(path("/google/calendar-token"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount_as_scoped(&server)
+            .await;
+        assert_eq!(
+            platform.google_calendar().await.unwrap(),
+            GoogleCalendar::Unavailable
+        );
+        drop(off);
         // A token from before Takeaway asked for calendar access means signing in again.
         Mock::given(method("POST"))
             .and(path("/google/calendar-token"))

@@ -46,6 +46,8 @@ pub struct State {
     pub connect_opened: bool,
     /// The account offers Outlook calendars in this environment.
     pub outlook_offered: bool,
+    /// Google calendars are switched off in this environment.
+    pub google_off: bool,
     /// System Settings was opened for system audio. macOS only reports that grant to a fresh
     /// process, so the row offers a restart instead.
     pub system_audio_restart: bool,
@@ -437,8 +439,9 @@ impl OnboardingView {
         self.account_id = id.clone();
         self.state.signed_in = id.is_some();
         self.state.outlook_offered = false;
+        self.state.google_off = false;
         if self.state.signed_in {
-            self.check_outlook(cx);
+            self.check_calendars(cx);
         }
         let trial_days = account
             .claims
@@ -560,8 +563,8 @@ impl OnboardingView {
                     this.state.enabled_calendars =
                         calendars.iter().filter(|row| row.enabled).count();
                     this.state.calendars = calendars;
-                    // A calendar just connected: turn on the ones meetings live in, and
-                    // stay on the step so another account can be added too.
+                    // A calendar just connected: turn on the ones meetings live in. After
+                    // Google or Outlook, stay on the step so another account can be added too.
                     if (this.calendar_auto || this.state.connect_opened)
                         && this.current == Step::Calendar
                     {
@@ -587,6 +590,11 @@ impl OnboardingView {
                             .iter()
                             .filter(|row| row.enabled)
                             .count();
+                        // Apple Calendar is one click: once its calendars are on, move on.
+                        if this.calendar_auto && this.state.enabled_calendars > 0 {
+                            this.calendar_auto = false;
+                            this.advance(cx);
+                        }
                     }
                     cx.notify();
                 }
@@ -621,20 +629,27 @@ impl OnboardingView {
     }
 
     /// Outlook is off in some environments, so its button waits for the account to offer it.
-    fn check_outlook(&mut self, cx: &mut Context<Self>) {
-        let Some(job) = cx
+    /// Google hides its button only once the account says it's off.
+    fn check_calendars(&mut self, cx: &mut Context<Self>) {
+        let Some((outlook, google)) = cx
             .try_global::<crate::application_services::PlatformAccount>()
-            .map(|account| account.outlook())
+            .map(|account| (account.outlook(), account.google()))
         else {
             return;
         };
         cx.spawn(async move |this, cx| {
+            let (outlook, google) = futures::join!(outlook, google);
             let offered = !matches!(
-                job.await,
+                outlook,
                 Ok(crate::product::platform::OutlookCalendar::Unavailable) | Err(_)
+            );
+            let google_off = matches!(
+                google,
+                Ok(crate::product::platform::GoogleCalendar::Unavailable)
             );
             let _ = this.update(cx, |this, cx| {
                 this.state.outlook_offered = offered;
+                this.state.google_off = google_off;
                 cx.notify();
             });
         })

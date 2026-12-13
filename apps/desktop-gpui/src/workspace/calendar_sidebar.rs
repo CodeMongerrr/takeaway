@@ -1235,9 +1235,10 @@ impl Render for CalendarSidebar {
                     .children(
                         Provider::visible()
                             .iter()
-                            .filter(|provider| {
-                                **provider != Provider::Outlook
-                                    || self.outlook != OutlookCalendar::Unavailable
+                            .filter(|provider| match provider {
+                                Provider::Google => self.google != GoogleCalendar::Unavailable,
+                                Provider::Outlook => self.outlook != OutlookCalendar::Unavailable,
+                                Provider::Apple => true,
                             })
                             .map(|provider| self.provider(*provider, colors, cx)),
                     )
