@@ -11,6 +11,8 @@ use crate::product::art;
 use crate::ui::a11y::Accessible;
 use crate::ui::theme::{radius, serif_font, system_font, theme};
 
+const SOURCE_URL: &str = "https://github.com/The-Convenience-Store/takeaway";
+
 pub struct About {
     copied: bool,
 }
@@ -25,7 +27,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<WindowHandle<About>> {
         open.update(cx, |_, window, _| window.activate_window())?;
         return Ok(open);
     }
-    let height = if art::ABOUT.is_some() { 540. } else { 190. };
+    let height = if art::ABOUT.is_some() { 564. } else { 214. };
     let bounds = Bounds::centered(None, size(px(440.), px(height)), cx);
     cx.open_window(
         WindowOptions {
@@ -145,6 +147,25 @@ impl Render for About {
                                         cx.notify();
                                     }))
                                     .child(copy),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(colors.muted_foreground)
+                            .child(t("Free software under the AGPL-3.0 licence."))
+                            .child(
+                                div()
+                                    .id("about-source")
+                                    .a11y_link(t("Source code"))
+                                    .underline()
+                                    .cursor_pointer()
+                                    .on_click(|_, _, cx| cx.open_url(SOURCE_URL))
+                                    .child(t("Source code")),
                             ),
                     )
                     .when(art::credits().next().is_some(), |about| {

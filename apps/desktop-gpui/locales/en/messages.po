@@ -2563,3 +2563,9 @@ msgstr "Delete account"
 
 msgid "Your browser opens to delete your account and end your plan. Your notes on this Mac stay."
 msgstr "Your browser opens to delete your account and end your plan. Your notes on this Mac stay."
+
+msgid "Free software under the AGPL-3.0 licence."
+msgstr "Free software under the AGPL-3.0 licence."
+
+msgid "Source code"
+msgstr "Source code"
