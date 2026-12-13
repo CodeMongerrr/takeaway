@@ -1,6 +1,6 @@
-//! The Invite window: people you meet with often, picked from the calendar on this Mac,
-//! pasted emails, and the referral link. Inviting sends Takeaway's email through the account
-//! service; nothing about these people leaves the Mac unless they are invited.
+//! The Invite window: people you meet with often, picked from the calendar on this Mac (never
+//! from Google Calendar), pasted emails, and the referral link. Inviting sends Takeaway's email
+//! through the account service; nothing about these people leaves the Mac unless they are invited.
 
 use std::collections::BTreeSet;
 
@@ -18,10 +18,14 @@ use crate::ui::{
 };
 
 /// Attendees of the last 90 days' calendar events, most often met first, never the user.
+/// Google Calendar events never count: Google's user data policy rules out using its
+/// attendees to market Takeaway.
 const FREQUENT_PEOPLE: &str = "SELECT lower(trim(json_extract(p.value, '$.email'))) AS email,
         max(trim(coalesce(json_extract(p.value, '$.name'), ''))) AS name, count(*) AS met
     FROM events e, json_each(e.participants_json) p
     WHERE e.deleted_at IS NULL AND json_valid(e.participants_json)
+        AND e.provider <> 'google'
+        AND e.calendar_id NOT IN (SELECT id FROM calendars WHERE provider = 'google')
         AND coalesce(json_extract(p.value, '$.is_current_user'), 0) = 0
         AND json_extract(p.value, '$.email') LIKE '%_@_%._%'
         AND json_extract(p.value, '$.email') NOT LIKE '%calendar.google.com'
@@ -632,7 +636,47 @@ impl Render for InviteDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::pasted_emails;
+    use super::{FREQUENT_PEOPLE, pasted_emails};
+    use desktop_runtime::RuntimeHandle;
+
+    #[tokio::test]
+    async fn frequent_people_leave_out_google_calendar_attendees() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("invite.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let rows = runtime
+            .submit(|services| async move {
+                let failure = |error: takeaway_db_execute::Error| {
+                    desktop_runtime::ServiceError::Failed(error.to_string().into())
+                };
+                let sql = r#"INSERT INTO calendars (id, provider) VALUES ('g', 'google'), ('a', 'apple');
+                    INSERT INTO events (id, calendar_id, provider, started_at, participants_json) VALUES
+                    ('google', 'g', 'google', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day'), '[{"email":"gina@example.com"}]'),
+                    ('apple', 'a', 'apple', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day'), '[{"email":"abe@example.com"}]')"#;
+                for statement in sql.split(';') {
+                    services
+                        .executor
+                        .execute(statement.into(), vec![])
+                        .await
+                        .map_err(failure)?;
+                }
+                services
+                    .executor
+                    .execute(FREQUENT_PEOPLE.into(), vec![])
+                    .await
+                    .map_err(failure)
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let emails: Vec<_> = rows.iter().map(|row| row["email"].clone()).collect();
+        assert_eq!(emails, ["abe@example.com"]);
+        runtime.shutdown().await.unwrap();
+    }
 
     #[test]
     fn pasted_emails_keeps_only_real_addresses() {
