@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Transformation, Window, div, img, percentage,
+    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage,
     prelude::FluentBuilder, px,
 };
 
@@ -871,7 +871,13 @@ impl OnboardingView {
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.connect_apple(cx)
                                     }))
-                                    .child(img("workspace/AppleCalendar.png").size(px(24.)))
+                                    // Apple's rules keep its logo off third-party buttons.
+                                    .child(
+                                        gpui::svg()
+                                            .path("editor/Calendar04Icon.svg")
+                                            .size(px(20.))
+                                            .text_color(colors.foreground),
+                                    )
                                     .child(i18n::t(
                                         if apple_authorized {
                                             "Apple Calendar connected"
