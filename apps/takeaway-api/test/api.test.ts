@@ -23,6 +23,7 @@ const enc = new TextEncoder();
 const platform = env.PLATFORM as unknown as {
   setLimit(userId: string, seconds: number): Promise<void>;
   setAdmit(userId: string, answer: object | object[]): Promise<void>;
+  trials(userId: string): Promise<({ device?: string } | undefined)[]>;
   asked(userId: string): Promise<object[]>;
   setGenerate(userId: string, answer: object): Promise<void>;
   generated(userId: string): Promise<Record<string, unknown>[]>;
@@ -222,12 +223,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Platform paused the whole app: a 503 the apps can tell apart, until the next UTC midnight. */
-function expectAppPaused(res: Response, body: unknown) {
+/** Platform paused the whole app, or every trial: a 503 the apps can tell apart, until the next UTC midnight. */
+function expectAppPaused(res: Response, body: unknown, error = "app_paused") {
   const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
   expect(res.status).toBe(503);
   expect(body).toEqual({
-    error: "app_paused",
+    error,
     resetsAt: new Date(midnight).toISOString(),
   });
   const wait = Number(res.headers.get("Retry-After"));
@@ -631,7 +632,11 @@ describe("routes", () => {
       key: null,
     });
     // No training on meeting data, whatever the app sent.
-    expect(provider).toEqual({ order: ["anthropic"], allow_fallbacks: true, data_collection: "deny" });
+    expect(provider).toEqual({
+      order: ["anthropic"],
+      allow_fallbacks: true,
+      data_collection: "deny",
+    });
   });
 
   it("refuse the model when no AI tokens are left", async () => {
@@ -692,6 +697,30 @@ describe("routes", () => {
     expect(
       ((await (await rpc("tools/call", 2)).json()) as any).error.code,
     ).toBe(-32601);
+  });
+
+  it("pass a well-formed device hash to the trial start and drop anything else", async () => {
+    const device = "ab".repeat(32);
+    const start = (userId: string, body?: string) =>
+      call("/trial", {
+        method: "POST",
+        claims: { sub: userId, scope: "takeaway:read takeaway:write" },
+        body,
+      });
+    expect(
+      (await start("usr_trial_dev", JSON.stringify({ device }))).status,
+    ).toBe(200);
+    expect(await platform.trials("usr_trial_dev")).toEqual([{ device }]);
+    for (const body of [
+      undefined,
+      "not json",
+      JSON.stringify({ device: "AB".repeat(32) }),
+      JSON.stringify({ device: "ab".repeat(31) }),
+      JSON.stringify({ device: 42 }),
+      "null",
+    ])
+      expect((await start("usr_trial_bad", body)).status, body).toBe(200);
+    expect(await platform.trials("usr_trial_bad")).toEqual(Array(6).fill({}));
   });
 
   it("stop serving a deleted account", async () => {
@@ -1021,6 +1050,7 @@ describe("admitWork", () => {
       ["no_plan", { checkoutUrl }, 402],
       ["paused", {}, 503],
       ["app_paused", {}, 503],
+      ["trial_paused", {}, 503],
       ["unavailable", {}, 503],
     ];
     for (const [reason, rest, status] of cases) {
@@ -1040,6 +1070,8 @@ describe("admitWork", () => {
       if (status === 503)
         expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
       if (reason === "app_paused") expectAppPaused(res, await res.json());
+      if (reason === "trial_paused")
+        expectAppPaused(res, await res.json(), "trial_paused");
     }
     expect(soniox.jobs).toBe(0);
     expect(soniox.uploaded).toBe(0);
@@ -1353,6 +1385,7 @@ describe("generate", () => {
       ["no_plan", { checkoutUrl }, 402],
       ["paused", {}, 503],
       ["app_paused", {}, 503],
+      ["trial_paused", {}, 503],
       ["unavailable", {}, 503],
     ];
     for (const [reason, rest, status] of cases) {
@@ -1382,6 +1415,8 @@ describe("generate", () => {
       if (reason === "unavailable")
         expect(res.headers.get("Retry-After")).toBe("60");
       if (reason === "app_paused") expectAppPaused(res, JSON.parse(text));
+      if (reason === "trial_paused")
+        expectAppPaused(res, JSON.parse(text), "trial_paused");
     }
     expect(upstream).not.toHaveBeenCalled();
   });

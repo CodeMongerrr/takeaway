@@ -196,9 +196,15 @@ export class UserState extends DurableObject<Env> {
   }
 
   /** Null when this token was signed out or the account is deleted. */
-  async startTrial(claims: AccessClaims): Promise<Allowance | null> {
+  async startTrial(
+    claims: AccessClaims,
+    device?: string,
+  ): Promise<Allowance | null> {
     if (await this.revoked(claims)) return null;
-    const allowance = await platform(this.env).startTrial(claims.sub);
+    const allowance = await platform(this.env).startTrial(
+      claims.sub,
+      device ? { device } : {},
+    );
     this.cached = { allowance, at: Date.now() };
     return allowance;
   }
@@ -604,9 +610,10 @@ function refusedResponse(
         { status: 503, headers: untilMidnight },
       );
     case "app_paused":
+    case "trial_paused":
       // Everyone's, not this person's: the apps say so, with the time it ends.
       return Response.json(
-        { error: "app_paused", resetsAt: new Date(midnight).toISOString() },
+        { error: refused.reason, resetsAt: new Date(midnight).toISOString() },
         { status: 503, headers: untilMidnight },
       );
     default: // unavailable, and busy once the retries are spent: the same 503 the apps retry
@@ -1236,7 +1243,15 @@ export default {
     // A plan change or deletion is rare and sensitive, so ask the platform live.
     if (!(await platform(env).checkSession(claims)).ok) return signIn();
     if (route === "POST /trial") {
-      const allowance = await me.startTrial(claims);
+      const body = (await req.json().catch(() => ({}))) as {
+        device?: unknown;
+      } | null;
+      // Already a hash; anything else is dropped, as Platform would.
+      const device =
+        typeof body?.device === "string" && /^[0-9a-f]{64}$/.test(body.device)
+          ? body.device
+          : undefined;
+      const allowance = await me.startTrial(claims, device);
       return allowance ? Response.json(allowance) : signIn();
     }
     return Response.json(await platform(env).deleteAccount(token)); // DELETE /account, the token is the proof the user asked

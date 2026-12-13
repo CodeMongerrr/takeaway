@@ -22,13 +22,14 @@ Who is signed in.
 The person's allowance and what is left of it, read fresh on every call.
 
 - **Scope:** `takeaway:read`
-- **Response:** `{ "plan", "status", "period": { "start", "end" }, "limits", "used", "remaining", "asOf" }`. `remaining.transcribe_seconds` is the transcription time left.
+- **Response:** `{ "plan", "status", "period": { "start", "end" }, "limits", "used", "remaining", "asOf" }`. `remaining.transcribe_seconds` is the transcription time left. On a running trial, or one refused at start, `trial` says which: `{ "tier": "full" }`, `{ "tier": "small", "growUrl" }` (open `growUrl` in the browser to add a work or school email) or `{ "tier": "none", "why": "disposable" | "used" }`.
 
 ## POST /trial
 
 Starts the one trial an account gets. Asks the account service to confirm the session first. It passes the caller's access token as proof too.
 
 - **Scope:** `takeaway:write`
+- **Body (optional):** `{ "device": "<64 lower-case hex>" }`, the sha256 of `takeaway-trial-device-v1:` and the Mac's IOPlatformUUID, so one Mac gets one trial. Never the raw ID. Anything else in `device` is ignored.
 - **Response:** the allowance, as above.
 
 ## POST /signout-everywhere
@@ -98,4 +99,4 @@ A finished recording, transcribed after the meeting. `/stt/listen` is the path t
   | 503    | Paused until tomorrow (UTC), unavailable, or two recordings are already running. See `Retry-After` |
   | 503    | Takeaway is paused for everyone, below                                                             |
 
-  When the hosted service is paused for everyone (or every trial) until the next UTC midnight, the 503 has a JSON body, `{ "error": "app_paused", "resetsAt": "2026-12-14T00:00:00.000Z" }`, and `Retry-After` counts the seconds to `resetsAt`. It isn't anything the person did. The other 503s are plain text.
+  When the hosted service is paused for everyone until the next UTC midnight, the 503 has a JSON body, `{ "error": "app_paused", "resetsAt": "2026-12-14T00:00:00.000Z" }`, and `Retry-After` counts the seconds to `resetsAt`. It isn't anything the person did. When only the day's pool for free trials is spent, the body says `"error": "trial_paused"` instead, with the same `resetsAt` and `Retry-After`. Paid plans are never refused this way. The other 503s are plain text.

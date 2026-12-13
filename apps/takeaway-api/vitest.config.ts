@@ -15,7 +15,7 @@ const { kty, crv, x, y, d } = await crypto.subtle.exportKey(
 // Stands in for platform-metering: AppApi with per-user limits the tests set (userId:ai for AI
 // tokens) less what the ledger has received, and the ledger queue's consumer, which keeps what
 // arrives so the tests can read it. admitWork answers what a test set for the user (one answer or a
-// list in turn), or ok with no hold as before v0.18, and keeps what it was asked. OldAppApi is a platform from before admitWork. AppApi has no alert, as
+// list in turn), or ok with no hold as before v0.18, and keeps what it was asked. startTrial keeps its options. OldAppApi is a platform from before admitWork. AppApi has no alert, as
 // before v0.19. GenAppApi adds generate, which streams a fixed reply or answers what a test set and keeps what it was asked, and
 // alert, which keeps each alert until a test reads them.
 const fakePlatform = `
@@ -27,6 +27,7 @@ const asked = [];
 const generates = new Map();
 const generated = [];
 const alerts = [];
+const trials = [];
 const SSE = 'event: message_start\\ndata: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}\\n\\n' +
   'event: content_block_delta\\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Routed"}}\\n\\n';
 const allowance = (userId) => {
@@ -42,7 +43,8 @@ const allowance = (userId) => {
 const proof = (token) => { if (typeof token !== 'string' || token.split('.').length !== 3) throw new Error('needs the access token'); };
 export class OldAppApi extends WorkerEntrypoint {
   async allowance(userId) { return allowance(userId); }
-  async startTrial(userId) { return allowance(userId); }
+  async startTrial(userId, opts) { trials.push({ userId, opts }); return allowance(userId); }
+  async trials(userId) { return trials.filter((t) => t.userId === userId).map((t) => t.opts); }
   async user(userId) { return { id: userId, email: 'someone@example.com', name: null }; }
   async checkSession() { return { ok: true }; }
   // Like the real one, these take the user's access token as proof, never a user id.

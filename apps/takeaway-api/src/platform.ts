@@ -135,6 +135,11 @@ export interface Allowance {
   asOf: string;
   /** True only while the person has never held a plan for this app. */
   trialAvailable?: boolean;
+  /** On a running trial or one refused at start; absent on plans and trials that ran out. */
+  trial?:
+    | { tier: "full" }
+    | { tier: "small"; growUrl: string }
+    | { tier: "none"; why: "disposable" | "used" };
   /** Today's use, on plans with a daily cap. */
   today?: {
     limits: Record<string, number>;
@@ -150,7 +155,8 @@ export interface AppApiRpc {
   user(
     userId: string,
   ): Promise<{ id: string; email: string; name: string | null } | null>;
-  startTrial(userId: string): Promise<Allowance>;
+  /** `device`: sha256 hex of "takeaway-trial-device-v1:" + the Mac's IOPlatformUUID, never the raw ID. */
+  startTrial(userId: string, opts?: { device?: string }): Promise<Allowance>;
   deleteAccount(accessToken: string): Promise<{ status: "deleting" | "gone" }>;
   checkSession(claims: {
     sub: string;
@@ -232,7 +238,8 @@ export interface Refused {
   ok: false;
   /**
    * `paused`: hosted work is stopped for this person until the next UTC day.
-   * `app_paused`: it is stopped for everyone in the app, or every trial, until then. Not their doing.
+   * `app_paused`: it is stopped for everyone in the app until then. Not their doing.
+   * `trial_paused`: today's pool for every trial is spent until then. Paid plans are untouched.
    * `busy`: two of this person's pieces are already held; try again when one finishes.
    */
   reason:
@@ -242,6 +249,7 @@ export interface Refused {
     | "daily_limit"
     | "paused"
     | "app_paused"
+    | "trial_paused"
     | "unavailable"
     | "busy";
   allowance?: Allowance;
