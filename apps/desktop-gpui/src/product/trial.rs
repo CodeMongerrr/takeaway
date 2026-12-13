@@ -70,7 +70,7 @@ pub fn tier_screen(dialog: &Dialog) -> Option<(&'static str, &'static str, &'sta
     use Choice::*;
     Some(match dialog {
         Dialog::Small => (
-            "You're in.",
+            "You're in",
             "Five free hours are ready. Add a work or school email and get thirty.",
             &[AddWorkEmail, KeepGoing],
         ),
@@ -699,7 +699,7 @@ mod tests {
         assert_eq!(
             screen(Dialog::Small),
             (
-                "You're in.",
+                "You're in",
                 "Five free hours are ready. Add a work or school email and get thirty.",
                 &[AddWorkEmail, KeepGoing][..]
             )

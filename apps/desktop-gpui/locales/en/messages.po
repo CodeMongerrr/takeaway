@@ -1888,9 +1888,6 @@ msgstr "Summary format cannot be empty."
 msgid "Couldn't write your notes"
 msgstr "Couldn't write your notes"
 
-msgid "You're in."
-msgstr "You're in."
-
 msgid "You're out of hours"
 msgstr "You're out of hours"
 
