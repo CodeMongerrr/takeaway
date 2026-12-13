@@ -22,8 +22,15 @@ extension NotificationManager {
     nextCreationIndex += 1
     clickableView.notification = notification
 
-    let (effectView, _) = createEffectView(container: container)
+    let (effectView, background) = createEffectView(container: container)
     notification.effectView = effectView
+    if payload.isEventReminder {
+      background.makeBackgroundBrand(notification.brand)
+      clickableView.setAccessibilityElement(true)
+      clickableView.setAccessibilityRole(.group)
+      clickableView.setAccessibilityLabel("Meeting reminder")
+      panel.title = "Takeaway"
+    }
 
     clickableView.addSubview(container)
     panel.contentView = clickableView
@@ -64,6 +71,7 @@ extension NotificationManager {
     ])
 
     notification.compactContentView = contentView
+    if notification.payload.isEventReminder { return }
 
     let (closeButton, closeButtonBackdrop) = createCloseButton(
       clickableView: notification.clickableView, container: container, notification: notification)

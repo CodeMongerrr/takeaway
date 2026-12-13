@@ -1,14 +1,17 @@
-//! Notification payloads, the Notifications settings policy, the five-minute event reminders and
+//! Notification payloads, the Notifications settings policy, the two-minute event reminders and
 //! where a notification's buttons lead.
 
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use desktop_runtime::SessionId;
 use serde_json::Value;
 use takeaway_notification_interface::{
-    Notification, NotificationAction, NotificationActionMenu, NotificationContext,
-    NotificationFooter, NotificationSource,
+    Notification, NotificationAction, NotificationContext, NotificationFooter, NotificationSource,
 };
 
 use super::{
@@ -199,8 +202,11 @@ pub struct ReminderEvent {
     pub start: DateTime<Utc>,
     pub end: Option<DateTime<Utc>>,
     pub meeting_link: String,
-    /// The calendar's colour, `#rrggbb` when the provider gave one.
-    pub color: String,
+}
+
+/// The event's link when it passes the meeting-link allowlist; nothing else is ever opened.
+pub fn safe_meeting_link(link: &str) -> Option<String> {
+    takeaway_calendar::parse_meeting_link(link.trim())
 }
 
 /// "8:30 – 10:00 PM", "11:30 AM – 12:30 PM" or "20:30 – 22:00", in local time.
@@ -229,21 +235,49 @@ fn time_range(start: DateTime<Utc>, end: Option<DateTime<Utc>>, clock_24: bool) 
     }
 }
 
-/// Events already reminded about, so each start is announced once.
+/// Events already reminded about, so each start is announced once, kept in the profile so a
+/// relaunch or a calendar sync does not announce it again.
 #[derive(Default)]
 pub struct Reminders {
     notified: HashMap<String, DateTime<Utc>>,
+    path: Option<PathBuf>,
 }
 
 impl Reminders {
+    /// Blocks on the file system; a missing or unreadable file starts empty.
+    pub fn load(path: PathBuf) -> Self {
+        let notified = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<HashMap<String, i64>>(&bytes).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, at)| Some((key, DateTime::from_timestamp_millis(at)?)))
+            .collect();
+        Self {
+            notified,
+            path: Some(path),
+        }
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else { return };
+        let notified: HashMap<&str, i64> = self
+            .notified
+            .iter()
+            .map(|(key, at)| (key.as_str(), at.timestamp_millis()))
+            .collect();
+        if let Err(error) = std::fs::write(path, serde_json::json!(notified).to_string()) {
+            tracing::warn!(%error, "reminders not saved");
+        }
+    }
+
     pub fn due(
         &mut self,
         events: &[ReminderEvent],
         now: DateTime<Utc>,
         clock_24: bool,
-        icons: Option<&Path>,
     ) -> Vec<Notification> {
-        self.due_for_locale(events, now, clock_24, icons, crate::i18n::active_locale())
+        self.due_for_locale(events, now, clock_24, crate::i18n::active_locale())
     }
 
     pub fn due_for_locale(
@@ -251,7 +285,6 @@ impl Reminders {
         events: &[ReminderEvent],
         now: DateTime<Utc>,
         clock_24: bool,
-        icons: Option<&Path>,
         locale: &str,
     ) -> Vec<Notification> {
         self.notified.retain(|_, at| now - *at <= REMINDER_TTL);
@@ -267,10 +300,8 @@ impl Reminders {
                 continue;
             }
             self.notified.insert(key.clone(), now);
-            let link = !event.meeting_link.trim().is_empty();
-            let platform = apps::link_platform(&event.meeting_link, icons);
-            // The live countdown is drawn in front of this by the notification itself.
-            let mut builder = Notification::builder()
+            // The live "Starts in 2 minutes" is drawn by the notification itself.
+            let notification = Notification::builder()
                 .key(key)
                 .title(if event.title.is_empty() {
                     crate::i18n::t_static(locale, "Up next")
@@ -282,26 +313,20 @@ impl Reminders {
                     event_id: event.id.clone(),
                 })
                 .start_time(event.start.timestamp())
-                .action_label(match &platform {
-                    Some((name, _)) => {
-                        crate::i18n::tf_for(locale, "Join {app} & record", &[("app", name)])
-                    }
-                    None if link => crate::i18n::t_static(locale, "Join & record").to_owned(),
-                    None => crate::i18n::t_static(locale, "Start recording").to_owned(),
-                })
-                .action(NotificationAction::JoinAndRecord);
-            if let Some((_, icon)) = platform {
-                builder = builder.icon(icon);
-            }
-            if !event.color.trim().is_empty() {
-                builder = builder.accent_color(event.color.trim());
-            }
-            let mut notification = builder.build();
-            notification.action_menu = link.then(|| NotificationActionMenu {
-                label: crate::i18n::t_static(locale, "Open meeting").into(),
-                action: NotificationAction::OpenMeeting,
-            });
+                .action_label(crate::i18n::t_static(
+                    locale,
+                    if safe_meeting_link(&event.meeting_link).is_some() {
+                        "Join and record"
+                    } else {
+                        "Start recording"
+                    },
+                ))
+                .action(NotificationAction::JoinAndRecord)
+                .build();
             due.push(notification);
+        }
+        if !due.is_empty() {
+            self.save();
         }
         due
     }
@@ -437,8 +462,7 @@ mod tests {
             title: String::new(),
             start: now + chrono::TimeDelta::seconds(61),
             end: Some(now + chrono::TimeDelta::minutes(31)),
-            meeting_link: "https://meet.google.com/abc".into(),
-            color: "#9fe1e7".into(),
+            meeting_link: "https://meet.google.com/abc-defg-hij".into(),
         };
         let far = ReminderEvent {
             id: "event-2".into(),
@@ -446,7 +470,7 @@ mod tests {
             ..event.clone()
         };
         let mut reminders = Reminders::default();
-        let due = reminders.due_for_locale(&[event.clone(), far], now, true, None, "en");
+        let due = reminders.due_for_locale(&[event.clone(), far], now, true, "en");
         assert_eq!(due.len(), 1);
         let local =
             |at: DateTime<Utc>| at.with_timezone(&chrono::Local).format("%H:%M").to_string();
@@ -454,23 +478,101 @@ mod tests {
             due[0].message,
             format!("{} – {}", local(event.start), local(event.end.unwrap()))
         );
-        assert_eq!(
-            due[0].action_label.as_deref(),
-            Some("Join Google Meet & record")
-        );
-        assert_eq!(due[0].accent_color.as_deref(), Some("#9fe1e7"));
+        assert_eq!(due[0].action_label.as_deref(), Some("Join and record"));
         assert_eq!(due[0].action, Some(NotificationAction::JoinAndRecord));
-        assert!(due[0].action_menu.is_some());
+        assert_eq!(due[0].start_time, Some(event.start.timestamp()));
         assert!(
             reminders
-                .due(std::slice::from_ref(&event), now, false, None)
+                .due(std::slice::from_ref(&event), now, false)
                 .is_empty()
         );
         let moved = ReminderEvent {
             start: event.start + chrono::TimeDelta::seconds(30),
             ..event
         };
-        assert_eq!(reminders.due(&[moved], now, false, None).len(), 1);
+        assert_eq!(reminders.due(&[moved], now, false).len(), 1);
+    }
+
+    #[test]
+    fn a_shown_or_dismissed_reminder_stays_shown_across_a_relaunch_and_a_resync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reminders.json");
+        let now = Utc::now();
+        let event = ReminderEvent {
+            id: "event-1".into(),
+            title: "Weekly design review".into(),
+            start: now + chrono::TimeDelta::seconds(110),
+            end: None,
+            meeting_link: "https://meet.google.com/abc-defg-hij".into(),
+        };
+        let mut first = Reminders::load(path.clone());
+        assert_eq!(first.due(std::slice::from_ref(&event), now, false).len(), 1);
+        let calendar = NotificationContext {
+            key: "event-1".into(),
+            source: Some(NotificationSource::CalendarEvent {
+                event_id: "event-1".into(),
+            }),
+            action: Some(NotificationAction::JoinAndRecord),
+        };
+        assert_eq!(respond(Action::Dismiss, &calendar), (false, Step::Nothing));
+        drop(first);
+
+        // A relaunch a minute later, after a sync rewrote the row with the same id and start.
+        let later = now + chrono::TimeDelta::seconds(60);
+        let resynced = ReminderEvent {
+            title: "Weekly design review (updated)".into(),
+            ..event.clone()
+        };
+        let mut relaunched = Reminders::load(path.clone());
+        assert!(relaunched.due(&[resynced], later, false).is_empty());
+        assert!(Reminders::default().due(&[event], later, false).len() == 1);
+
+        std::fs::write(&path, "not json").unwrap();
+        assert!(Reminders::load(path).notified.is_empty());
+    }
+
+    #[test]
+    fn join_and_record_needs_a_link_that_passes_the_allowlist() {
+        assert_eq!(
+            safe_meeting_link(" https://meet.google.com/abc-defg-hij ").as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+        assert_eq!(safe_meeting_link("https://meet-google.example/login"), None);
+        assert_eq!(safe_meeting_link("javascript:alert(1)"), None);
+        assert_eq!(safe_meeting_link(""), None);
+
+        let now = Utc::now();
+        let event = |id: &str, link: &str| ReminderEvent {
+            id: id.into(),
+            title: "Weekly design review".into(),
+            start: now + chrono::TimeDelta::seconds(90),
+            end: None,
+            meeting_link: link.into(),
+        };
+        let due = Reminders::default().due_for_locale(
+            &[
+                event("good", "https://meet.google.com/abc-defg-hij"),
+                event("phish", "https://meet-google.example/login"),
+                event("none", ""),
+            ],
+            now,
+            false,
+            "en",
+        );
+        let labels: Vec<_> = due
+            .iter()
+            .map(|notification| notification.action_label.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            ["Join and record", "Start recording", "Start recording"]
+        );
+        assert!(
+            due.iter()
+                .all(|notification| notification.title == "Weekly design review"
+                    && notification.accent_color.is_none()
+                    && notification.action_menu.is_none())
+        );
     }
 
     #[test]

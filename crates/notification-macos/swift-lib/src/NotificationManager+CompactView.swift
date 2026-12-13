@@ -84,6 +84,27 @@ extension NotificationManager {
     return surface
   }
 
+  /// "Dismiss" and the primary action, in the brand kit.
+  private func reminderButtons(notification: NotificationInstance) -> NSView {
+    let brand = notification.brand
+    let dismiss = DismissButton()
+    dismiss.title = "Dismiss"
+    dismiss.notification = notification
+    dismiss.applyBrand(
+      fill: brand.surface, pressed: brand.hover, text: brand.ink, border: brand.line)
+
+    let primary = ActionButton()
+    primary.title = notification.payload.actionLabel ?? "Start recording"
+    primary.notification = notification
+    primary.applyBrand(
+      fill: brand.accent, pressed: brand.accentHover, text: brand.onAccent, border: nil)
+
+    let row = NSStackView(views: [dismiss, primary])
+    row.orientation = .horizontal
+    row.spacing = 6
+    return row
+  }
+
   private func compactFooterButton() -> NSButton {
     let button = FooterActionButton()
     button.translatesAutoresizingMaskIntoConstraints = false
@@ -114,8 +135,10 @@ extension NotificationManager {
     textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
     let titleLabel = NSTextField(labelWithString: notification.payload.title)
+    let brand = notification.payload.isEventReminder ? notification.brand : nil
     titleLabel.font = NSFont.systemFont(ofSize: Fonts.titleSize, weight: Fonts.titleWeight)
-    titleLabel.textColor = NSColor.labelColor
+    titleLabel.textColor = brand?.ink ?? NSColor.labelColor
+    titleLabel.setAccessibilityLabel(notification.payload.title)
     titleLabel.lineBreakMode = .byTruncatingTail
     titleLabel.maximumNumberOfLines = 1
     titleLabel.allowsDefaultTighteningForTruncation = true
@@ -137,7 +160,7 @@ extension NotificationManager {
     if !compactMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       let bodyLabel = NSTextField(labelWithString: compactMessage)
       bodyLabel.font = NSFont.systemFont(ofSize: Fonts.bodySize, weight: Fonts.bodyWeight)
-      bodyLabel.textColor = NSColor.secondaryLabelColor
+      bodyLabel.textColor = brand?.muted ?? NSColor.secondaryLabelColor
       bodyLabel.lineBreakMode = .byTruncatingTail
       bodyLabel.maximumNumberOfLines = 1
       bodyLabel.usesSingleLineMode = true
@@ -153,7 +176,7 @@ extension NotificationManager {
       }
     }
 
-    if let accent = notification.payload.accentColor.flatMap(NSColor.init(hex:)) {
+    if brand == nil, let accent = notification.payload.accentColor.flatMap(NSColor.init(hex:)) {
       let bar = NSView()
       bar.wantsLayer = true
       bar.layer?.backgroundColor = accent.cgColor
@@ -164,7 +187,16 @@ extension NotificationManager {
       topRow.addArrangedSubview(bar)
     }
 
-    if let iconImageView = createNotificationIconView(for: notification.payload) {
+    if let brand {
+      let mark = NSImageView(image: Brand.mark(color: brand.accent, size: Layout.compactIconSize))
+      mark.translatesAutoresizingMaskIntoConstraints = false
+      mark.setAccessibilityLabel("Takeaway")
+      NSLayoutConstraint.activate([
+        mark.widthAnchor.constraint(equalToConstant: Layout.compactIconSize),
+        mark.heightAnchor.constraint(equalToConstant: Layout.compactIconSize),
+      ])
+      topRow.addArrangedSubview(mark)
+    } else if let iconImageView = createNotificationIconView(for: notification.payload) {
       let iconContainer = NSView()
       iconContainer.wantsLayer = true
       iconContainer.layer?.cornerRadius = 6
@@ -186,7 +218,10 @@ extension NotificationManager {
     }
     topRow.addArrangedSubview(textStack)
 
-    let primaryButton = compactPrimaryButton(notification: notification)
+    let primaryButton =
+      brand != nil
+      ? reminderButtons(notification: notification)
+      : compactPrimaryButton(notification: notification)
     if let compactActionButton = primaryButton as? CompactActionButton {
       notification.compactActionButton = compactActionButton
     }

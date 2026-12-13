@@ -43,7 +43,7 @@ class CloseButton: NSButton, TrackableButton {
     if #available(macOS 11.0, *) {
       let cfg = NSImage.SymbolConfiguration(
         pointSize: CloseButtonConfig.symbolPointSize, weight: .medium)
-      image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")?
+      image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss")?
         .withSymbolConfiguration(cfg)
     } else {
       image = NSImage(named: NSImage.stopProgressTemplateName)
@@ -76,6 +76,11 @@ class CloseButton: NSButton, TrackableButton {
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
     setupTrackingArea()
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    notification?.dismissWithUserAction()
+    return true
   }
 
   override func mouseDown(with event: NSEvent) {
@@ -212,9 +217,11 @@ class NotificationButton: NSButton {
     )
   }
 
+  var fixedCornerRadius: CGFloat?
+
   override func layout() {
     super.layout()
-    layer?.cornerRadius = bounds.height / 2
+    layer?.cornerRadius = fixedCornerRadius ?? bounds.height / 2
   }
 
   func animatePress() {
@@ -258,6 +265,30 @@ class NotificationButton: NSButton {
   override func mouseDown(with event: NSEvent) {
     animatePress()
     performAction()
+  }
+
+  /// VoiceOver's press runs the same action as a click; these buttons have no target.
+  override func accessibilityPerformPress() -> Bool {
+    performAction()
+    return true
+  }
+
+  /// Brand kit control: 6 pt corners, a solid fill, an optional hairline.
+  func applyBrand(fill: NSColor, pressed: NSColor, text: NSColor, border: NSColor?) {
+    fixedCornerRadius = Brand.controlRadius
+    contentTintColor = text
+    setBackgroundColors(normal: fill.cgColor, pressed: pressed.cgColor)
+    layer?.borderWidth = border == nil ? 0 : 1
+    layer?.borderColor = border?.cgColor
+    layer?.shadowOpacity = 0
+    setAccessibilityLabel(title)
+  }
+}
+
+/// The reminder's "Dismiss".
+class DismissButton: NotificationButton {
+  override func performAction() {
+    notification?.dismissWithUserAction()
   }
 }
 

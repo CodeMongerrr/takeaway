@@ -133,7 +133,13 @@ impl EventEmitter<Observed> for MeetingAutomation {}
 impl EventEmitter<Request> for MeetingAutomation {}
 
 impl MeetingAutomation {
-    pub fn new(runtime: RuntimeHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `reminders` is the profile file that remembers which event reminders were shown.
+    pub fn new(
+        runtime: RuntimeHandle,
+        reminders: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let platform = cx
             .try_global::<Installed>()
             .map(|installed| installed.0.clone());
@@ -196,7 +202,7 @@ impl MeetingAutomation {
             preferences: None,
             detection: Detection::default(),
             detection_timer: None,
-            reminders: Reminders::default(),
+            reminders: Reminders::load(reminders),
             prompting: false,
             stopped_for_sleep: None,
             triggers: Vec::new(),
@@ -419,11 +425,7 @@ impl MeetingAutomation {
             return;
         }
         let clock_24 = self.prefs().flag("use_24_hour_time");
-        let icons = apps::notification_icons();
-        for notification in self
-            .reminders
-            .due(events, Utc::now(), clock_24, icons.as_deref())
-        {
+        for notification in self.reminders.due(events, Utc::now(), clock_24) {
             self.post(notification);
         }
     }
@@ -729,8 +731,8 @@ fn reminder_events(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Vec
             .execute(
                 format!(
                     "SELECT e.id, substr(e.title,1,4096) AS title, e.started_at, e.ended_at,
-                        substr(e.meeting_link,1,4096) AS meeting_link, COALESCE(c.color,'') AS color
-                     FROM events e LEFT JOIN calendars c ON c.id = e.calendar_id
+                        substr(e.meeting_link,1,4096) AS meeting_link
+                     FROM events e
                      WHERE e.deleted_at IS NULL AND e.started_at <> '' AND e.is_all_day = 0
                         AND julianday(e.started_at) BETWEEN julianday('now','-1 day') AND julianday('now','+1 day')
                         AND {NOT_IGNORED}
@@ -749,7 +751,6 @@ fn reminder_events(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Vec
                     start: crate::workspace::calendar::parse_instant(&text(row, "started_at"))?,
                     end: crate::workspace::calendar::parse_instant(&text(row, "ended_at")),
                     meeting_link: text(row, "meeting_link"),
-                    color: text(row, "color"),
                 })
             })
             .collect())
@@ -836,10 +837,10 @@ fn meeting_link(
             )
             .await
             .map_err(failure)?;
+        // Rows synced before the allowlist covered provider links may still hold any URL.
         Ok(rows
             .first()
-            .map(|row| text(row, "meeting_link").trim().to_owned())
-            .filter(|link| !link.is_empty()))
+            .and_then(|row| notify::safe_meeting_link(&text(row, "meeting_link"))))
     })
 }
 

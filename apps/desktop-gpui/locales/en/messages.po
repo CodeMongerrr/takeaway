@@ -1014,11 +1014,8 @@ msgstr "Its transcript, recording and chat are deleted too."
 msgid "Job title"
 msgstr "Job title"
 
-msgid "Join & record"
-msgstr "Join & record"
-
-msgid "Join {app} & record"
-msgstr "Join {app} & record"
+msgid "Join and record"
+msgstr "Join and record"
 
 msgid "Join scheduled meetings"
 msgstr "Join scheduled meetings"
@@ -1380,9 +1377,6 @@ msgstr "Open in new window"
 
 msgid "Open in right panel"
 msgstr "Open in right panel"
-
-msgid "Open meeting"
-msgstr "Open meeting"
 
 msgid "Open settings"
 msgstr "Open settings"

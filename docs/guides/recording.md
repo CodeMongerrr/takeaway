@@ -35,7 +35,7 @@ With **Don't save** chosen for recordings, the audio is kept only until it is tr
 
 ## Calendar events
 
-With **Event notifications** turned on in **Settings** under **Notifications**, Takeaway reminds you two minutes before a calendar event starts. The reminder has a **Join & record** button for events with a meeting link, and a **Start recording** button for events without one. **Open meeting** opens the call without recording. The note takes the event's name.
+With **Event notifications** turned on in **Settings** under **Notifications**, Takeaway reminds you two minutes before a calendar event starts. The reminder has a **Join and record** button for events with a meeting link from a known call app, and a **Start recording** button for any other event. **Dismiss** closes it, and it doesn't come back for that meeting. The note takes the event's name.
 
 **Settings** under **Meetings** has three switches for this.
 

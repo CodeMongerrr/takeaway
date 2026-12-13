@@ -154,7 +154,12 @@ impl ApplicationView {
         let toasts = toasts::install(cx);
         let live = meeting_host.live().clone();
         let automation = cx.new(|cx| {
-            crate::meeting::automation::MeetingAutomation::new(runtime.clone(), window, cx)
+            crate::meeting::automation::MeetingAutomation::new(
+                runtime.clone(),
+                profile.join("reminders.json"),
+                window,
+                cx,
+            )
         });
         let workspace = cx.new(|cx| {
             WorkspaceView::new(

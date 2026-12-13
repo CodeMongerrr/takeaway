@@ -6,11 +6,17 @@ import XCTest
 @_cdecl("rust_on_collapsed_confirm")
 func rustOnCollapsedConfirm(_: UnsafePointer<CChar>, _: Int32) {}
 
+var bridgeCalls: [String] = []
+
 @_cdecl("rust_on_expanded_accept")
-func rustOnExpandedAccept(_: UnsafePointer<CChar>, _: Int32) {}
+func rustOnExpandedAccept(_ key: UnsafePointer<CChar>, _: Int32) {
+  bridgeCalls.append("accept:" + String(cString: key))
+}
 
 @_cdecl("rust_on_dismiss")
-func rustOnDismiss(_: UnsafePointer<CChar>, _: Int32) {}
+func rustOnDismiss(_ key: UnsafePointer<CChar>, _: Int32) {
+  bridgeCalls.append("dismiss:" + String(cString: key))
+}
 
 @_cdecl("rust_on_collapsed_timeout")
 func rustOnCollapsedTimeout(_: UnsafePointer<CChar>, _: Int32) {}
@@ -107,17 +113,59 @@ final class NotificationManagerTests: XCTestCase {
       0)
   }
 
-  private func makeNotification(index: Int, key: String? = nil) -> NotificationInstance {
+  func testReminderCountsDownInWholeMinutes() {
+    XCTAssertEqual(NotificationInstance.startsInText(118), "Starts in 2 minutes")
+    XCTAssertEqual(NotificationInstance.startsInText(80), "Starts in 1 minute")
+    XCTAssertEqual(NotificationInstance.startsInText(42), "Starts in under a minute")
+  }
+
+  func testReminderFollowsTheSystemAppearance() {
+    XCTAssertEqual(Brand.current(NSAppearance(named: .aqua)!), .paper)
+    XCTAssertEqual(Brand.current(NSAppearance(named: .darkAqua)!), .night)
+    let mark = Brand.mark(color: Brand.paper.accent, size: 28)
+    XCTAssertEqual(mark.size, NSSize(width: 28, height: 28))
+  }
+
+  func testReminderButtonsAreLabelledAndAnswerTheAccessibilityPress() {
+    for (label, expected) in [
+      ("Dismiss", "dismiss:event-1"), ("Join and record", "accept:event-1"),
+    ] {
+      bridgeCalls = []
+      let notification = makeNotification(
+        index: 0, key: "event-1", source: .calendarEvent(eventId: "e1"),
+        actionLabel: "Join and record")
+      let view = manager.createNotificationView(notification: notification)
+      let buttons = allSubviews(view).compactMap { $0 as? NotificationButton }
+      XCTAssertEqual(buttons.map(\.title), ["Dismiss", "Join and record"])
+      XCTAssertEqual(
+        buttons.compactMap { $0.accessibilityLabel() }, ["Dismiss", "Join and record"])
+      XCTAssertTrue(
+        allSubviews(view).contains { ($0 as? NSTextField)?.accessibilityLabel() == "Title" })
+      let button = buttons.first { $0.title == label }!
+      button.layout()
+      XCTAssertEqual(button.layer?.cornerRadius, Brand.controlRadius)
+      XCTAssertTrue(button.accessibilityPerformPress())
+      XCTAssertEqual(bridgeCalls, [expected])
+    }
+  }
+
+  private func allSubviews(_ view: NSView) -> [NSView] {
+    view.subviews + view.subviews.flatMap(allSubviews)
+  }
+
+  private func makeNotification(
+    index: Int, key: String? = nil, source: NotificationSource? = nil, actionLabel: String? = nil
+  ) -> NotificationInstance {
     let payload = NotificationPayload(
       key: key ?? "notification-\(index)",
       title: "Title",
       message: "Message",
       timeoutSeconds: 0,
-      source: nil,
+      source: source,
       startTime: nil,
       participants: nil,
       eventDetails: nil,
-      actionLabel: nil,
+      actionLabel: actionLabel,
       actionVariant: nil,
       action: nil,
       actionMenu: nil,

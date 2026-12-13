@@ -43,6 +43,14 @@ class NotificationBackgroundView: NSView {
     borderLayer.borderColor = NSColor(calibratedWhite: 0.75, alpha: 0.5).cgColor
   }
 
+  /// A solid Paper or Night surface with a hairline border, over the blur.
+  func makeBackgroundBrand(_ brand: Brand) {
+    bgLayer.backgroundColor = brand.surface.cgColor
+    applyCornerRadius()
+    borderLayer.borderWidth = 1.0
+    borderLayer.borderColor = brand.line.cgColor
+  }
+
   func makeBackgroundLiquidGlass() {
     bgLayer.backgroundColor = NSColor(calibratedWhite: 1.0, alpha: 0.24).cgColor
     applyCornerRadius()
