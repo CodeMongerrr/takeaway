@@ -65,7 +65,7 @@ Your notes stay on your Mac. Sign in again to get hosted transcripts and notes.
 
 ## Delete your account
 
-1. Go to [account.theconveniencestore.ai/account/delete](https://account.theconveniencestore.ai/account/delete) and sign in.
+1. Open **Settings**, choose **Account** and select **Delete account**. Your browser opens. You can also go to [account.theconveniencestore.ai/account/delete](https://account.theconveniencestore.ai/account/delete) and sign in.
 2. Download your data first if you want a copy.
 3. Select **Delete my account**.
 

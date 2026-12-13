@@ -490,6 +490,35 @@ impl ProductPane {
                     .into_any_element(),
                 ),
             ))
+            .when_some(
+                cx.try_global::<crate::application_services::PlatformAccount>()
+                    .and_then(|account| account.platform.delete_account_url().ok()),
+                |page, url| {
+                    page.child(container(
+                        crate::i18n::t_resolved("Delete account", cx),
+                        Some(
+                            text_sm(colors, true)
+                                .child(crate::i18n::t(
+                                    "Your browser opens to delete your account and end your plan. Your notes on this Mac stay.",
+                                    cx,
+                                ))
+                                .into_any_element(),
+                        ),
+                        Some(
+                            controls::outline_button(
+                                "account-delete",
+                                crate::i18n::t_resolved("Delete account", cx).text,
+                                true,
+                                colors,
+                                Some(Box::new(move |_, _, cx: &mut gpui::App| {
+                                    cx.open_url(url.as_str())
+                                })),
+                            )
+                            .into_any_element(),
+                        ),
+                    ))
+                },
+            )
             .children(error)
             .child(profile)
     }

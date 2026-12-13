@@ -2557,3 +2557,9 @@ msgstr "None yet"
 
 msgid "{hours} h"
 msgstr "{hours} h"
+
+msgid "Delete account"
+msgstr "Delete account"
+
+msgid "Your browser opens to delete your account and end your plan. Your notes on this Mac stay."
+msgstr "Your browser opens to delete your account and end your plan. Your notes on this Mac stay."

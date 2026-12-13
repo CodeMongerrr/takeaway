@@ -724,6 +724,11 @@ impl Platform {
             .map_err(|_| failure("Invalid sign-in address"))
     }
 
+    /// Where the person deletes their account, on the platform's site.
+    pub fn delete_account_url(&self) -> Result<Url> {
+        self.config.issuer_path("/account/delete")
+    }
+
     /// Where the person connects an Outlook calendar to their account.
     pub fn outlook_connect_url(&self) -> Result<Url> {
         self.config
@@ -903,6 +908,16 @@ mod tests {
             URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
         );
         assert_ne!(pkce().0, verifier);
+    }
+
+    #[tokio::test]
+    async fn account_deletion_opens_on_the_issuer() {
+        let server = MockServer::start().await;
+        let platform = platform(&server, Arc::default()).await;
+        assert_eq!(
+            platform.delete_account_url().unwrap().as_str(),
+            format!("{}/account/delete", server.uri())
+        );
     }
 
     #[test]
