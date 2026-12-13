@@ -22,7 +22,7 @@ cargo run --locked
 
 The first build takes a while. If the folder path has a space in it, set `CARGO_TARGET_DIR` to a folder without one.
 
-The app opens on a short setup. You can skip the account step and use it with no account:
+The Takeaway app you download needs a free account. A build from this source doesn't. Its setup lets you skip the account step and use it with no account:
 
 1. Allow the microphone and system audio when asked.
 2. Skip "Make your account".
@@ -31,7 +31,7 @@ The app opens on a short setup. You can skip the account step and use it with no
 
 Your notes, audio and transcripts stay in a local SQLite database on your Mac. If you sign in, recordings go to our servers for transcription and are deleted there once transcribed. See [Your data and privacy](docs/guides/privacy.md).
 
-## What works without an account
+## What works without an account, building from source
 
 Everything in the app runs on your Mac with an on-device model or your own provider key.
 

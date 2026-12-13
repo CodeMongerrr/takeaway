@@ -69,4 +69,4 @@ Takeaway also connects to a few services whatever you choose.
 
 Deleting a meeting removes it, its recording and its transcript from Takeaway. Copies can remain in your Mac's backups, such as Time Machine, until those expire.
 
-Signing in is your choice. You can skip it and pick a provider in **Settings** instead.
+Takeaway needs a free account. If you choose an on-device model or your own provider key in **Settings**, your audio and notes go only to that provider, not to our servers.

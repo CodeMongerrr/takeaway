@@ -12,7 +12,7 @@ Takeaway keeps your meetings on your Mac. Three things let an AI agent work with
 - The **MCP server** gives the same meetings to any AI app that supports MCP.
 - The agent skill teaches coding agents when and how to use both.
 
-Reading meetings this way needs no account and no sign-in.
+The CLI and MCP server read the library on your Mac, so reading meetings this way doesn't sign in again.
 
 ## Install the command-line tool
 

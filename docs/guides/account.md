@@ -4,11 +4,11 @@ order: 45
 summary: Start a free trial, pick a plan, manage billing, sign out and delete your account.
 ---
 
-## You don't need an account
+## You need a free account
 
-Recording, search, folders, templates, export, Apple Calendar, the CLI and MCP all work without one. Use an on-device model or your own provider key. See [Models and keys](models.md).
+Takeaway asks you to sign in before you start, even if you use your own AI key or a model on your Mac. Signing in starts your free trial.
 
-With an account, Takeaway runs the transcripts and clean notes for you.
+With your own key or a model on your Mac, your audio and notes go only to the provider you chose. A plan is only for the transcripts and clean notes Takeaway runs for you. See [Models and keys](models.md).
 
 ## Sign in
 
