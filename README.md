@@ -8,7 +8,7 @@
 <h1 align="center">Takeaway</h1>
 
 <p align="center">
-  <strong>Meeting notes for your Mac, with no bot in the call.</strong>
+  <strong>Open-source meeting notes for your Mac. No bot joins the call.</strong>
 </p>
 
 <p align="center">
@@ -19,18 +19,18 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-1f4fb8?style=flat-square" alt="Licence AGPL-3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0--only-1f4fb8?style=flat-square" alt="Licence AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/macOS-15%2B-1f4fb8?style=flat-square" alt="macOS 15 or later">
   <img src="https://img.shields.io/badge/Apple-silicon-1f4fb8?style=flat-square" alt="Apple silicon">
 </p>
 
-Takeaway records your mic and your Mac's sound, so nobody joins the meeting. When it ends you get the full transcript, a clean copy without the ums and ahs, and short notes. Everything is saved on your Mac, and every line of code is here.
+Takeaway records your mic and your Mac's sound, so nobody joins the meeting. When it ends you get the full transcript, a clean copy without the ums and ahs, and short notes. Everything is saved on your Mac, and the whole app's code is here.
 
 <p align="center">
   <a href="https://theconveniencestore.ai/takeaway?ref=github">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/home-dark.webp">
-      <img src=".github/assets/home-light.webp" width="900" alt="Takeaway's Home screen with upcoming meetings and past notes, shown with demo data">
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/note-dark.webp">
+      <img src=".github/assets/note-light.webp" width="900" alt="A meeting open on the Clean notes tab, with topics, decisions and next steps, shown with demo data">
     </picture>
   </a>
 </p>
@@ -55,7 +55,8 @@ Download Takeaway only from theconveniencestore.ai/takeaway.
 - **Search.** Press ⌘K to find words in any note or transcript.
 - **Calendar.** A reminder before each meeting, with Join & record in one click.
 - **60 languages.** The hosted plan works out the language from the audio, even in mixed calls.
-- **Locked notes.** Touch ID or your Mac password to open a note. Export to PDF, TXT, Markdown or Org.
+- **Locked notes.** Touch ID or your Mac password to open a note.
+- **Export.** PDF, TXT, Markdown or Org.
 
 ## How it works
 
@@ -69,7 +70,7 @@ Your library stays on your Mac. Provider keys and your sign-in are kept in the K
 
 ## For AI agents
 
-Takeaway ships a command-line tool and an MCP server, so your agent can search and read your meetings. One click in Settings connects Claude Code, Codex, Cursor or OpenCode. Edits an agent suggests wait for your approval, and locked notes stay hidden. Read [Using Takeaway with your AI](docs/guides/agents.md).
+Takeaway ships a command-line tool and an MCP server, so your agent can search and read your meetings. One click on the Coding agents page connects Claude Code, Codex, Cursor or OpenCode. Edits an agent suggests wait for your approval, and locked notes stay hidden. Read [Using Takeaway with your AI](docs/guides/agents.md).
 
 ## Build from source
 
