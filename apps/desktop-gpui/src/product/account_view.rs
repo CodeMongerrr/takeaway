@@ -725,10 +725,12 @@ impl ProductPane {
         div()
             .child(section(
                 crate::i18n::t_resolved("Your plan", cx),
-                Some(crate::i18n::t_resolved(
-                    "Manage or cancel your subscription in the billing portal.",
-                    cx,
-                )),
+                claims.paid().then(|| {
+                    crate::i18n::t_resolved(
+                        "Manage or cancel your subscription in the billing portal.",
+                        cx,
+                    )
+                }),
                 colors,
             ))
             .child(
@@ -793,24 +795,46 @@ impl ProductPane {
                                         .when(busy, |view| view.opacity(0.5)),
                                 )
                             })
-                            .child(
-                                pill(
-                                    "billing-manage",
-                                    crate::i18n::t_resolved("Manage billing", cx),
-                                    false,
-                                    false,
-                                    colors,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.account_action(
-                                        Surface::Account,
-                                        Action::BillingPortal,
-                                        vec![],
-                                        cx,
+                            // A trial has no subscription, so the portal would have nothing to show.
+                            .when(claims.paid(), |row| {
+                                row.child(
+                                    pill(
+                                        "billing-manage",
+                                        crate::i18n::t_resolved("Manage billing", cx),
+                                        false,
+                                        false,
+                                        colors,
                                     )
-                                }))
-                                .when(busy, |view| view.opacity(0.5)),
-                            )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.account_action(
+                                            Surface::Account,
+                                            Action::BillingPortal,
+                                            vec![],
+                                            cx,
+                                        )
+                                    }))
+                                    .when(busy, |view| view.opacity(0.5)),
+                                )
+                            })
+                            .when(claims.team_id.is_some(), |row| {
+                                row.child(
+                                    pill(
+                                        "billing-team",
+                                        crate::i18n::t_resolved("Manage team", cx),
+                                        false,
+                                        false,
+                                        colors,
+                                    )
+                                    .on_click(|_, _, cx| {
+                                        if let Some(url) = cx
+                                            .try_global::<crate::application_services::PlatformAccount>()
+                                            .and_then(|account| account.platform.team_url().ok())
+                                        {
+                                            cx.open_url(url.as_str());
+                                        }
+                                    }),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("billing-refresh")

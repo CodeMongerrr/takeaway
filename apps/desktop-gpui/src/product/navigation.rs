@@ -58,7 +58,7 @@ pub const PAGES: &[Page] = &[
         "App",
         "Billing",
         "product/CreditCardIcon.svg",
-        &["Your plan", "Manage billing", "Add payment method"],
+        &["Your plan", "Manage billing", "Choose a plan"],
     ),
     page_entry(
         "insights",

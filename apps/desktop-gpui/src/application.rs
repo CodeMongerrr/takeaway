@@ -1670,6 +1670,14 @@ impl ApplicationView {
             return;
         }
         self.pending_product = None;
+        if self
+            .product
+            .as_ref()
+            .is_some_and(|product| matches!(product.read(cx).route, ProductRoute::Onboarding))
+        {
+            self.trial_dialogs
+                .update(cx, |dialogs, cx| dialogs.skip_started(cx));
+        }
         self.product = None;
         self.product_subscriptions.clear();
         self.workspace.update(cx, |workspace, cx| {
@@ -2044,6 +2052,10 @@ impl Render for ApplicationView {
         let _ = &self.subscriptions;
         self.sync_notice(window, cx);
         let input_blocked = self.closing || self.writers_paused;
+        let onboarding = self
+            .product
+            .as_ref()
+            .is_some_and(|product| matches!(product.read(cx).route, ProductRoute::Onboarding));
         self.sync_input_blocked(cx);
         let startup_active = startup::is_active(cx);
         let lock_gate = (!startup_active).then(|| lock::gate(window, cx)).flatten();
@@ -2225,7 +2237,7 @@ impl Render for ApplicationView {
                     self.title_menu(window, cx).filter(|_| !input_blocked),
                     |view, menu| view.child(menu),
                 )
-                .when(!input_blocked, |view| {
+                .when(!input_blocked && !onboarding, |view| {
                     view.child(self.trial_dialogs.clone())
                 })
                 .into_any_element()

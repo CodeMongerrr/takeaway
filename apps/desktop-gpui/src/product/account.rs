@@ -113,6 +113,8 @@ pub struct Claims {
     pub period_end: Option<i64>,
     /// Whether the service would start a trial. `None` when an older service doesn't say.
     pub trial_available: Option<bool>,
+    /// Set when the plan is a seat on a team's plan.
+    pub team_id: Option<String>,
 }
 
 impl Claims {
@@ -150,6 +152,14 @@ impl Claims {
                 Offer::Checkout
             }
         })
+    }
+
+    /// A plan this person pays for, so the billing portal has a subscription to show. A team's
+    /// billing lives on its team page.
+    pub fn paid(&self) -> bool {
+        self.plan != NO_PLAN
+            && self.team_id.is_none()
+            && matches!(self.status.as_str(), "active" | "past_due" | "canceled")
     }
 
     pub fn standing(&self) -> Option<Standing> {
@@ -383,6 +393,21 @@ mod tests {
         for quiet in ["active", "trialing", "none"] {
             assert_eq!(status(quiet).standing(), None);
         }
+    }
+
+    #[test]
+    fn only_a_plan_paid_for_alone_has_a_billing_portal() {
+        let plan = |plan: &str, status: &str, team_id: Option<&str>| Claims {
+            plan: plan.into(),
+            status: status.into(),
+            team_id: team_id.map(Into::into),
+            ..Claims::default()
+        };
+        assert!(plan("light", "active", None).paid());
+        assert!(plan("medium", "past_due", None).paid());
+        assert!(!plan("trial", "trialing", None).paid());
+        assert!(!plan(NO_PLAN, "none", None).paid());
+        assert!(!plan("teams", "active", Some("team-1")).paid());
     }
 
     #[test]

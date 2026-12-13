@@ -1,4 +1,4 @@
-//! The trial dialogs: trial started, a payment reminder as the end comes close, and trial
+//! The trial dialogs: trial started, a reminder to choose a plan as the end comes close, and trial
 //! ended. Each shows once per account, kept in `app_settings`.
 
 use std::collections::BTreeSet;
@@ -167,22 +167,17 @@ impl TrialDialogs {
         self.evaluate(cx);
     }
 
-    /// Opens checkout or the billing portal in the browser.
-    fn open_billing(&mut self, checkout: bool, cx: &mut Context<Self>) {
-        if let Some(account) = cx
-            .try_global::<crate::application_services::PlatformAccount>()
-            .cloned()
-        {
-            let open = account.billing(checkout);
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(error) = open.await {
-                        tracing::warn!(%error, "billing page did not open");
-                    }
-                })
-                .detach();
-        }
+    /// Opens checkout in the browser. A trial has no subscription for the portal to show.
+    fn choose_plan(&mut self, cx: &mut Context<Self>) {
+        account::open_checkout(cx);
         self.close(cx);
+    }
+
+    /// Onboarding already says the trial started, so its dialog is dropped there.
+    pub fn skip_started(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.open, Some(Dialog::Started { .. })) {
+            self.close(cx);
+        }
     }
 }
 
@@ -254,7 +249,7 @@ impl Render for TrialDialogs {
                 let heading = crate::i18n::t_resolved("Your trial just started", cx);
                 let days_str = days.to_string();
                 let desc = crate::i18n::tf(
-                    "Your {days}-day trial starts now. Add a payment method before it ends to keep your plan.",
+                    "Your {days}-day trial starts now. Choose a plan before your trial ends to keep transcripts and notes.",
                     &[("days", &days_str)],
                     cx,
                 );
@@ -273,7 +268,7 @@ impl Render for TrialDialogs {
                     )
                 };
                 let desc = crate::i18n::t(
-                    "Add a payment method before it ends to keep your plan without an interruption.",
+                    "Choose a plan before your trial ends to keep transcripts and notes.",
                     cx,
                 )
                 .to_owned();
@@ -321,8 +316,8 @@ impl Render for TrialDialogs {
                     )
                     .child(
                         button(
-                            "trial-add-payment",
-                            crate::i18n::t_resolved("Add payment method", cx),
+                            "trial-choose-plan",
+                            crate::i18n::t_resolved("Choose a plan", cx),
                             true,
                             &colors,
                         )
@@ -334,7 +329,7 @@ impl Render for TrialDialogs {
                                     ("reminder_threshold", json!(threshold)),
                                 ],
                             );
-                            this.open_billing(false, cx)
+                            this.choose_plan(cx)
                         })),
                     )
             }
@@ -363,7 +358,7 @@ impl Render for TrialDialogs {
                             "upgrade_clicked",
                             &[("source", json!("trial_ended"))],
                         );
-                        this.open_billing(true, cx)
+                        this.choose_plan(cx)
                     })),
                 ),
         };

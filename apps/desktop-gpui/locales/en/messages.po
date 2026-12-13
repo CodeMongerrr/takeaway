@@ -95,9 +95,6 @@ msgstr "Add \"{0}\""
 msgid "Add API key"
 msgstr "Add API key"
 
-msgid "Add a payment method before it ends to keep your plan without an interruption."
-msgstr "Add a payment method before it ends to keep your plan without an interruption."
-
 msgid "Add context for this folder"
 msgstr "Add context for this folder"
 
@@ -109,9 +106,6 @@ msgstr "Add language"
 
 msgid "Add names, jargon, or product terms to prefer"
 msgstr "Add names, jargon, or product terms to prefer"
-
-msgid "Add payment method"
-msgstr "Add payment method"
 
 msgid "Add repository"
 msgstr "Add repository"
@@ -192,6 +186,9 @@ msgstr "Apply to all"
 msgid "Apply"
 msgstr "Apply"
 
+msgid "Choose a plan before your trial ends to keep transcripts and notes."
+msgstr "Choose a plan before your trial ends to keep transcripts and notes."
+
 msgid "Coming up"
 msgstr "Coming up"
 
@@ -206,6 +203,9 @@ msgstr "Keep"
 
 msgid "Keep recording"
 msgstr "Keep recording"
+
+msgid "Manage team"
+msgstr "Manage team"
 
 msgid "Me"
 msgstr "Me"
@@ -2198,8 +2198,8 @@ msgstr "Your voice. Takeaway needs this one."
 msgid "Your week at a glance"
 msgstr "Your week at a glance"
 
-msgid "Your {days}-day trial starts now. Add a payment method before it ends to keep your plan."
-msgstr "Your {days}-day trial starts now. Add a payment method before it ends to keep your plan."
+msgid "Your {days}-day trial starts now. Choose a plan before your trial ends to keep transcripts and notes."
+msgstr "Your {days}-day trial starts now. Choose a plan before your trial ends to keep transcripts and notes."
 
 msgid "Z to A"
 msgstr "Z to A"

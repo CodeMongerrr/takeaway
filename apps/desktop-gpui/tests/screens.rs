@@ -1612,21 +1612,31 @@ fn account_states(
         trial_available: Some(false),
         ..Claims::default()
     });
+    // The real monthly allowances: 30 hours for the trial, 15 for Light, 35 a seat for Teams.
     let trial = signed_in(Claims {
-        plan: "Trial".into(),
+        plan: "trial".into(),
         status: "trialing".into(),
-        limits: allowance(7200.),
-        remaining: allowance(5400.),
+        limits: allowance(108_000.),
+        remaining: allowance(81_000.),
         period_end: Some(now + 5 * day - 60),
         trial_available: Some(false),
+        team_id: None,
     });
     let paid = signed_in(Claims {
-        plan: "Sample".into(),
+        plan: "light".into(),
         status: "active".into(),
-        limits: allowance(36000.),
-        remaining: allowance(21600.),
+        limits: allowance(54_000.),
+        remaining: allowance(32_400.),
         period_end: Some(now + 20 * day),
         trial_available: Some(false),
+        team_id: None,
+    });
+    let teams = signed_in(Claims {
+        plan: "teams".into(),
+        limits: allowance(126_000.),
+        remaining: allowance(90_000.),
+        team_id: Some("team-1".into()),
+        ..paid.claims.clone().unwrap()
     });
     let past_due = signed_in(Claims {
         status: "past_due".into(),
@@ -1644,6 +1654,7 @@ fn account_states(
         ("billing-paid", paid.clone(), "billing"),
         ("billing-past-due", past_due, "billing"),
         ("billing-canceled", canceled, "billing"),
+        ("billing-teams", teams, "billing"),
         ("dictation-paid", paid.clone(), "dictation"),
         ("meetings-paid", paid.clone(), "meetings"),
     ] {

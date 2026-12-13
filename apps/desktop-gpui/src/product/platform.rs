@@ -163,6 +163,9 @@ pub struct Allowance {
     /// Absent on older deployments, so unknown.
     #[serde(default, rename = "trialAvailable")]
     pub trial_available: Option<bool>,
+    /// Set when the plan is a seat on a team's plan.
+    #[serde(default, rename = "teamId")]
+    pub team_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -233,6 +236,7 @@ fn account_from(me: &Me, allowance: &Allowance) -> Account {
                 .ok()
                 .map(|end| end.timestamp()),
             trial_available: allowance.trial_available,
+            team_id: allowance.team_id.clone(),
         }),
     }
 }
@@ -686,6 +690,14 @@ impl Platform {
         self.config
             .issuer
             .join("/google/connect?return=/account/google")
+            .map_err(|_| failure("Invalid sign-in address"))
+    }
+
+    /// The team page, where the payer invites and removes people.
+    pub fn team_url(&self) -> Result<Url> {
+        self.config
+            .issuer
+            .join("/account/team?app=takeaway")
             .map_err(|_| failure("Invalid sign-in address"))
     }
 
