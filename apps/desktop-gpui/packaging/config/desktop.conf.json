@@ -3,7 +3,7 @@
   "mainBinaryName": "takeaway-dev",
   "identifier": "ai.theconveniencestore.takeaway.dev",
   "bundle": {
-    "publisher": "Jino Labs",
+    "publisher": "The Convenience Store",
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": "all",

@@ -925,7 +925,7 @@ def render_linux_desktop_entry(config, bundle_kind: str):
 def render_deb_control(config, version, deb_arch, installed_size_kb):
     product = config["productName"]
     exe = config["mainBinaryName"]
-    publisher = config["bundle"].get("publisher", "Jino Labs")
+    publisher = config["bundle"].get("publisher", "The Convenience Store")
     deb_config = config["bundle"]["linux"]["deb"]
     lines = [
         f"Package: {exe}",
@@ -1233,7 +1233,7 @@ def render_nsis_script(
     product = config["productName"]
     exe = config["mainBinaryName"]
     identifier = config["identifier"]
-    publisher = config["bundle"].get("publisher", "Jino Labs")
+    publisher = config["bundle"].get("publisher", "The Convenience Store")
     schemes = deep_link_schemes(config)
     uninstall_key = (
         f"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{identifier}"

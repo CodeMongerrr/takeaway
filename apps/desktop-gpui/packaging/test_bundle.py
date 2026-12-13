@@ -165,7 +165,7 @@ def make_config(product="Takeaway Staging", exe="takeaway-staging"):
         "mainBinaryName": exe,
         "identifier": "ai.theconveniencestore.takeaway.staging",
         "bundle": {
-            "publisher": "Jino Labs",
+            "publisher": "The Convenience Store",
             "resources": {"src/staging.icns": "icons/staging.icns"},
             "linux": {"deb": {"depends": []}},
         },
