@@ -775,6 +775,9 @@ impl ApplicationView {
                 return;
             }
         };
+        cx.background_executor()
+            .spawn(async { crate::platform::updater::remove_replaced_versions() })
+            .detach();
         cx.spawn(async move |this, cx| {
             let mut install_at_open = true;
             while let Some(next) = update_pass(&this, &updater, install_at_open, cx).await {

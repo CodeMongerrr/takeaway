@@ -609,8 +609,8 @@ fn relative_path(path: &Path) -> bool {
     depth > 0
 }
 
-/// Keeps the replaced version as the one rollback copy; older copies, whose versions ran
-/// well enough to install this update, are removed.
+/// Keeps the replaced version as the one rollback copy until the new version starts
+/// (`remove_replaced_versions`); older copies are removed.
 fn replace_with_backup(package: &Path, installation: &Path) -> Result<PathBuf> {
     let backup = installation.with_extension(format!("previous-{}", uuid::Uuid::new_v4()));
     fs::rename(installation, &backup).map_err(failure)?;
@@ -618,7 +618,25 @@ fn replace_with_backup(package: &Path, installation: &Path) -> Result<PathBuf> {
         fs::rename(&backup, installation).map_err(failure)?;
         return Err(failure(error));
     }
-    for old in older_backups(installation, &backup) {
+    remove_backups(installation, &backup);
+    Ok(backup)
+}
+
+/// Removes the copy an update kept beside the app, such as in /Applications, once the
+/// version that replaced it has started.
+pub fn remove_replaced_versions() {
+    if let Ok(installer) = NativeInstaller::current()
+        && matches!(
+            installer.kind,
+            PackageKind::MacBundle | PackageKind::AppImage
+        )
+    {
+        remove_backups(&installer.installation, Path::new(""));
+    }
+}
+
+fn remove_backups(installation: &Path, keep: &Path) {
+    for old in older_backups(installation, keep) {
         let removed = if old.is_dir() {
             fs::remove_dir_all(&old)
         } else {
@@ -628,7 +646,6 @@ fn replace_with_backup(package: &Path, installation: &Path) -> Result<PathBuf> {
             tracing::warn!(%error, path = %old.display(), "old update backup was not removed");
         }
     }
-    Ok(backup)
 }
 
 fn older_backups(installation: &Path, keep: &Path) -> Vec<PathBuf> {
@@ -705,6 +722,18 @@ mod tests {
         assert!(relative_path(Path::new("App.app/Contents/Resources")));
         assert!(replace_with_backup(&root.path().join("missing"), &old).is_err());
         assert_eq!(fs::read(old.join("version")).unwrap(), b"3");
+
+        // Once the new version starts, the rollback copy goes too.
+        remove_backups(&old, Path::new(""));
+        let mut left = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(
+            left,
+            [old.clone(), root.path().join("Takeaway.previous-notes")]
+        );
     }
 
     #[test]
