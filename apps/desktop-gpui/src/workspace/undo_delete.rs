@@ -2075,8 +2075,8 @@ mod tests {
             .expect("recording must succeed after queued Undo recovery completes");
         stop_capture();
 
-        // The unrecoverable unlocked note gets a non-dismissible Discard toast; discarding clears
-        // its marker and unblocks recording.
+        // The unrecoverable unlocked note gets a Discard toast; discarding clears its marker and
+        // unblocks recording.
         wait_until(&|| {
             window
                 .draw_tree()
@@ -2084,7 +2084,6 @@ mod tests {
                 .is_some()
         });
         let tree = window.draw_tree();
-        assert!(tree.try_find(Role::Button, "Dismiss").is_none());
         let discard_buttons: Vec<_> = tree
             .all()
             .into_iter()

@@ -999,8 +999,8 @@ fn revealing_locked_note_resumes_deferred_recovery_and_unblocks_recording() {
         .expect("recording must succeed after deferred locked-note recovery completes");
     stop_capture();
 
-    // 2. Revealing an unrecoverable locked note offers a non-dismissible Discard toast; discarding
-    // clears the marker and unblocks recording.
+    // 2. Revealing an unrecoverable locked note offers a Discard toast; discarding clears the
+    // marker and unblocks recording.
     let reveal_fail = window
         .app
         .update(|cx| reveal_note(fail_session.clone(), cx));
@@ -1013,7 +1013,6 @@ fn revealing_locked_note_resumes_deferred_recovery_and_unblocks_recording() {
             .is_some()
     });
     let tree = window.draw_tree();
-    assert!(tree.try_find(Role::Button, "Dismiss").is_none());
     let discard = tree.find(Role::Button, "Discard");
     assert!(
         has_marker(&fail_session),

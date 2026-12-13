@@ -2256,25 +2256,49 @@ pub(crate) fn offer_discard(
     toasts::show(
         interrupted_recovery_toast(
             &capture,
-            move |_, cx| {
+            move |window, cx| {
                 let work = runtime.clone();
                 let activities = activities.clone();
                 let (vault, session, transcript) =
                     (vault.clone(), session.clone(), transcript.clone());
-                let reply = runtime.service(move |_| async move {
-                    recovery::discard(&work, &vault, session, transcript, retained, activities)
-                        .await
-                });
+                let discard = move |cx: &mut gpui::App| {
+                    let reply = work.clone().service(move |_| async move {
+                        recovery::discard(&work, &vault, session, transcript, retained, activities)
+                            .await
+                    });
+                    cx.spawn(async move |cx| {
+                        if let Err(error) = async { reply?.receive().await }.await {
+                            cx.update(|cx| {
+                                toasts::error(
+                                    format!(
+                                        "The interrupted recording could not be discarded: {error}"
+                                    ),
+                                    cx,
+                                )
+                            });
+                        }
+                    })
+                    .detach();
+                };
+                if retained {
+                    discard(cx);
+                    return;
+                }
+                // "Don't save" keeps no recording, so discarding loses the only copy of the audio.
+                let t = |msgid| crate::i18n::t(msgid, cx);
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    t("Delete this recording for good?"),
+                    Some(t("It hasn't been transcribed, and there's no other copy.")),
+                    &[
+                        gpui::PromptButton::ok(t("Discard")),
+                        gpui::PromptButton::cancel(t("Keep")),
+                    ],
+                    cx,
+                );
                 cx.spawn(async move |cx| {
-                    if let Err(error) = async { reply?.receive().await }.await {
-                        cx.update(|cx| {
-                            toasts::error(
-                                format!(
-                                    "The interrupted recording could not be discarded: {error}"
-                                ),
-                                cx,
-                            )
-                        });
+                    if answer.await == Ok(0) {
+                        cx.update(discard);
                     }
                 })
                 .detach();
@@ -2302,8 +2326,8 @@ fn interrupted_recovery_toast(
     } else {
         &capture.title
     };
-    let retry_guidance =
-        "Takeaway retries at the next launch, or you can discard its unrecovered audio.";
+    let error = crate::product::account::limit_message(error).unwrap_or(error);
+    let retry_guidance = "Takeaway keeps trying while it's open, or you can discard the audio.";
     let description = if error.is_empty() {
         retry_guidance.to_owned()
     } else if error.ends_with(['.', '!', '?']) {
@@ -2318,7 +2342,6 @@ fn interrupted_recovery_toast(
     .id(recovery_toast_id(&capture.session))
     .description(description)
     .sticky()
-    .dismissible(false)
     .localized_action(discard_label, on_discard)
 }
 

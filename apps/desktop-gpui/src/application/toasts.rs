@@ -937,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_recovery_toast_only_exposes_discard_action_and_closes_when_activated() {
+    fn interrupted_recovery_toast_offers_dismiss_and_discard_and_closes_when_activated() {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -985,8 +985,8 @@ mod tests {
 
         let tree = window.draw_tree();
         assert!(
-            tree.try_find(Role::Button, "Dismiss").is_none(),
-            "recovery toast must not offer a Dismiss action"
+            tree.find(Role::Button, "Dismiss").clickable(),
+            "recovery toast can be put off for later"
         );
         assert!(
             tree.try_find(Role::Button, "Pause timer").is_none(),

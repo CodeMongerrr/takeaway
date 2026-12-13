@@ -192,6 +192,15 @@ msgstr "Apply"
 msgid "Coming up"
 msgstr "Coming up"
 
+msgid "Delete this recording for good?"
+msgstr "Delete this recording for good?"
+
+msgid "It hasn't been transcribed, and there's no other copy."
+msgstr "It hasn't been transcribed, and there's no other copy."
+
+msgid "Keep"
+msgstr "Keep"
+
 msgid "Me"
 msgstr "Me"
 
