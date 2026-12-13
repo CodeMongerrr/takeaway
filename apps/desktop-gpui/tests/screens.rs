@@ -1682,6 +1682,25 @@ fn account_states(
     open(cx, window, Route::Settings("account".into()));
     click(cx, window, 1013., 108.);
     capture(cx, window, out, "settings-account-sign-out");
+    // A small trial out of hours: the used-up dialog over Home, and the sidebar's card.
+    let used_up = signed_in(Claims {
+        plan: "trial".into(),
+        status: "trialing".into(),
+        limits: allowance(18_000.),
+        remaining: allowance(0.),
+        period_end: Some(now + 11 * day),
+        trial_available: Some(false),
+        team_id: None,
+        tier: Some(account::TrialTier {
+            tier: "small".into(),
+            grow_url: None,
+            why: None,
+        }),
+    });
+    cx.update(|cx| account::set(used_up, cx));
+    open(cx, window, Route::Empty);
+    capture(cx, window, out, "trial-used-up");
+    click(cx, window, 1070., 710.);
     cx.update(|cx| account::set(Account::default(), cx));
 }
 
@@ -2184,7 +2203,7 @@ fn capture_onboarding(
             "onboarding-login-trial",
             Step::Login,
             State {
-                trial: Some(TrialPhase::Started { days: Some(30) }),
+                trial: Some(TrialPhase::Started { days: Some(11) }),
                 ..signed_in.clone()
             },
         ),
