@@ -106,8 +106,49 @@ struct Heading {
     skippable: bool,
 }
 
-/// Under "Continue with Google": Google sign-in also asks for the calendar.
-const GOOGLE_SIGN_IN_DISCLOSURE: &str = "Continue with Google also lets Takeaway read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar.";
+/// Under "Continue with Google": Google sign-in also asks for the calendar, so Google's
+/// prominent-disclosure rule wants what is read, why, and the AI provider's part said here.
+const GOOGLE_SIGN_IN_DISCLOSURE: &str = "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI.";
+
+const TERMS_URL: &str = "https://theconveniencestore.ai/terms";
+const PRIVACY_URL: &str = "https://theconveniencestore.ai/privacy";
+/// The privacy page's "Google user data" section.
+const GOOGLE_DATA_URL: &str = "https://theconveniencestore.ai/privacy#google-user-data";
+
+/// A line of muted text whose `<n>...</n>` spans are links to `urls[n]`, opened in the browser.
+fn linked_line(
+    id: &'static str,
+    msgid: &'static str,
+    urls: &[&'static str],
+    colors: &Theme,
+    cx: &App,
+) -> Div {
+    let foreground = colors.foreground;
+    let locale = i18n::current_locale(cx);
+    text(13., 18.)
+        .max_w(px(520.))
+        .flex()
+        .flex_wrap()
+        .text_color(colors.muted_foreground)
+        .children(i18n::rich_segments(i18n::t(msgid, cx)).into_iter().map(
+            |segment| match segment {
+                i18n::RichSegment::Text(text) => div().child(text).into_any_element(),
+                i18n::RichSegment::Tagged { index, text } => {
+                    let url = urls[index];
+                    div()
+                        .id((id, index))
+                        .a11y_link(text.clone())
+                        .a11y_language(locale)
+                        .underline()
+                        .cursor_pointer()
+                        .hover(move |style| style.text_color(foreground))
+                        .on_click(move |_: &ClickEvent, _, cx| cx.open_url(url))
+                        .child(text)
+                        .into_any_element()
+                }
+            },
+        ))
+}
 
 /// Under "Connect Google Calendar", in the words Google's review expects.
 const GOOGLE_CALENDAR_DISCLOSURE: &str = "Takeaway can read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar.";
@@ -548,12 +589,25 @@ impl OnboardingView {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.sign_in(cx)))
                         .child(get_started.text),
                 ))
-                // Google's policy: say what the calendar access is for before it's asked.
+                // Google's policy: say the calendar is read before it's asked.
+                // The sentences sit apart from the link: text inside a link line doesn't wrap.
                 .child(
-                    text(13., 18.)
-                        .max_w(px(520.))
-                        .text_color(colors.muted_foreground)
-                        .child(i18n::t(GOOGLE_SIGN_IN_DISCLOSURE, cx)),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            text(13., 18.)
+                                .max_w(px(520.))
+                                .text_color(colors.muted_foreground)
+                                .child(i18n::t(GOOGLE_SIGN_IN_DISCLOSURE, cx)),
+                        )
+                        .child(linked_line(
+                            "onboarding-google-disclosure",
+                            "<0>How we use it</0>",
+                            &[GOOGLE_DATA_URL],
+                            colors,
+                            cx,
+                        )),
                 )
                 // The platform asks for one Allow click in the browser on every sign-in. An
                 // email link only finds its way back to the app on this Mac.
@@ -565,12 +619,19 @@ impl OnboardingView {
                                 if self.state.signing_in {
                                     "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
                                 } else {
-                                    "Your browser opens. Sign in, then press Allow to come back to Takeaway. If we email you a link, open it on this Mac."
+                                    "Your browser opens to sign in. If we email you a link, open it on this Mac."
                                 },
                                 cx,
                             )),
                     )
                 })
+                .child(linked_line(
+                    "onboarding-legal",
+                    "By continuing, you agree to the <0>Terms</0> and <1>Privacy policy</1>.",
+                    &[TERMS_URL, PRIVACY_URL],
+                    colors,
+                    cx,
+                ))
                 .into_any_element();
         }
         // A small or refused trial: the way to more, and the way on.

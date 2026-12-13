@@ -225,9 +225,6 @@ msgstr "Keep going"
 msgid "Keep recording"
 msgstr "Keep recording"
 
-msgid "Continue with Google also lets Takeaway read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar."
-msgstr "Continue with Google also lets Takeaway read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar."
-
 msgid "Manage team"
 msgstr "Manage team"
 
@@ -1909,9 +1906,6 @@ msgstr "Your computer went to sleep, so the recording stopped. What was recorded
 msgid "Your account is ready."
 msgstr "Your account is ready."
 
-msgid "Your browser opens. Sign in, then press Allow to come back to Takeaway. If we email you a link, open it on this Mac."
-msgstr "Your browser opens. Sign in, then press Allow to come back to Takeaway. If we email you a link, open it on this Mac."
-
 msgid "Your free hours are used up."
 msgstr "Your free hours are used up."
 
@@ -2605,3 +2599,15 @@ msgstr "Your notes are right where you left them."
 
 msgid "You'll need to sign in again to use Takeaway. Your notes stay on this Mac."
 msgstr "You'll need to sign in again to use Takeaway. Your notes stay on this Mac."
+
+msgid "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI."
+msgstr "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI."
+
+msgid "<0>How we use it</0>"
+msgstr "<0>How we use it</0>"
+
+msgid "By continuing, you agree to the <0>Terms</0> and <1>Privacy policy</1>."
+msgstr "By continuing, you agree to the <0>Terms</0> and <1>Privacy policy</1>."
+
+msgid "Your browser opens to sign in. If we email you a link, open it on this Mac."
+msgstr "Your browser opens to sign in. If we email you a link, open it on this Mac."
