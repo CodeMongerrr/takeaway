@@ -924,43 +924,44 @@ describe("Soniox sweep", () => {
 });
 
 describe("daily caps", () => {
-  const heavy = {
-    plan: "heavy",
+  const light = {
+    plan: "light",
     status: "active",
     period: { start: "2026-12-01T00:00:00Z", end: "2027-01-01T00:00:00Z" },
-    limits: { transcribe_seconds: 540000 },
+    limits: { transcribe_seconds: 54000 },
     used: { transcribe_seconds: 36000 },
-    remaining: { transcribe_seconds: 504000, ai_tokens: 1 },
+    remaining: { transcribe_seconds: 18000, ai_tokens: 400000 },
     asOf: "2026-12-10T12:00:00Z",
     today: {
-      limits: { transcribe_seconds: 36000 },
-      used: { transcribe_seconds: 36000 },
-      remaining: { transcribe_seconds: 0 },
+      limits: { transcribe_seconds: 13500, ai_tokens: 200000 },
+      used: { transcribe_seconds: 13500, ai_tokens: 200000 },
+      remaining: { transcribe_seconds: 0, ai_tokens: 0 },
       resetsAt: "2026-12-11T00:00:00Z",
     },
   };
 
-  it("refuse once today's cap is used, even with time left this month", async () => {
-    expect(spent(heavy, "transcribe_seconds")).toBe(true);
-    expect(spent(heavy, "ai_tokens")).toBe(false);
+  it("refuse AI once today's tokens are used, even with tokens left this month", async () => {
+    expect(spent(light, "ai_tokens")).toBe(true);
     const res = limitReached(
       { PLATFORM_ISSUER: "https://issuer.example.com" } as Env,
-      heavy,
-      "transcribe_seconds",
+      light,
+      "ai_tokens",
     );
     expect(res.status).toBe(402);
     expect(await res.json()).toEqual({
       error: "limit_reached",
       reason: "daily_limit",
-      plan: "heavy",
-      ranOut: "transcribe_seconds",
+      plan: "light",
+      ranOut: "ai_tokens",
       resetsAt: "2026-12-11T00:00:00Z",
+      checkoutUrl: "https://issuer.example.com/billing/checkout?app=takeaway",
     });
   });
 
-  it("let a plan with no daily cap through while time is left", () => {
-    const { today: _, ...monthly } = heavy;
-    expect(spent(monthly, "transcribe_seconds")).toBe(false);
+  it("keep hours monthly, whatever today's numbers say", () => {
+    expect(spent(light, "transcribe_seconds")).toBe(false);
+    const { today: _, ...monthly } = light;
+    expect(spent(monthly, "ai_tokens")).toBe(false);
   });
 });
 
@@ -1009,16 +1010,6 @@ describe("admitWork", () => {
       ["signed_out", {}, 401],
       [
         "limit",
-        {
-          allowance: { plan: "light" },
-          ranOut: "transcribe_seconds",
-          resetsAt,
-          checkoutUrl,
-        },
-        402,
-      ],
-      [
-        "daily_limit",
         {
           allowance: { plan: "light" },
           ranOut: "transcribe_seconds",

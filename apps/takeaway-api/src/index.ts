@@ -165,7 +165,7 @@ export class UserState extends DurableObject<Env> {
     const left =
       Math.min(
         allowance.remaining[pool] ?? 0,
-        allowance.today?.remaining[pool] ?? Infinity,
+        daily(allowance, pool)?.remaining[pool] ?? Infinity,
       ) - mine.reduce((sum, hold) => sum + hold.amount, 0);
     if (left <= 0 || (live && mine.length >= MAX_RECORDINGS_AT_ONCE))
       return { allowance };
@@ -685,11 +685,16 @@ export async function sweepSoniox(env: Env) {
 
 type Pool = "transcribe_seconds" | "ai_tokens";
 
-/** Out for the period, or for today on a plan with a daily cap. */
+/** Today's use where a daily cap applies. Only AI tokens have one; hours are monthly. */
+function daily(allowance: Allowance, pool: Pool) {
+  return pool === "ai_tokens" ? allowance.today : undefined;
+}
+
+/** Out for the period, or for today on a pool with a daily cap. */
 export function spent(allowance: Allowance, pool: Pool): boolean {
   return (
     (allowance.remaining[pool] ?? 0) <= 0 ||
-    (allowance.today?.remaining[pool] ?? 1) <= 0
+    (daily(allowance, pool)?.remaining[pool] ?? 1) <= 0
   );
 }
 
@@ -700,15 +705,17 @@ export function limitReached(
   ranOut: Pool,
 ): Response {
   const noPlan = !allowance.plan || allowance.plan === "none";
-  const daily =
-    (allowance.remaining[ranOut] ?? 0) > 0 && allowance.today !== undefined;
+  const today =
+    (allowance.remaining[ranOut] ?? 0) > 0
+      ? daily(allowance, ranOut)
+      : undefined;
   return Response.json(
     {
       error: "limit_reached",
-      reason: noPlan ? "no_plan" : daily ? "daily_limit" : "limit",
+      reason: noPlan ? "no_plan" : today ? "daily_limit" : "limit",
       plan: allowance.plan,
       ranOut,
-      resetsAt: daily ? allowance.today!.resetsAt : allowance.period.end,
+      resetsAt: today ? today.resetsAt : allowance.period.end,
       // Nothing higher to buy on the top plan, so no link there.
       ...(allowance.plan === "heavy"
         ? {}
