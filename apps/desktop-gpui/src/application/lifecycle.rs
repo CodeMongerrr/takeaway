@@ -40,6 +40,8 @@ use crate::{
 const SCHEDULE_HORIZON_DAYS: i64 = 7;
 /// How often the feed is checked.
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// The release went away between download and install.
+const WITHDRAWN: &str = "This update is no longer available.";
 const UNTITLED: [&str; 4] = [
     "untitled",
     "untitled event",
@@ -794,32 +796,29 @@ impl ApplicationView {
         let updater = match updater(cx) {
             Ok(updater) => updater,
             Err(error) => {
+                tracing::warn!(%error, "update check failed");
                 return notify(
-                    "Update Check Failed",
-                    format!("Failed to check for updates: {error}"),
+                    "Couldn't check for updates",
+                    "Check your connection and try again.".into(),
                     cx,
                 );
             }
         };
         let check = self.check_feed(updater, cx);
-        let check_title = crate::i18n::t("Check for Updates", cx);
+        let check_title = crate::i18n::t("Check for updates", cx);
         let download = crate::i18n::t("Download", cx);
         cx.spawn(async move |this, cx| {
             let version = match check.await {
                 Ok(Some(version)) => version,
                 Ok(None) => {
-                    alert(
-                        check_title,
-                        "There are currently no updates available.",
-                        None,
-                    )
-                    .await;
+                    alert(check_title, "You're on the latest version.", None).await;
                     return;
                 }
                 Err(error) => {
+                    tracing::warn!(%error, "update check failed");
                     alert(
-                        "Update Check Failed",
-                        &format!("Failed to check for updates: {error}"),
+                        "Couldn't check for updates",
+                        "Check your connection and try again.",
                         None,
                     )
                     .await;
@@ -827,8 +826,8 @@ impl ApplicationView {
                 }
             };
             let accepted = alert(
-                "Update Available",
-                &format!("Update v{version} is available!"),
+                "An update is ready",
+                &format!("Takeaway {version} is ready to download."),
                 Some((download, "Later")),
             )
             .await;
@@ -910,21 +909,17 @@ impl ApplicationView {
                         None
                     }
                     Err(error) => {
-                        // The toast shows the download error; the tray, a dialog.
-                        let message = if from_tray {
-                            "Failed to download update.".into()
-                        } else {
-                            error.to_string().into()
-                        };
-                        this.lifecycle.update = UpdateMenu::Failed(version, message);
+                        // An empty message reads as the toast's plain "download failed".
+                        tracing::warn!(%error, "update download failed");
+                        this.lifecycle.update = UpdateMenu::Failed(version, "".into());
                         Some(error)
                     }
                 }
             });
-            if from_tray && let Ok(Some(error)) = &failed {
+            if from_tray && let Ok(Some(_)) = &failed {
                 alert(
-                    "Update Failed",
-                    &format!("Failed to download update: {error}"),
+                    "Couldn't download the update",
+                    "Check your connection and try again.",
                     None,
                 )
                 .await;
@@ -964,8 +959,9 @@ impl ApplicationView {
             .product
             .as_ref()
             .is_some_and(|view| matches!(view.read(cx).route, ProductRoute::Onboarding));
+        let meeting_active = self.capture_holds_install(automatic);
         let installer = NativeUpdater::permit_install(InstallConditions {
-            meeting_active: self.capture_holds_install(automatic),
+            meeting_active,
             onboarding,
             automatic,
         })
@@ -973,11 +969,16 @@ impl ApplicationView {
         let installer = match installer {
             Ok(installer) => installer,
             Err(error) => {
-                let message = format!("Failed to install update: {error}");
+                tracing::info!(%error, "update install deferred");
+                let message = if meeting_active {
+                    "The update installs once your meeting ends."
+                } else {
+                    "The update didn't install. Try again."
+                };
                 match source {
-                    Source::Tray => notify("Update Failed", message, cx),
+                    Source::Tray => notify("Couldn't install the update", message.into(), cx),
                     Source::Toast => super::toasts::error(message, cx),
-                    Source::Automatic => tracing::info!(%error, "automatic update deferred"),
+                    Source::Automatic => {}
                 }
                 return None;
             }
@@ -1067,15 +1068,16 @@ impl ApplicationView {
                         this.lifecycle.release = None;
                         (
                             false,
-                            Some(ServiceError::Unsupported(
-                                "This update is no longer available.".into(),
-                            )),
+                            Some(ServiceError::Unsupported(WITHDRAWN.into())),
                         )
                     }
                     Err(error) => {
                         // The verified bytes were consumed; Retry downloads the release again.
-                        this.lifecycle.update =
-                            UpdateMenu::Failed(version, error.to_string().into());
+                        tracing::warn!(%error, "update install failed");
+                        this.lifecycle.update = UpdateMenu::Failed(
+                            version,
+                            "The update didn't install. Try again.".into(),
+                        );
                         if this.writers_paused {
                             this.resume_writers(cx);
                         }
@@ -1086,12 +1088,13 @@ impl ApplicationView {
             if source == Source::Tray
                 && let Ok((_, Some(error))) = &outcome
             {
-                alert(
-                    "Update Failed",
-                    &format!("Failed to install update: {error}"),
-                    None,
-                )
-                .await;
+                // Withdrawn says so in plain words; anything else is logged above.
+                let message = if matches!(error, ServiceError::Unsupported(text) if &**text == WITHDRAWN) {
+                    WITHDRAWN
+                } else {
+                    "Try again in a moment."
+                };
+                alert("Couldn't install the update", message, None).await;
             }
             matches!(outcome, Ok((true, _)))
         }))

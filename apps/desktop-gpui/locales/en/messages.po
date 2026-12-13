@@ -186,6 +186,9 @@ msgstr "Apply to all"
 msgid "Apply"
 msgstr "Apply"
 
+msgid "Check for updates"
+msgstr "Check for updates"
+
 msgid "Choose a plan before your trial ends to keep transcripts and notes."
 msgstr "Choose a plan before your trial ends to keep transcripts and notes."
 
