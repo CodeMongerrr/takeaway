@@ -392,7 +392,10 @@ impl NativeServices {
         #[cfg(not(test))]
         crate::product::local::webhooks::use_secure_store(store.clone());
         let platform_account = match platform::Config::from_env(storage.channel) {
-            Some(config) => {
+            Some(mut config) => {
+                // Every process of the channel shares this folder and its stored session.
+                // shortcut: sandbox profiles share one store across folders, fine for dev only.
+                config.session_lock = Some(profile.join("platform-session.lock"));
                 let store = store.clone();
                 let platform = runtime
                     .service(move |_| async move { Ok(Platform::new(config, store).await) })?

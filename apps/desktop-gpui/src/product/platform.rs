@@ -7,8 +7,10 @@
 //! token itself.
 
 use std::{
+    fs::{File, OpenOptions, TryLockError},
+    path::PathBuf,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -39,6 +41,8 @@ const TOKENS_KEY: &str = "platform:session";
 const SIGN_IN_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// Refresh this long before the access token runs out.
 const REFRESH_EARLY_SECONDS: u64 = 60;
+/// Longer than one token request can take, so a live holder is always waited out.
+const SESSION_LOCK_WAIT: Duration = Duration::from_secs(45);
 const SIGNED_IN_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Takeaway</title>\
 <body style=\"font:16px system-ui;margin:20vh auto;max-width:28em;text-align:center\">\
 <h1 style=\"font-weight:400\">You're signed in.</h1><p>Go back to Takeaway. You can close this tab.</p>";
@@ -67,6 +71,10 @@ pub struct Config {
     /// What tokens are asked for. It must match the API's `AUDIENCE`.
     pub audience: String,
     pub client_id: &'static str,
+    /// A file every process of this channel locks while it changes the stored session. The
+    /// platform rotates the refresh token on each use, so two processes refreshing the same one
+    /// would leave one of them holding a dead token.
+    pub session_lock: Option<PathBuf>,
 }
 
 impl Config {
@@ -116,6 +124,7 @@ impl Config {
                 Some(Channel::Nightly) => "takeaway-desktop-nightly",
                 Some(Channel::Dev) | None => "takeaway-desktop-dev",
             },
+            session_lock: None,
         })
     }
 
@@ -309,6 +318,13 @@ pub struct Platform {
     grow_pending: std::sync::atomic::AtomicBool,
     /// Reads the machine's own ID for the trial key. Swapped in tests.
     machine_uid: fn() -> Option<String>,
+    /// The refresh token last read from or written to the store, to tell a session another
+    /// process saved from one this process failed to save.
+    in_store: std::sync::Mutex<Option<String>>,
+    /// The refresh token the server last gave this process. A process without the session lock
+    /// can save a token the server has since dropped over it, so a refused stored token falls
+    /// back to this one before the session is forgotten.
+    issued: std::sync::Mutex<Option<String>>,
 }
 
 /// Whether Takeaway can read the person's Google Calendar right now.
@@ -350,6 +366,9 @@ impl Platform {
             stored_sign_in: tokens.is_some() || read.is_err(),
             ..Account::default()
         };
+        let in_store = tokens
+            .as_ref()
+            .and_then(|tokens| tokens.refresh_token.clone());
         Arc::new(Self {
             config,
             store,
@@ -368,6 +387,8 @@ impl Platform {
             checked_at: std::sync::Mutex::new(None),
             grow_pending: std::sync::atomic::AtomicBool::new(false),
             machine_uid: takeaway_host::machine_uid,
+            in_store: std::sync::Mutex::new(in_store),
+            issued: std::sync::Mutex::new(None),
         })
     }
 
@@ -438,6 +459,7 @@ impl Platform {
         {
             // A refresh still in flight for the old sign-in must not overwrite this one.
             let _refreshing = self.refreshing.lock().await;
+            let _session = self.session_lock().await;
             self.keep(Some(tokens)).await;
         }
         self.refresh_account().await
@@ -475,7 +497,14 @@ impl Platform {
         // write must not lose the new one.
         let saved = tokens.as_ref().map(serde_json::to_string);
         let stored = tokens.is_some();
+        let refresh = tokens
+            .as_ref()
+            .and_then(|tokens| tokens.refresh_token.clone());
         *self.tokens.lock().await = tokens;
+        *self
+            .issued
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = refresh.clone();
         self.account.send_if_modified(|account| {
             std::mem::replace(&mut account.stored_sign_in, stored) != stored
         });
@@ -488,8 +517,59 @@ impl Platform {
             Some(Err(_)) => Err(failure("Takeaway couldn't save your sign-in.")),
             None => self.store.remove(TOKENS_KEY.into()).await,
         };
-        if let Err(error) = result {
-            tracing::warn!(%error, "sign-in was not saved to the Keychain");
+        match result {
+            Ok(()) => *self.in_store_slot() = refresh,
+            Err(error) => tracing::warn!(%error, "sign-in was not saved to the Keychain"),
+        }
+    }
+
+    fn in_store_slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.in_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The session as the store holds it now, perhaps saved by another process.
+    async fn stored(&self) -> Result<Option<Tokens>> {
+        self.store
+            .read(TOKENS_KEY.into())
+            .await?
+            .map(|saved| serde_json::from_str(&saved))
+            .transpose()
+            // A torn or corrupt value is unreadable, not signed out.
+            .map_err(|_| failure("Takeaway couldn't read your sign-in."))
+    }
+
+    /// Takes up a session another process saved, without writing it back.
+    async fn adopt(&self, stored: Tokens) -> Tokens {
+        *self.in_store_slot() = stored.refresh_token.clone();
+        *self.tokens.lock().await = Some(stored.clone());
+        stored
+    }
+
+    /// Holds this channel's session lock until dropped. `None` without a lock file, or after
+    /// waiting out a holder that never lets go, so a broken lock can't block sign-in.
+    async fn session_lock(&self) -> Option<File> {
+        let path = self.config.session_lock.as_ref()?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .inspect_err(|error| tracing::warn!(%error, "session lock could not be opened"))
+            .ok()?;
+        let deadline = Instant::now() + SESSION_LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Some(file),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "session lock was not taken");
+                    return None;
+                }
+            }
         }
     }
 
@@ -509,42 +589,86 @@ impl Platform {
         let _refreshing = self.refreshing.lock().await;
         // Read after the lock, so a caller that waited sees the token the other one renewed.
         let current = self.tokens.lock().await.clone();
-        let Some(current) = current else {
+        let Some(mut current) = current else {
             return Err(failure("Sign in to continue"));
         };
-        if current.expires_at > now() + REFRESH_EARLY_SECONDS
-            && rejected != Some(current.access_token.as_str())
-        {
+        let usable = |tokens: &Tokens| {
+            tokens.expires_at > now() + REFRESH_EARLY_SECONDS
+                && rejected != Some(tokens.access_token.as_str())
+        };
+        if usable(&current) {
             return Ok(current.access_token);
         }
-        let Some(refresh) = current.refresh_token.as_deref() else {
-            self.forget().await;
-            return Err(failure("Sign in again to continue."));
-        };
-        match self
-            .token_request(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh),
-                ("client_id", self.config.client_id),
-                ("resource", &self.config.audience),
-            ])
-            .await
+        // Other processes of this channel share the stored session: refresh one at a time, and
+        // take up a session another one already renewed instead of spending its old token.
+        let _session = self.session_lock().await;
+        if let Ok(Some(stored)) = self.stored().await
+            && stored.refresh_token != *self.in_store_slot()
         {
-            Ok(mut renewed) => {
-                // A refresh that returns no new refresh token keeps the old one.
-                if renewed.refresh_token.is_none() {
-                    renewed.refresh_token = current.refresh_token;
-                }
-                let token = renewed.access_token.clone();
-                self.keep(Some(renewed)).await;
-                Ok(token)
+            current = self.adopt(stored).await;
+            if usable(&current) {
+                return Ok(current.access_token);
             }
-            Err(error) => {
-                // Signed out elsewhere, or the session ended: forget it here too.
-                if error.to_string().contains("Sign in again") {
-                    self.forget().await;
+        }
+        let mut adopted = false;
+        let mut fell_back = false;
+        loop {
+            let Some(refresh) = current.refresh_token.clone() else {
+                self.forget().await;
+                return Err(failure("Sign in again to continue."));
+            };
+            let error = match self
+                .token_request(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", &refresh),
+                    ("client_id", self.config.client_id),
+                    ("resource", &self.config.audience),
+                ])
+                .await
+            {
+                Ok(mut renewed) => {
+                    // A refresh that returns no new refresh token keeps the old one.
+                    if renewed.refresh_token.is_none() {
+                        renewed.refresh_token = current.refresh_token;
+                    }
+                    let token = renewed.access_token.clone();
+                    // Saved before the token is handed out, so a quit right after keeps it.
+                    self.keep(Some(renewed)).await;
+                    return Ok(token);
                 }
-                Err(error)
+                // Offline or a server fault: the session may still be good.
+                Err(error) if !error.to_string().contains("Sign in again") => return Err(error),
+                Err(error) => error,
+            };
+            // Refused. A process without this lock may have spent the token and saved the next
+            // one; only a store that still holds the refused token means the session ended.
+            match self.stored().await {
+                Ok(Some(stored)) if stored.refresh_token.as_deref() != Some(refresh.as_str()) => {
+                    if adopted {
+                        return Err(error);
+                    }
+                    adopted = true;
+                    current = self.adopt(stored).await;
+                    if usable(&current) {
+                        return Ok(current.access_token);
+                    }
+                }
+                // A store that can't be read isn't a sign-out.
+                Err(_) => return Err(error),
+                Ok(_) => {
+                    let issued = self
+                        .issued
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    if !fell_back && issued.is_some() && issued != Some(refresh) {
+                        fell_back = true;
+                        current.refresh_token = issued;
+                        continue;
+                    }
+                    self.forget().await;
+                    return Err(error);
+                }
             }
         }
     }
@@ -715,6 +839,7 @@ impl Platform {
     pub async fn sign_out(&self) -> Result<()> {
         // Waits out a refresh in flight, so it can't write the session back after we forget it.
         let _refreshing = self.refreshing.lock().await;
+        let _session = self.session_lock().await;
         let refresh = self
             .tokens
             .lock()
@@ -951,6 +1076,8 @@ mod tests {
     struct MemoryStore(
         std::sync::Mutex<Option<String>>,
         std::sync::atomic::AtomicBool,
+        /// Set once the session is removed.
+        std::sync::atomic::AtomicBool,
     );
 
     impl SecureStore for MemoryStore {
@@ -967,6 +1094,7 @@ mod tests {
         }
         fn remove(&self, _: String) -> BoxFuture<'static, Result<()>> {
             *self.0.lock().unwrap() = None;
+            self.2.store(true, Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
     }
@@ -1444,7 +1572,8 @@ mod tests {
         locked.refresh_account().await.unwrap();
         assert!(locked.account().stored_sign_in);
 
-        let offline = MockServer::start().await;
+        // Not pooled: a pooled server outlives the drop and may answer for another test.
+        let offline = MockServer::builder().start().await;
         let store = Arc::new(MemoryStore::default());
         *store.0.lock().unwrap() = Some(expired.clone());
         let platform_offline = platform(&offline, store.clone()).await;
@@ -1584,6 +1713,213 @@ mod tests {
                 .unwrap()
                 .contains("refresh-2")
         );
+    }
+
+    /// Platform's rule: every refresh rotates the token, and only the current one or the one
+    /// just used to get it is accepted. Tokens are `r<n>` with access token `a<n>`.
+    struct Rotating {
+        /// (current, previous)
+        tokens: std::sync::Mutex<(u32, u32)>,
+        expires_in: std::sync::atomic::AtomicU64,
+    }
+
+    impl Rotating {
+        async fn mount(server: &MockServer) -> Arc<Self> {
+            let rotating = Arc::new(Self {
+                tokens: std::sync::Mutex::new((1, 0)),
+                expires_in: 0.into(),
+            });
+            let state = rotating.clone();
+            Mock::given(method("POST"))
+                .and(path("/oauth/token"))
+                .respond_with(move |request: &wiremock::Request| state.answer(request))
+                .mount(server)
+                .await;
+            rotating
+        }
+
+        fn answer(&self, request: &wiremock::Request) -> ResponseTemplate {
+            let body = String::from_utf8_lossy(&request.body);
+            let mut tokens = self.tokens.lock().unwrap();
+            let (current, previous) = *tokens;
+            let Some(used) = [current, previous]
+                .into_iter()
+                .find(|n| body.contains(&format!("refresh_token=r{n}&")))
+            else {
+                return ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" }));
+            };
+            let next = current + 1;
+            *tokens = (next, used);
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(20))
+                .set_body_json(serde_json::json!({
+                    "access_token": format!("a{next}"),
+                    "refresh_token": format!("r{next}"),
+                    "expires_in": self.expires_in.load(Ordering::SeqCst),
+                }))
+        }
+
+        fn current(&self) -> Option<String> {
+            Some(format!("r{}", self.tokens.lock().unwrap().0))
+        }
+    }
+
+    fn expired_session(store: &MemoryStore, n: u32) {
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": format!("a{n}"), "refresh_token": format!("r{n}"), "expires_at": 1 })
+                .to_string(),
+        );
+    }
+
+    /// Two processes of one channel: their own `Platform`s over the same store and lock file.
+    async fn two_processes(
+        server: &MockServer,
+        store: &Arc<MemoryStore>,
+        lock: &std::path::Path,
+    ) -> (Arc<Platform>, Arc<Platform>) {
+        let process = || async {
+            let mut config = Config::new(&server.uri(), &server.uri(), None).unwrap();
+            config.session_lock = Some(lock.join("platform-session.lock"));
+            Platform::new(config, store.clone()).await
+        };
+        (process().await, process().await)
+    }
+
+    async fn held(platform: &Platform) -> Option<String> {
+        platform
+            .tokens
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|tokens| tokens.refresh_token.clone())
+    }
+
+    #[tokio::test]
+    async fn two_processes_refreshing_together_both_keep_the_session() {
+        let server = MockServer::start().await;
+        let rotating = Rotating::mount(&server).await;
+        let store = Arc::new(MemoryStore::default());
+        expired_session(&store, 1);
+        let lock = tempfile::tempdir().unwrap();
+        let (old, new) = two_processes(&server, &store, lock.path()).await;
+        // Tokens that expire at once: every call refreshes.
+        let refreshes = |platform: Arc<Platform>| async move {
+            for _ in 0..4 {
+                platform.access_token().await.unwrap();
+            }
+        };
+        tokio::join!(refreshes(old.clone()), refreshes(new.clone()));
+        assert!(
+            !store.2.load(Ordering::SeqCst),
+            "the store was never emptied"
+        );
+
+        rotating.expires_in.store(600, Ordering::SeqCst);
+        let token = old.access_token().await.unwrap();
+        assert_eq!(
+            new.access_token().await.unwrap(),
+            token,
+            "taken up, not refreshed"
+        );
+        assert_eq!(held(&old).await, rotating.current());
+        assert_eq!(held(&new).await, rotating.current());
+        assert!(store.0.lock().unwrap().as_deref().unwrap().contains(&token));
+    }
+
+    #[tokio::test]
+    async fn a_process_that_refreshed_and_quit_leaves_the_session_for_the_others() {
+        let server = MockServer::start().await;
+        let rotating = Rotating::mount(&server).await;
+        let store = Arc::new(MemoryStore::default());
+        expired_session(&store, 1);
+        let lock = tempfile::tempdir().unwrap();
+        let (quitting, staying) = two_processes(&server, &store, lock.path()).await;
+        // Two refreshes put r1 out of reach, then the process is gone.
+        quitting.access_token().await.unwrap();
+        quitting.access_token().await.unwrap();
+        drop(quitting);
+        assert_eq!(staying.access_token().await.unwrap(), "a4");
+        assert_eq!(held(&staying).await, rotating.current());
+        assert!(!store.2.load(Ordering::SeqCst));
+        assert!(staying.account().stored_sign_in);
+    }
+
+    #[tokio::test]
+    async fn a_dead_token_saved_without_the_lock_falls_back_to_the_one_this_process_got() {
+        let server = MockServer::start().await;
+        let rotating = Rotating::mount(&server).await;
+        let store = Arc::new(MemoryStore::default());
+        expired_session(&store, 1);
+        let lock = tempfile::tempdir().unwrap();
+        let (_, new) = two_processes(&server, &store, lock.path()).await;
+        // An old build without the lock spends r1 and gets r2.
+        let old = reqwest::Client::new()
+            .post(format!("{}/oauth/token", server.uri()))
+            .body("grant_type=refresh_token&refresh_token=r1&")
+            .send()
+            .await
+            .unwrap();
+        assert!(old.status().is_success());
+        // This process spends r1 too, gets r3, and r2 is now dead.
+        assert_eq!(new.access_token().await.unwrap(), "a3");
+        // The old build saves its dead r2 over r3 and quits.
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a2", "refresh_token": "r2", "expires_at": 1 })
+                .to_string(),
+        );
+        assert_eq!(new.access_token().await.unwrap(), "a4");
+        assert_eq!(held(&new).await, rotating.current());
+        assert!(!store.2.load(Ordering::SeqCst));
+        assert!(store.0.lock().unwrap().as_deref().unwrap().contains("r4"));
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_stored_session_after_a_refusal_is_kept() {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        expired_session(&store, 1);
+        let elsewhere = store.clone();
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(move |_: &wiremock::Request| {
+                *elsewhere.0.lock().unwrap() = Some("{\"access_token\":".into());
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" }))
+            })
+            .mount(&server)
+            .await;
+        let platform = platform(&server, store.clone()).await;
+        assert!(platform.access_token().await.is_err());
+        assert!(!store.2.load(Ordering::SeqCst));
+        assert!(platform.account().stored_sign_in);
+    }
+
+    #[tokio::test]
+    async fn a_refused_refresh_takes_up_a_newer_stored_session() {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        expired_session(&store, 1);
+        // A process without the lock spends r1 and saves r2 while this one asks.
+        let elsewhere = store.clone();
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(move |_: &wiremock::Request| {
+                *elsewhere.0.lock().unwrap() = Some(
+                    serde_json::json!({ "access_token": "a2", "refresh_token": "r2", "expires_at": now() + 600 })
+                        .to_string(),
+                );
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" }))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let platform = platform(&server, store.clone()).await;
+        assert_eq!(platform.access_token().await.unwrap(), "a2");
+        assert_eq!(held(&platform).await.as_deref(), Some("r2"));
+        assert!(!store.2.load(Ordering::SeqCst));
+        assert!(platform.account().stored_sign_in);
     }
 
     #[tokio::test]
