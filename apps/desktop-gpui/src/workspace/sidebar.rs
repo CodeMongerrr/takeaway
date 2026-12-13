@@ -203,14 +203,16 @@ const FOOTER: [(&str, &str, &str); 2] = [
     ("app", "Settings", "product/Settings02Icon.svg"),
 ];
 
-/// What the upgrade card says: days left in a trial, or that the trial ended. Paid plans and
-/// people who aren't signed in see nothing.
+/// What the upgrade card says: days left in a trial, that its hours are gone, or that it ended.
+/// Paid plans and people who aren't signed in see nothing.
 fn upgrade_message(
     claims: &crate::product::account::Claims,
     now: i64,
 ) -> Option<(String, &'static str)> {
     if let Some(days) = claims.trial_days_left(now) {
-        let line = if days == 1 {
+        let line = if !claims.has(crate::product::account::TRANSCRIPTION) {
+            "Free hours used up".to_owned()
+        } else if days == 1 {
             "1 day left in your trial".to_owned()
         } else {
             format!("{days} days left in your trial")
@@ -643,11 +645,19 @@ mod upgrade_tests {
     #[test]
     fn the_upgrade_card_follows_the_trial() {
         let now = 1_000_000;
-        let trial = Claims {
+        let used_up = Claims {
             plan: "trial".into(),
             status: "trialing".into(),
             period_end: Some(now + 12 * 86_400),
             ..Default::default()
+        };
+        assert_eq!(
+            super::upgrade_message(&used_up, now),
+            Some(("Free hours used up".into(), "Upgrade"))
+        );
+        let trial = Claims {
+            remaining: [(crate::product::account::TRANSCRIPTION.to_owned(), 3_600.)].into(),
+            ..used_up
         };
         assert_eq!(
             super::upgrade_message(&trial, now),
