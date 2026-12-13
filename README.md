@@ -53,14 +53,14 @@ Download Takeaway only from theconveniencestore.ai/takeaway.
 - **Clean notes.** A short write-up of decisions and next steps, shaped by templates you can change.
 - **Ask anything.** Chat about one meeting or all of them. Edits it suggests wait for you to apply them.
 - **Search.** Press ⌘K to find words in any note or transcript.
-- **Calendar.** A reminder before each meeting, with Join & record in one click.
+- **Calendar.** A reminder before each meeting, with Join and record in one click.
 - **60 languages.** The hosted plan works out the language from the audio, even in mixed calls.
 - **Locked notes.** Touch ID or your Mac password to open a note.
 - **Export.** PDF, TXT, Markdown or Org.
 
 ## How it works
 
-1. **Record.** Press Start recording, or Join & record from a reminder. Takeaway records you and the call separately.
+1. **Record.** Press Start recording, or Join and record from a reminder. Takeaway records you and the call separately.
 2. **Transcribe.** When you press Stop, the meeting is transcribed. It runs on your Mac with an on-device model, with your own provider key, or on a hosted plan.
 3. **Get the takeaway.** Read the notes, skim the clean copy, or check the full transcript with speakers.
 
