@@ -498,7 +498,7 @@ impl ProductPane {
                         Some(
                             controls::outline_button(
                                 "account-add-work-email",
-                                crate::i18n::t("Add work email", cx),
+                                crate::i18n::t("Add work or school email", cx),
                                 true,
                                 colors,
                                 Some(Box::new(|_, _, cx| account::grow_trial(cx))),

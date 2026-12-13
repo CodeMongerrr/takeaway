@@ -640,7 +640,7 @@ impl OnboardingView {
         {
             let small = *phase == TrialPhase::Small;
             let (first, second) = if small {
-                ("Add work email", "Keep going")
+                ("Add work or school email", "Keep going")
             } else {
                 ("Keep going", "See plans")
             };

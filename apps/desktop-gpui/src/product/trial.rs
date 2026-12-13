@@ -54,7 +54,7 @@ impl Choice {
 
     fn label(self) -> &'static str {
         match self {
-            Self::AddWorkEmail => "Add work email",
+            Self::AddWorkEmail => "Add work or school email",
             Self::KeepGoing => "Keep going",
             Self::SeePlans => "See plans",
             Self::OnDevice => "Use on-device",
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(
             [AddWorkEmail, KeepGoing, SeePlans, OnDevice, OwnKey].map(Choice::label),
             [
-                "Add work email",
+                "Add work or school email",
                 "Keep going",
                 "See plans",
                 "Use on-device",

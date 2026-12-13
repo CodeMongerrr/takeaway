@@ -68,8 +68,8 @@ msgstr "Add a work or school email"
 msgid "Add a work or school email for more. Or pick a plan."
 msgstr "Add a work or school email for more. Or pick a plan."
 
-msgid "Add work email"
-msgstr "Add work email"
+msgid "Add work or school email"
+msgstr "Add work or school email"
 
 msgid "API key"
 msgstr "API key"
