@@ -164,6 +164,15 @@ pub fn relaunch_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> 
         .collect()
 }
 
+/// The app, set so gpui's own restart (onboarding's "Restart Takeaway") relaunches with this
+/// launch's arguments: a `--profile` run comes back to its profile, not the channel's data.
+pub fn keep_profile_on_restart(
+    application: gpui::Application,
+    args: impl IntoIterator<Item = OsString>,
+) -> gpui::Application {
+    application.with_restart_arguments(relaunch_args(args))
+}
+
 fn is_deep_link(argument: &str) -> bool {
     argument
         .split_once(':')

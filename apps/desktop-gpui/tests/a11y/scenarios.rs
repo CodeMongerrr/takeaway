@@ -1179,3 +1179,24 @@ fn toast_title_and_action_carry_their_resolved_language() {
     let action = tree.find(Role::Button, "View");
     assert_eq!(action.effective_language(), Some("en"));
 }
+
+#[test]
+fn a_restart_keeps_the_profile() {
+    let platform = crate::platform::A11yPlatform::new();
+    let app = desktop_gpui::launch::keep_profile_on_restart(
+        gpui::Application::with_platform(platform.clone()),
+        [
+            "--profile",
+            "/tmp/test copy",
+            "takeaway://onboarding-demo/complete",
+        ]
+        .map(Into::into),
+    )
+    .run_embedded(|_| {});
+    // What onboarding's "Restart Takeaway" calls.
+    app.update(|cx| cx.restart());
+    assert_eq!(
+        *platform.restarts.borrow(),
+        [["--profile", "/tmp/test copy"].map(std::ffi::OsString::from)]
+    );
+}

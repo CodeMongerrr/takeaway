@@ -111,7 +111,10 @@ fn main() -> anyhow::Result<()> {
     };
     let (runtime, ready) = RuntimeHandle::start_with(Profile { database }, startup)?;
     let zoom = desktop_gpui::zoom::Zoom::load(storage.root.join("zoom.json"));
-    let application = zoom.application().with_assets(Assets);
+    let application = launch::keep_profile_on_restart(
+        zoom.application().with_assets(Assets),
+        std::env::args_os().skip(1),
+    );
     events.install(&application);
     // A `--profile` run of a channel build leaves the installed app's link handler alone.
     if let Some(channel) = storage.channel {
