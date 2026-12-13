@@ -1102,6 +1102,26 @@ impl ChatView {
                                         .child(open.text),
                                 )
                             })
+                            .when(
+                                error.as_str() == crate::product::account::PLAN_LIMIT,
+                                |pill| {
+                                    let plan = crate::i18n::t_resolved("Choose a plan", cx);
+                                    pill.child(
+                                        div()
+                                            .id("chat-error-plan")
+                                            .a11y_button(plan.text)
+                                            .a11y_language(plan.locale)
+                                            .mt_1()
+                                            .underline()
+                                            .font_weight(crate::ui::theme::MEDIUM)
+                                            .cursor_pointer()
+                                            .on_click(|_, _, cx| {
+                                                crate::product::account::open_checkout(cx)
+                                            })
+                                            .child(plan.text),
+                                    )
+                                },
+                            )
                             .child(
                                 div()
                                     .id("chat-retry")

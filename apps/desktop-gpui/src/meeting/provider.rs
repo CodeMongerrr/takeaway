@@ -226,6 +226,7 @@ impl ProviderAdapter for HttpProvider {
             }
         }
         let timeout = self.timeout;
+        let hosted = self.connection.provider == "takeaway";
         Box::pin(async move {
             if body.to_string().len() > MAX_TEXT {
                 return Err(failure("Provider input exceeds context limit."));
@@ -238,7 +239,17 @@ impl ProviderAdapter for HttpProvider {
             };
             if !response.status().is_success() {
                 let code = response.status().as_u16();
-                return Err(failure(format!("Provider returned HTTP {code}.")));
+                // The hosted API's body says why: a plan limit or a pause, which views reword.
+                let reason = if hosted {
+                    tokio::time::timeout(timeout, refusal(response))
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                return Err(failure(
+                    format!("Provider returned HTTP {code}. {reason}").trim_end(),
+                ));
             }
             let state = StreamState {
                 source: response
@@ -288,6 +299,19 @@ impl ProviderAdapter for HttpProvider {
             .boxed())
         })
     }
+}
+
+/// The start of a refusal's body: enough for its reason, never a whole page.
+async fn refusal(mut response: reqwest::Response) -> String {
+    const MAX: usize = 2048;
+    let mut body = Vec::new();
+    while body.len() < MAX
+        && let Ok(Some(chunk)) = response.chunk().await
+    {
+        body.extend_from_slice(&chunk);
+    }
+    body.truncate(MAX);
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 struct StreamState {
@@ -1137,6 +1161,52 @@ mod tests {
             }
         }
         assert_eq!(text, "ok");
+    }
+
+    #[tokio::test]
+    async fn a_hosted_refusal_keeps_its_reason_for_the_views() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(402).set_body_string(
+                    r#"{"error":"limit_reached","reason":"limit","plan":"light"}"#,
+                ),
+            )
+            .mount(&server)
+            .await;
+        let provider = HttpProvider::new(Connection {
+            provider: "takeaway".into(),
+            model: "hosted".into(),
+            base_url: format!("{}/v1", server.uri()),
+            api_key: "token".into(),
+            self_human_id: None,
+            device_fingerprint: String::new(),
+        })
+        .unwrap();
+        let error = provider
+            .stream(Request {
+                session: desktop_runtime::SessionId("s1".into()),
+                messages: vec![Message {
+                    id: "m1".into(),
+                    role: Role::User,
+                    parts: vec![Part::Text { text: "hi".into() }],
+                }],
+                tools_allowed: true,
+                feature: "chat",
+                structured: None,
+                cancellation: CancellationToken::new(),
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            crate::product::account::limit_message(&error.to_string()).as_deref(),
+            Some(crate::product::account::PLAN_LIMIT)
+        );
     }
 
     #[tokio::test]

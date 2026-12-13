@@ -702,10 +702,8 @@ impl SummaryJobs {
                     Err(error) => {
                         if let Some(job) = this.jobs.get_mut(&session) {
                             let text = error.to_string();
-                            job.error = Some(
-                                crate::product::account::limit_message(&text)
-                                    .map_or(text, str::to_owned),
-                            );
+                            job.error =
+                                Some(crate::product::account::limit_message(&text).unwrap_or(text));
                         }
                     }
                 }

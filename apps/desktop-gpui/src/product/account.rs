@@ -20,38 +20,50 @@ pub const NO_PLAN: &str = "none";
 /// Shown when the plan's hours or AI use ran out. Views offer "Choose a plan" next to it.
 pub const PLAN_LIMIT: &str =
     "You've used everything your plan includes. Choose a plan to keep going.";
-/// Shown when a plan with a daily cap used today's share.
-pub const DAILY_LIMIT: &str = "You've used today's hours. They come back tomorrow.";
-/// The daily cap on notes and Ask anything, which every plan has.
+/// The daily cap on notes and Ask anything. Hours have no daily cap.
 pub const DAILY_AI_LIMIT: &str =
     "You've reached today's limit for notes and questions. It resets tomorrow.";
-
-/// Shown when the account service pauses hosted transcription for the rest of the day.
-pub const PAUSED: &str = "Hosted transcription is paused for today. It's back tomorrow.";
 /// Shown when the hosted service is briefly unavailable or busy.
 pub const UNAVAILABLE: &str = "Takeaway is busy right now. Try again shortly.";
 
 /// Turns the hosted API's `limit_reached` refusal, or its 503 pause, into a sentence a person
 /// can act on.
-pub fn limit_message(error: &str) -> Option<&'static str> {
-    if [PLAN_LIMIT, DAILY_LIMIT, DAILY_AI_LIMIT, PAUSED, UNAVAILABLE].contains(&error) {
+pub fn limit_message(error: &str) -> Option<String> {
+    if [PLAN_LIMIT, DAILY_AI_LIMIT, UNAVAILABLE].contains(&error) {
         return None;
     }
+    // Both pauses end at the next UTC midnight, which the Worker's Retry-After counts down to.
+    let until = || {
+        let midnight = (chrono::Utc::now().date_naive() + chrono::Days::new(1))
+            .and_time(chrono::NaiveTime::MIN)
+            .and_utc();
+        let local = midnight.with_timezone(&chrono::Local);
+        let whole_hour = chrono::Timelike::minute(&local) == 0;
+        local
+            .format(if whole_hour { "%-I %p" } else { "%-I:%M %p" })
+            .to_string()
+    };
+    if error.contains("app_paused") {
+        return Some(format!(
+            "Takeaway is paused for everyone until {}. It isn't anything you did.",
+            until()
+        ));
+    }
+    // This person's hidden spend ceiling: never an amount, never a plan limit.
     if error.contains("paused until tomorrow") {
-        return Some(PAUSED);
+        return Some(format!("Takeaway is temporarily paused until {}.", until()));
     }
     if error.contains("503") && (error.contains("unavailable") || error.contains("busy")) {
-        return Some(UNAVAILABLE);
+        return Some(UNAVAILABLE.into());
     }
     // Unquoted: the batch path hands over the error's Debug form, where quotes are escaped.
     error.contains("limit_reached").then(|| {
-        if error.contains("daily_limit") && error.contains("ai_tokens") {
+        if error.contains("daily_limit") {
             DAILY_AI_LIMIT
-        } else if error.contains("daily_limit") {
-            DAILY_LIMIT
         } else {
             PLAN_LIMIT
         }
+        .into()
     })
 }
 
@@ -243,37 +255,63 @@ pub fn set(account: Account, cx: &mut App) {
 mod tests {
     #[test]
     fn a_limit_refusal_reads_as_a_sentence() {
-        use super::{DAILY_AI_LIMIT, DAILY_LIMIT, PLAN_LIMIT, limit_message};
+        use super::{DAILY_AI_LIMIT, PLAN_LIMIT, limit_message};
         let body = r#"unexpected response status 402 Payment Required: {"error":"limit_reached","reason":"limit","plan":"light"}"#;
-        assert_eq!(limit_message(body), Some(PLAN_LIMIT));
+        assert_eq!(limit_message(body).as_deref(), Some(PLAN_LIMIT));
+        // Hours have no daily cap, so a daily refusal is always the AI one.
         assert_eq!(
-            limit_message(&body.replace("\"limit\",", "\"daily_limit\",")),
-            Some(DAILY_LIMIT)
-        );
-        assert_eq!(
-            limit_message(&body.replace("\"limit\",", "\"daily_limit\",\"ranOut\":\"ai_tokens\",")),
+            limit_message(&body.replace("\"limit\",", "\"daily_limit\",")).as_deref(),
             Some(DAILY_AI_LIMIT)
         );
         assert_eq!(limit_message("timed out"), None);
         assert_eq!(limit_message(PLAN_LIMIT), None);
-        assert_eq!(limit_message(&format!("{body:?}")), Some(PLAN_LIMIT));
+        assert_eq!(
+            limit_message(&format!("{body:?}")).as_deref(),
+            Some(PLAN_LIMIT)
+        );
+        let chat = r#"Provider returned HTTP 402. {"error":"limit_reached","reason":"no_plan"}"#;
+        assert_eq!(limit_message(chat).as_deref(), Some(PLAN_LIMIT));
     }
 
     #[test]
     fn a_hosted_pause_or_outage_reads_as_a_sentence() {
-        use super::{PAUSED, UNAVAILABLE, limit_message};
-        let paused = r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#;
-        assert_eq!(limit_message(paused), Some(PAUSED));
+        use super::{UNAVAILABLE, limit_message};
+        for paused in [
+            r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#,
+            "Provider returned HTTP 503. hosted AI is paused until tomorrow, or use your own key",
+        ] {
+            let shown = limit_message(paused).unwrap();
+            assert!(
+                shown.starts_with("Takeaway is temporarily paused until "),
+                "{shown}"
+            );
+            assert!(!shown.contains("plan") && !shown.contains('$'), "{shown}");
+            assert_eq!(limit_message(&shown), None);
+        }
+        let everyone = r#"Provider returned HTTP 503. {"error":"app_paused","resetsAt":"2026-12-14T00:00:00.000Z"}"#;
+        let shown = limit_message(everyone).unwrap();
+        assert!(
+            shown.starts_with("Takeaway is paused for everyone until "),
+            "{shown}"
+        );
+        assert!(shown.ends_with(". It isn't anything you did."), "{shown}");
+        assert_eq!(
+            limit_message(&format!(
+                "UnexpectedStatus {{ status: 503, body: {:?} }}",
+                everyone
+            )),
+            Some(shown)
+        );
         let down =
             r#"UnexpectedStatus { status: 503, body: "transcription is unavailable, try again" }"#;
-        assert_eq!(limit_message(down), Some(UNAVAILABLE));
+        assert_eq!(limit_message(down).as_deref(), Some(UNAVAILABLE));
         assert_eq!(
             limit_message(
                 "unexpected response status 503 Service Unavailable: the model is busy, try again shortly"
-            ),
+            )
+            .as_deref(),
             Some(UNAVAILABLE)
         );
-        assert_eq!(limit_message(PAUSED), None);
     }
 
     use super::*;

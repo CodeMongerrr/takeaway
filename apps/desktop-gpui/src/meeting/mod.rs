@@ -663,7 +663,10 @@ impl Render for MeetingPane {
                     div()
                         .p_3()
                         .text_color(colors.destructive)
-                        .child(error.to_string()),
+                        .child({
+                            let raw = error.to_string();
+                            crate::product::account::limit_message(&raw).unwrap_or(raw)
+                        }),
                 )
             })
             .when_some(self.devices.as_ref(), |view, devices| {

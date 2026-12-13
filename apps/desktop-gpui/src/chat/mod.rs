@@ -81,11 +81,10 @@ impl Phase {
         let raw = error.to_string();
         tracing::warn!(error = %raw, "chat reply failed");
         if let Some(limit) = crate::product::account::limit_message(&raw) {
-            return Self::Failed(limit.into());
+            return Self::Failed(limit);
         }
         let plain = [
             crate::product::account::PLAN_LIMIT,
-            crate::product::account::DAILY_LIMIT,
             crate::product::account::DAILY_AI_LIMIT,
             crate::product::account::UNAVAILABLE,
         ];
@@ -1390,6 +1389,14 @@ mod tests {
             crate::product::account::PLAN_LIMIT
         );
         assert!(!shown("{\"error\":\"boom\"}").contains('{'));
+        assert_eq!(
+            shown(r#"Provider returned HTTP 402. {"error":"limit_reached","reason":"limit"}"#),
+            crate::product::account::PLAN_LIMIT
+        );
+        assert!(
+            shown("Provider returned HTTP 503. hosted AI is paused until tomorrow, or use your own key")
+                .starts_with("Takeaway is temporarily paused until ")
+        );
     }
 
     fn start_runtime() -> (tempfile::TempDir, RuntimeHandle) {

@@ -1884,7 +1884,7 @@ fn message(error: &ServiceError) -> String {
         error => error.to_string(),
     };
     if let Some(limit) = crate::product::account::limit_message(&text) {
-        return limit.to_owned();
+        return limit;
     }
     let lower = text.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
@@ -1924,6 +1924,19 @@ mod tests {
         assert_eq!(shown, "Deepgram didn't accept your API key.");
         assert!(super::needs_settings(&shown));
         assert!(!super::needs_settings(super::EMPTY_TRANSCRIPT));
+    }
+
+    #[test]
+    fn an_app_wide_pause_says_it_is_not_their_doing() {
+        let body = r#"{"error":"app_paused","resetsAt":"2026-12-14T00:00:00.000Z"}"#;
+        let shown = super::message(&super::failure(format!(
+            "UnexpectedStatus {{ status: 503, body: {body:?} }}"
+        )));
+        assert!(
+            shown.starts_with("Takeaway is paused for everyone until "),
+            "{shown}"
+        );
+        assert!(shown.ends_with("It isn't anything you did."), "{shown}");
     }
 
     #[test]
