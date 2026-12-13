@@ -12,11 +12,12 @@ With your own key or a model on your Mac, your audio and notes go only to the pr
 
 ## Sign in
 
-1. Open **Settings** and choose **Account**.
-2. Select **Get started**. Your browser opens.
-3. Sign in, then press Allow to come back to Takeaway.
+Takeaway shows the sign-in step during setup, and again whenever you're signed out.
 
-During setup, the same step offers **Continue with email** and **Continue with Google**.
+1. Click **Continue with email** or **Continue with Google**. Your browser opens.
+2. Sign in, then press Allow to come back to Takeaway.
+
+Once you're signed in, Takeaway keeps working when you're offline or our servers are down. Your notes, recording, on-device models and your own key all stay available.
 
 ## Your free trial
 
@@ -61,7 +62,7 @@ For a refund, email [support@takeaway.theconveniencestore.ai](mailto:support@tak
 1. Open **Settings** and choose **Account**.
 2. Select **Sign out**, then **Sign out** again to confirm.
 
-Your notes stay on your Mac. Sign in again to get hosted transcripts and notes.
+Takeaway then shows the sign-in step until you sign in again. Your notes stay on your Mac and are all there when you're back.
 
 ## Delete your account
 

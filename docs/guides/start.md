@@ -22,20 +22,20 @@ Tell people on the call when you record them. Some places require their consent.
 
 ## Make your account
 
-With an account, Takeaway runs the transcripts and summaries for you. Your audio and transcripts go to our servers and to the speech and AI providers we use.
+Takeaway needs a free account, even if you use your own provider key or a model on your Mac. With an account, Takeaway runs the transcripts and summaries for you. Your audio and transcripts go to our servers and to the speech and AI providers we use.
 
 1. Click **Continue with email** or **Continue with Google**. Your browser opens.
 2. Sign in, then press Allow in the browser to come back to Takeaway.
 
 A new account comes with a 14-day free trial. See [Account and plans](account.md).
 
-You can leave this step out. Click **Skip for now** to use your own provider key or keep audio on this Mac. You pick a provider in **Settings**. See [Models and keys](models.md).
+Prefer your own provider key or keeping audio on this Mac? Pick a provider in **Settings** once you're in. Your audio then goes only to the provider you chose. See [Models and keys](models.md).
 
 ## Connect your calendar
 
 With a calendar connected, Takeaway reminds you when a meeting starts and names the note after it.
 
-Click **Connect Apple Calendar** and allow access when your Mac asks. Takeaway turns on every calendar it finds. If you signed in, you can also click **Connect Google Calendar**. You can change which calendars it follows later in the calendar sidebar.
+Click **Connect Apple Calendar** and allow access when your Mac asks. Takeaway turns on every calendar it finds. You can also click **Connect Google Calendar**. You can change which calendars it follows later in the calendar sidebar.
 
 You can also click **Skip for now**.
 
