@@ -2158,7 +2158,7 @@ fn capture_onboarding(
     out: &std::path::Path,
 ) {
     use desktop_gpui::product::{
-        account::Required,
+        account::{NoTrial, Required},
         onboarding::{Access, OnboardingPreview, State, Step, TrialPhase},
     };
     cx.update(|cx| cx.set_global(Required));
@@ -2217,6 +2217,22 @@ fn capture_onboarding(
             Step::Login,
             State {
                 trial: Some(TrialPhase::Checkout),
+                ..signed_in.clone()
+            },
+        ),
+        (
+            "onboarding-login-disposable",
+            Step::Login,
+            State {
+                trial: Some(TrialPhase::NoTrial(NoTrial::Disposable)),
+                ..signed_in.clone()
+            },
+        ),
+        (
+            "onboarding-login-used",
+            Step::Login,
+            State {
+                trial: Some(TrialPhase::NoTrial(NoTrial::Used)),
                 ..signed_in.clone()
             },
         ),
