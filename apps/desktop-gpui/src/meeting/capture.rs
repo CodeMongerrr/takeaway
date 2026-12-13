@@ -4519,6 +4519,15 @@ impl CaptureService {
         self.meeting_runtime.active().map(|active| active.identity)
     }
 
+    /// Live, finalizing, or a start past the point where its recovery marker is written.
+    pub fn holds_recording(&self) -> bool {
+        match self.take_update().phase {
+            Phase::Listening | Phase::Finalizing => true,
+            Phase::Loading => self.active_capture().is_some(),
+            Phase::Idle | Phase::Failed => false,
+        }
+    }
+
     fn effective_account(&self) -> String {
         self.meeting_runtime
             .account()

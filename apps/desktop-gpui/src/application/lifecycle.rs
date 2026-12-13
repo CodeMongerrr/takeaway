@@ -390,8 +390,9 @@ impl ApplicationView {
         if automatic {
             self.meeting_live()
         } else {
-            self.capture_phase()
-                .is_some_and(|(phase, ..)| matches!(phase, Phase::Listening | Phase::Finalizing))
+            self.services
+                .as_ref()
+                .is_some_and(|services| services.capture.holds_recording())
         }
     }
 

@@ -1763,15 +1763,24 @@ impl ApplicationView {
             let drain = async {
                 // Every started save finishes before the first error stops the quit: dropping
                 // the template save would cancel it, and its failed edits restore only from it.
-                let mut saved = Vec::new();
-                for flush in flush.into_iter().chain(summaries) { saved.push(flush.await.map_err(|_| ServiceError::Closed).and_then(|result| result)); }
-                for flush in notes { saved.push(flush.await); }
-                saved.push(pending.await);
-                saved.into_iter().collect::<desktop_runtime::Result<()>>()?;
-                if let Some(services) = services {
-                    services.playback.send(playback::Command::Pause)?;
-                    stop_capture_for_quit(&services.capture, &drain_cx).await?;
-                }
+                let saves = async {
+                    let mut saved = Vec::new();
+                    for flush in flush.into_iter().chain(summaries) { saved.push(flush.await.map_err(|_| ServiceError::Closed).and_then(|result| result)); }
+                    for flush in notes { saved.push(flush.await); }
+                    saved.push(pending.await);
+                    saved.into_iter().collect::<desktop_runtime::Result<()>>()
+                };
+                // Alongside the saves, so "Quit anyway" for a stuck save still finds the recording stopped.
+                let capture = async {
+                    if let Some(services) = services {
+                        services.playback.send(playback::Command::Pause)?;
+                        stop_capture_for_quit(&services.capture, &drain_cx).await?;
+                    }
+                    Ok::<(), ServiceError>(())
+                };
+                let (saved, stopped) = futures::future::join(saves, capture).await;
+                saved?;
+                stopped?;
                 let runtime = this.update(&mut drain_cx, |this, cx| {
                     if !this.workspace.update(cx, |workspace, cx| workspace.can_close(cx)) {
                         return Err(ServiceError::Failed("Save or restore the title and finish pending work before quitting.".into()));
@@ -1834,7 +1843,8 @@ impl ApplicationView {
                         }
                     }
                     crate::platform::terminate::reply(false);
-                    this.show_quit_paused_toast(&error, cx);
+                    // The app is open again, so this one offers no "Quit anyway".
+                    toasts::show(toasts::Toast::error("Quit paused").description(error.to_string()).id("quit"), cx);
                 }
             });
         }).detach();
@@ -2296,17 +2306,14 @@ fn interrupted_recovery_toast(
 /// A quit drain this slow offers "Quit anyway" while it keeps going.
 const QUIT_STUCK_AFTER: Duration = Duration::from_secs(15);
 
-/// Stops a real recording before quit, waiting a bounded time for it to finalize. A start still
-/// getting ready has no audio, and a Stop would queue behind it, so quit skips it; a capture
-/// that failed keeps its audio for recovery and does not hold quit either.
+/// Stops a real recording before quit, waiting a bounded time for it to finalize. A start that
+/// has not claimed the recorder yet has no audio, and a Stop would queue behind it, so quit
+/// skips it; a capture that failed keeps its audio for recovery and does not hold quit either.
 async fn stop_capture_for_quit(
     capture: &CaptureService,
     cx: &gpui::AsyncApp,
 ) -> desktop_runtime::Result<()> {
-    if !matches!(
-        capture.take_update().phase,
-        Phase::Listening | Phase::Finalizing
-    ) {
+    if !capture.holds_recording() {
         return Ok(());
     }
     let finalizing =
