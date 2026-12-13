@@ -168,6 +168,13 @@ impl Render for About {
                                     .child(t("Source code")),
                             ),
                     )
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_xs()
+                            .text_color(colors.muted_foreground)
+                            .child(t("Powered by The Convenience Store")),
+                    )
                     .when(art::credits().next().is_some(), |about| {
                         about.child(
                             div()

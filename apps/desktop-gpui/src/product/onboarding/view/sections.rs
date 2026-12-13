@@ -632,6 +632,11 @@ impl OnboardingView {
                     colors,
                     cx,
                 ))
+                .child(
+                    text(12., 16.)
+                        .text_color(colors.muted_foreground)
+                        .child(i18n::t("Powered by The Convenience Store", cx)),
+                )
                 .into_any_element();
         }
         // A small or refused trial: the way to more, and the way on.

@@ -2602,3 +2602,6 @@ msgstr "Free trial until {endsOn}, 1 day left"
 
 msgid "Free trial until {endsOn}, {days} days left"
 msgstr "Free trial until {endsOn}, {days} days left"
+
+msgid "Powered by The Convenience Store"
+msgstr "Powered by The Convenience Store"
