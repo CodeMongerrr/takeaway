@@ -293,6 +293,9 @@ pub struct Platform {
     outlook: Mutex<Option<(String, u64)>>,
     /// When the plan was last asked for, so rechecks stay occasional.
     checked_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Set by the grow page: every return reads the plan until the small trial has grown, since
+    /// the emailed link may be tapped after an earlier return.
+    grow_pending: std::sync::atomic::AtomicBool,
     /// Reads the machine's own ID for the trial key. Swapped in tests.
     machine_uid: fn() -> Option<String>,
 }
@@ -352,6 +355,7 @@ impl Platform {
             google: Mutex::new(None),
             outlook: Mutex::new(None),
             checked_at: std::sync::Mutex::new(None),
+            grow_pending: std::sync::atomic::AtomicBool::new(false),
             machine_uid: takeaway_host::machine_uid,
         })
     }
@@ -638,7 +642,12 @@ impl Platform {
         // Held while publishing, so a sign-out during the load can't be undone by it.
         let tokens = self.tokens.lock().await;
         if tokens.is_some() {
-            self.account.send_replace(account_from(&me, &allowance));
+            let account = account_from(&me, &allowance);
+            if !account.claims.as_ref().is_some_and(Claims::small_trial) {
+                self.grow_pending
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.account.send_replace(account);
         }
         Ok(())
     }
@@ -671,12 +680,11 @@ impl Platform {
             )
     }
 
-    /// The next return to the app reads the plan again, e.g. after the browser added an email.
+    /// Returns to the app read the plan again until the trial grows, e.g. after the browser
+    /// added an email.
     pub fn recheck_on_return(&self) {
-        *self
-            .checked_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.grow_pending
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Reloads the plan unless it was asked for within `within`.
@@ -686,7 +694,7 @@ impl Platform {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some_and(|at| at.elapsed() < within);
-        if fresh {
+        if fresh && !self.grow_pending.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
         self.refresh_account().await
@@ -1338,9 +1346,43 @@ mod tests {
             .refresh_if_older(Duration::from_secs(300))
             .await
             .unwrap();
+        let after_first = reads().await;
         assert!(
-            reads().await > before,
+            after_first > before,
             "after the grow page, coming back reads it"
+        );
+        // Back once before the emailed link was tapped: the next return still reads.
+        platform
+            .refresh_if_older(Duration::from_secs(300))
+            .await
+            .unwrap();
+        let after_second = reads().await;
+        assert!(
+            after_second > after_first,
+            "a later return reads it while the trial is small"
+        );
+        let mut grown = allowance("trial", "trialing", 108_000);
+        grown["trial"] = serde_json::json!({ "tier": "full" });
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(grown))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        platform
+            .refresh_if_older(Duration::from_secs(300))
+            .await
+            .unwrap();
+        assert!(!platform.account().claims.unwrap().small_trial());
+        let grown_reads = reads().await;
+        platform
+            .refresh_if_older(Duration::from_secs(300))
+            .await
+            .unwrap();
+        assert_eq!(
+            reads().await,
+            grown_reads,
+            "once grown, rechecks are occasional again"
         );
     }
 
