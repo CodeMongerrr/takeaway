@@ -705,13 +705,7 @@ impl OnboardingView {
         let status = match self.state.trial.as_ref() {
             None => Some(i18n::t("Signed in", cx).into()),
             Some(TrialPhase::Started { days: Some(days) }) => {
-                let ends = chrono::Local::now() + chrono::Duration::days((*days).into());
-                let ends_on = ends.format("%b %-d").to_string();
-                Some(i18n::tf(
-                    "{days}-day trial started, until {endsOn}",
-                    &[("days", &days.to_string()), ("endsOn", &ends_on)],
-                    cx,
-                ))
+                Some(crate::product::trial::until_line((*days).into(), cx))
             }
             _ => None,
         };

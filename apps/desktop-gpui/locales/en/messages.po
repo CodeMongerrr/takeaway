@@ -17,9 +17,6 @@ msgstr "(default)"
 msgid "1 day"
 msgstr "1 day"
 
-msgid "1 day left"
-msgstr "1 day left"
-
 msgid "1 min"
 msgstr "1 min"
 
@@ -2237,9 +2234,6 @@ msgstr "Your voice. Takeaway needs this one."
 msgid "Your week at a glance"
 msgstr "Your week at a glance"
 
-msgid "Your {days}-day trial starts now. Choose a plan before your trial ends to keep transcripts and notes."
-msgstr "Your {days}-day trial starts now. Choose a plan before your trial ends to keep transcripts and notes."
-
 msgid "Z to A"
 msgstr "Z to A"
 
@@ -2263,9 +2257,6 @@ msgstr "days"
 
 msgid "email"
 msgstr "email"
-
-msgid "ends {formattedTrialEnd}"
-msgstr "ends {formattedTrialEnd}"
 
 msgid "in {absDays} days"
 msgstr "in {absDays} days"
@@ -2365,9 +2356,6 @@ msgstr "{months} months ago"
 
 msgid "{peakCount} of {total} conversations ({share}) started on this weekday in the selected period."
 msgstr "{peakCount} of {total} conversations ({share}) started on this weekday in the selected period."
-
-msgid "{remaining} days left"
-msgstr "{remaining} days left"
 
 msgid "{title} deleted"
 msgstr "{title} deleted"
@@ -2479,9 +2467,6 @@ msgstr "Your audio goes to our servers and the speech and AI providers we use, a
 
 msgid "More about this"
 msgstr "More about this"
-
-msgid "{days}-day trial started, until {endsOn}"
-msgstr "{days}-day trial started, until {endsOn}"
 
 msgid "Google Calendar connected"
 msgstr "Google Calendar connected"
@@ -2611,3 +2596,12 @@ msgstr "By continuing, you agree to the <0>Terms</0> and <1>Privacy policy</1>."
 
 msgid "Your browser opens to sign in. If we email you a link, open it on this Mac."
 msgstr "Your browser opens to sign in. If we email you a link, open it on this Mac."
+
+msgid "Free trial ends today"
+msgstr "Free trial ends today"
+
+msgid "Free trial until {endsOn}, 1 day left"
+msgstr "Free trial until {endsOn}, 1 day left"
+
+msgid "Free trial until {endsOn}, {days} days left"
+msgstr "Free trial until {endsOn}, {days} days left"

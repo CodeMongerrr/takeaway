@@ -357,11 +357,13 @@ impl Render for TrialDialogs {
         let (started, (title, title_locale), description) = match &dialog {
             Dialog::Started { days } => {
                 let heading = crate::i18n::t_resolved("Your trial just started", cx);
-                let days_str = days.to_string();
-                let desc = crate::i18n::tf(
-                    "Your {days}-day trial starts now. Choose a plan before your trial ends to keep transcripts and notes.",
-                    &[("days", &days_str)],
-                    cx,
+                let desc = format!(
+                    "{}. {}",
+                    until_line(*days, cx),
+                    crate::i18n::t(
+                        "Choose a plan before your trial ends to keep transcripts and notes.",
+                        cx
+                    )
                 );
                 (true, (heading.text.to_owned(), heading.locale), desc)
             }
@@ -534,9 +536,60 @@ impl Render for TrialDialogs {
     }
 }
 
+/// A running trial in one line: its end date and the days left, or that it ends today. The
+/// date comes from the account's period end; `days` (rounded up) stands in while that loads.
+pub fn until_line(days: i64, cx: &gpui::App) -> String {
+    let now = account::now();
+    let end = account::current(cx)
+        .claims
+        .and_then(|claims| claims.period_end)
+        .filter(|end| *end > now)
+        .unwrap_or(now + days * 86_400);
+    until_line_for(crate::i18n::current_locale(cx), end, now)
+}
+
+fn until_line_for(locale: &str, end: i64, now: i64) -> String {
+    use chrono::TimeZone;
+    let date = |at: i64| chrono::Local.timestamp_opt(at, 0).single().map(|at| at.date_naive());
+    if date(end) == date(now) {
+        return crate::i18n::t_for(locale, "Free trial ends today").into_owned();
+    }
+    let ends_on = chrono::Local
+        .timestamp_opt(end, 0)
+        .single()
+        .map(|at| at.format("%b %-d").to_string())
+        .unwrap_or_default();
+    let days = ((end - now + 86_399) / 86_400).to_string();
+    let msgid = if days == "1" {
+        "Free trial until {endsOn}, 1 day left"
+    } else {
+        "Free trial until {endsOn}, {days} days left"
+    };
+    crate::i18n::tf_for(locale, msgid, &[("endsOn", &ends_on), ("days", &days)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn until_line_counts_down_to_today() {
+        use chrono::TimeZone;
+        let noon = chrono::Local
+            .with_ymd_and_hms(2026, 12, 13, 12, 0, 0)
+            .unwrap()
+            .timestamp();
+        let day = 86_400;
+        assert_eq!(
+            until_line_for("en", noon + 11 * day, noon),
+            "Free trial until Dec 24, 11 days left"
+        );
+        assert_eq!(
+            until_line_for("en", noon + day, noon),
+            "Free trial until Dec 14, 1 day left"
+        );
+        assert_eq!(until_line_for("en", noon + 3600, noon), "Free trial ends today");
+    }
     use crate::product::account::{Claims, User};
 
     fn account(claims: Claims) -> Account {

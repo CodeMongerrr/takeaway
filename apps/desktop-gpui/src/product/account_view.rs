@@ -75,15 +75,6 @@ fn date(seconds: i64) -> String {
         .unwrap_or_default()
 }
 
-fn days_left(days: i64, cx: &gpui::App) -> String {
-    if days == 1 {
-        crate::i18n::t("1 day left", cx).into()
-    } else {
-        let count = days.to_string();
-        crate::i18n::tf("{remaining} days left", &[("remaining", &count)], cx)
-    }
-}
-
 fn text_sm(colors: &Theme, muted: bool) -> Div {
     div()
         .text_sm()
@@ -730,16 +721,11 @@ impl ProductPane {
         });
         let status: Option<AnyElement> = if let Some(days) = claims.trial_days_left(account::now())
         {
-            let mut parts = vec![days_left(days, cx)];
-            if let Some(end) = claims.period_end {
-                let formatted = date(end);
-                parts.push(crate::i18n::tf(
-                    "ends {formattedTrialEnd}",
-                    &[("formattedTrialEnd", &formatted)],
-                    cx,
-                ));
-            }
-            Some(div().child(parts.join(" · ")).into_any_element())
+            Some(
+                div()
+                    .child(crate::product::trial::until_line(days, cx))
+                    .into_any_element(),
+            )
         } else if let Some(line) = standing {
             Some(div().child(line).into_any_element())
         } else {
