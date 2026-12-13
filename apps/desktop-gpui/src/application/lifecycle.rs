@@ -5028,6 +5028,18 @@ mod tests {
         wait_until(cx, |cx| {
             matches!(product_route(&fixture, cx), Some(ProductRoute::SignIn))
         });
+        let note_windows_open = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                fixture
+                    .app_entity
+                    .read(cx)
+                    .note_windows
+                    .values()
+                    .any(|window| window.read(cx).is_ok())
+            })
+        };
+        wait_until(cx, |cx| !note_windows_open(cx));
+        assert!(!cx.update(|cx| cx.windows().contains(&fixture.detached_window)));
 
         cx.update(|cx| {
             cx.update_window(fixture.main_window, |_, window, cx| {
@@ -5041,6 +5053,7 @@ mod tests {
                         window,
                         cx,
                     );
+                    app.open_note_window(Some(fixture.session_id.clone()), cx);
                 });
             })
             .unwrap();
@@ -5050,6 +5063,7 @@ mod tests {
             product_route(&fixture, cx),
             Some(ProductRoute::SignIn)
         ));
+        assert!(!note_windows_open(cx));
         cx.read(|cx| assert!(!fixture.app_entity.read(cx).meeting_live()));
 
         set_account(true, true, cx);

@@ -1009,6 +1009,9 @@ impl ApplicationView {
             let _ = window.update(cx, |_, window, _| window.activate_window());
             return;
         }
+        if crate::product::account::gated(cx) && !self.meeting_live() {
+            return;
+        }
         if self.note_windows.len() >= 16 || self.writers_paused || self.closing {
             self.status(
                 "Close a note window or finish pending work before opening another.",
@@ -1032,6 +1035,9 @@ impl ApplicationView {
                     let id = note.summary.id.clone();
                     if this.closing || this.writers_paused || this.note_windows.len() >= 16 {
                         return Err(ServiceError::Busy);
+                    }
+                    if crate::product::account::gated(cx) && !this.meeting_live() {
+                        return Ok(());
                     }
                     if let Some(window) = this.note_windows.get(&id) {
                         let _ = window.update(cx, |_, window, _| window.activate_window());
@@ -1752,7 +1758,11 @@ impl ApplicationView {
         }
     }
 
+    /// Note windows close with the sign-in step, saving first; one that can't save stays open.
     fn open_sign_in(&mut self, cx: &mut Context<Self>) {
+        for window in self.note_windows.values() {
+            let _ = window.update(cx, |view, window, cx| view.close(window, cx));
+        }
         let window = self.window;
         cx.spawn(async move |this, cx| {
             let _ = cx.update_window(window, |_, window, cx| {

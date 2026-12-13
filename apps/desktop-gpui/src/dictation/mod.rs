@@ -585,7 +585,8 @@ impl Dictation {
         self.controller
             .set_hands_free(self.flag("dictation_hands_free"));
 
-        if !enabled {
+        // A signed-out official build shows only the sign-in step, so the shortcut lets go too.
+        if !enabled || crate::product::account::gated(cx) {
             self.access.disable();
             self.disarm(cx);
             return;
@@ -1768,7 +1769,7 @@ mod tests {
     }
 
     #[test]
-    fn dictation_listens_when_enabled_outside_meetings_without_an_account() {
+    fn dictation_listens_when_enabled_outside_meetings() {
         assert!(armed(true, false, false));
         assert!(!armed(false, false, false));
         assert!(!armed(true, true, false));
@@ -2261,6 +2262,27 @@ mod tests {
             assert!(status.ready);
             assert_eq!(status.error, None);
         });
+
+        // An official build signed out lets go of the shortcut; signing in takes it back.
+        let set_signed_in = |stored_sign_in: bool, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.set_global(account::Required);
+                account::set(
+                    Account {
+                        stored_sign_in,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        set_signed_in(false, cx);
+        assert!(!dictation.read_with(cx, |this, _| this.is_armed()));
+        status.read_with(cx, |status, _| assert!(!status.ready));
+        set_signed_in(true, cx);
+        assert!(dictation.read_with(cx, |this, _| this.is_armed()));
+        assert_eq!(spy.configure_calls.load(Ordering::SeqCst), 4);
 
         drop(dictation);
         futures::executor::block_on(runtime.shutdown()).unwrap();
