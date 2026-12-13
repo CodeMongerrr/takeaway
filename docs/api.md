@@ -29,7 +29,7 @@ The person's allowance and what is left of it, read fresh on every call.
 Starts the one trial an account gets. Asks the account service to confirm the session first. It passes the caller's access token as proof too.
 
 - **Scope:** `takeaway:write`
-- **Body (optional):** `{ "device": "<64 lower-case hex>" }`, the sha256 of `takeaway-trial-device-v1:` and the Mac's IOPlatformUUID, so one Mac gets one trial. Never the raw ID. Anything else in `device` is ignored.
+- **Body (optional):** `{ "device": "<64 lower-case hex>" }`, the sha256 of `takeaway-trial-v1:` and the Mac's IOPlatformUUID, so one Mac gets one trial. Never the raw ID. Anything else in `device` is ignored.
 - **Response:** the allowance, as above.
 
 ## POST /signout-everywhere

@@ -416,7 +416,7 @@ impl Render for InviteDialog {
                     .gap_2()
                     .child(bullet(
                         "product/CheckIcon.svg",
-                        "Friends get a 30-day trial, not 14",
+                        "Friends get the free trial for their email",
                     ))
                     .child(bullet(
                         "product/CheckIcon.svg",

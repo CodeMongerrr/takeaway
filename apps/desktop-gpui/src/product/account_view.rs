@@ -828,26 +828,20 @@ impl ProductPane {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when_some(claims.offer(), |row, offer| {
-                                let (id, label, action) = match offer {
-                                    // Refreshing a plan-less account starts its trial.
-                                    account::Offer::Trial => (
-                                        "billing-trial",
-                                        crate::i18n::t_resolved("Start a trial", cx),
-                                        Action::RefreshAccount,
-                                    ),
-                                    account::Offer::Checkout => (
+                            // The trial starts by itself after sign-in, so only checkout needs a button.
+                            .when(claims.offer() == Some(account::Offer::Checkout), |row| {
+                                row.child(
+                                    pill(
                                         "billing-checkout",
                                         crate::i18n::t_resolved("Choose a plan", cx),
-                                        Action::Checkout,
-                                    ),
-                                };
-                                row.child(
-                                    pill(id, label, true, false, colors)
+                                        true,
+                                        false,
+                                        colors,
+                                    )
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.account_action(
                                                 Surface::Account,
-                                                action.clone(),
+                                                Action::Checkout,
                                                 vec![],
                                                 cx,
                                             )

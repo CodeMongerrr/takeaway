@@ -27,7 +27,7 @@ A new account gets a 14-day free trial, which starts when you first sign in. It 
 - With a personal email, such as Gmail, Outlook, iCloud, Yahoo or Proton, it covers 5 hours. Add a work or school email in **Settings** and verify it to top the trial up to 30 hours. It still ends 14 days after it started.
 - A disposable or throwaway inbox gets no hosted trial.
 
-There is one trial per person and one per Mac. On-device models and your own key stay free with your account either way. Friends you invite get 30 days. If the **Billing** page in **Settings** shows **Start a trial**, select it to begin.
+There is one trial per person and one per Mac. On-device models and your own key stay free with your account either way.
 
 Takeaway reminds you when 7 days and 3 days are left, and again when the trial ends. After that your notes and recordings stay on your Mac. Choose a plan to keep hosted transcripts and notes, or switch to an on-device model or your own key.
 

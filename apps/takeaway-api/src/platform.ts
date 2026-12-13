@@ -155,7 +155,7 @@ export interface AppApiRpc {
   user(
     userId: string,
   ): Promise<{ id: string; email: string; name: string | null } | null>;
-  /** `device`: sha256 hex of "takeaway-trial-device-v1:" + the Mac's IOPlatformUUID, never the raw ID. */
+  /** `device`: sha256 hex of "takeaway-trial-v1:" + the Mac's IOPlatformUUID, never the raw ID. */
   startTrial(userId: string, opts?: { device?: string }): Promise<Allowance>;
   deleteAccount(accessToken: string): Promise<{ status: "deleting" | "gone" }>;
   checkSession(claims: {

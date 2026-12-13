@@ -193,7 +193,7 @@ pub struct Period {
 }
 
 /// Platform's fixed public salt for the one-trial-per-Mac key.
-const TRIAL_DEVICE_SALT: &str = "takeaway-trial-device-v1:";
+const TRIAL_DEVICE_SALT: &str = "takeaway-trial-v1:";
 
 /// The Mac's trial key: lower-case hex sha256 of the salt and its IOPlatformUUID. The raw ID is
 /// never stored, logged or sent.
@@ -1243,10 +1243,10 @@ mod tests {
     #[test]
     fn the_trial_key_is_a_salted_sha256_of_the_machine_id() {
         let key = trial_device("RAW-MAC-UUID-1234").unwrap();
-        // printf 'takeaway-trial-device-v1:RAW-MAC-UUID-1234' | shasum -a 256
+        // printf 'takeaway-trial-v1:RAW-MAC-UUID-1234' | shasum -a 256
         assert_eq!(
             key,
-            "d2be5cafcd94897814952c26f1d8880086d1ffcb16a84d17314e057f78f0ea31" // gitleaks:allow
+            "1ca4cad86462328ddb82a4ee48fba4a2ca7d29c53770f23069be8a28c21313c1" // gitleaks:allow
         );
         assert!(key.len() == 64 && key.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
         assert_eq!(trial_device(" \n"), None);

@@ -1819,12 +1819,6 @@ msgstr "Sparkle"
 msgid "Start Takeaway at login"
 msgstr "Start Takeaway at login"
 
-msgid "Start a trial"
-msgstr "Start a trial"
-
-msgid "Start a trial or add your own LLM API key to generate a summary from this transcript."
-msgstr "Start a trial or add your own LLM API key to generate a summary from this transcript."
-
 msgid "Start recording"
 msgstr "Start recording"
 
@@ -2546,8 +2540,8 @@ msgstr "Invite friends to Takeaway"
 msgid "Share Takeaway, get a month free"
 msgstr "Share Takeaway, get a month free"
 
-msgid "Friends get a 30-day trial, not 14"
-msgstr "Friends get a 30-day trial, not 14"
+msgid "Friends get the free trial for their email"
+msgstr "Friends get the free trial for their email"
 
 msgid "You get a free month when they pay"
 msgstr "You get a free month when they pay"
