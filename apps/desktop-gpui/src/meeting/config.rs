@@ -304,9 +304,24 @@ impl ProviderServices {
 
     pub async fn capture(&self, session: SessionId) -> Result<CaptureConfig> {
         let preferences = preferences(&self.runtime).await?;
-        let connection = self
-            .connection(&preferences, ProviderKind::Stt, false)
-            .await?;
+        let provider = preferences.text("current_stt_provider");
+        let model = preferences.text("current_stt_model");
+        // Recording itself needs no hosted key: batch() checks sign-in and hours for each chunk,
+        // so a meeting is still recorded offline or signed out and waits to be transcribed.
+        let connection =
+            if provider == "takeaway" && !model.is_empty() && !is_local(&provider, &model) {
+                Connection {
+                    provider,
+                    model,
+                    base_url: String::new(),
+                    api_key: String::new(),
+                    self_human_id: None,
+                    device_fingerprint: String::new(),
+                }
+            } else {
+                self.connection(&preferences, ProviderKind::Stt, false)
+                    .await?
+            };
         let (memo, participants, mut keywords) = self.session_hints(session.clone()).await?;
         let self_human_id = self
             .runtime

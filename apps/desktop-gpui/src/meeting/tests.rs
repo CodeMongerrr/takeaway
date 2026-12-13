@@ -244,7 +244,21 @@ async fn canonical_provider_settings_cloud_admission_and_local_paths() {
             })
         })
     });
-    assert!(services.capture(fixture.session.clone()).await.is_err());
+    let wav = PathBuf::from("meeting.wav");
+    assert!(
+        services
+            .batch(fixture.session.clone(), wav.clone())
+            .await
+            .is_err()
+    );
+    // Recording never waits on the hosted service: offline, signed out or out of hours, it
+    // starts, and each chunk asks for access when it is transcribed.
+    services.cloud = Arc::new(|| Box::pin(async { Err(super::model::failure("offline")) }));
+    let hosted = services.capture(fixture.session.clone()).await.unwrap();
+    assert_eq!(hosted.provider, "takeaway");
+    assert!(hosted.params.api_key.is_empty() && hosted.params.base_url.is_empty());
+    assert!(hosted.recovery.is_some());
+    assert!(services.batch(fixture.session.clone(), wav).await.is_err());
     fixture
         .setting("current_stt_provider", json!("local_file"))
         .await;
@@ -7167,12 +7181,13 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
         .await;
     fixture.setting("current_stt_model", json!("cloud")).await;
     let capture = services.capture(fixture.session.clone()).await.unwrap();
-    assert_eq!(capture.params.base_url, format!("{}/stt", server.url));
-    assert_eq!(capture.params.api_key, "paid-token");
+    assert_eq!(capture.provider, "takeaway");
     let batch = services
         .batch(fixture.session.clone(), PathBuf::from("meeting.wav"))
         .await
         .unwrap();
+    assert_eq!(batch.base_url, format!("{}/stt", server.url));
+    assert_eq!(batch.api_key, "paid-token");
     assert!(matches!(
         batch.provider,
         takeaway_listener2_core::BatchProvider::Takeaway
