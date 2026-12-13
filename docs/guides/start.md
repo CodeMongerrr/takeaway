@@ -27,7 +27,7 @@ Takeaway needs a free account, even if you use your own provider key or a model 
 1. Click **Continue with email** or **Continue with Google**. Your browser opens.
 2. Sign in, then press Allow in the browser to come back to Takeaway.
 
-A new account comes with a 14-day free trial. See [Account and plans](account.md).
+A new account comes with a 14-day free trial. It covers 30 hours with a work or school email and 5 with a personal one. See [Account and plans](account.md).
 
 Prefer your own provider key or keeping audio on this Mac? Pick a provider in **Settings** once you're in. Your audio then goes only to the provider you chose. See [Models and keys](models.md).
 
