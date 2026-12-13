@@ -23,8 +23,8 @@ use tokio::sync::{mpsc, oneshot};
 use super::model::{Retention, failure};
 use super::persistence::{PersistenceGroup, PersistenceLease, PersistenceRetirer};
 use super::recovery::{
-    CaptureTarget, Recovery, RecoveryResolver, chunk_interval, delete_transcribed,
-    ensure_transcript_ready, has_inherited_recovery_audio, parse_chunk_name,
+    Backoff, CaptureTarget, Recovery, RecoveryResolver, chunk_interval, delete_transcribed,
+    ensure_transcript_ready, has_inherited_recovery_audio, is_refusal, parse_chunk_name,
     parse_inherited_target, protected_archive_sessions, release, remove_delete_on_stop,
     resolve_chunk_target, target_marker,
 };
@@ -3644,6 +3644,79 @@ mod callback_tests {
     }
 
     #[tokio::test]
+    async fn repair_stops_at_a_refusal_instead_of_sending_every_chunk() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _lock = CAPTURE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.path().join("refusal.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let storage: Arc<dyn StorageRuntime> = Arc::new(DirStorage(dir.path().to_path_buf()));
+        let session = SessionId(format!("s-refusal-{}", uuid::Uuid::new_v4()).into());
+        let session_dir = session_directory(&storage.vault_base().unwrap(), &session).unwrap();
+        let chunks_dir = session_dir.join("audio-recovery");
+        std::fs::create_dir_all(&chunks_dir).unwrap();
+        let state = prepare_listening_state(
+            &runtime,
+            &session,
+            session_dir,
+            "cap-refusal",
+            &Activities::default(),
+            false,
+            0,
+        )
+        .await;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        let resolver: RecoveryResolver = Arc::new(move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(failure("Sign in to continue")) })
+        });
+        let started = {
+            let mut guard = state.lock().unwrap();
+            let active = guard.lifecycle.active_mut().unwrap();
+            active.repair.resolver = Some(resolver);
+            active
+                .repair_progress
+                .record_incident(3_000, IncidentKind::Transcription);
+            active.repair.started
+        };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let chunks: Vec<PathBuf> = [0, 1_000, 2_000]
+            .map(|start| {
+                chunks_dir.join(format!("{started}-{start}-{}-{start}.mp3", start + 1_000))
+            })
+            .into();
+        for chunk in &chunks {
+            let mut writer = hound::WavWriter::create(chunk, spec).unwrap();
+            for _ in 0..3_200 {
+                writer.write_sample(0_i16).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+
+        let error = repair_current_once(&runtime, &state, RepairPass::DuringCapture)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("Sign in"));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "later chunks wait for the next pass"
+        );
+        assert!(chunks.iter().all(|chunk| chunk.exists()));
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn earlier_chunk_repair_does_not_clear_unresolved_audio_source_outage() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -5203,10 +5276,16 @@ async fn start(
                 let background_state = shared.clone();
                 let background_runtime = runtime.clone();
                 let capture = transcript.clone();
+                let stopped = repair_context.recovery.cancellation.clone();
                 tokio::spawn(async move {
                     let mut shown = None;
+                    let mut backoff = Backoff::default();
+                    let mut wait = Duration::from_secs(5);
                     loop {
-                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        tokio::select! {
+                            _ = stopped.cancelled() => break,
+                            _ = tokio::time::sleep(wait) => {}
+                        }
                         {
                             let state = background_state
                                 .lock()
@@ -5224,6 +5303,13 @@ async fn start(
                         {
                             Ok(()) => release_chunks(&background_state, false).await,
                             error => error,
+                        };
+                        wait = match &result {
+                            Ok(()) => {
+                                backoff.reset();
+                                Duration::from_secs(5)
+                            }
+                            Err(error) => backoff.after(Some(error)),
                         };
                         record_repair_result(&background_state, &capture, result, &mut shown);
                     }
@@ -6295,6 +6381,7 @@ async fn repair_current_once(
                         repaired_any = true;
                     }
                     Err(ServiceError::Cancelled) => return Err(ServiceError::Cancelled),
+                    Err(error) if is_refusal(&error) => return Err(error),
                     Err(error) => {
                         deferred_error.get_or_insert(error);
                     }

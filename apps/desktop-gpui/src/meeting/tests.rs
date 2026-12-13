@@ -3726,6 +3726,91 @@ fn silent_chunk(path: &std::path::Path) {
 }
 
 #[tokio::test]
+async fn retry_pending_keeps_audio_waiting_until_it_can_be_transcribed() {
+    let _lock = super::capture::CAPTURE_TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let server = provider_fixture().await;
+    fixture
+        .setting("current_stt_provider", json!("takeaway"))
+        .await;
+    fixture.setting("current_stt_model", json!("cloud")).await;
+    fixture.setting("spoken_languages", json!("[\"en\"]")).await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    let chunks = directory.join("audio-recovery");
+    std::fs::create_dir_all(&chunks).unwrap();
+    let started: i64 = 1_764_149_200_000;
+    let chunk = chunks.join(format!("{started}-0-1000-0.mp3"));
+    silent_chunk(&chunk);
+    fixture
+        .setting(
+            &format!("capture_lifecycle_pending:{}", fixture.session.0),
+            json!({
+                "version": 1,
+                "sessionId": fixture.session,
+                "transcriptId": fixture.transcript,
+                "retainAudio": true,
+                "startedAt": started,
+            }),
+        )
+        .await;
+    let mut services = fixture.providers(&server.url);
+    services.cloud =
+        Arc::new(|| Box::pin(async { Err(super::model::failure("Sign in to continue")) }));
+    let retry = |services: &super::config::ProviderServices| {
+        super::recovery::retry_pending(
+            &fixture.runtime,
+            fixture.directory.clone(),
+            Activities::default(),
+            services.recovery_resolver(),
+        )
+    };
+
+    // Signed out: nothing is lost, and the note says it waits.
+    let pass = retry(&services).await.unwrap();
+    assert_eq!(pass.reports.len(), 1);
+    assert!(
+        pass.reports[0]
+            .result
+            .as_ref()
+            .is_err_and(|error| error.to_string().starts_with("Sign in"))
+    );
+    assert!(pass.waiting.contains(&fixture.session));
+    assert!(chunk.exists());
+
+    // Transcription works again: the next pass finishes it.
+    fixture
+        .setting("current_stt_provider", json!("deepgram"))
+        .await;
+    fixture.setting("current_stt_model", json!("nova-3")).await;
+    fixture
+        .setting("ai_provider:stt:deepgram", json!({"base_url": server.url}))
+        .await;
+    let pass = retry(&services).await.unwrap();
+    pass.reports[0].result.as_ref().unwrap();
+    assert!(pass.waiting.is_empty());
+    assert!(!chunk.exists());
+    fixture.close().await;
+}
+
+#[test]
+fn transcription_retries_back_off_and_wait_as_long_as_the_service_asks() {
+    let mut backoff = super::recovery::Backoff::default();
+    let waits: Vec<u64> = (0..10).map(|_| backoff.after(None).as_secs()).collect();
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 600, 600, 600]);
+    backoff.reset();
+    let busy = super::model::failure(
+        r#"UnexpectedStatus { status: 503, body: "transcription is unavailable, try again" }"#,
+    );
+    assert_eq!(backoff.after(Some(&busy)).as_secs(), 60);
+    let paused = super::model::failure(
+        r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#,
+    );
+    let until_midnight = backoff.after(Some(&paused)).as_secs();
+    assert!((1..=86_400).contains(&until_midnight));
+}
+
+#[tokio::test]
 async fn dont_save_startup_recovery_transcribes_every_chunk_page_before_deleting_audio() {
     let fixture = Fixture::new().await;
     let server = provider_fixture().await;
@@ -3835,9 +3920,11 @@ async fn startup_recovery_transcribes_a_gap_from_the_main_recording() {
         .await;
     let real = fixture.providers(&server.url).recovery_resolver();
     let recovery_dir = chunks.clone();
+    // Credentials are asked for the chunk itself, before its audio is copied out of the main
+    // recording.
     let resolver: super::recovery::RecoveryResolver = Arc::new(move |session, path| {
         let real = real.clone();
-        assert!(path.starts_with(&recovery_dir) && path.extension().unwrap() == "mp3");
+        assert!(path.starts_with(&recovery_dir));
         Box::pin(async move { real(session, path).await })
     });
     let reports = super::recovery::recover_startup(
@@ -3893,11 +3980,27 @@ async fn a_chunk_nobody_spoke_in_is_released_without_an_upload() {
             marker,
         )
         .await;
-    let uploads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = uploads.clone();
-    let resolver: super::recovery::RecoveryResolver = Arc::new(move |_, _| {
+    // Credentials come first; nothing listens at the address, so an upload would fail the chunk.
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = asked.clone();
+    let resolver: super::recovery::RecoveryResolver = Arc::new(move |session, path| {
         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async { Err(super::model::failure("Provider is offline.")) })
+        Box::pin(async move {
+            Ok(takeaway_listener2_core::BatchParams {
+                session_id: session.0.to_string(),
+                provider: takeaway_listener2_core::BatchProvider::Deepgram,
+                file_path: path.to_string_lossy().into_owned(),
+                model: Some("nova-3".into()),
+                base_url: "http://127.0.0.1:9".into(),
+                api_key: "fixture-key".into(),
+                languages: Vec::new(),
+                keywords: Vec::new(),
+                num_speakers: None,
+                min_speakers: None,
+                max_speakers: None,
+                known_speakers: Vec::new(),
+            })
+        })
     });
     let reports = super::recovery::recover_startup(
         &fixture.runtime,
@@ -3908,7 +4011,7 @@ async fn a_chunk_nobody_spoke_in_is_released_without_an_upload() {
     .await
     .unwrap();
     assert!(reports.iter().all(|report| report.result.is_ok()));
-    assert_eq!(uploads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(!chunk.exists(), "the silent chunk is released");
     assert_eq!(
         std::fs::read_dir(&chunks).map_or(0, |entries| entries.count()),
@@ -4021,7 +4124,7 @@ async fn startup_recovery_skips_a_busy_note_and_stops_a_note_whose_every_chunk_f
     let counted = attempts.clone();
     let resolver: super::recovery::RecoveryResolver = Arc::new(move |_, _| {
         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async { Err(super::model::failure("Sign in to transcribe.")) })
+        Box::pin(async { Err(super::model::failure("The connection dropped.")) })
     });
     let activities = Activities::default();
     let markers =

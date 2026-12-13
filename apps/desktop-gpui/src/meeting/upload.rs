@@ -1407,10 +1407,40 @@ impl Uploads {
         let Ok(audio) = services.capture.audio_path(session.clone()) else {
             return;
         };
+        let vault = services.vault.clone();
         let runtime = runtime.clone();
         cx.spawn(async move |this, cx| {
             let audio = audio.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |this, cx| {
+                // Only the recording's chunks are left: transcribe those, as recovery does.
+                if audio.is_none()
+                    && crate::application::retry::Waiting::of(&session, cx).is_some()
+                    && let Some(providers) =
+                        cx.try_global::<super::config::ProviderServices>().cloned()
+                {
+                    let resolver = providers.recovery_resolver();
+                    this.start(
+                        &runtime,
+                        session,
+                        Phase::Transcribing,
+                        true,
+                        cx,
+                        move |host, session, _, _| {
+                            Box::pin(async move {
+                                let recovered = super::recovery::recover_session(
+                                    &host.runtime,
+                                    vault,
+                                    host.activities.clone(),
+                                    resolver,
+                                    session,
+                                )
+                                .await?;
+                                recovered.map_or(Ok(()), |capture| capture.result)
+                            })
+                        },
+                    );
+                    return;
+                }
                 let Some(audio) = audio else {
                     toasts::show(
                         toasts::Toast::error(MISSING_RECORDING)
@@ -1546,6 +1576,9 @@ impl Uploads {
             .runs
             .remove(session)
             .is_some_and(|run| run.retranscribe);
+        if retranscribe {
+            crate::application::retry::kick(cx);
+        }
         match result {
             Ok(()) => {
                 self.jobs.remove(session);

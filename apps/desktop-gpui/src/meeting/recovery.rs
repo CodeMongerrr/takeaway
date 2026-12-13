@@ -608,6 +608,22 @@ pub async fn inspect_startup(
     activities: &Activities,
 ) -> Result<Vec<serde_json::Value>> {
     let _startup = activities.startup()?;
+    let rows = pending_marker_rows(runtime).await?;
+    // Pass durably retained (and unreadable) pending marker session IDs into the filesystem
+    // janitor so a stale `.delete-audio-on-stop` marker cannot unlink a retained archive even
+    // when an unrelated unreadable sibling folder blocks directory lookup.
+    let protected_sessions = protected_archive_sessions_from_rows(&rows);
+    let sessions = vault.join("sessions");
+    tokio::task::spawn_blocking(move || {
+        recover_interrupted_captures_protected(&sessions, &protected_sessions).map_err(failure)
+    })
+    .await
+    .map_err(failure)??;
+    Ok(rows)
+}
+
+/// Every capture whose audio still waits to be transcribed, at most a thousand.
+async fn pending_marker_rows(runtime: &RuntimeHandle) -> Result<Vec<serde_json::Value>> {
     let rows = runtime
         .submit(move |services| async move {
             services
@@ -641,17 +657,100 @@ pub async fn inspect_startup(
             "Too many interrupted captures; recovery requires bounded pages.",
         ));
     }
-    // Pass durably retained (and unreadable) pending marker session IDs into the filesystem
-    // janitor so a stale `.delete-audio-on-stop` marker cannot unlink a retained archive even
-    // when an unrelated unreadable sibling folder blocks directory lookup.
-    let protected_sessions = protected_archive_sessions_from_rows(&rows);
-    let sessions = vault.join("sessions");
-    tokio::task::spawn_blocking(move || {
-        recover_interrupted_captures_protected(&sessions, &protected_sessions).map_err(failure)
-    })
-    .await
-    .map_err(failure)??;
     Ok(rows)
+}
+
+/// What recovery left waiting after one pass while the app runs.
+pub struct RetryPass {
+    pub reports: Vec<InterruptedCapture>,
+    /// Notes whose audio still waits to be transcribed.
+    pub waiting: HashSet<SessionId>,
+}
+
+/// Retries every capture still waiting to be transcribed, as startup recovery does, then
+/// lists the notes still waiting.
+pub async fn retry_pending(
+    runtime: &RuntimeHandle,
+    vault: PathBuf,
+    activities: Activities,
+    resolver: RecoveryResolver,
+) -> Result<RetryPass> {
+    let rows = pending_marker_rows(runtime).await?;
+    let reports = recover_startup_rows(runtime, vault, activities, resolver, rows).await?;
+    let waiting = pending_marker_rows(runtime)
+        .await?
+        .iter()
+        .filter_map(|row| {
+            row["id"]
+                .as_str()?
+                .strip_prefix("capture_lifecycle_pending:")
+        })
+        .map(|id| SessionId(id.into()))
+        .collect();
+    Ok(RetryPass { reports, waiting })
+}
+
+/// An answer every chunk would get, such as signed out, out of hours or paused. Sending more
+/// chunks in the same pass only spends uploads.
+pub(super) fn is_refusal(error: &ServiceError) -> bool {
+    let text = error.to_string();
+    text.starts_with("Sign in")
+        || text == crate::product::account::PLAN_LIMIT
+        || [
+            "status: 401",
+            "status: 402",
+            "status: 403",
+            "limit_reached",
+            "paused",
+        ]
+        .iter()
+        .any(|answer| text.contains(answer))
+}
+
+/// How long to wait before transcription that failed is tried again: 5 s, doubling to 10 min,
+/// and never sooner than the service asked.
+pub struct Backoff(std::time::Duration);
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self(Self::FIRST)
+    }
+}
+
+impl Backoff {
+    const FIRST: std::time::Duration = std::time::Duration::from_secs(5);
+    const MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
+    pub fn reset(&mut self) {
+        self.0 = Self::FIRST;
+    }
+
+    /// The wait after a pass that failed with `error`; each call doubles the next one.
+    pub fn after(&mut self, error: Option<&ServiceError>) -> std::time::Duration {
+        let wait = self
+            .0
+            .max(error.map_or(std::time::Duration::ZERO, retry_after));
+        self.0 = (self.0 * 2).min(Self::MAX);
+        wait
+    }
+}
+
+/// shortcut: the batch client drops response headers, so this reads the hosted service's
+/// known answers instead of its Retry-After (a pause lasts until UTC midnight, busy for 60 s);
+/// carry the header through speech-client if other providers need it.
+fn retry_after(error: &ServiceError) -> std::time::Duration {
+    let text = error.to_string();
+    if text.contains("paused") {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        std::time::Duration::from_secs(86_400 - now % 86_400)
+    } else if text.contains("status: 503") || text.contains("status: 429") {
+        std::time::Duration::from_secs(60)
+    } else {
+        std::time::Duration::ZERO
+    }
 }
 
 /// Transcribes what each interrupted capture left behind, holding that note's activity lease so
@@ -678,7 +777,11 @@ pub async fn recover_startup_rows(
         if let Some(report) =
             recover_marker_row(runtime, &vault, &activities, &resolver, row).await?
         {
+            let refused = report.result.as_ref().is_err_and(is_refusal);
             reports.push(report);
+            if refused {
+                break;
+            }
         }
     }
     Ok(reports)
@@ -948,7 +1051,11 @@ async fn recover_marker_row(
                             )
                             .await
                         {
+                            let refused = is_refusal(&error);
                             deferred_error.get_or_insert(error);
+                            if refused {
+                                break 'chunks;
+                            }
                             failed_chunks.insert(chunk_id);
                             failures_in_a_row += 1;
                         } else {
@@ -992,7 +1099,11 @@ async fn recover_marker_row(
                             deleted_targets.insert(target_transcript);
                         }
                         if let Err(error) = outcome {
+                            let refused = is_refusal(&error);
                             deferred_error.get_or_insert(error);
+                            if refused {
+                                break 'chunks;
+                            }
                             failed_chunks.insert(chunk_id);
                             failures_in_a_row += 1;
                         } else {
@@ -2140,6 +2251,14 @@ impl Recovery {
         // A gap stands for audio only the main recording holds; transcribe a copy of that stretch.
         // Copies, and the speech-only copy below, stay inside the recovery folder so deleting the
         // audio deletes them too.
+        // Credentials first: offline or signed out, the chunk is not decoded for nothing.
+        let mut params = tokio::select! {
+            _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
+            result = resolver(session.clone(), source.clone()) => result?,
+        };
+        if params.session_id != session.0.as_ref() || Path::new(&params.file_path) != source {
+            return Err(ServiceError::Conflict);
+        }
         let gap = chunk.id.ends_with(".gap");
         let expected_ms = chunk.end_ms.saturating_sub(chunk.audio_start_ms);
         let staged = source.clone();
@@ -2174,15 +2293,10 @@ impl Recovery {
         let output = if matches!(speech, Speech::Silent) {
             None
         } else {
-            let params = tokio::select! {
-                _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
-                result = resolver(session.clone(), path.clone()) => result?,
-            };
-            if params.session_id != session.0.as_ref()
-                || std::path::Path::new(&params.file_path) != path
-            {
-                return Err(ServiceError::Conflict);
-            }
+            params.file_path = path
+                .to_str()
+                .ok_or_else(|| failure("Audio path is not valid UTF-8."))?
+                .into();
             Some(tokio::select! {
                 _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
                 result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(failure)?,

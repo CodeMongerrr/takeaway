@@ -825,6 +825,12 @@ msgstr "Future meetings"
 msgid "General"
 msgstr "General"
 
+msgid "Waiting to transcribe"
+msgstr "Waiting to transcribe"
+
+msgid "Waiting to transcribe. Sign in to start."
+msgstr "Waiting to transcribe. Sign in to start."
+
 msgid "Write my notes"
 msgstr "Write my notes"
 

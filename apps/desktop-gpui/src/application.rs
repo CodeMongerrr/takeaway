@@ -8,6 +8,7 @@ mod meeting_schedule;
 mod note_windows;
 mod notifications;
 mod release_notes;
+pub(crate) mod retry;
 mod startup;
 pub mod toasts;
 
@@ -523,6 +524,18 @@ impl ApplicationView {
                                 );
                             }
                         });
+                        let _ = this.update(cx, |this, cx| {
+                            if let (Some(services), Some(native)) =
+                                (this.services.clone(), this.native.as_ref())
+                            {
+                                retry::start(
+                                    this.runtime.clone(),
+                                    services,
+                                    native.providers.clone(),
+                                    cx,
+                                );
+                            }
+                        });
                     })
                     .detach();
                     lock::resume_deferred_recoveries(cx);
@@ -712,6 +725,7 @@ impl ApplicationView {
             }
             Phase::Idle => {
                 if let Some(session) = self.capture_session.take() {
+                    retry::kick(cx);
                     crate::telemetry::track("recording_completed", &[]);
                     lock::capture_ended(&session, cx);
                     crate::meeting::automation::capture_completed(cx);
@@ -729,6 +743,7 @@ impl ApplicationView {
             }
             Phase::Failed => {
                 if let Some(session) = self.capture_session.take() {
+                    retry::kick(cx);
                     crate::telemetry::track("recording_failed", &[]);
                     lock::capture_ended(&session, cx);
                 }
@@ -1100,6 +1115,10 @@ impl ApplicationView {
                 if this
                     .update(cx, |this, cx| {
                         let viewer = current.user.as_ref().map(|user| user.id.clone());
+                        // Signed in or the plan changed: audio waiting may go through now.
+                        if current.signed_in() {
+                            retry::kick(cx);
+                        }
                         crate::product::account::set(current, cx);
                         this.workspace
                             .update(cx, |view, cx| view.set_viewer(viewer, cx));
