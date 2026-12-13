@@ -1682,8 +1682,10 @@ fn account_states(
     open(cx, window, Route::Settings("account".into()));
     click(cx, window, 1013., 108.);
     capture(cx, window, out, "settings-account-sign-out");
-    // A small trial out of hours: the used-up dialog over Home, and the sidebar's card.
-    let used_up = signed_in(Claims {
+    click(cx, window, 468., 399.);
+    // A small trial out of hours: the used-up dialog over Home, and the sidebar's card. Another
+    // user, since the first already saw that dialog.
+    let mut used_up = signed_in(Claims {
         plan: "trial".into(),
         status: "trialing".into(),
         limits: allowance(18_000.),
@@ -1697,8 +1699,11 @@ fn account_states(
             why: None,
         }),
     });
-    cx.update(|cx| account::set(used_up, cx));
+    used_up.user.as_mut().unwrap().id = "2b8e4c1d-6f7a-4b9c-8d0e-1f2a3b4c5d6e".into();
+    click(cx, window, 94., 23.);
     open(cx, window, Route::Empty);
+    cx.update(|cx| account::set(used_up, cx));
+    settle(cx);
     capture(cx, window, out, "trial-used-up");
     click(cx, window, 1070., 710.);
     cx.update(|cx| account::set(Account::default(), cx));

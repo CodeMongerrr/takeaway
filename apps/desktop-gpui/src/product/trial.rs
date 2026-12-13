@@ -550,7 +550,12 @@ pub fn until_line(days: i64, cx: &gpui::App) -> String {
 
 fn until_line_for(locale: &str, end: i64, now: i64) -> String {
     use chrono::TimeZone;
-    let date = |at: i64| chrono::Local.timestamp_opt(at, 0).single().map(|at| at.date_naive());
+    let date = |at: i64| {
+        chrono::Local
+            .timestamp_opt(at, 0)
+            .single()
+            .map(|at| at.date_naive())
+    };
     if date(end) == date(now) {
         return crate::i18n::t_for(locale, "Free trial ends today").into_owned();
     }
@@ -588,7 +593,10 @@ mod tests {
             until_line_for("en", noon + day, noon),
             "Free trial until Dec 14, 1 day left"
         );
-        assert_eq!(until_line_for("en", noon + 3600, noon), "Free trial ends today");
+        assert_eq!(
+            until_line_for("en", noon + 3600, noon),
+            "Free trial ends today"
+        );
     }
     use crate::product::account::{Claims, User};
 
