@@ -57,8 +57,9 @@ fn now() -> u64 {
         .unwrap_or_default()
 }
 
-/// Where the platform is. Both addresses come from the environment at run time, or at build
-/// time for a packaged app. Without them the app has no hosted sign-in.
+/// Where the platform is. Both addresses come from the build, and a sandbox, dev or nightly
+/// build also takes them from the environment at run time. Without them the app has no hosted
+/// sign-in.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub issuer: Url,
@@ -70,9 +71,23 @@ pub struct Config {
 
 impl Config {
     pub fn from_env(channel: Option<Channel>) -> Option<Self> {
+        Self::from_sources(channel, crate::platform::package::channel(), |name| {
+            std::env::var(name).ok()
+        })
+    }
+
+    fn from_sources(
+        channel: Option<Channel>,
+        compiled: Option<Channel>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        // Staging and stable builds sign in only where they were built to, so a variable set
+        // on the Mac can't send sign-in and tokens elsewhere.
+        let overridable = !matches!(compiled, Some(Channel::Staging | Channel::Stable));
         let read = |name: &str, built: Option<&'static str>| {
-            std::env::var(name)
-                .ok()
+            overridable
+                .then(|| env(name))
+                .flatten()
                 .or_else(|| built.map(str::to_owned))
                 .filter(|value| !value.trim().is_empty())
         };
@@ -918,6 +933,19 @@ mod tests {
             platform.delete_account_url().unwrap().as_str(),
             format!("{}/account/delete", server.uri())
         );
+    }
+
+    #[test]
+    fn staging_and_stable_builds_ignore_address_variables() {
+        let env = |_: &str| Some("https://elsewhere.example".to_owned());
+        let issuer = |compiled| {
+            Config::from_sources(None, compiled, env).map(|config| config.issuer.to_string())
+        };
+        let elsewhere = Some("https://elsewhere.example/".to_owned());
+        assert_eq!(issuer(None), elsewhere);
+        assert_eq!(issuer(Some(Channel::Nightly)), elsewhere);
+        assert_ne!(issuer(Some(Channel::Staging)), elsewhere);
+        assert_ne!(issuer(Some(Channel::Stable)), elsewhere);
     }
 
     #[test]

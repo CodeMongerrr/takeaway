@@ -45,10 +45,10 @@ Read when the app runs.
 
 | Variable | What it does |
 | --- | --- |
-| `TAKEAWAY_ISSUER_URL`, `TAKEAWAY_API_URL`, `TAKEAWAY_AUDIENCE` | The same three values. A value set at run time wins over the built-in one |
+| `TAKEAWAY_ISSUER_URL`, `TAKEAWAY_API_URL`, `TAKEAWAY_AUDIENCE` | The same three values. A value set at run time wins over the built-in one, except in staging and stable builds, which use only the built-in values |
 | `TAKEAWAY_NATIVE_RESOURCES` | One folder to read icons, notification icons and the bundled CLI from |
 | `TAKEAWAY_MEETING_CAPTURE_HELPER` | The path of a `takeaway-meeting-capture` executable to record with |
-| `TAKEAWAY_NATIVE_UPDATE_URL` | An update feed address to check |
+| `TAKEAWAY_NATIVE_UPDATE_URL` | An update feed address to check, for release rehearsals. Updates must still carry the build's signature |
 | `TAKEAWAY_DISABLE_SENTRY` | Turns crash reporting off when set |
 
 Usage data and crash reports are off until the person turns them on in the app.
