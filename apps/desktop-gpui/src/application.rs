@@ -2375,7 +2375,7 @@ fn interrupted_recovery_toast(
     } else {
         &capture.title
     };
-    let error = crate::product::account::limit_message(error).unwrap_or(error);
+    let error = crate::product::account::limit_message(error).unwrap_or_else(|| error.to_owned());
     let retry_guidance = "Takeaway keeps trying while it's open, or you can discard the audio.";
     let description = if error.is_empty() {
         retry_guidance.to_owned()
