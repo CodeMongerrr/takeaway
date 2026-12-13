@@ -164,6 +164,11 @@ impl Event {
             description: text("description"),
         })
     }
+
+    /// What Join opens: only a link that passes the meeting-link allowlist.
+    fn join_link(&self) -> Option<String> {
+        crate::meeting::automation::notify::safe_meeting_link(&self.meeting_link)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -916,7 +921,8 @@ impl MeetingInfo {
         let muted = colors.muted_foreground;
         let location = (!event.location.is_empty() && url::Url::parse(&event.location).is_err())
             .then(|| event.location.clone());
-        let link = (!event.meeting_link.is_empty()).then(|| event.meeting_link.clone());
+        // A link that fails the meeting-link allowlist gets no Join button.
+        let link = event.join_link();
         div()
             .flex()
             .flex_col()
@@ -1775,6 +1781,22 @@ mod tests {
                 (" Thanks".to_owned(), false)
             ]
         );
+    }
+
+    #[test]
+    fn join_opens_only_a_link_that_passes_the_allowlist() {
+        let event = |link: &str| Event {
+            meeting_link: link.into(),
+            ..Event::default()
+        };
+        assert_eq!(
+            event("https://meet.google.com/abc-defg-hij")
+                .join_link()
+                .as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+        assert_eq!(event("https://meet-google.example/login").join_link(), None);
+        assert_eq!(event("").join_link(), None);
     }
 
     #[test]

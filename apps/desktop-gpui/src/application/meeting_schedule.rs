@@ -141,6 +141,14 @@ pub(super) struct MeetingSchedule {
     account: Option<Arc<str>>,
 }
 
+/// The link auto-join opens: it opens unclicked, so only one that passes the meeting-link
+/// allowlist, and only with the setting on.
+fn auto_join_link(enabled: bool, link: &str) -> Option<String> {
+    enabled
+        .then(|| crate::meeting::automation::notify::safe_meeting_link(link))
+        .flatten()
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -629,9 +637,11 @@ impl ApplicationView {
             if let Some(outcome) = check(this, cx) {
                 return Ok(outcome);
             }
-            if this.schedule.flag("auto_join_scheduled_meetings", false)
-                && let Some(apps) = this.meeting_apps(cx)
-                && let Err(error) = apps.open_url(&current.meeting_link)
+            if let Some(link) = auto_join_link(
+                this.schedule.flag("auto_join_scheduled_meetings", false),
+                &current.meeting_link,
+            ) && let Some(apps) = this.meeting_apps(cx)
+                && let Err(error) = apps.open_url(&link)
             {
                 tracing::warn!(%error, "failed to open the meeting link");
             }
@@ -1439,6 +1449,18 @@ mod tests {
     use gpui::AppContext as _;
 
     use super::*;
+
+    #[test]
+    fn auto_join_opens_only_an_allowlisted_link_with_the_setting_on() {
+        let meet = "https://meet.google.com/abc-defg-hij";
+        assert_eq!(auto_join_link(true, meet).as_deref(), Some(meet));
+        assert_eq!(auto_join_link(false, meet), None);
+        assert_eq!(
+            auto_join_link(true, "https://meet-google.example/login"),
+            None
+        );
+        assert_eq!(auto_join_link(true, ""), None);
+    }
 
     #[gpui::test]
     fn schedule_watch_retries_failed_read_without_new_snapshot(cx: &mut gpui::TestAppContext) {
