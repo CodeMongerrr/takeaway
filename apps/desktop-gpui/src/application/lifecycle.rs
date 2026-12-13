@@ -455,8 +455,46 @@ impl ApplicationView {
         super::lock::main_shown(cx);
     }
 
-    /// A real quit. When a draft or pending save holds it back, the main window shows why.
+    /// A real quit. When a draft or pending save holds it back, the main window shows why. A
+    /// recording asks once first; the drain then stops and saves it as usual.
     pub(super) fn quit_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let recording = !self.closing
+            && self
+                .services
+                .as_ref()
+                .is_some_and(|services| services.capture.holds_recording());
+        if recording {
+            if !self.quit_confirming {
+                self.quit_confirming = true;
+                self.show_main(window, cx);
+                let t = |msgid| crate::i18n::t(msgid, cx);
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    t("Stop recording and quit?"),
+                    Some(t("What you've recorded so far is saved.")),
+                    &[
+                        gpui::PromptButton::ok(t("Quit")),
+                        gpui::PromptButton::cancel(t("Keep recording")),
+                    ],
+                    cx,
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    let quit = answer.await == Ok(0);
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.quit_confirming = false;
+                        if quit {
+                            this.quit_confirmed(window, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
+        self.quit_confirmed(window, cx);
+    }
+
+    fn quit_confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request_quit(cx);
         if !self.closing && !self.drained {
             self.show_main(window, cx);

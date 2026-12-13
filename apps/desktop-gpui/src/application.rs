@@ -107,6 +107,8 @@ pub struct ApplicationView {
     meeting_open: bool,
     capture_session: Option<SessionId>,
     closing: bool,
+    /// Quit asked whether to stop the recording and waits for the answer.
+    quit_confirming: bool,
     drain_timed_out: bool,
     drained: bool,
     subscriptions: Vec<Subscription>,
@@ -612,6 +614,7 @@ impl ApplicationView {
             capture_session: None,
             meeting_open: false,
             closing: false,
+            quit_confirming: false,
             drain_timed_out: false,
             drained: false,
             subscriptions,

@@ -201,6 +201,9 @@ msgstr "It hasn't been transcribed, and there's no other copy."
 msgid "Keep"
 msgstr "Keep"
 
+msgid "Keep recording"
+msgstr "Keep recording"
+
 msgid "Me"
 msgstr "Me"
 
@@ -834,11 +837,17 @@ msgstr "Future meetings"
 msgid "General"
 msgstr "General"
 
+msgid "Stop recording and quit?"
+msgstr "Stop recording and quit?"
+
 msgid "Waiting to transcribe"
 msgstr "Waiting to transcribe"
 
 msgid "Waiting to transcribe. Sign in to start."
 msgstr "Waiting to transcribe. Sign in to start."
+
+msgid "What you've recorded so far is saved."
+msgstr "What you've recorded so far is saved."
 
 msgid "Write my notes"
 msgstr "Write my notes"
