@@ -946,10 +946,16 @@ async function ask(
   body.max_tokens = LLM_MAX_TOKENS;
   // Any provider that speaks the Anthropic Messages API. Anthropic takes x-api-key, others a bearer token.
   const base = env.LLM_BASE_URL || "https://api.anthropic.com/v1";
+  const host = new URL(base).hostname;
   const auth: Record<string, string> =
-    new URL(base).hostname === "api.anthropic.com"
+    host === "api.anthropic.com"
       ? { "x-api-key": env.LLM_API_KEY }
       : { authorization: `Bearer ${env.LLM_API_KEY}` };
+  // The privacy policy promises no provider trains on meetings or calendars: the same routing
+  // Platform sends, and never a routing choice from the app.
+  delete body.provider;
+  if (host === "openrouter.ai")
+    body.provider = { order: ["anthropic"], allow_fallbacks: true, data_collection: "deny" };
   const upstream = await fetch(`${base}/messages`, {
     method: "POST",
     headers: {

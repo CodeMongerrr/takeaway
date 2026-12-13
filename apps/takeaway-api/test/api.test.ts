@@ -599,6 +599,7 @@ describe("routes", () => {
     let sent:
       | { url: string; auth: string | null; key: string | null }
       | undefined;
+    let provider: unknown;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const headers = new Headers(init?.headers);
       sent = {
@@ -606,6 +607,7 @@ describe("routes", () => {
         auth: headers.get("authorization"),
         key: headers.get("x-api-key"),
       };
+      provider = JSON.parse(String(init?.body)).provider;
       return new Response("", {
         headers: { "content-type": "text/event-stream" },
       });
@@ -615,7 +617,10 @@ describe("routes", () => {
     const res = await call("/llm/messages", {
       method: "POST",
       claims: { sub: "usr_router", scope: "takeaway:write" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "Hi" }] }),
+      body: JSON.stringify({
+        messages: [{ role: "user", content: "Hi" }],
+        provider: { data_collection: "allow" },
+      }),
     }).finally(() => {
       env.LLM_BASE_URL = before;
     });
@@ -625,6 +630,8 @@ describe("routes", () => {
       auth: "Bearer ant_test",
       key: null,
     });
+    // No training on meeting data, whatever the app sent.
+    expect(provider).toEqual({ order: ["anthropic"], allow_fallbacks: true, data_collection: "deny" });
   });
 
   it("refuse the model when no AI tokens are left", async () => {
