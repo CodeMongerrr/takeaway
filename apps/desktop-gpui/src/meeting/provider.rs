@@ -239,8 +239,9 @@ impl ProviderAdapter for HttpProvider {
             };
             if !response.status().is_success() {
                 let code = response.status().as_u16();
-                // The hosted API's body says why: a plan limit or a pause, which views reword.
-                let reason = if hosted {
+                // A hosted 402 or 503 body says why: a plan limit or a pause, which views reword.
+                // Other bodies are the model provider's own and stay out of what people see.
+                let reason = if hosted && matches!(code, 402 | 503) {
                     tokio::time::timeout(timeout, refusal(response))
                         .await
                         .unwrap_or_default()
@@ -1163,19 +1164,14 @@ mod tests {
         assert_eq!(text, "ok");
     }
 
-    #[tokio::test]
-    async fn a_hosted_refusal_keeps_its_reason_for_the_views() {
+    async fn hosted_refusal(status: u16, body: &str) -> ServiceError {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
-            .respond_with(
-                ResponseTemplate::new(402).set_body_string(
-                    r#"{"error":"limit_reached","reason":"limit","plan":"light"}"#,
-                ),
-            )
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
             .mount(&server)
             .await;
         let provider = HttpProvider::new(Connection {
@@ -1187,7 +1183,7 @@ mod tests {
             device_fingerprint: String::new(),
         })
         .unwrap();
-        let error = provider
+        provider
             .stream(Request {
                 session: desktop_runtime::SessionId("s1".into()),
                 messages: vec![Message {
@@ -1202,11 +1198,30 @@ mod tests {
             })
             .await
             .err()
-            .unwrap();
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_hosted_refusal_keeps_its_reason_for_the_views() {
+        let error = hosted_refusal(
+            402,
+            r#"{"error":"limit_reached","reason":"limit","plan":"light"}"#,
+        )
+        .await;
         assert_eq!(
             crate::product::account::limit_message(&error.to_string()).as_deref(),
             Some(crate::product::account::PLAN_LIMIT)
         );
+    }
+
+    #[tokio::test]
+    async fn a_hosted_model_error_keeps_the_provider_body_out_of_view() {
+        let error = hosted_refusal(
+            400,
+            r#"{"error":{"message":"prompt is too long","code":400},"user_id":"user_1"}"#,
+        )
+        .await;
+        assert_eq!(error.to_string(), "Provider returned HTTP 400.");
     }
 
     #[tokio::test]

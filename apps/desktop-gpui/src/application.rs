@@ -1246,7 +1246,14 @@ impl ApplicationView {
 
     /// App errors appear as error toasts.
     fn status(&mut self, message: &str, cx: &mut Context<Self>) {
-        toasts::error(message.to_owned(), cx);
+        let mut toast = toasts::Toast::error(message.to_owned()).id(message.to_owned());
+        if message == crate::product::account::PLAN_LIMIT {
+            toast = toast
+                .localized_action(crate::i18n::t_resolved("Choose a plan", cx), |_, cx| {
+                    crate::product::account::open_checkout(cx)
+                });
+        }
+        toasts::show(toast, cx);
     }
 
     fn workspace_event(
@@ -1510,15 +1517,10 @@ impl ApplicationView {
                     .update(cx, |workspace, cx| workspace.open_session(id.clone(), cx)),
                 MeetingEvent::Failed(error) => {
                     let raw = error.to_string();
-                    let message = crate::product::account::limit_message(&raw).unwrap_or(raw);
-                    let mut toast = toasts::Toast::error(message.clone()).id(message.clone());
-                    if message == crate::product::account::PLAN_LIMIT {
-                        toast = toast.localized_action(
-                            crate::i18n::t_resolved("Choose a plan", cx),
-                            |_, cx| crate::product::account::open_checkout(cx),
-                        );
-                    }
-                    toasts::show(toast, cx);
+                    this.status(
+                        &crate::product::account::limit_message(&raw).unwrap_or(raw),
+                        cx,
+                    );
                 }
             }
         }));

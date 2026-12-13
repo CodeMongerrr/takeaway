@@ -309,12 +309,13 @@ fn failed(message: impl Into<String>) -> ServiceError {
 }
 
 fn message(error: &ServiceError) -> SharedString {
-    match error {
-        ServiceError::Failed(message) | ServiceError::Unsupported(message) => {
-            message.to_string().into()
-        }
-        error => error.to_string().into(),
-    }
+    let text = match error {
+        ServiceError::Failed(message) | ServiceError::Unsupported(message) => message.to_string(),
+        error => error.to_string(),
+    };
+    crate::product::account::limit_message(&text)
+        .unwrap_or(text)
+        .into()
 }
 
 impl Dictation {
@@ -1752,6 +1753,18 @@ mod tests {
         futures::executor::block_on(releasing.wait_for(|count| *count == 0)).unwrap();
         drop(voice);
         futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn a_hosted_pause_reads_as_temporarily_paused() {
+        let body = "hosted transcription is paused until tomorrow, or use your own key";
+        let shown = message(&failed(format!(
+            "UnexpectedStatus {{ status: 503, body: {body:?} }}"
+        )));
+        assert!(
+            shown.starts_with("Takeaway is temporarily paused until "),
+            "{shown}"
+        );
     }
 
     #[test]
