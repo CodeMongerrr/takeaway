@@ -74,7 +74,6 @@
         }
       },
       "files": {
-        "Resources/mlx-swift_Cmlx.bundle/default.metallib": "resources/mlx.metallib",
         "Resources/AppIcon.icns": "resources/dev/AppIcon.icns"
       }
     }

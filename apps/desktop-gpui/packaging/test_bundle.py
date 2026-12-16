@@ -199,16 +199,13 @@ class ConfigAndGeneratorTests(unittest.TestCase):
             arm_stable["updater"]["endpoints"],
             ["https://takeaway-downloads.theconveniencestore.ai/latest.json"],
         )
-        self.assertIn(
-            "Resources/mlx-swift_Cmlx.bundle/default.metallib",
-            arm_stable["bundle"]["macOS"]["files"],
-        )
-
-        intel_stable = bundle.load_config("stable", "x86_64-apple-darwin")
-        self.assertNotIn(
-            "Resources/mlx-swift_Cmlx.bundle/default.metallib",
-            intel_stable["bundle"]["macOS"]["files"],
-        )
+        # Every local speech model runs on Core ML; the 102 MB MLX shader library is never loaded.
+        for channel in ("stable", "staging", "nightly"):
+            for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+                files = bundle.load_config(channel, target)["bundle"]["macOS"]["files"]
+                self.assertFalse(
+                    any("metallib" in path for path in files), (channel, target)
+                )
 
         linux_stable = bundle.load_config("stable", "x86_64-unknown-linux-gnu")
         deb = linux_stable["bundle"]["linux"]["deb"]
@@ -983,8 +980,6 @@ int main(int argc, char **argv) {
             )
             binary = root / "desktop-gpui"
             subprocess.run(["cc", "-O2", str(src), "-o", str(binary)], check=True)
-            if host_arch == "aarch64":
-                (root / "mlx.metallib").write_bytes(b"MTLB")
 
             sidecars_dir = root / "sidecars"
             for sidecar in bundle.EXTERNAL_BIN["macos"]:

@@ -208,8 +208,6 @@ def config_files(channel, target, config_dir=CONFIG_DIR):
         macos_channel = config_dir / f"desktop.conf.{channel}-macos.json"
         if macos_channel.is_file():
             files.append(macos_channel)
-    if target == "x86_64-apple-darwin":
-        files.append(config_dir / "desktop.conf.macos-intel.json")
     return files
 
 
@@ -292,14 +290,10 @@ def resolve_sidecar(sidecar, target, exe, search_dirs=None):
     return None
 
 
-def resolve_macos_file(src_rel, binary_path, packaging_dir=PACKAGING):
+def resolve_macos_file(src_rel, packaging_dir=PACKAGING):
     direct = (Path(packaging_dir) / src_rel).resolve()
     if direct.exists():
         return direct
-    if Path(src_rel).name == "mlx.metallib":
-        candidate = Path(binary_path).resolve().parent / "mlx.metallib"
-        if candidate.is_file():
-            return candidate
     return None
 
 
@@ -816,7 +810,7 @@ def bundle_macos(
     for dest_rel, src_rel in config["bundle"]["macOS"].get("files", {}).items():
         if src_rel is None:
             continue
-        src = resolve_macos_file(src_rel, args.binary, packaging_dir=packaging_path)
+        src = resolve_macos_file(src_rel, packaging_dir=packaging_path)
         if src is None:
             sys.exit(f"Missing macOS bundle file {src_rel} for {dest_rel}")
         copy_entry(src, contents / dest_rel)
