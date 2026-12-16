@@ -5,7 +5,7 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import worker, {
   MAX_UPLOAD_BYTES,
@@ -46,6 +46,32 @@ const join = (...parts: Uint8Array[]) => {
   parts.reduce((at, p) => (out.set(p, at), at + p.length), 0);
   return out;
 };
+/** `seconds` of 16 kHz mono 16-bit WAV, PCM unless `format` says otherwise. */
+function wavFile(seconds: number, format = 1, subformat = 1) {
+  const rate = 16_000;
+  const extensible = format === 0xfffe;
+  const fmt = extensible ? 40 : 16;
+  const wav = new Uint8Array(20 + fmt + 8 + rate * 2 * seconds);
+  const view = new DataView(wav.buffer);
+  wav.set(enc.encode("RIFF"), 0);
+  view.setUint32(4, wav.length - 8, true);
+  wav.set(enc.encode("WAVEfmt "), 8);
+  view.setUint32(16, fmt, true);
+  view.setUint16(20, format, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  if (extensible) {
+    view.setUint16(36, 22, true);
+    view.setUint16(44, subformat, true);
+  }
+  wav.set(enc.encode("data"), 20 + fmt);
+  view.setUint32(24 + fmt, rate * 2 * seconds, true);
+  return wav;
+}
+
 /** Just under a second of the apps' MP3. */
 const SECOND = loud(41);
 
@@ -1317,7 +1343,7 @@ describe("admitWork holds (v0.18)", () => {
           return c.error(new Error("the app hung up"));
         }
         sent = true;
-        c.enqueue(loud(10));
+        c.enqueue(loud(20));
       },
     });
     const res = await exports.default.fetch(
@@ -1692,11 +1718,23 @@ describe("alerts (v0.19)", () => {
   });
 });
 
+/** The app's name for a piece: its recording, then the first 16 hex of its bytes' SHA-256. */
+async function keyFor(body: Uint8Array, recording = "rec-1") {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+  const hex = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `chunk_${recording}_${hex.slice(0, 16)}`;
+}
+
 describe("billing exactly once (fixes 2 to 4)", () => {
-  const KEY = "chunk_rec-1_0";
-  /** A piece sent with the app's fixed name for it. */
-  const keyed = (userId: string, body: Uint8Array = SECOND, key = KEY) =>
-    transcribe(userId, "", {}, { "x-takeaway-chunk": key }, body);
+  let KEY = "";
+  let hold = "";
+  beforeAll(async () => {
+    KEY = await keyFor(SECOND);
+    hold = `hold_k_${KEY}`;
+  });
+  /** A piece sent with the app's name for it, made from its own bytes unless given. */
+  const keyed = async (userId: string, body: Uint8Array = SECOND, key?: string) =>
+    transcribe(userId, "", {}, { "x-takeaway-chunk": key ?? (await keyFor(body)) }, body);
   /** Usage on the ledger as [id, quantity, hold], once it has `count` messages in all. */
   async function usage(userId: string, count: number) {
     await ledger(userId, count);
@@ -1706,7 +1744,22 @@ describe("billing exactly once (fixes 2 to 4)", () => {
       .filter((m) => m.kind === "usage")
       .map((m) => [m.id, m.quantity, m.hold]);
   }
-  const hold = `hold_k_${KEY}`;
+  /** Seconds billed in all. */
+  const billed = async (userId: string) =>
+    (await platform.received(userId))
+      .filter((m) => m.kind === "usage")
+      .reduce((sum, m) => sum + (m.quantity ?? 0), 0);
+  const admissions = (userId: string) =>
+    (platform as unknown as { admissions(u: string): Promise<[string, boolean][]> }).admissions(
+      userId,
+    );
+  /** Soniox refuses the job, so nothing ran and the try ends at zero. */
+  const sonioxRefuses = () =>
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+      new URL(String(input)).pathname === "/v1/files" && init?.method === "POST"
+        ? Response.json({ id: "file_1" })
+        : new Response("down", { status: 500 }),
+    );
 
   it("pass the piece's key to admitWork and bill under it", async () => {
     fakeSoniox(60);
@@ -1725,16 +1778,44 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     ]);
   });
 
+  it("refuse other audio under a key already billed, before Soniox has it, so a key buys nothing twice", async () => {
+    const soniox = fakeSoniox(60);
+    expect((await keyed("usr_replay")).status).toBe(200);
+    // The same name, four times the audio: Platform hands back the billed hold unchecked.
+    const res = await keyed("usr_replay", loud(41 * 4), KEY);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ kind: "bad_request" });
+    expect(soniox.jobs).toBe(1);
+    expect(await billed("usr_replay")).toBe(60);
+  });
+
   it("bill a lost done reply once: the app's retry gets the same hold and its usage is a repeat", async () => {
     fakeSoniox(60);
     expect((await keyed("usr_lost_reply")).status).toBe(200);
     // The answer never reached the app, so it sends the same piece again.
     expect((await keyed("usr_lost_reply")).status).toBe(200);
-    expect(await platform.asked("usr_lost_reply")).toMatchObject([
-      { key: KEY },
-      { key: KEY },
+    expect(await admissions("usr_lost_reply")).toEqual([
+      [KEY, true],
+      [KEY, false],
     ]);
     expect(await usage("usr_lost_reply", 2)).toEqual([[KEY, 60, hold]]);
+  });
+
+  it("bill once after success, a lost reply, a failed retry and another retry", async () => {
+    fakeSoniox(60);
+    expect((await keyed("usr_lost_then_fail")).status).toBe(200);
+    vi.restoreAllMocks();
+    sonioxRefuses();
+    expect((await keyed("usr_lost_then_fail")).status).toBe(502);
+    vi.restoreAllMocks();
+    fakeSoniox(60);
+    expect((await keyed("usr_lost_then_fail")).status).toBe(200);
+    // A billed try is never tried anew, so no .r1 and nothing billed twice.
+    expect((await admissions("usr_lost_then_fail")).map(([key]) => key)).toEqual([KEY, KEY, KEY]);
+    expect(await usage("usr_lost_then_fail", 3)).toEqual([
+      [KEY, 60, hold],
+      [`${KEY}:0`, 0, hold],
+    ]);
   });
 
   it("bill the real length when Soniox finished but the transcript can't be read, and not again on the retry", async () => {
@@ -1754,34 +1835,27 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect(await usage("usr_fetch_once", 2)).toEqual([[KEY, 60, hold]]);
   });
 
-  it("bill nothing when Soniox never finished in time, then hold and bill the retry anew under .r1", async () => {
+  it("bill work Soniox finishes after the Worker gave up waiting, once, from the sweep", async () => {
     const start = Date.now();
     let late = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => start + late);
-    fakeSoniox(60, { processing: true, onPoll: () => (late = 3 * 3600_000) });
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => start + late);
+    const job = { processing: true, onPoll: () => (late = 3 * 3600_000) };
+    const soniox = fakeSoniox(60, job);
     expect((await keyed("usr_timeout")).status).toBe(502);
-    vi.restoreAllMocks();
-    fakeSoniox(60);
+    // No zero report: the job is still Soniox's, and left there to finish.
+    expect(soniox.deleted).toEqual([]);
+    clock.mockRestore();
+    job.processing = false;
+    await sweepSoniox(env);
+    expect(await usage("usr_timeout", 2)).toEqual([[KEY, 60, hold]]);
+    // The app's retry is then a repeat, not new work.
     expect((await keyed("usr_timeout")).status).toBe(200);
-    // The first try is finished, so re-admitting its key would hold nothing (v0.25).
-    expect(await platform.asked("usr_timeout")).toMatchObject([
-      { key: KEY },
-      { key: `${KEY}.r1` },
-    ]);
-    expect(await usage("usr_timeout", 3)).toEqual([
-      [`${KEY}:0`, 0, hold],
-      [`${KEY}.r1`, 60, `hold_k_${KEY}.r1`],
-    ]);
+    expect(await billed("usr_timeout")).toBe(60);
   });
 
-  it("give each try after a failed one its own key, and keep it for lost answers", async () => {
-    for (const step of ["create", "create"]) {
-      // Soniox refuses the job, so nothing ran and each try ends at zero.
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-        new URL(String(input)).pathname === "/v1/files"
-          ? Response.json({ id: "file_1" })
-          : new Response(step, { status: 500 }),
-      );
+  it("give each try after a failed one its own fresh hold, and keep it for lost answers", async () => {
+    for (let i = 0; i < 2; i++) {
+      sonioxRefuses();
       expect((await keyed("usr_tries")).status).toBe(502);
       vi.restoreAllMocks();
     }
@@ -1789,9 +1863,13 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect((await keyed("usr_tries")).status).toBe(200);
     // The answer was lost, so the app sends it once more.
     expect((await keyed("usr_tries")).status).toBe(200);
-    expect(
-      (await platform.asked("usr_tries")).map((w) => (w as { key: string }).key),
-    ).toEqual([KEY, `${KEY}.r1`, `${KEY}.r2`, `${KEY}.r2`]);
+    // Each new try was held afresh; the repeat reused its try's hold.
+    expect(await admissions("usr_tries")).toEqual([
+      [KEY, true],
+      [`${KEY}.r1`, true],
+      [`${KEY}.r2`, true],
+      [`${KEY}.r2`, false],
+    ]);
     expect(await usage("usr_tries", 4)).toEqual([
       [`${KEY}:0`, 0, hold],
       [`${KEY}.r1:0`, 0, `hold_k_${KEY}.r1`],
@@ -1799,23 +1877,43 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     ]);
   });
 
-  it("forget a piece's tries after a week, and keep a sign-out until it expires", async () => {
-    const stub = env.USERS.get(env.USERS.idFromName("usr_prune")) as any;
-    await stub.attemptKey(KEY);
-    await stub.attemptEnded(KEY, KEY);
-    expect(await stub.attemptKey("chunk_other")).toBe("chunk_other");
-    await runInDurableObject(stub, async (_o, state) => {
-      await state.storage.put("chunk:chunk_old", { n: 1, zeroed: true, at: Date.now() - 8 * 86_400_000 });
+  it("bill once when one copy hangs up while the other is still at Soniox, and a third follows", async () => {
+    let finish!: () => void;
+    fakeSoniox(60, { until: new Promise<void>((done) => (finish = done)) });
+    const first = keyed("usr_twins_fail");
+    await vi.waitFor(async () => expect(await platform.asked("usr_twins_fail")).toHaveLength(1));
+    // The second copy hangs up mid-upload and ends its hold at zero.
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(c) {
+        if (sent) {
+          await new Promise((done) => setTimeout(done, 100));
+          return c.error(new Error("the app hung up"));
+        }
+        sent = true;
+        c.enqueue(SECOND.subarray(0, 8000));
+      },
     });
-    await stub.setRevocation({ signedOutAt: 1, sids: [] });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await runInDurableObject(stub, async (_o, state) => {
-      expect(await state.storage.get("chunk:chunk_old")).toBeUndefined();
-      // KEY's ended try is still remembered, and the sign-out stands.
-      expect(await state.storage.get("revocation")).toBeDefined();
-      expect(await state.storage.getAlarm()).not.toBeNull();
-    });
-    expect(await stub.attemptKey(KEY)).toBe(`${KEY}.r1`);
+    const second = await exports.default.fetch(
+      new Request(`${ORIGIN}/stt/listen`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${await token({ sub: "usr_twins_fail" })}`,
+          "content-type": "audio/mpeg",
+          "content-length": String(SECOND.length),
+          "x-takeaway-chunk": KEY,
+        },
+        body,
+      }),
+    );
+    // Cut short: refused by the digest check or the short upload, never sent whole to Soniox.
+    expect([400, 502]).toContain(second.status);
+    finish();
+    expect((await first).status).toBe(200);
+    expect((await keyed("usr_twins_fail")).status).toBe(200);
+    // The first copy was still running, so the try wasn't finished at zero: no .r1.
+    expect((await admissions("usr_twins_fail")).map(([key]) => key)).toEqual([KEY, KEY, KEY]);
+    expect(await billed("usr_twins_fail")).toBe(60);
   });
 
   it("bill once when the same piece arrives twice at once", async () => {
@@ -1827,12 +1925,25 @@ describe("billing exactly once (fixes 2 to 4)", () => {
 
   it("cut off a small file hiding long audio before Soniox has it, and bill nothing", async () => {
     const soniox = fakeSoniox(120);
-    // One 128 kbps frame, so the size says 8 s, then two minutes at 8 kbps.
-    const res = await keyed("usr_hidden", join(loud(1), quiet(5000)));
+    // One 128 kbps frame, then two minutes at 8 kbps: held as if all of it ran at 32 kbps.
+    const hidden = join(loud(1), quiet(5000));
+    const res = await keyed("usr_hidden", hidden);
     expect(res.status).toBe(422);
-    expect(await platform.asked("usr_hidden")).toMatchObject([{ quantity: 8 }]);
+    expect(await platform.asked("usr_hidden")).toMatchObject([{ quantity: 31 }]);
     expect(soniox.jobs).toBe(0);
-    expect(await usage("usr_hidden", 1)).toEqual([[`${KEY}:0`, 0, hold]]);
+    const key = await keyFor(hidden);
+    expect(await usage("usr_hidden", 1)).toEqual([[`${key}:0`, 0, `hold_k_${key}`]]);
+  });
+
+  it("refuse audio the frame counter can't read after the first frames: Layer II, or anything else", async () => {
+    const soniox = fakeSoniox(60);
+    const layer2 = frames(1000, [0xff, 0xfd, 0x94, 0xc4], 384);
+    for (const tail of [layer2, new Uint8Array(40_000)]) {
+      const res = await keyed("usr_tail", join(loud(20), tail));
+      expect(res.status).toBe(415);
+    }
+    expect(soniox.jobs).toBe(0);
+    expect(await billed("usr_tail")).toBe(0);
   });
 
   it("hold the real length of mono low-bitrate pieces and WAV imports, not a guess from the size", async () => {
@@ -1840,23 +1951,38 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     // A minute of mono MP3 at 8 kbps is 60 kB: the old guess held 4 s.
     expect((await keyed("usr_mono", quiet(2500))).status).toBe(200);
     expect(await platform.asked("usr_mono")).toMatchObject([{ quantity: 60 }]);
-    const rate = 16_000;
-    const wav = new Uint8Array(44 + rate * 2 * 60);
-    const view = new DataView(wav.buffer);
-    wav.set(enc.encode("RIFF"), 0);
-    view.setUint32(4, wav.length - 8, true);
-    wav.set(enc.encode("WAVEfmt "), 8);
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, rate, true);
-    view.setUint32(28, rate * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    wav.set(enc.encode("data"), 36);
-    view.setUint32(40, rate * 2 * 60, true);
-    expect((await keyed("usr_wav", wav)).status).toBe(200);
+    expect((await keyed("usr_wav", wavFile(60))).status).toBe(200);
     expect(await platform.asked("usr_wav")).toMatchObject([{ quantity: 60 }]);
+  });
+
+  it("hold a variable bitrate MP3 for its real length: its Xing header's, or the lowest rate's", async () => {
+    fakeSoniox(60);
+    // 2,500 frames of 24 ms, alternating 128 and 64 kbps: one minute.
+    const half = 64 * 1000 * 0.024 / 8;
+    const vbr = new Uint8Array(1250 * (384 + half));
+    for (let i = 0, at = 0; i < 2500; i++) {
+      vbr.set(i % 2 ? [0xff, 0xfb, 0x54, 0xc4] : [0xff, 0xfb, 0x94, 0xc4], at);
+      at += i % 2 ? half : 384;
+    }
+    const xing = vbr.slice();
+    xing.set([...enc.encode("Xing"), 0, 0, 0, 1, 0, 0, 0x09, 0xc4], 21);
+    expect((await keyed("usr_vbr_xing", xing)).status).toBe(200);
+    expect(await platform.asked("usr_vbr_xing")).toMatchObject([{ quantity: 60 }]);
+    // Without the header it holds as if all of it ran at 64 kbps: never short, so never a 422.
+    expect((await keyed("usr_vbr", vbr)).status).toBe(200);
+    expect(await platform.asked("usr_vbr")).toMatchObject([{ quantity: 90 }]);
+  });
+
+  it("refuse a WAV with two formats, an extensible one that isn't PCM, and an ID3 size that isn't syncsafe", async () => {
+    const soniox = fakeSoniox(60);
+    const wav = wavFile(1);
+    const twoFormats = join(wav.subarray(0, 36), wav.subarray(12, 36), wav.subarray(36));
+    const extensible = wavFile(1, 0xfffe, 0x55);
+    const id3 = join(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0x80, 0]), loud(41));
+    for (const body of [twoFormats, extensible, id3])
+      expect((await keyed("usr_bad_wav", body)).status).toBe(415);
+    expect(soniox.uploaded).toBe(0);
+    expect((await keyed("usr_float_wav", wavFile(1, 0xfffe, 3))).status).toBe(200);
   });
 
   it("refuse anything but MP3 or WAV before asking Platform or holding anything", async () => {
@@ -1876,6 +2002,35 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect(res.status).toBe(413);
     expect(await platform.asked("usr_too_long")).toEqual([]);
   });
+
+  it("remember a piece's tries for a month, past Platform's 30 days, and keep a sign-out until it expires", async () => {
+    const stub = env.USERS.get(env.USERS.idFromName("usr_prune")) as any;
+    const { id, started } = await stub.beginAttempt(KEY, 1);
+    await stub.finishAttempt(KEY, id, "zeroed", started);
+    await runInDurableObject(stub, async (_o, state) => {
+      await state.storage.put("chunk:chunk_old_0000000000000000", {
+        n: 1,
+        zeroed: true,
+        at: Date.now() - 32 * 86_400_000,
+      });
+      await state.storage.put("chunk:chunk_recent_0000000000000000", {
+        n: 1,
+        zeroed: true,
+        at: Date.now() - 29 * 86_400_000,
+      });
+    });
+    await stub.setRevocation({ signedOutAt: 1, sids: [] });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, async (_o, state) => {
+      expect(await state.storage.get("chunk:chunk_old_0000000000000000")).toBeUndefined();
+      expect(await state.storage.get("chunk:chunk_recent_0000000000000000")).toBeDefined();
+      expect(await state.storage.get("revocation")).toBeDefined();
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+    expect((await stub.beginAttempt(KEY, 1)).id).toBe(`${KEY}.r1`);
+    // The same name with another length is a new try, held afresh.
+    expect((await stub.beginAttempt(KEY, 2)).id).toBe(`${KEY}.r2`);
+  });
 });
 
 describe("audio probe", () => {
@@ -1890,7 +2045,8 @@ describe("audio probe", () => {
     expect(whole.frames).toBe(60);
     expect(bytewise.frames).toBe(60);
     expect(bytewise.seconds).toBeCloseTo(60 * 0.024, 6);
-    expect(probe(file.subarray(0, 1000), file.length)).toMatchObject({ format: "mp3" });
+    expect(probe(file.subarray(0, 1000), file.length)).toBe("more");
+    expect(probe(file, file.length)).toMatchObject({ format: "mp3" });
   });
 
   it("ask for more until it knows, and give up on anything else", () => {
@@ -2005,7 +2161,10 @@ describe("Platform v0.25", () => {
 });
 
 describe("background transcription (phase 2)", () => {
-  const PIECE = "chunk_rec-bg_0";
+  let PIECE = "";
+  beforeAll(async () => {
+    PIECE = await keyFor(SECOND, "rec-bg");
+  });
   const start = (userId: string, body: Uint8Array = SECOND) =>
     call("/stt/jobs?meeting_id=m-bg", {
       method: "POST",
@@ -2159,9 +2318,10 @@ describe("the app and server contract (contract/transcription.json)", () => {
     expect(MAX_UPLOAD_BYTES).toBe(contract.maxUploadBytes);
     expect(contract.maxSeconds).toBe(4 * 3600);
     const named = new RegExp(contract.chunkPattern);
-    for (const key of ["chunk_rec-1_00ff", "chunk_a.b:c-d_1.r2", `chunk_${"x".repeat(104)}`])
+    const digest = "0123456789abcdef";
+    for (const key of [`chunk_rec-1_${digest}`, `chunk_a.b:c-d_${digest}`, `chunk_${"x".repeat(79)}_${digest}`])
       expect(named.test(key), key).toBe(true);
-    for (const key of ["chunk_", "chunk_a b", "key_1", `chunk_${"x".repeat(105)}`])
+    for (const key of ["chunk_rec-1_00ff", `chunk_a b_${digest}`, `key_1_${digest}`, `chunk_${"x".repeat(80)}_${digest}`])
       expect(named.test(key), key).toBe(false);
   });
 

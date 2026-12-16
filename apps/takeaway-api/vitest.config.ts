@@ -25,6 +25,7 @@ const received = [];
 const seen = new Set();
 const admits = new Map();
 const asked = [];
+const keys = new Set();
 const generates = new Map();
 const generated = [];
 const alerts = [];
@@ -58,15 +59,19 @@ export class AppApi extends OldAppApi {
   async admitWork(token, work) {
     proof(token);
     const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
-    asked.push({ userId, work });
     const set = admits.get(userId);
+    // Like v0.25: a key it has seen gets its hold back at once, held, reported or run out, with no
+    // allowance check. Only a new key is held, so tests can tell a fresh hold from a reused one.
+    const fresh = !work.key || !keys.has(userId + ' ' + work.key);
+    asked.push({ userId, work, fresh });
     // A list is answered in turn, its last answer from then on.
     if (Array.isArray(set)) return set.length > 1 ? set.shift() : set[0];
-    // Like v0.24: a key always gets the same hold back.
+    if (work.key) keys.add(userId + ' ' + work.key);
     return set ?? { ok: true, allowance: allowance(userId), ...(work.key ? { hold: 'hold_k_' + work.key } : {}) };
   }
   async setAdmit(userId, answer) { admits.set(userId, answer); }
   async asked(userId) { return asked.filter((a) => a.userId === userId).map((a) => a.work); }
+  async admissions(userId) { return asked.filter((a) => a.userId === userId).map((a) => [a.work.key, a.fresh]); }
   async setGenerate(userId, answer) { generates.set(userId, answer); }
   async generated(userId) { return generated.filter((g) => g.userId === userId).map((g) => g.work); }
   async alerts() { return alerts.splice(0); }

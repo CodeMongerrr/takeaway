@@ -4,6 +4,10 @@
 
 /** The most of a body read before admission: enough for an ID3 tag with a small cover. */
 export const MAX_PREFIX_BYTES = 1 << 20;
+/** Frames read before admission: the first one's VBR header, and whether the bitrate changes. */
+const PROBE_FRAMES = 16;
+/** The longest a piece may be, as the Worker refuses anything longer. */
+const MAX_ESTIMATE_SECONDS = 4 * 3600;
 
 /** Kilobits a second of MPEG-1 and MPEG-2/2.5 Layer III, by bitrate index. */
 const V1_KBPS = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
@@ -34,17 +38,47 @@ function frameAt(b: Uint8Array, i: number): Frame | null {
   return { length, samples, sampleRate, kbps };
 }
 
+/** Bytes after the first frame that aren't frames: an ID3v1 or APE tag and some padding, no more. */
+export const MAX_JUNK_BYTES = 16 * 1024;
+
+/**
+ * The frame count a Xing, Info or VBRI header in the first frame declares, which encoders write for
+ * variable bitrate files. Undefined when there is none or `b` doesn't hold enough of the frame yet.
+ */
+function declaredFrames(b: Uint8Array, i: number, frame: Frame): number | undefined {
+  const be32 = (at: number) =>
+    at + 4 <= b.length
+      ? ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0
+      : undefined;
+  const mono = ((b[i + 3] >> 6) & 3) === 3;
+  const side = frame.samples === 1152 ? (mono ? 17 : 32) : mono ? 9 : 17;
+  const xing = i + 4 + side;
+  const tag = String.fromCharCode(...b.subarray(xing, xing + 4));
+  if (tag === "Xing" || tag === "Info") {
+    const flags = be32(xing + 4);
+    return flags !== undefined && flags & 1 ? be32(xing + 8) : undefined;
+  }
+  if (String.fromCharCode(...b.subarray(i + 36, i + 40)) === "VBRI") return be32(i + 50);
+  return undefined;
+}
+
 /**
  * Layer III frames counted as bytes arrive, in any chunking. Bytes between frames are skipped a
- * byte at a time until a header turns up again, as a decoder resyncs, so they add no time.
+ * byte at a time until a header turns up again, as a decoder resyncs, and counted as junk: past
+ * MAX_JUNK_BYTES the upload is refused, so audio a frame count can't see can't ride along.
  */
 export class Mp3Frames {
   seconds = 0;
   frames = 0;
-  /** The first frame's bitrate, for the length before the rest has arrived. */
-  kbps = 0;
+  /** The lowest and highest bitrate seen, in kbps. They differ in a variable bitrate file. */
+  minKbps = Infinity;
+  maxKbps = 0;
+  /** The length the first frame declares for the whole file, in seconds, when it has a VBR header. */
+  declaredSeconds?: number;
   /** Bytes before the first frame that were neither an ID3 tag nor a frame. */
   junkBeforeFirst = 0;
+  /** Bytes after the first frame that weren't frames. */
+  junkAfterFirst = 0;
   private carry = new Uint8Array(0);
   private skip = 0;
   private atStart = true;
@@ -67,13 +101,13 @@ export class Mp3Frames {
       if (this.atStart) {
         if (buf.length - i < 10) break;
         this.atStart = false;
-        if (buf[i] === 0x49 && buf[i + 1] === 0x44 && buf[i + 2] === 0x33) {
-          // ID3v2: a syncsafe size after the flags, plus a footer when flagged.
+        const id3 = buf[i] === 0x49 && buf[i + 1] === 0x44 && buf[i + 2] === 0x33;
+        // ID3v2: versions below 0xFF, then a size in four bytes of seven bits each.
+        const syncsafe =
+          buf[i + 3] < 0xff && buf[i + 4] < 0xff && [6, 7, 8, 9].every((n) => buf[i + n] < 0x80);
+        if (id3 && syncsafe) {
           const size =
-            ((buf[i + 6] & 0x7f) << 21) |
-            ((buf[i + 7] & 0x7f) << 14) |
-            ((buf[i + 8] & 0x7f) << 7) |
-            (buf[i + 9] & 0x7f);
+            (buf[i + 6] << 21) | (buf[i + 7] << 14) | (buf[i + 8] << 7) | buf[i + 9];
           i += 10 + size + (buf[i + 5] & 0x10 ? 10 : 0);
           continue;
         }
@@ -81,11 +115,20 @@ export class Mp3Frames {
       if (buf.length - i < 4) break;
       const frame = frameAt(buf, i);
       if (!frame) {
-        if (!this.frames) this.junkBeforeFirst++;
+        if (this.frames) this.junkAfterFirst++;
+        else this.junkBeforeFirst++;
         i++;
         continue;
       }
-      if (!this.frames) this.kbps = frame.kbps;
+      if (!this.frames) {
+        // Its VBR header, if any, sits in the first 54 bytes.
+        if (buf.length - i < Math.min(frame.length, 54)) break;
+        const frames = declaredFrames(buf, i, frame);
+        if (frames !== undefined)
+          this.declaredSeconds = (frames * frame.samples) / frame.sampleRate;
+      }
+      this.minKbps = Math.min(this.minKbps, frame.kbps);
+      this.maxKbps = Math.max(this.maxKbps, frame.kbps);
       this.frames++;
       this.seconds += frame.samples / frame.sampleRate;
       i += frame.length;
@@ -115,8 +158,17 @@ function wav(b: Uint8Array, size: number): Probed | "more" | null {
     const id = String.fromCharCode(...b.subarray(at, at + 4));
     const length = view.getUint32(at + 4, true);
     if (id === "fmt ") {
+      // A second format chunk could say a different rate from the one the decoder uses.
+      if (byteRate) return null;
       if (at + 24 > b.length) return "more";
       const format = view.getUint16(at + 8, true);
+      if (format === 0xfffe) {
+        // Extensible: plain PCM or float only, read from the subformat's first two bytes.
+        if (at + 34 > b.length) return "more";
+        const sub = view.getUint16(at + 32, true);
+        if (length < 40 || view.getUint16(at + 24, true) < 22 || (sub !== 1 && sub !== 3))
+          return null;
+      }
       const channels = view.getUint16(at + 10, true);
       const rate = view.getUint32(at + 12, true);
       const bits = view.getUint16(at + 22, true);
@@ -152,9 +204,18 @@ export function probe(prefix: Uint8Array, size: number): Probed | "more" | null 
   }
   const frames = new Mp3Frames();
   frames.feed(prefix);
+  const stop = whole || prefix.length >= MAX_PREFIX_BYTES;
   // An MP3 starts with its tag or its first frame; anything before that isn't one of ours.
-  if (frames.junkBeforeFirst) return null;
-  if (!frames.frames)
-    return whole || prefix.length >= MAX_PREFIX_BYTES ? null : "more";
-  return { format: "mp3", seconds: (size * 8) / (frames.kbps * 1000), frames };
+  if (frames.junkBeforeFirst || frames.junkAfterFirst > MAX_JUNK_BYTES) return null;
+  // Enough frames to tell a constant bitrate from a variable one.
+  if (frames.frames < PROBE_FRAMES && !stop) return "more";
+  if (!frames.frames) return null;
+  const seconds =
+    frames.declaredSeconds ??
+    (frames.minKbps === frames.maxKbps
+      ? (size * 8) / (frames.minKbps * 1000)
+      : // Variable bitrate with no header saying its length: as if it all ran at the lowest
+        // bitrate seen, but at least 32 kbps, so a long file isn't refused as over four hours.
+        Math.min((size * 8) / (Math.max(32, frames.minKbps) * 1000), MAX_ESTIMATE_SECONDS));
+  return { format: "mp3", seconds, frames };
 }

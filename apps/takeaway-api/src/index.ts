@@ -23,7 +23,7 @@ import {
   type PlanChange,
   type Revocation,
 } from "./platform";
-import { MAX_PREFIX_BYTES, probe, type Mp3Frames } from "./audio";
+import { MAX_JUNK_BYTES, MAX_PREFIX_BYTES, probe, type Mp3Frames } from "./audio";
 
 const SONIOX = "https://api.soniox.com/v1";
 /** Soniox's file model, unless the deployment names another in SONIOX_MODEL. */
@@ -66,12 +66,17 @@ const MAX_INVITES_BODY_BYTES = 16 * 1024;
 /** How often an unknown signing key may send us to the issuer for its keys. */
 const JWKS_REFETCH_MS = 60_000;
 /**
- * The app's fixed name for one piece of one recording, `chunk_<recording>_<n>`. It is Platform's
- * key for the hold and the usage id, so a retried piece is held and billed once (v0.24). The
- * longest is 110, leaving room for the suffixes below within Platform's 120.
+ * The app's fixed name for one piece of one recording, `chunk_<recording>_<digest>`, where the
+ * digest is the first 16 hex of the body's SHA-256, checked here as the body streams. It is
+ * Platform's key for the hold and the usage id, so a retried piece is held and billed once (v0.24).
  */
-const CHUNK_KEY = /^chunk_[\w.:-]{1,104}$/;
-// A try's `.rN` keeps it within Platform's 120 for any N under a million.
+const CHUNK_KEY = /^chunk_[\w.:-]{1,79}_[0-9a-f]{16}$/;
+// The name is at most 102, so a try's `.rN` keeps it within Platform's 120 for any N under 10^15.
+
+/** Platform's key for try `n` of a piece. */
+const attemptId = (key: string, n: number) => (n ? `${key}.r${n}` : key);
+/** The piece's own name, from a try's key. */
+const pieceOf = (id: string) => id.replace(/\.r\d+$/, "");
 
 /** The header Soniox sends back on its callback, carrying SONIOX_WEBHOOK_SECRET. */
 const WEBHOOK_HEADER = "x-takeaway-webhook";
@@ -93,16 +98,28 @@ export interface Job {
   durationMs?: number;
   /** When the app first read the transcript. */
   delivered?: number;
+  /** Started by POST /stt/jobs, so the app will read its transcript; else nobody will. */
+  background?: boolean;
 }
 
 /** The latest try of one piece, by its key. */
 interface Attempt {
   n: number;
+  /** Its hold was ended at zero with no request for it still running, so the next try is new. */
   zeroed: boolean;
+  /** Its real usage is on the ledger: every repeat is a repeat, never a new try. */
+  reported?: boolean;
+  /** The piece's held seconds; a different length under the same name is a new try. */
+  seconds?: number;
+  /** When each request for this try started, while it runs. */
+  running?: number[];
   at: number;
 }
-/** Past any retry of a piece, the app's 5 included, so its tries can be forgotten. */
-const ATTEMPT_TTL_MS = 7 * 86_400_000;
+/**
+ * Past Platform's 30-day memory of keys and usage ids, so a forgotten try's key is never re-admitted
+ * against a hold Platform already settled.
+ */
+const ATTEMPT_TTL_MS = 31 * 86_400_000;
 
 /** A request's share of a pool, kept from admission until its usage is on the ledger. */
 interface Hold {
@@ -177,21 +194,58 @@ export class UserState extends DurableObject<Env> {
   }
 
   /**
-   * The Platform key to hold this try of a piece under. A try ended with a zero report is finished
-   * (v0.25: re-admitting its key holds nothing), so the next one runs as `<key>.r1`, `.r2`, ...
-   * Any other repeat, a lost answer or the same piece twice at once, reuses the try's key, so
-   * it is held and billed once.
+   * Starts a request for a piece: the Platform key to hold it under, and the start to hand back
+   * to finishAttempt. A try ended at zero is finished (v0.25: re-admitting its key holds nothing),
+   * so the next one runs as `<key>.r1`, `.r2`, ... A billed try is never tried anew: its repeats
+   * reuse its key and are dropped as repeats. A different length under the same name is a new
+   * try. Anything else, a lost answer or the same piece twice at once, shares the current try.
    */
-  async attemptKey(key: string): Promise<string> {
+  async beginAttempt(key: string, seconds: number): Promise<{ id: string; started: number }> {
+    const name = `chunk:${key}`;
+    const now = Date.now();
+    const last = await this.ctx.storage.get<Attempt>(name);
+    const fresh =
+      !!last &&
+      ((last.zeroed && !last.reported) ||
+        (last.seconds !== undefined && last.seconds !== seconds));
+    const running = fresh ? [] : (last?.running ?? []).filter((t) => t > now - LONGEST_REQUEST_MS);
+    const attempt: Attempt = {
+      n: !last ? 0 : fresh ? last.n + 1 : last.n,
+      zeroed: false,
+      reported: fresh ? false : last?.reported,
+      seconds,
+      running: [...running, now],
+      at: now,
+    };
+    await this.ctx.storage.put(name, attempt);
+    if ((await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(now + 86_400_000);
+    return { id: attemptId(key, attempt.n), started: now };
+  }
+
+  /**
+   * A request for try `id` ended: `reported` once its usage is on the ledger, `zeroed` when it
+   * ended its hold at zero, `left` when it neither billed nor ended anything (a job runs on).
+   * A try is only finished at zero once no other request for it is still running and none billed.
+   */
+  async finishAttempt(
+    key: string,
+    id: string,
+    outcome: "reported" | "zeroed" | "left",
+    started?: number,
+  ) {
     const name = `chunk:${key}`;
     const last = await this.ctx.storage.get<Attempt>(name);
-    const n = !last ? 0 : last.zeroed ? last.n + 1 : last.n;
-    if (!last || last.zeroed) {
-      await this.ctx.storage.put(name, { n, zeroed: false, at: Date.now() });
-      if ((await this.ctx.storage.getAlarm()) === null)
-        await this.ctx.storage.setAlarm(Date.now() + 86_400_000);
-    }
-    return n ? `${key}.r${n}` : key;
+    if (!last || attemptId(key, last.n) !== id) return;
+    const running = (last.running ?? []).filter((t) => t !== started);
+    await this.ctx.storage.put(name, {
+      ...last,
+      running,
+      reported: last.reported || outcome === "reported",
+      zeroed:
+        last.zeroed ||
+        (outcome === "zeroed" && !last.reported && running.length === 0),
+    });
   }
 
   /** This user's background job for a try, if it has one. Another user's id finds nothing. */
@@ -220,14 +274,6 @@ export class UserState extends DurableObject<Env> {
     const job = await this.ctx.storage.get<Job>(`job:${id}`);
     if (job && !job.delivered)
       await this.ctx.storage.put(`job:${id}`, { ...job, delivered: Date.now() });
-  }
-
-  /** The try `attempt` of `key` was ended with a zero report. */
-  async attemptEnded(key: string, attempt: string) {
-    const name = `chunk:${key}`;
-    const last = await this.ctx.storage.get<Attempt>(name);
-    if (last && (last.n ? `${key}.r${last.n}` : key) === attempt)
-      await this.ctx.storage.put(name, { ...last, zeroed: true });
   }
 
   private async revoked(claims: AccessClaims) {
@@ -488,8 +534,11 @@ export interface Piece {
   size: number;
   /** Its real length, as held. */
   seconds: number;
-  /** True once an MP3 has played past what was held, and the upload was cut off for it. */
-  overran: () => boolean;
+  /**
+   * The answer once the upload was cut off before Soniox had it all: an MP3 that played past its
+   * hold or carried bytes that aren't frames, or a body whose digest isn't the one its name says.
+   */
+  refused: () => Response | undefined;
   /** The app's fixed name for it, when it sends one. */
   key?: string;
 }
@@ -532,27 +581,57 @@ async function readPiece(req: Request): Promise<Piece | Response> {
   const frames: Mp3Frames | undefined =
     probed.format === "mp3" ? probed.frames : undefined;
   const most = seconds * LENGTH_SLACK + LENGTH_SLACK_SECONDS;
-  let overran = false;
-  const key = req.headers.get("x-takeaway-chunk") ?? "";
+  const named = req.headers.get("x-takeaway-chunk") ?? "";
+  const key = CHUNK_KEY.test(named) ? named : undefined;
+  // The name ends in the first 16 hex of the body's SHA-256: the server checks it, so a name billed
+  // once can never carry other audio.
+  const digest = key ? new crypto.DigestStream("SHA-256") : undefined;
+  const hashing = digest?.getWriter();
+  for (const part of head) hashing?.write(part).catch(() => {});
+  let refused: Response | undefined;
+  const refuse = (answer: Response, c: ReadableStreamDefaultController<Uint8Array>) => {
+    refused = answer;
+    reader.cancel().catch(() => {});
+    c.error(new Error("refused"));
+  };
   return {
     size,
     seconds,
-    overran: () => overran,
-    key: CHUNK_KEY.test(key) ? key : undefined,
+    refused: () => refused,
+    key,
     body: new ReadableStream<Uint8Array>({
       start(c) {
         for (const part of head) c.enqueue(part);
       },
       async pull(c) {
         const read = await reader.read();
-        if (read.done) return c.close();
-        frames?.feed(read.value);
-        if (frames && frames.seconds > most) {
-          // More audio than was held: stop before Soniox has it all, so nothing runs unbilled.
-          overran = true;
-          reader.cancel().catch(() => {});
-          return c.error(new Error("longer than held"));
+        if (read.done) {
+          if (digest && hashing) {
+            await hashing.close();
+            const hex = [...new Uint8Array(await digest.digest)]
+              .map((byte) => byte.toString(16).padStart(2, "0"))
+              .join("");
+            if (!key!.endsWith(`_${hex.slice(0, 16)}`))
+              return refuse(
+                transcriptionError("bad_request", 400, "the piece's name doesn't match its audio"),
+                c,
+              );
+          }
+          return c.close();
         }
+        hashing?.write(read.value).catch(() => {});
+        frames?.feed(read.value);
+        // Stop before Soniox has it all, so nothing runs unbilled.
+        if (frames && frames.seconds > most)
+          return refuse(
+            transcriptionError("too_long", 422, "the recording plays longer than its file says"),
+            c,
+          );
+        if (frames && frames.junkAfterFirst > MAX_JUNK_BYTES)
+          return refuse(
+            transcriptionError("rejected_format", 415, "send the recording as MP3 or WAV audio"),
+            c,
+          );
         c.enqueue(read.value);
       },
       cancel: (reason) => reader.cancel(reason),
@@ -565,10 +644,22 @@ interface Billing {
   reported: boolean;
   /** A background job's Soniox ids once it's running, so the request leaves them be. */
   started?: { job: string; file: string };
+  /**
+   * The Soniox job outlived this request (it timed out waiting), so it was left running: its
+   * Durable Object record gets it billed when it finishes, by callback, poll or sweep.
+   */
+  left?: boolean;
+  /** This request recorded its Soniox job, so it may end that record; never another's. */
+  registered?: boolean;
 }
+
+/** A keyed, held piece's Soniox job, recorded as soon as it exists, so it is billed even if this request dies. */
+type Register = (job: string, file: string) => Promise<void>;
 
 /** Run as a background job: Soniox calls back, and the app polls for the result. */
 interface Background {
+  /** Answer 202 as soon as Soniox has the job, rather than waiting for it. */
+  detach: boolean;
   /** `<userId>/<try>`, so a callback or the sweep finds whose job it is. */
   reference: string;
   /** Where Soniox calls when the job ends, with the secret header; absent without a secret. */
@@ -637,6 +728,7 @@ async function transcribe(
   /** Platform's hold for this piece, ended by the usage message that carries it back. */
   hold?: string,
   background?: Background,
+  register?: Register,
 ): Promise<Response> {
   const { size, key } = piece;
   const query = new URL(req.url).searchParams;
@@ -679,8 +771,8 @@ async function transcribe(
     // This also times the app's own upload.
     signal: AbortSignal.timeout(uploadTimeout(size)),
   }).catch(() => null); // the app hung up, sent less than its Content-Length, or more audio than held
-  if (piece.overran())
-    return transcriptionError("too_long", 422, "the recording plays longer than its file says");
+  const refused = piece.refused();
+  if (refused) return refused;
   if (!uploaded) return unavailable();
   if (!uploaded.ok) {
     console.error("soniox upload failed", uploaded.status);
@@ -727,7 +819,8 @@ async function transcribe(
       return fail("soniox_failed", { step: "create", status: created?.status });
     }
     jobId = (await created.json<{ id: string }>()).id;
-    if (background) {
+    await register?.(jobId, fileId);
+    if (background?.detach) {
       // Soniox works on without this request; the job is settled by its callback, a poll or the sweep.
       billing.started = { job: jobId, file: fileId };
       return Response.json({ id: key }, { status: 202 });
@@ -745,7 +838,11 @@ async function transcribe(
       else console.error("soniox poll failed", polled?.status);
       if (job?.status === "completed" || job?.status === "error") break;
       // Soniox never said it finished, so nothing is billed and the app tries again.
-      if (Date.now() > until) return fail("soniox_timeout");
+      if (Date.now() > until) {
+        // A recorded job finishes and is billed later; an unrecorded one is deleted unbilled.
+        if (register) billing.left = true;
+        return fail("soniox_timeout");
+      }
       await new Promise((done) => setTimeout(done, wait));
     }
     if (job.status !== "completed") {
@@ -765,8 +862,11 @@ async function transcribe(
       ref,
       hold,
     );
-    const report = () => {
+    const report = async () => {
       billing.reported = true;
+      // A recorded job is billed once, here or by its callback, a poll or the sweep, whichever first.
+      if (register && !(await user(env, userId).endJob(key!, "done", job!.audio_duration_ms ?? 0)))
+        return;
       ctx.waitUntil(
         twice(() =>
           env.PLATFORM_LEDGER.sendBatch(messages.map((body) => ({ body }))),
@@ -775,7 +875,7 @@ async function transcribe(
     };
     // Without a fixed name a retry would be billed again, so an older app's piece is billed only
     // once its transcript is read, as before.
-    if (key) report();
+    if (key) await report();
 
     let transcript: Response | null = null;
     for (const wait of [0, 1000, 2000]) {
@@ -794,13 +894,13 @@ async function transcribe(
       });
     }
     const { tokens } = await transcript.json<{ tokens: SonioxToken[] }>();
-    if (!key) report();
+    if (!key) await report();
 
     return transcriptResponse(tokens, seconds);
   } finally {
     // The recording leaves Soniox before the app gets its answer, and under waitUntil if the app
     // has hung up by now. A request cut off before this line is caught by the sweep.
-    if (!billing.started) {
+    if (!billing.started && !billing.left) {
       const removed = removeJobAndFile(env, jobId, fileId);
       ctx.waitUntil(removed);
       await removed;
@@ -856,6 +956,7 @@ export async function settleJob(
             .map((body) => ({ body })),
         ),
       ).catch((e) => console.error("ledger send failed", e));
+      await me.finishAttempt(pieceOf(id), id, "reported").catch(() => {});
       await waitUntil(removeAtSoniox(env, `files/${job.file}`));
     }
   } else if (soniox?.status === "error" || late) {
@@ -864,8 +965,7 @@ export async function settleJob(
       if (late) await waitUntil(alert(env, "soniox_timeout", { step: "job" }));
       // Cancelled or failed, so nothing ran to bill, and the next try needs a fresh hold.
       if (ended.hold) {
-        const chunk = id.replace(/\.r\d+$/, "");
-        await me.attemptEnded(chunk, id).catch(() => {});
+        await me.finishAttempt(pieceOf(id), id, "zeroed").catch(() => {});
         await zeroReport(env, userId, ended.hold, ended.ref, id);
       }
       await waitUntil(removeJobAndFile(env, job.soniox, job.file));
@@ -1156,6 +1256,8 @@ export async function sweepSoniox(env: Env) {
           const spent =
             !job ||
             job.state === "failed" ||
+            // A /stt/listen job left running: nobody reads its transcript once it's billed.
+            (job.state === "done" && !job.background) ||
             (job.delivered !== undefined && now - job.delivered > DELIVERED_KEEP_MS) ||
             (job.state === "done" && now - job.at > JOB_CANCEL_MS);
           if (spent && !(await removeAtSoniox(env, `${kind}/${item.id}`))) undeleted++;
@@ -1697,15 +1799,27 @@ export default {
       const { seconds } = piece;
       const chunk = piece.key;
       // Platform's key for this try: the piece's own, or `.rN` once an earlier try was ended.
-      const key = chunk && env.PLATFORM ? await me.attemptKey(chunk) : chunk;
+      const attempt = chunk && env.PLATFORM ? await me.beginAttempt(chunk, seconds) : undefined;
+      const key = attempt?.id ?? chunk;
       piece.key = key;
+      const finish = (outcome: "reported" | "zeroed" | "left") =>
+        chunk && attempt
+          ? me.finishAttempt(chunk, attempt.id, outcome, attempt.started).catch(() => {})
+          : Promise.resolve();
       // The same try sent again, after a restart or a lost answer: its job is already under way.
       if (background && key && (await me.job(key))) {
         piece.body.cancel().catch(() => {});
+        await finish("left");
         return Response.json({ id: key }, { status: 202 });
       }
-      const admitted = await admitRecording(req, env, token, seconds, key);
-      if (admitted && !admitted.ok) return refusedResponse(admitted);
+      const admitted = await admitRecording(req, env, token, seconds, key).catch(async (e) => {
+        await finish("left");
+        throw e;
+      });
+      if (admitted && !admitted.ok) {
+        await finish("left");
+        return refusedResponse(admitted);
+      }
       let release = () => {};
       // With Platform's hold (v0.18) Platform holds the time and caps two at once. Without it,
       // the user's Durable Object does both: it hears a sign-out within seconds and holds a guess
@@ -1725,11 +1839,13 @@ export default {
       // Under waitUntil, so the usage is reported and any hold let go even when the app hangs up.
       const hold = admitted?.hold;
       // In the background only under Platform's hold, which lasts past this request. shortcut: a
-      // copy without Platform answers the job at once, as /stt/listen does; give its Durable
+      // copy without Platform answers /stt/jobs at once, as /stt/listen does; give its Durable
       // Object holds a job's lifetime if self-run copies need background jobs.
+      // Any keyed, held job carries its owner, so a callback or the sweep can settle it.
       const job: Background | undefined =
-        background && hold && key
+        hold && key
           ? {
+              detach: background,
               reference: `${claims.sub}/${key}`,
               ...(env.SONIOX_WEBHOOK_SECRET
                 ? {
@@ -1744,23 +1860,35 @@ export default {
       // Work Soniox finished is reported at its real length; anything else ends the hold at zero.
       const billing: Billing = { reported: false };
       const failed = async () => {
-        if (!hold || billing.reported) return;
-        if (chunk && key) await me.attemptEnded(chunk, key).catch(() => {});
+        if (!hold) return finish("left");
+        if (billing.registered && key) await me.endJob(key, "failed").catch(() => {});
+        await finish("zeroed");
         await endHold(req, env, claims.sub, hold, key);
       };
-      const work = transcribe(req, piece, env, ctx, claims.sub, billing, hold, job)
-        .then(
-          async (res) => {
-            if (billing.started && key)
-              await me.putJob(key, {
-                soniox: billing.started.job,
-                file: billing.started.file,
+      // Every keyed, held job is recorded the moment Soniox has it, so a timeout, a hang-up or
+      // this Worker dying can't leave finished work unbilled.
+      const register: Register | undefined =
+        hold && key
+          ? (soniox, file) => {
+              billing.registered = true;
+              return me.putJob(key, {
+                soniox,
+                file,
                 hold,
                 ref: meetingRef(new URL(req.url).searchParams) ?? `mtg_${crypto.randomUUID()}`,
                 at: Date.now(),
                 state: "running",
+                background,
               });
+            }
+          : undefined;
+      const work = transcribe(req, piece, env, ctx, claims.sub, billing, hold, job, register)
+        .then(
+          async (res) => {
+            if (billing.reported) await finish("reported");
+            else if (billing.started || billing.left) await finish("left");
             else if (!res.ok) await failed();
+            else await finish("left");
             return res;
           },
           async (e) => {

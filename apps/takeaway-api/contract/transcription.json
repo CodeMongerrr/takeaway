@@ -1,5 +1,5 @@
 {
-  "$comment": "The hosted transcription contract between the Takeaway apps and the Worker. Both sides test against this file: apps/takeaway-api/test and crates/speech-client. Change it only together.",
+  "$comment": "The hosted transcription contract between the Takeaway apps and the Worker. Both sides test against this file: apps/takeaway-api/test and crates/speech-client. Change it only together. The chunk name ends in the first 16 hex of the body's SHA-256, which the server checks.",
   "version": 1,
   "maxUploadBytes": 99614720,
   "formats": [
@@ -8,7 +8,7 @@
   ],
   "maxSeconds": 14400,
   "chunkHeader": "x-takeaway-chunk",
-  "chunkPattern": "^chunk_[A-Za-z0-9_.:-]{1,104}$",
+  "chunkPattern": "^chunk_[A-Za-z0-9_.:-]{1,79}_[0-9a-f]{16}$",
   "routes": {
     "submit": "POST /stt/jobs",
     "poll": "GET /stt/jobs/{id}",
