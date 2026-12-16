@@ -242,8 +242,14 @@ fn a_piece_keeps_its_chunk_key_across_retries_and_another_piece_gets_its_own() {
     assert_eq!(key(&first), key(&again));
     assert_ne!(key(&first), key(&other));
     assert!(key(&first).starts_with("chunk_rec1.._"));
+    // The digest the server checks: SHA-256 of "the same audio", first 16 hex.
+    assert!(
+        key(&first).ends_with("_ef8f5c4d11553afc"),
+        "{}",
+        key(&first)
+    );
     let long = super::direct::chunk_key(&"x".repeat(500), first.to_str().unwrap()).unwrap();
-    assert!(long.len() <= 110);
+    assert!(long.len() <= 102);
     assert!(
         long.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
@@ -1446,4 +1452,74 @@ async fn channel_split_drop_aborts_in_flight_split_and_cleans_up_temp_files() {
         vec![source_path],
         "aborted split must clean up temporary channel files"
     );
+}
+
+#[derive(Clone, Default)]
+struct NamingProxy {
+    names: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+/// Plays the hosted API: notes each piece's name, never answers the first, answers the rest.
+async fn naming_proxy(
+    State(state): State<NamingProxy>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let first = {
+        let mut names = state.names.lock().unwrap();
+        let name = headers
+            .get("x-takeaway-chunk")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        names.push(name.to_owned());
+        names.len() == 1
+    };
+    if first {
+        pending::<()>().await;
+    }
+    axum::Json(serde_json::json!({ "metadata": {}, "results": { "channels": [] } })).into_response()
+}
+
+#[tokio::test]
+async fn a_hosted_piece_retried_after_a_timeout_carries_the_same_name() {
+    let state = NamingProxy::default();
+    let app = Router::new()
+        .fallback(naming_proxy)
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let audio = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    write_test_wav(audio.path());
+    let params = BatchParams {
+        session_id: "timeout-test".to_string(),
+        provider: super::super::BatchProvider::Takeaway,
+        file_path: audio.path().to_string_lossy().into_owned(),
+        model: None,
+        base_url: format!("http://{address}/stt"),
+        api_key: "test".to_string(),
+        languages: vec![],
+        keywords: vec![],
+        num_speakers: None,
+        min_speakers: None,
+        max_speakers: None,
+        known_speakers: vec![],
+    };
+    let attempt = || {
+        run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
+            "takeaway",
+            params.clone(),
+            speech_interface::ListenParams::default(),
+            Duration::from_secs(1),
+        )
+    };
+    assert!(attempt().await.is_err(), "the first try times out");
+    attempt().await.unwrap();
+    let names = state.names.lock().unwrap().clone();
+    assert_eq!(names.len(), 2);
+    assert!(names[0].starts_with("chunk_timeout-test_"), "{names:?}");
+    assert_eq!(names[0], names[1]);
+    server.abort();
 }

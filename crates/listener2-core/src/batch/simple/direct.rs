@@ -564,31 +564,35 @@ pub(super) fn hosted_reencodes(file_path: &str) -> bool {
     !hosted_takes_as_is(file_path) || audio_channels(file_path).is_some_and(|channels| channels > 1)
 }
 
-/// The hosted API's fixed name for one upload, `chunk_<recording>_<n>` with `n` a hash of its
-/// bytes. A retry of the same piece, even after a restart, gets the same name, so the server holds
-/// and bills it once (Platform v0.24); a different piece, segment or channel gets another.
-/// FNV-1a, since it only has to tell one recording's pieces apart and never changes between builds.
+/// The hosted API's fixed name for one upload, `chunk_<recording>_<digest>`, with `digest` the
+/// first 16 hex of the upload's SHA-256. A retry of the same piece, even after a restart, gets the
+/// same name, so the server holds and bills it once (Platform v0.24); a different piece, segment
+/// or channel gets another. The server hashes the body too and refuses a name that doesn't match,
+/// so a name billed once can never carry other audio.
 pub(super) fn chunk_key(session_id: &str, file_path: &str) -> Option<String> {
+    use sha2::Digest;
     use std::io::Read;
     let mut file = std::fs::File::open(file_path).ok()?;
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash = sha2::Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer).ok()?;
         if read == 0 {
             break;
         }
-        for &byte in &buffer[..read] {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
+        hash.update(&buffer[..read]);
     }
-    // The server takes `chunk_` and up to 104 of `A-Za-z0-9_.:-`.
+    let digest: String = hash.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // The server takes `chunk_`, up to 79 of `A-Za-z0-9_.:-`, then `_` and the digest.
     let recording: String = session_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || "_.:-".contains(*c))
-        .take(87)
+        .take(79)
         .collect();
-    Some(format!("chunk_{recording}_{hash:016x}"))
+    Some(format!("chunk_{recording}_{digest}"))
 }
 
 pub(super) fn direct_batch_timeout_for_audio(audio_duration: Option<Duration>) -> Duration {
