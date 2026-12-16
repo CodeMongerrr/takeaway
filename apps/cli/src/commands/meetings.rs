@@ -61,7 +61,7 @@ pub async fn run(db: &takeaway_db_core::Db, command: MeetingCommand, json: bool)
                     folder_path: folder,
                     limit: Some(limit),
                     offset: Some(offset),
-                    include_locked: false,
+                    open_locked: None,
                 },
             )
             .await?;
@@ -185,7 +185,7 @@ pub async fn run(db: &takeaway_db_core::Db, command: MeetingCommand, json: bool)
                     meeting_id: id,
                     limit: Some(limit),
                     offset: Some(offset),
-                    include_locked: false,
+                    open_locked: None,
                 },
             )
             .await?;

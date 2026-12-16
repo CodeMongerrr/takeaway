@@ -442,6 +442,116 @@ async fn chat_read_tools_hide_a_locked_note_until_it_is_revealed() {
 }
 
 #[tokio::test]
+async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
+    let fixture = Fixture::new().await;
+    let id = fixture.session.0.to_string();
+    fixture
+        .sql(
+            "UPDATE sessions SET title = 'Secret merger', folder_path = 'Legal', series_id = 'series-lock', locked = 1 WHERE id = ?",
+            vec![json!(id)],
+        )
+        .await;
+    fixture
+        .sql(
+            "INSERT INTO sessions (id, title, series_id) VALUES ('open-sync', 'Weekly sync', 'series-lock')",
+            vec![],
+        )
+        .await;
+    fixture
+        .sql(
+            "INSERT INTO folders (id, path) VALUES ('legal', 'Legal')",
+            vec![],
+        )
+        .await;
+    let execute = super::tools::executor(fixture.runtime.clone(), Default::default());
+    // Everything chat would send the provider: tool outputs and the folder mention's context.
+    let sent = || async {
+        let in_legal = super::ai::ToolContext {
+            folders: vec!["Legal".into()],
+            ..Default::default()
+        };
+        let calls = [
+            (
+                super::ai::MeetingTool::ListMeetings(Default::default()),
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::GetRecurringMeetingHistory(
+                    serde_json::from_value(json!({"meeting_id": "open-sync"})).unwrap(),
+                ),
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::ListFolders {
+                    query: None,
+                    limit: None,
+                    offset: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::SearchMeetings {
+                    query: None,
+                    filters: None,
+                    limit: None,
+                },
+                in_legal.clone(),
+            ),
+            (
+                super::ai::MeetingTool::SearchMeetings {
+                    query: Some("merger".into()),
+                    filters: None,
+                    limit: None,
+                },
+                in_legal,
+            ),
+        ];
+        let mut sent = Vec::new();
+        for (tool, context) in calls {
+            sent.push(
+                execute(tool, context, CancellationToken::new())
+                    .await
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+        let mention = crate::chat::composer::ContextRef {
+            kind: crate::chat::search::MentionKind::Folder,
+            id: "Legal".into(),
+        };
+        sent.push(
+            crate::chat::store::mention_context(&fixture.runtime, mention)
+                .unwrap()
+                .receive()
+                .await
+                .unwrap()
+                .unwrap_or_default(),
+        );
+        sent
+    };
+    let hidden = sent().await;
+    for output in &hidden {
+        assert!(!output.contains("Secret merger"), "{output}");
+    }
+    // The folder mention is the person's own words; it still counts no hidden note.
+    assert!(
+        !hidden[..5].iter().any(|output| output.contains("Legal")),
+        "{hidden:?}"
+    );
+    assert!(hidden[5].contains("(0 notes)"), "{}", hidden[5]);
+    assert!(hidden[1].contains("Weekly sync"));
+
+    super::access::open(&id);
+    let shown = sent().await;
+    super::access::close(&id);
+    for index in [0, 1, 3, 4, 5] {
+        assert!(shown[index].contains("Secret merger"), "{}", shown[index]);
+    }
+    assert!(shown[2].contains("Legal"));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn chat_correction_waits_for_approval_before_writing() {
     let fixture = Fixture::new().await;
     let approvals = super::tools::Approvals::default();

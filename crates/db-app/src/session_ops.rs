@@ -74,9 +74,9 @@ pub async fn list_sessions(
 ) -> Result<Vec<SessionListItem>, sqlx::Error> {
     let mut query = QueryBuilder::<Sqlite>::new(SESSION_LIST_COLUMNS);
     query.push(" WHERE deleted_at IS NULL");
-    if !input.include_locked {
-        query.push(" AND locked = 0");
-    }
+    query.push(" AND (locked = 0 OR id IN (SELECT value FROM json_each(");
+    query.push_bind(input.open_locked.unwrap_or("[]"));
+    query.push(")))");
 
     if let Some(search) = input.query.map(str::trim).filter(|query| !query.is_empty()) {
         query.push(" AND (instr(lower(title), lower(");
@@ -267,7 +267,7 @@ pub async fn list_recurring_sessions(
             query: None,
             series_id: Some(&series_id),
             folder_path: None,
-            include_locked: true,
+            open_locked: None,
             limit,
             offset: 0,
         },
@@ -448,7 +448,7 @@ mod tests {
                 query: Some(" alpha "),
                 series_id: Some("series-a"),
                 folder_path: None,
-                include_locked: true,
+                open_locked: None,
                 limit: 1,
                 offset: 0,
             },
@@ -461,7 +461,7 @@ mod tests {
                 query: Some("alpha"),
                 series_id: Some("series-a"),
                 folder_path: None,
-                include_locked: true,
+                open_locked: None,
                 limit: 1,
                 offset: 1,
             },
@@ -474,7 +474,7 @@ mod tests {
                 query: Some("old"),
                 series_id: None,
                 folder_path: None,
-                include_locked: true,
+                open_locked: None,
                 limit: 10,
                 offset: 0,
             },
@@ -515,7 +515,7 @@ mod tests {
                 query: None,
                 series_id: None,
                 folder_path: Some("Projects/Launch"),
-                include_locked: true,
+                open_locked: None,
                 limit: 10,
                 offset: 0,
             },

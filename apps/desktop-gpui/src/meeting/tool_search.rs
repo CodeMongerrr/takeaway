@@ -53,8 +53,8 @@ async fn folder_sessions(
         for row in rows(
             runtime,
             cancellation,
-            "SELECT id, title, created_at, event_json, locked FROM sessions WHERE deleted_at IS NULL AND (folder_path = ?1 OR substr(folder_path, 1, length(?1) + 1) = ?1 || '/') ORDER BY created_at DESC",
-            vec![json!(folder)],
+            "SELECT id, title, created_at, event_json FROM sessions WHERE deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?2))) AND (folder_path = ?1 OR substr(folder_path, 1, length(?1) + 1) = ?1 || '/') ORDER BY created_at DESC",
+            vec![json!(folder), super::access::param()],
         )
         .await?
         {
@@ -165,37 +165,8 @@ pub async fn search_meetings(
                 .map(|(row, at)| json!({"id": row["id"], "title": row["title"], "excerpt": "", "score": 0, "created_at": at}))
                 .collect::<Vec<_>>()
         } else {
-            let locked_ids = sessions
-                .iter()
-                .filter(|(row, _)| row["locked"].as_i64().unwrap_or(0) != 0)
-                .map(|(row, _)| text(row, "id"))
-                .collect::<HashSet<_>>();
-            let unlocked_ids = sessions
-                .iter()
-                .filter(|(row, _)| row["locked"].as_i64().unwrap_or(0) == 0)
-                .map(|(row, _)| text(row, "id"))
-                .collect();
-            let mut notes = load_notes(runtime, unlocked_ids, &cancellation).await?;
-            // Locked sessions stay title-searchable without loading or revealing note bodies.
-            for (row, _) in &sessions {
-                let id = text(row, "id");
-                if locked_ids.contains(&id) {
-                    let title = text(row, "title");
-                    notes.push(NoteFile {
-                        session_id: id,
-                        title: if title.trim().is_empty() {
-                            "Untitled".into()
-                        } else {
-                            title.trim().to_owned()
-                        },
-                        date: None,
-                        event_name: None,
-                        event_id: None,
-                        participants: Vec::new(),
-                        sections: Vec::new(),
-                    });
-                }
-            }
+            let ids = sessions.iter().map(|(row, _)| text(row, "id")).collect();
+            let notes = load_notes(runtime, ids, &cancellation).await?;
             let mut found = notes
                 .iter()
                 .filter_map(|note| search_note(note, query.trim()))
@@ -209,15 +180,11 @@ pub async fn search_meetings(
                         .iter()
                         .find(|(row, _)| row["id"] == found.session_id.as_str())
                         .map_or(0, |(_, at)| *at);
-                    let excerpt = if locked_ids.contains(&found.session_id) {
-                        String::new()
-                    } else {
-                        found
-                            .snippets
-                            .first()
-                            .map(|snippet| snippet.1.clone())
-                            .unwrap_or_default()
-                    };
+                    let excerpt = found
+                        .snippets
+                        .first()
+                        .map(|snippet| snippet.1.clone())
+                        .unwrap_or_default();
                     json!({
                         "id": found.session_id,
                         "title": found.title,
@@ -709,8 +676,8 @@ pub async fn calendar_events(
     let found = rows(
         runtime,
         &cancellation,
-        "SELECT event.id, event.title, event.started_at, event.ended_at, event.location, event.meeting_link, event.description, CASE WHEN json_valid(event.participants_json) AND json_type(event.participants_json) = 'array' THEN json_array_length(event.participants_json) ELSE 0 END AS participant_count, COALESCE((SELECT session.id FROM sessions AS session WHERE session.deleted_at IS NULL AND (session.event_id = event.id OR (event.tracking_id_event <> '' AND session.external_event_id = event.tracking_id_event) OR (json_valid(session.event_json) AND json_extract(session.event_json, '$.tracking_id') = event.tracking_id_event AND json_extract(session.event_json, '$.calendar_id') = event.calendar_id)) ORDER BY session.created_at, session.id LIMIT 1), '') AS linked_session_id FROM events AS event WHERE event.deleted_at IS NULL AND NOT (event.tracking_id_event <> '' AND EXISTS(SELECT 1 FROM app_settings a, json_each(CASE WHEN json_valid(a.value_json) AND json_type(a.value_json) = 'array' THEN a.value_json ELSE '[]' END) ignored WHERE ignored.type = 'object' AND ((a.id = 'ignored_events' AND json_extract(ignored.value, '$.tracking_id') = event.tracking_id_event) OR (a.id = 'ignored_recurring_series' AND event.recurrence_series_id <> '' AND json_extract(ignored.value, '$.id') = event.recurrence_series_id)))) AND (?1 = '' OR instr(lower(event.title || char(10) || event.location || char(10) || event.meeting_link || char(10) || event.description), ?1) > 0) ORDER BY julianday(event.started_at) DESC, event.id LIMIT ?2",
-        vec![json!(needle), json!(limit)],
+        "SELECT event.id, event.title, event.started_at, event.ended_at, event.location, event.meeting_link, event.description, CASE WHEN json_valid(event.participants_json) AND json_type(event.participants_json) = 'array' THEN json_array_length(event.participants_json) ELSE 0 END AS participant_count, COALESCE((SELECT session.id FROM sessions AS session WHERE session.deleted_at IS NULL AND (session.locked = 0 OR session.id IN (SELECT value FROM json_each(?3))) AND (session.event_id = event.id OR (event.tracking_id_event <> '' AND session.external_event_id = event.tracking_id_event) OR (json_valid(session.event_json) AND json_extract(session.event_json, '$.tracking_id') = event.tracking_id_event AND json_extract(session.event_json, '$.calendar_id') = event.calendar_id)) ORDER BY session.created_at, session.id LIMIT 1), '') AS linked_session_id FROM events AS event WHERE event.deleted_at IS NULL AND NOT (event.tracking_id_event <> '' AND EXISTS(SELECT 1 FROM app_settings a, json_each(CASE WHEN json_valid(a.value_json) AND json_type(a.value_json) = 'array' THEN a.value_json ELSE '[]' END) ignored WHERE ignored.type = 'object' AND ((a.id = 'ignored_events' AND json_extract(ignored.value, '$.tracking_id') = event.tracking_id_event) OR (a.id = 'ignored_recurring_series' AND event.recurrence_series_id <> '' AND json_extract(ignored.value, '$.id') = event.recurrence_series_id)))) AND (?1 = '' OR instr(lower(event.title || char(10) || event.location || char(10) || event.meeting_link || char(10) || event.description), ?1) > 0) ORDER BY julianday(event.started_at) DESC, event.id LIMIT ?2",
+        vec![json!(needle), json!(limit), super::access::param()],
     )
     .await?;
     let results = found

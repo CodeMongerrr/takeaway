@@ -1,23 +1,32 @@
 //! The folder chat tools, on the workspace's folder catalog and vault.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle, ServiceError};
 use serde_json::{Value, json};
 use takeaway_fs_sync_core::normalize_folder_path;
 
-use super::folders::{LIBRARY_SQL, decode_library, filesystem, move_notes};
+use super::folders::{decode_library, filesystem, move_notes};
 use crate::meeting::model::failure;
 
 const INVALID_PATH: &str = "Use a relative folder path without empty, . or .. segments";
 const READABLE: &str = "(locked = 0 OR id IN (SELECT value FROM json_each(?)))";
 
-async fn folder_paths(runtime: &RuntimeHandle) -> Result<Vec<String>> {
+/// Folders chat created this run. A hidden folder chat "creates" joins them, so from then on it
+/// answers exactly as a new empty folder would.
+static CREATED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// The folders chat may know about, so a hidden folder reads exactly like a missing one.
+async fn chat_paths(runtime: &RuntimeHandle) -> Result<Vec<String>> {
+    let created = serde_json::to_string(&*CREATED.lock().unwrap_or_else(PoisonError::into_inner))
+        .unwrap_or_else(|_| "[]".into());
+    let params = vec![crate::meeting::access::param(), json!(created)];
     let rows = runtime
-        .read(CancellationToken::new(), |services| async move {
+        .read(CancellationToken::new(), move |services| async move {
             services
                 .executor
-                .execute(LIBRARY_SQL.into(), vec![])
+                .execute(CHAT_LIBRARY_SQL.into(), params)
                 .await
                 .map_err(failure)
         })?
@@ -30,6 +39,19 @@ async fn folder_paths(runtime: &RuntimeHandle) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The folder library as chat sees it: a folder holding only locked notes not revealed this
+/// session (`?1`) is left out, so the model never learns it exists, unless chat created it (`?2`).
+const CHAT_LIBRARY_SQL: &str = "WITH hidden AS (SELECT folder_path FROM sessions
+        WHERE deleted_at IS NULL AND folder_path != '' AND locked != 0 AND id NOT IN (SELECT value FROM json_each(?1))),
+    shown AS (SELECT folder_path FROM sessions
+        WHERE deleted_at IS NULL AND folder_path != '' AND (locked = 0 OR id IN (SELECT value FROM json_each(?1)))
+        UNION ALL SELECT folder_path FROM folder_attachments WHERE deleted_at IS NULL AND folder_path != '')
+    SELECT path AS folder_path, icon_json FROM folders AS f WHERE deleted_at IS NULL AND path != ''
+        AND (f.path IN (SELECT value FROM json_each(?2)) OR NOT (EXISTS (SELECT 1 FROM hidden AS h WHERE h.folder_path = f.path OR substr(h.folder_path, 1, length(f.path) + 1) = f.path || '/')
+            AND NOT EXISTS (SELECT 1 FROM shown AS s WHERE s.folder_path = f.path OR substr(s.folder_path, 1, length(f.path) + 1) = f.path || '/')))
+    UNION ALL SELECT DISTINCT folder_path, NULL FROM shown
+    LIMIT 5000";
+
 pub async fn list(
     runtime: &RuntimeHandle,
     query: String,
@@ -37,7 +59,7 @@ pub async fn list(
     offset: u32,
 ) -> Result<Value> {
     let needle = query.trim().to_lowercase();
-    let paths = folder_paths(runtime)
+    let paths = chat_paths(runtime)
         .await?
         .into_iter()
         .filter(|path| path.to_lowercase().contains(&needle))
@@ -61,9 +83,14 @@ pub async fn create(runtime: &RuntimeHandle, path: String) -> Result<Value> {
     if normalized.is_empty() {
         return Err(failure("A named folder is required"));
     }
+    // On a hidden folder this is a no-op, and the answer matches a new folder's.
     let created = super::folders::create(runtime, normalized.into())?
         .receive()
         .await?;
+    CREATED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(created.to_string());
     Ok(json!({"status": "ok", "folder_path": created}))
 }
 
@@ -84,7 +111,7 @@ where
         return Err(failure("Provide between 1 and 200 meeting ids"));
     }
     let path = normalize_folder_path(&path).map_err(|_| failure(INVALID_PATH))?;
-    if !path.is_empty() && !folder_paths(runtime).await?.contains(&path) {
+    if !path.is_empty() && !chat_paths(runtime).await?.contains(&path) {
         return Ok(json!({
             "status": "error",
             "message": "Destination folder does not exist. Use list_folders or create_folder first.",
@@ -423,6 +450,96 @@ mod tests {
         assert!(!moved.to_string().contains("Private"), "{moved}");
         assert_eq!(folder_of(ids[0].clone()).await, "Projects");
         assert_eq!(folder_of(ids[1].clone()).await, "");
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_hidden_folder_answers_exactly_like_one_that_never_existed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.path().join("folders.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let sql = |sql: &'static str, params: Vec<Value>| {
+            let runtime = runtime.clone();
+            async move {
+                runtime
+                    .submit(move |services| async move {
+                        services
+                            .executor
+                            .execute(sql.into(), params)
+                            .await
+                            .map_err(failure)
+                    })
+                    .unwrap()
+                    .receive()
+                    .await
+                    .unwrap()
+            }
+        };
+        let mut ids = Vec::new();
+        for title in ["Private", "Open one", "Open two"] {
+            let note = runtime
+                .create_note(title.into())
+                .unwrap()
+                .receive()
+                .await
+                .unwrap();
+            ids.push(note.summary.id.0.to_string());
+        }
+        // "Vault" holds only a locked note; "Atlas" never existed.
+        sql(
+            "UPDATE sessions SET locked = 1, folder_path = 'Vault' WHERE id = ?",
+            vec![json!(ids[0])],
+        )
+        .await;
+        sql(
+            "INSERT INTO folders (id, path) VALUES ('vault', 'Vault')",
+            vec![],
+        )
+        .await;
+
+        let mut answers = Vec::new();
+        for (name, note) in [("Vault", &ids[1]), ("Atlas", &ids[2])] {
+            let move_in = || {
+                move_meetings(
+                    &runtime,
+                    vec![note.clone()],
+                    name.into(),
+                    CancellationToken::new(),
+                    |_, _| async { Ok(true) },
+                )
+            };
+            let seen = [
+                move_in().await.unwrap(),
+                list(&runtime, name.into(), 100, 0).await.unwrap(),
+                create(&runtime, name.into()).await.unwrap(),
+                list(&runtime, name.into(), 100, 0).await.unwrap(),
+                move_in().await.unwrap(),
+            ]
+            .iter()
+            .map(|answer| answer.to_string().replace(name, "<folder>"))
+            .collect::<Vec<_>>();
+            answers.push(seen);
+        }
+        assert_eq!(answers[0], answers[1]);
+        assert!(answers[0][0].contains("does not exist"), "{:?}", answers[0]);
+        assert!(answers[0][4].contains(r#""moved":1"#), "{:?}", answers[0]);
+        // The notes really go into the existing folder, next to the locked note.
+        let rows = sql(
+            "SELECT folder_path FROM sessions WHERE id IN (?, ?) ORDER BY folder_path",
+            vec![json!(ids[0]), json!(ids[1])],
+        )
+        .await;
+        assert_eq!(rows[0]["folder_path"], "Vault");
+        assert_eq!(rows[1]["folder_path"], "Vault");
+        let catalog = sql(
+            "SELECT COUNT(*) AS n FROM folders WHERE path = 'Vault'",
+            vec![],
+        )
+        .await;
+        assert_eq!(catalog[0]["n"], 1);
         runtime.shutdown().await.unwrap();
     }
 }
