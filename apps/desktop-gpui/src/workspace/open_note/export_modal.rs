@@ -60,15 +60,15 @@ fn parse_format(value: &str) -> Format {
         .unwrap_or(Format::Pdf)
 }
 
-/// The file name: `<title>_<ISO time with : and . as ->.<ext>`.
+/// The file name: `<title> <local date> <HH.MM.SS>.<ext>`; never ':' because Finder shows it as '/'.
 #[cfg(test)]
-pub(super) fn file_name(title: &str, now: chrono::DateTime<chrono::Utc>, format: Format) -> String {
+pub(super) fn file_name(title: &str, now: chrono::NaiveDateTime, format: Format) -> String {
     file_name_for_locale(title, now, format, crate::i18n::SOURCE_LOCALE)
 }
 
 fn file_name_for_locale(
     title: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    now: chrono::NaiveDateTime,
     format: Format,
     locale: &str,
 ) -> String {
@@ -82,10 +82,25 @@ fn file_name_for_locale(
         .chars()
         .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
         .collect();
-    let stamp = now
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        .replace([':', '.'], "-");
-    format!("{safe}_{stamp}.{}", format.extension())
+    let stamp = now.format("%Y-%m-%d %H.%M.%S");
+    format!("{safe} {stamp}.{}", format.extension())
+}
+
+/// Adds " (2)", " (3)", ... before the extension so a second export in the same second keeps the first file.
+fn unused_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    let (Some(stem), Some(extension)) = (
+        path.file_stem().map(|s| s.to_string_lossy().into_owned()),
+        path.extension().map(|s| s.to_string_lossy().into_owned()),
+    ) else {
+        return path;
+    };
+    (1..)
+        .map(|n| match n {
+            1 => path.clone(),
+            n => path.with_file_name(format!("{stem} ({n}).{extension}")),
+        })
+        .find(|candidate| !candidate.exists())
+        .expect("unbounded range")
 }
 
 pub enum ExportEvent {
@@ -428,12 +443,12 @@ impl ExportModal {
             transcript: form.transcript,
             summary_id: self.summary_id.as_ref().map(|id| id.0.to_string()),
         };
-        let path = directory.join(file_name_for_locale(
+        let path = unused_path(directory.join(file_name_for_locale(
             &self.title,
-            chrono::Utc::now(),
+            chrono::Local::now().naive_local(),
             form.format,
             crate::i18n::current_locale(cx),
-        ));
+        )));
         let submitted = [
             ("export_format", json!(format_key(form.format))),
             ("export_include_memo", json!(form.memo)),
@@ -745,7 +760,7 @@ impl Render for ExportModal {
                                     .gap_4()
                                     .child(self.checkbox(
                                         "export-memo",
-                                        crate::i18n::t_resolved("Memo", cx),
+                                        crate::i18n::t_resolved("My notes", cx),
                                         self.form.memo,
                                         Self::toggle_memo,
                                         colors,
@@ -996,8 +1011,8 @@ mod tests {
         assert_eq!(path.parent(), Some(exports.path()));
         assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("md"));
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("## Memo\nMemo line"));
-        assert!(text.contains("## Notes\n## Shown summary"));
+        assert!(text.contains("## My notes\nMemo line"));
+        assert!(text.contains("## Notes\n### Shown summary"));
         assert!(!text.contains("Other summary"));
         let stored = futures::executor::block_on(async {
             let watch = settings::watch(&runtime).unwrap().receive().await.unwrap();
@@ -1011,17 +1026,33 @@ mod tests {
     }
 
     #[test]
+    fn export_paths_never_reuse_an_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("Sync 2026-11-17 17.51.28.md");
+        assert_eq!(unused_path(first.clone()), first);
+        std::fs::write(&first, "one").unwrap();
+        let second = unused_path(first.clone());
+        assert_eq!(second, directory.path().join("Sync 2026-11-17 17.51.28 (2).md"));
+        std::fs::write(&second, "two").unwrap();
+        assert_eq!(
+            unused_path(first),
+            directory.path().join("Sync 2026-11-17 17.51.28 (3).md")
+        );
+    }
+
+    #[test]
     fn export_file_names_follow_the_note_title() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-11-17T08:51:28.123Z")
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 17)
             .unwrap()
-            .with_timezone(&chrono::Utc);
+            .and_hms_milli_opt(17, 51, 28, 123)
+            .unwrap();
         assert_eq!(
             file_name("Q4: plan/notes?", now, Format::Markdown),
-            "Q4_ plan_notes__2026-11-17T08-51-28-123Z.md"
+            "Q4_ plan_notes_ 2026-11-17 17.51.28.md"
         );
         assert_eq!(
             file_name("  ", now, Format::Pdf),
-            "Untitled_2026-11-17T08-51-28-123Z.pdf"
+            "Untitled 2026-11-17 17.51.28.pdf"
         );
     }
 
@@ -1092,7 +1123,7 @@ mod tests {
                     tree.find(Role::Group, include.text).effective_language(),
                     Some(include.locale)
                 );
-                for msgid in ["Memo", "Clean notes", "Transcript"] {
+                for msgid in ["My notes", "Clean notes", "Transcript"] {
                     let item = crate::i18n::t_resolved_for(locale, msgid);
                     assert_eq!(
                         tree.find(Role::CheckBox, item.text).effective_language(),
@@ -1184,7 +1215,7 @@ mod tests {
                 );
             }
             for (label, expected) in [
-                ("Memo", memo),
+                ("My notes", memo),
                 ("Clean notes", summary),
                 ("Transcript", transcript),
             ] {
@@ -1214,7 +1245,7 @@ mod tests {
         // User edits radio/checkbox while Loading; a late initial snapshot hydrates only untouched
         // fields and transitions Loading -> Ready without clobbering user choices.
         window.press(still_loading_tree.find(Role::RadioButton, "Markdown").id);
-        window.press(still_loading_tree.find(Role::CheckBox, "Memo").id);
+        window.press(still_loading_tree.find(Role::CheckBox, "My notes").id);
         let initial_snapshot = snapshot_with(&[
             ("export_format", json!("org")),
             ("export_include_memo", json!(false)),
@@ -1274,14 +1305,14 @@ mod tests {
         for (_, label) in FORMATS {
             assert!(exporting_tree.find(Role::RadioButton, label).disabled());
         }
-        for label in ["Memo", "Clean notes", "Transcript"] {
+        for label in ["My notes", "Clean notes", "Transcript"] {
             let checkbox = exporting_tree.find(Role::CheckBox, label);
             assert!(checkbox.disabled());
             assert_eq!(checkbox.effective_language(), Some("en"));
         }
         assert_selections(&exporting_tree, "Markdown", true, true, false);
         window.press(exporting_tree.find(Role::RadioButton, "Org").id);
-        window.press(exporting_tree.find(Role::CheckBox, "Memo").id);
+        window.press(exporting_tree.find(Role::CheckBox, "My notes").id);
         window.press(exporting_tree.find(Role::CheckBox, "Clean notes").id);
         window.press(exporting_tree.find(Role::CheckBox, "Transcript").id);
         let after_press_tree = window.draw_tree();
@@ -1293,7 +1324,7 @@ mod tests {
         for (_, label) in FORMATS {
             assert!(after_press_tree.find(Role::RadioButton, label).disabled());
         }
-        for label in ["Memo", "Clean notes", "Transcript"] {
+        for label in ["My notes", "Clean notes", "Transcript"] {
             assert!(after_press_tree.find(Role::CheckBox, label).disabled());
         }
         assert_selections(&after_press_tree, "Markdown", true, true, false);

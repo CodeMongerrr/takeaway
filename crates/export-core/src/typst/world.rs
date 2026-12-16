@@ -31,6 +31,13 @@ fn fonts() -> &'static (Vec<Font>, LazyHash<FontBook>) {
         fonts.extend(Font::iter(Bytes::new(PRETENDARD_SEMIBOLD)));
         fonts.extend(Font::iter(Bytes::new(PRETENDARD_BOLD)));
 
+        // Hindi and other Devanagari text; Pretendard has no Devanagari glyphs.
+        const DEVANAGARI_REGULAR: &[u8] =
+            include_bytes!("../../fonts/NotoSansDevanagari-Regular.ttf");
+        const DEVANAGARI_BOLD: &[u8] = include_bytes!("../../fonts/NotoSansDevanagari-Bold.ttf");
+        fonts.extend(Font::iter(Bytes::new(DEVANAGARI_REGULAR)));
+        fonts.extend(Font::iter(Bytes::new(DEVANAGARI_BOLD)));
+
         let font_book = FontBook::from_fonts(fonts.iter());
         (fonts, LazyHash::new(font_book))
     })

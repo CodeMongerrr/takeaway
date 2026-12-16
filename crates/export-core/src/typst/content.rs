@@ -48,7 +48,7 @@ fn build_preamble() -> String {
 )
 
 #set text(
-  font: "Pretendard",
+  font: ("Pretendard", "Noto Sans Devanagari"),
   size: 10.5pt,
   fill: ink,
   lang: "en",
@@ -73,7 +73,7 @@ fn build_preamble() -> String {
   spacing: 0.55em,
 )
 
-// A document part: Notes, Memo, Transcript. A small label, not a headline.
+// A document part: Notes, My notes, Transcript. A small label, not a headline.
 #let part(name) = block(above: 2em, below: 1.1em)[
   #text(size: 8pt, weight: "semibold", fill: accent, tracking: 0.14em)[#upper(name)]
   #v(-4pt)
@@ -149,7 +149,7 @@ fn build_cover_page(
     let mut block = String::new();
     block.push_str("#brand(size: 10pt)\n#v(14pt)\n");
     block.push_str(&format!(
-        "#text(font: \"Libertinus Serif\", size: 28pt, weight: \"bold\", fill: ink)[{}]\n#v(10pt)\n",
+        "#text(font: (\"Libertinus Serif\", \"Noto Sans Devanagari\"), size: 28pt, weight: \"bold\", fill: ink)[{}]\n#v(10pt)\n",
         escape_typst_string(title)
     ));
     // Details as a small two-column table, like the head of a memo.
@@ -229,7 +229,7 @@ pub fn build_typst_content(input: &ExportInput) -> String {
     if let Some(memo_md) = &input.memo_md {
         let memo_content = markdown_to_typst(memo_md);
         if !memo_content.trim().is_empty() {
-            content.push_str("#part(\"Memo\")\n\n");
+            content.push_str("#part(\"My notes\")\n\n");
             content.push_str(&memo_content);
             content.push_str("\n\n");
         }
