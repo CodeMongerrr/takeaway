@@ -8,10 +8,7 @@
 mod convert;
 mod dispatch;
 mod echo;
-mod recovery;
 mod wire;
-
-pub use recovery::{RecoveredTracks, StagedJournal, read_journal, recover_tracks};
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
