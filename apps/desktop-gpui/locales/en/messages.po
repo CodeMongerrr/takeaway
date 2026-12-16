@@ -2243,6 +2243,9 @@ msgstr "Your plan ends {formattedPeriodEnd}."
 msgid "Your plan has ended."
 msgstr "Your plan has ended."
 
+msgid "Your plan is canceled."
+msgstr "Your plan is canceled."
+
 msgid "Ready to read in Takeaway."
 msgstr "Ready to read in Takeaway."
 

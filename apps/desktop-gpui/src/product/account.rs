@@ -241,8 +241,10 @@ pub enum Standing {
     PastDue,
     /// Canceled: it works until this time, the period end.
     Ending(i64),
-    /// Canceled and past its period end, or with none reported. Platform keeps naming the old
-    /// plan after a cancel, so this never reads as that plan being active.
+    /// Canceled with no period end reported, and still working.
+    Canceled,
+    /// Canceled and past its period end, or with none reported and no longer working. Platform
+    /// keeps naming the old plan after a cancel, so this never reads as that plan being active.
     Ended,
 }
 
@@ -358,6 +360,7 @@ impl Claims {
             "past_due" => Some(Standing::PastDue),
             "canceled" => Some(match self.period_end {
                 Some(end) if end > now => Standing::Ending(end),
+                None if self.has(TRANSCRIPTION) => Standing::Canceled,
                 _ => Standing::Ended,
             }),
             _ => None,
@@ -722,13 +725,19 @@ mod tests {
             status("canceled").standing(NOW - 1),
             Some(Standing::Ending(NOW))
         );
-        // Past its period end, or with none, a canceled plan has ended.
+        // Past its period end, or with none and its features gone, a canceled plan has ended.
         assert_eq!(status("canceled").standing(NOW), Some(Standing::Ended));
         let no_end = Claims {
             period_end: None,
             ..status("canceled")
         };
         assert_eq!(no_end.standing(NOW), Some(Standing::Ended));
+        // With no end reported but still transcribing, it's only canceled.
+        let still_on = Claims {
+            remaining: [(super::TRANSCRIPTION.to_owned(), 3_600.)].into(),
+            ..no_end
+        };
+        assert_eq!(still_on.standing(NOW), Some(Standing::Canceled));
         for quiet in ["active", "trialing", "none"] {
             assert_eq!(status(quiet).standing(NOW), None);
         }

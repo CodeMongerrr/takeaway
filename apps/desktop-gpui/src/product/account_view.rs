@@ -94,7 +94,7 @@ fn usage_label(key: &str, cx: &gpui::App) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn date(seconds: i64) -> String {
+fn date(seconds: i64) -> String {
     Local
         .timestamp_opt(seconds, 0)
         .single()
@@ -752,6 +752,9 @@ impl ProductPane {
                     &[("formattedPeriodEnd", &date(end))],
                     cx,
                 ),
+                account::Standing::Canceled => {
+                    crate::i18n::t("Your plan is canceled.", cx).to_owned()
+                }
                 account::Standing::Ended => crate::i18n::t("Your plan has ended.", cx).to_owned(),
             });
         let now = account::now();

@@ -220,21 +220,11 @@ fn upgrade_message(
         };
         return Some((line, "Upgrade"));
     }
-    // A canceled plan still names the old plan, so it says it's ending or ended instead.
-    match claims.standing(now) {
-        Some(crate::product::account::Standing::Ending(end)) => {
-            let date = crate::product::account_view::date(end);
-            let line = crate::i18n::tf_for(
-                locale,
-                "Your plan ends {formattedPeriodEnd}.",
-                &[("formattedPeriodEnd", &date)],
-            );
-            return Some((line, "Choose a plan"));
-        }
-        Some(crate::product::account::Standing::Ended) => {
-            return Some((t("Your plan has ended."), "Choose a plan"));
-        }
-        _ => {}
+    // A canceled plan still names the old plan, so once it's over it says so. While it's still
+    // paid up there's no card: checkout then could start a second subscription, and Billing
+    // shows the end date with the portal to resume it.
+    if claims.standing(now) == Some(crate::product::account::Standing::Ended) {
+        return Some((t("Your plan has ended."), "Choose a plan"));
     }
     // A trial refused at start never ended.
     (claims.plan == crate::product::account::NO_PLAN
@@ -748,9 +738,7 @@ mod upgrade_tests {
             period_end: Some(now + 86_400),
             ..Default::default()
         };
-        let (ending, action) = super::upgrade_message(&canceled, now, "en").unwrap();
-        assert!(ending.starts_with("Your plan ends "), "{ending}");
-        assert_eq!(action, "Choose a plan");
+        assert_eq!(super::upgrade_message(&canceled, now, "en"), None);
         let over = Claims {
             period_end: Some(now - 1),
             ..canceled
