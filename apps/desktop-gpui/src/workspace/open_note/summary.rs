@@ -950,6 +950,8 @@ impl NoteView {
             .is_some_and(|model| !model.configured || (model.hosted && !hosted_access));
         match document {
             None if config_error => Some(self.config_error(colors, cx)),
+            // Nothing to clean up until the recording is transcribed.
+            None if self.waiting_to_transcribe(cx).is_some() => None,
             None => Some(self.generate_screen(colors, cx)),
             Some(_) if config_error && !has_content => Some(self.config_error(colors, cx)),
             Some(_) => None,

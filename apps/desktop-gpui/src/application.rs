@@ -2451,6 +2451,18 @@ impl Render for ApplicationView {
     }
 }
 
+/// Shows `session` waiting to transcribe while offline. The screenshot harness has no network
+/// to lose.
+#[doc(hidden)]
+pub fn preview_offline(session: SessionId, cx: &mut gpui::App) {
+    cx.set_global(retry::Waiting {
+        sessions: [session].into(),
+        sign_in: false,
+        offline: true,
+    });
+    cx.refresh_windows();
+}
+
 pub(crate) fn recovery_toast_id(session: &SessionId) -> String {
     format!("capture-recovery-{}", session.0)
 }

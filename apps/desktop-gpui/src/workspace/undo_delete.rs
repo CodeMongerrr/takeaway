@@ -410,7 +410,7 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn note_title(&self, id: &SessionId) -> Option<Arc<str>> {
+    pub(super) fn note_title(&self, id: &SessionId) -> Option<Arc<str>> {
         self.page
             .as_ref()
             .and_then(|page| page.items.iter().find(|item| &item.id == id))

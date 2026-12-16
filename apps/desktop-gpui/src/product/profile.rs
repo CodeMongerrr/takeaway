@@ -92,7 +92,7 @@ impl ProfileCard {
                 (*key, *label, input)
             })
             .collect();
-        let notes_label = crate::i18n::t("Notes", cx);
+        let notes_label = crate::i18n::t("About you", cx);
         let memo = cx.new(|cx| {
             TextInput::new("", cx)
                 .multiline()
@@ -488,8 +488,23 @@ impl Render for ProfileCard {
                     }))
                     .child(field(company_label.text, company.into_any_element()))
                     .child(field(
-                        crate::i18n::t("Notes", cx),
-                        input_box(self.memo.clone(), true),
+                        crate::i18n::t("About you", cx),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(input_box(self.memo.clone(), true))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .text_color(colors.muted_foreground)
+                                    .child(crate::i18n::t(
+                                        "Takeaway's AI sees this when you mention yourself in chat.",
+                                        cx,
+                                    )),
+                            )
+                            .into_any_element(),
                     )),
             )
             .when(self.save == Save::Failed, |view| {

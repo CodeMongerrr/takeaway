@@ -9,9 +9,9 @@ use desktop_runtime::{
     SearchRequest, ServiceError, SessionId,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, KeyDownEvent,
-    ListAlignment, ListState, MouseButton, Pixels, Render, SharedString, Subscription, Task,
-    TextRun, Window, div, list, prelude::*, px, svg,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
+    HighlightStyle, KeyDownEvent, ListAlignment, ListState, MouseButton, Pixels, Render,
+    SharedString, StyledText, Subscription, Task, TextRun, Window, div, list, prelude::*, px, svg,
 };
 use serde_json::json;
 
@@ -131,6 +131,8 @@ pub struct NotePicker {
     content: Vec<(Note, Arc<str>)>,
     content_query: String,
     content_task: Option<Task<()>>,
+    /// Content search for `content_query` has not answered yet.
+    content_pending: bool,
     _subscription: Subscription,
     _locale_subscription: Subscription,
 }
@@ -181,6 +183,7 @@ impl NotePicker {
             content: Vec::new(),
             content_query: String::new(),
             content_task: None,
+            content_pending: false,
             _subscription: subscription,
             _locale_subscription: locale_subscription,
         };
@@ -398,6 +401,7 @@ impl NotePicker {
     /// typing stops. Title matches show at once; these join them when they arrive.
     fn search_content(&mut self, query: String, cx: &mut Context<Self>) {
         self.content_task = None;
+        self.content_pending = !query.is_empty();
         if query.is_empty() {
             return;
         }
@@ -421,15 +425,17 @@ impl NotePicker {
                     ..SearchOptions::default()
                 },
             };
-            let Ok(result) =
-                crate::chat::search::query(&runtime, request, CancellationToken::new()).await
-            else {
-                return;
-            };
+            let result =
+                crate::chat::search::query(&runtime, request, CancellationToken::new()).await;
             let _ = this.update(cx, |this, cx| {
                 if this.content_query != query {
                     return;
                 }
+                this.content_pending = false;
+                let Ok(result) = result else {
+                    cx.notify();
+                    return;
+                };
                 this.content = result
                     .hits
                     .into_iter()
@@ -564,7 +570,17 @@ impl NotePicker {
                     } else {
                         note.title.clone().into()
                     };
-                    let snippet = SharedString::from(snippet.to_string());
+                    let bold = HighlightStyle {
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        color: Some(colors.foreground),
+                        ..HighlightStyle::default()
+                    };
+                    let snippet = StyledText::new(SharedString::from(snippet.to_string()))
+                        .with_highlights(
+                            search::match_ranges(snippet, &self.content_query)
+                                .into_iter()
+                                .map(|range| (range, bold)),
+                        );
                     return div()
                         .id(index)
                         .a11y_option(title.clone(), self.selected == Some(index))
@@ -826,7 +842,7 @@ impl Render for NotePicker {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismiss)))
             });
         let results = if self.rows.is_empty() {
-            let empty_text = crate::i18n::t_resolved("No results found.", cx);
+            let empty_text = crate::i18n::t_resolved(search::empty_text(self.content_pending), cx);
             div()
                 .p_2()
                 .child(crate::i18n::locale_scope(

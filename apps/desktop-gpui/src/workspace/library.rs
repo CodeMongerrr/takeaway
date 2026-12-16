@@ -1543,6 +1543,8 @@ impl Render for LibraryView {
             .when_some(chips, |view, chips| view.child(chips))
             .when_some(bottom_now, |view, chip| view.child(chip))
             .when_some(self.menu.clone(), |view, menu| {
+                let labels = menu.labels(cx);
+                let menu_count = labels.len();
                 view.child(gpui::deferred(
                     gpui::anchored()
                         .position(menu.position)
@@ -1565,29 +1567,36 @@ impl Render for LibraryView {
                                     this.menu = None;
                                     cx.notify();
                                 }))
-                                .children(menu.labels(cx).into_iter().enumerate().map(
-                                    |(index, label)| {
-                                        div()
-                                            .id(index)
-                                            .h(px(30.))
-                                            .px_3()
-                                            .rounded(radius::CONTROL)
-                                            .flex()
-                                            .items_center()
-                                            .text_sm()
-                                            .cursor_pointer()
-                                            .when(index == self.menu_index, |view| {
-                                                view.bg(colors.accent)
-                                            })
-                                            .hover(|style| style.bg(colors.accent))
-                                            .a11y_menu_item(label.clone())
-                                            .child(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.menu_action(index, cx);
-                                            }))
-                                    },
-                                )),
+                                .children(labels.into_iter().enumerate().map(|(index, label)| {
+                                    // A note menu ends with its delete, red like the ··· menu's.
+                                    let destructive =
+                                        menu.event.is_none() && index + 1 == menu_count;
+                                    let highlight = if destructive {
+                                        colors.alert
+                                    } else {
+                                        colors.accent
+                                    };
+                                    div()
+                                        .id(index)
+                                        .h(px(30.))
+                                        .px_3()
+                                        .rounded(radius::CONTROL)
+                                        .flex()
+                                        .items_center()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .when(destructive, |view| {
+                                            view.text_color(colors.destructive)
+                                        })
+                                        .when(index == self.menu_index, |view| view.bg(highlight))
+                                        .hover(|style| style.bg(highlight))
+                                        .a11y_menu_item(label.clone())
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.menu_action(index, cx);
+                                        }))
+                                })),
                         ),
                 ))
             })

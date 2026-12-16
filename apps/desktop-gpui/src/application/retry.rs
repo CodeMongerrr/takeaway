@@ -19,8 +19,6 @@ use crate::meeting::{
 pub(crate) struct Waiting {
     pub sessions: HashSet<SessionId>,
     pub sign_in: bool,
-    /// Held for the note's wording, which waits on approval.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub offline: bool,
 }
 
@@ -36,11 +34,21 @@ impl Waiting {
         }
     }
 
-    /// `Some(sign_in)` while `session` waits to be transcribed.
-    pub(crate) fn of(session: &SessionId, cx: &App) -> Option<bool> {
+    /// `Some` while `session` waits to be transcribed.
+    pub(crate) fn of<'a>(session: &SessionId, cx: &'a App) -> Option<&'a Self> {
         cx.try_global::<Self>()
             .filter(|waiting| waiting.sessions.contains(session))
-            .map(|waiting| waiting.sign_in)
+    }
+
+    /// What a waiting note says about why.
+    pub(crate) fn note(&self) -> &'static str {
+        if self.sign_in {
+            "Waiting to transcribe. Sign in to start."
+        } else if self.offline {
+            "Waiting to transcribe. You're offline, so it starts when you're back online."
+        } else {
+            "Waiting to transcribe"
+        }
     }
 }
 
@@ -171,6 +179,10 @@ mod tests {
         );
         let waiting = Waiting::after(HashSet::new(), Some(&error));
         assert!(waiting.offline && !waiting.sign_in);
+        assert_eq!(
+            waiting.note(),
+            "Waiting to transcribe. You're offline, so it starts when you're back online."
+        );
     }
 
     #[test]
@@ -178,6 +190,9 @@ mod tests {
         let error = ServiceError::Failed("Sign in to transcribe this recording.".into());
         let waiting = Waiting::after(HashSet::new(), Some(&error));
         assert!(waiting.sign_in && !waiting.offline);
-        assert!(!Waiting::after(HashSet::new(), None).offline);
+        assert_eq!(waiting.note(), "Waiting to transcribe. Sign in to start.");
+        let plain = Waiting::after(HashSet::new(), None);
+        assert!(!plain.offline);
+        assert_eq!(plain.note(), "Waiting to transcribe");
     }
 }

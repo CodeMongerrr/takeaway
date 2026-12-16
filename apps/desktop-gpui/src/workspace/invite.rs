@@ -474,17 +474,19 @@ impl Render for InviteDialog {
                     )
                     .child(div().flex_1().child(self.search.clone())),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(crate::ui::theme::MEDIUM)
-                    .text_color(colors.muted_foreground)
-                    .child(crate::i18n::t("People you meet with often", cx)),
-            )
+            .when(!shown.is_empty(), |column| {
+                column.child(
+                    div()
+                        .text_xs()
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .text_color(colors.muted_foreground)
+                        .child(crate::i18n::t("People you meet with often", cx)),
+                )
+            })
             .child(
                 div()
                     .id("invite-people")
-                    .h(px(232.))
+                    .when(!shown.is_empty(), |list| list.h(px(232.)))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()

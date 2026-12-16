@@ -8,26 +8,21 @@ use crate::ui::a11y::Accessible;
 use crate::ui::theme::{system_font, theme};
 
 impl WorkspaceView {
-    /// The confirmation dialog for deleting a multi-selection.
+    /// The confirmation dialog for deleting one note or a multi-selection.
     fn delete_confirmation(
         &self,
-        count: usize,
+        ids: &[desktop_runtime::SessionId],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         use super::resource_list::{dialog_button, glass_dialog};
         let colors = theme(window);
-        let (title, title_locale) = if count == 1 {
-            let resolved = crate::i18n::t_resolved("Delete this note?", cx);
-            (resolved.text.to_owned(), resolved.locale)
-        } else {
-            let count = count.to_string();
-            crate::i18n::tf_resolved(
-                "Delete {pendingDeleteCount} notes?",
-                &[("pendingDeleteCount", count.as_str())],
-                cx,
-            )
+        let title = match ids {
+            [id] => self.note_title(id),
+            _ => None,
         };
+        let (title, title_locale) =
+            delete_title(crate::i18n::current_locale(cx), ids.len(), title.as_deref());
         let description =
             crate::i18n::t_resolved("Its transcript, recording and chat are deleted too.", cx);
         let cancel = crate::i18n::t_resolved("Cancel", cx);
@@ -88,6 +83,27 @@ impl WorkspaceView {
         .into_any_element()
     }
 }
+/// The delete confirmation's title: one note by name, or how many.
+fn delete_title(locale: &str, count: usize, title: Option<&str>) -> (String, &'static str) {
+    match title.map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) if count == 1 => {
+            crate::i18n::tf_resolved_for(locale, "Delete “{title}”?", &[("title", title)])
+        }
+        _ if count == 1 => {
+            let resolved = crate::i18n::t_resolved_for(locale, "Delete this note?");
+            (resolved.text.to_owned(), resolved.locale)
+        }
+        _ => {
+            let count = count.to_string();
+            crate::i18n::tf_resolved_for(
+                locale,
+                "Delete {pendingDeleteCount} notes?",
+                &[("pendingDeleteCount", count.as_str())],
+            )
+        }
+    }
+}
+
 impl WorkspaceView {
     fn edit_review(
         &mut self,
@@ -321,18 +337,34 @@ impl Render for WorkspaceView {
                 .absolute()
                 .size_full(),
             )
-            .when_some(
-                self.confirm_delete.as_ref().map(|ids| ids.len()),
-                |view, count| {
-                    view.child(super::resource_list::modal(
-                        window,
-                        self.delete_confirmation(count, window, cx),
-                    ))
-                },
-            )
+            .when_some(self.confirm_delete.clone(), |view, ids| {
+                view.child(super::resource_list::modal(
+                    window,
+                    self.delete_confirmation(&ids, window, cx),
+                ))
+            })
             // Deferred so the dialog's backdrop also covers application toasts.
             .when(self.picker_open, |view| {
                 view.child(gpui::deferred(self.picker.clone()))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delete_title;
+
+    #[test]
+    fn the_delete_confirm_names_a_single_note() {
+        let title = |count, name| delete_title("en", count, name).0;
+        assert_eq!(
+            title(1, Some("Weekly product sync")),
+            "Delete “Weekly product sync”?"
+        );
+        assert_eq!(title(1, Some("  ")), "Delete this note?");
+        assert_eq!(title(1, None), "Delete this note?");
+        // A title with braces is shown as typed.
+        assert_eq!(title(1, Some("Plan {q1}")), "Delete “Plan {q1}”?");
+        assert_eq!(title(3, Some("ignored")), "Delete 3 notes?");
     }
 }

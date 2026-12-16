@@ -180,6 +180,10 @@ fn main() {
         capture(&mut cx, window, &out, "invite");
         return;
     }
+    if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("notes-ui") {
+        notes_ui(&mut cx, window, &runtime, &out);
+        return;
+    }
     if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("zoom") {
         zoom(&mut cx, window, &out);
         return;
@@ -3016,3 +3020,71 @@ fn press(cx: &mut HeadlessAppContext, window: AnyWindowHandle, x: f32, y: f32) {
     }
     settle(cx);
 }
+
+/// Cmd+K before and after content search answers, the notes list's delete, a note waiting
+/// offline, Invite with nobody met yet, and Account's About you.
+fn notes_ui(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<ApplicationView>,
+    runtime: &RuntimeHandle,
+    out: &std::path::Path,
+) {
+    if let Ok(reply) = runtime.sync_search() {
+        let _ = futures::executor::block_on(reply.receive());
+    }
+    open(cx, window, Route::Empty);
+    type_text(cx, window, &["cmd-k"]);
+    // Typed without settling, so the content search has not answered yet.
+    let any: AnyWindowHandle = window.into();
+    for key in ["b", "l", "o", "c", "k", "e", "r", "s"] {
+        cx.update_window(any, |_, window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    capture(cx, window, out, "search-pending");
+    settle(cx);
+    capture(cx, window, out, "search-content");
+    type_text(cx, window, &["escape"]);
+    open(cx, window, Route::Empty);
+    right_click(cx, window, HOME_ROW_X, HOME_STANDUP);
+    capture(cx, window, out, "notes-menu");
+    pointer(
+        cx,
+        window,
+        HOME_ROW_X + 60.,
+        HOME_STANDUP + NOTE_MENU_DELETE,
+    );
+    capture(cx, window, out, "notes-menu-delete-hover");
+    click(
+        cx,
+        window,
+        HOME_ROW_X + 60.,
+        HOME_STANDUP + NOTE_MENU_DELETE,
+    );
+    capture(cx, window, out, "delete-confirm");
+    type_text(cx, window, &["escape"]);
+    cx.update(|cx| desktop_gpui::application::preview_offline(SessionId("s-vendor".into()), cx));
+    open(cx, window, Route::Session(SessionId("s-vendor".into())));
+    capture(cx, window, out, "note-offline");
+    script(runtime, "UPDATE events SET participants_json = NULL;");
+    open(cx, window, Route::Empty);
+    cx.update_window(window.into(), |root, window, cx| {
+        let root = root.downcast::<ApplicationView>().unwrap();
+        root.read(cx)
+            .workspace()
+            .clone()
+            .update(cx, |ws, cx| ws.open_invite(window, cx));
+    })
+    .unwrap();
+    settle(cx);
+    capture(cx, window, out, "invite-empty");
+    type_text(cx, window, &["escape"]);
+    open(cx, window, Route::Settings("account".into()));
+    scroll(cx, window, -400.);
+    capture(cx, window, out, "account-about-you");
+}
+
+/// The notes list's right-click menu: Delete note's row, below the click.
+const NOTE_MENU_DELETE: f32 = 79.;

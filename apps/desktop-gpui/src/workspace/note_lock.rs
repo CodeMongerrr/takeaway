@@ -57,12 +57,12 @@ pub(super) fn guard(event: &OpenNote, cx: &mut App) -> Option<Task<bool>> {
             Some(lock::authenticate(lock::OPEN_APP, cx))
         }
         // Deleting a locked note authenticates every time, even after it was revealed; until
-        // the locked notes are known every delete does. Reuses the approved Touch ID reason.
+        // the locked notes are known every delete does.
         OpenNote::Delete(ids) | OpenNote::DeleteSelected(ids)
             if ids.iter().any(|id| lock::note_locked(id, cx).is_some())
                 || !lock::note_lock_known(cx) =>
         {
-            Some(lock::authenticate(lock::OPEN_APP, cx))
+            Some(lock::authenticate(lock::delete_reason(ids.len()), cx))
         }
         _ => None,
     }
@@ -179,5 +179,11 @@ mod tests {
         cx.run_until_parked();
         assert!(!futures::executor::block_on(delete));
         cx.update(|cx| assert!(guard(&OpenNote::DeleteSelected(mixed), cx).is_some()));
+    }
+
+    #[test]
+    fn the_delete_prompt_fits_one_note_or_several() {
+        assert_eq!(lock::delete_reason(1), "delete this note");
+        assert_eq!(lock::delete_reason(3), "delete these notes");
     }
 }

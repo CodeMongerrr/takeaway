@@ -235,6 +235,56 @@ pub fn with_content_matches(mut rows: Vec<Row>, matches: Vec<(Note, Arc<str>)>) 
     rows
 }
 
+/// What the dialog says when nothing is listed: content search may still find something.
+pub fn empty_text(content_pending: bool) -> &'static str {
+    if content_pending {
+        "Searching…"
+    } else {
+        "No results found."
+    }
+}
+
+/// Byte ranges in `text` where any word of `query` appears, ignoring case, sorted and merged.
+/// Matches compare whole characters, so ranges always fall on character boundaries.
+pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    for word in query.split_whitespace() {
+        let word: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
+        for (start, _) in text.char_indices() {
+            if let Some(end) = match_at(text, start, &word) {
+                ranges.push(start..end);
+            }
+        }
+    }
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+/// Where `word` (already lowercased) ends if it starts at `start`, on a character boundary.
+fn match_at(text: &str, start: usize, word: &[char]) -> Option<usize> {
+    let mut want = word.iter();
+    let mut next = want.next();
+    for (offset, ch) in text[start..].char_indices() {
+        if next.is_none() {
+            return Some(start + offset);
+        }
+        for lower in ch.to_lowercase() {
+            if next != Some(&lower) {
+                return None;
+            }
+            next = want.next();
+        }
+    }
+    next.is_none().then_some(text.len())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Move {
     Next,
@@ -407,6 +457,35 @@ mod tests {
             );
             assert!(outline(&rows_for_locale(&[], &[], "회의", locale)).is_empty());
         }
+    }
+
+    #[test]
+    fn says_searching_until_content_search_answers() {
+        assert_eq!(empty_text(true), "Searching…");
+        assert_eq!(empty_text(false), "No results found.");
+    }
+
+    #[test]
+    fn match_ranges_ignore_case_and_stay_on_character_boundaries() {
+        assert_eq!(
+            match_ranges("Two Blockers, one blocker", "blocker"),
+            [4..11, 18..25]
+        );
+        // Every word of the query, merged where they overlap.
+        assert_eq!(match_ranges("ship the release", "the ship"), [0..4, 5..8]);
+        assert_eq!(match_ranges("roadmap", "road map roadm"), vec![0..7]);
+        // Multi-byte text: byte offsets, never inside a character.
+        let text = "Café Zoë ÜBER über";
+        let ranges = match_ranges(text, "über");
+        assert_eq!(ranges.len(), 2);
+        for range in &ranges {
+            assert_eq!(text[range.clone()].to_lowercase(), "über");
+        }
+        assert_eq!(&text[match_ranges(text, "zoë")[0].clone()], "Zoë");
+        // A letter whose lowercase is two characters never matches half of itself.
+        assert!(match_ranges("İ", "i").is_empty());
+        assert!(match_ranges("anything", "  ").is_empty());
+        assert!(match_ranges("", "x").is_empty());
     }
 
     #[test]
