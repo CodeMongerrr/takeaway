@@ -48,6 +48,8 @@ echo "== Upload"
 # before its files are there.
 put Takeaway-Staging.dmg "$DMG" application/x-apple-diskimage no-cache
 put Takeaway-Staging.app.tar.gz "$BUNDLE/update/Takeaway-Staging.app.tar.gz" application/gzip no-cache
+# The speaker models this build downloads on first launch.
+"$APP/packaging/upload-models.sh" "$STAGING_BUCKET" "$STAGING_DOWNLOADS"
 put latest.json "$BUNDLE/update/latest.json" application/json no-store
 
 served=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')

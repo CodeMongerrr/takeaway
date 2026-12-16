@@ -689,6 +689,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "asset-download"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest 0.13.2",
+ "sha2 0.11.0",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3044,6 +3056,7 @@ dependencies = [
  "apple-calendar",
  "arboard",
  "ashpd 0.11.1",
+ "asset-download",
  "atspi 0.25.0",
  "audio",
  "audio-actual",
@@ -3064,6 +3077,7 @@ dependencies = [
  "detect",
  "dictation-ui-macos",
  "dirs",
+ "embedding",
  "export-core",
  "flate2",
  "fs-sync-core",
@@ -3095,6 +3109,7 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-av-foundation",
  "open",
+ "pyannote-local",
  "ractor",
  "raw-window-handle",
  "regex",
@@ -3489,6 +3504,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 name = "embedding"
 version = "0.1.0"
 dependencies = [
+ "asset-download",
  "knf-rs",
  "onnx",
  "serde",
@@ -9204,6 +9220,7 @@ checksum = "e0c5ccf5294c6ccd63a74f1565028353830a9c2f5eb0c682c355c471726a6e3f"
 name = "pyannote-local"
 version = "0.1.0"
 dependencies = [
+ "asset-download",
  "embedding",
  "onnx",
  "serde",

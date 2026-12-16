@@ -90,6 +90,7 @@ fn main() -> anyhow::Result<()> {
         .with(desktop_gpui::telemetry::sentry_tracing_layer().with_filter(sentry_filter))
         .init();
     desktop_gpui::telemetry::init_analytics(storage.channel, &storage.root);
+    desktop_gpui::platform::assets::start(&storage.root);
     let events = NativeEvents::default();
     // Before the runtime takes the profile, which the running instance holds.
     #[cfg(any(target_os = "linux", target_os = "windows"))]

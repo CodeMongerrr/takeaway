@@ -32,7 +32,9 @@ pub struct EmbeddingExtractor {
 
 impl EmbeddingExtractor {
     pub fn new() -> Result<Self> {
-        Self::from_model_bytes(model::BYTES)
+        let path = takeaway_asset_download::wait(&model::ASSET, model::DOWNLOAD_WAIT)?;
+        let bytes = std::fs::read(path).map_err(takeaway_asset_download::Error::Io)?;
+        Self::from_model_bytes(&bytes)
     }
 
     pub fn from_model_bytes(model_bytes: &[u8]) -> Result<Self> {

@@ -1,12 +1,22 @@
-//! Fetches a large file (a model, a font) once, checks it against a known SHA-256 and keeps it.
-//! An interrupted download resumes from its `.part` file; only verified bytes reach `dest`.
+//! Large files (models, fonts) the app fetches once instead of shipping inside the binary.
+//!
+//! An asset is found, in order: in `TAKEAWAY_ASSETS_DIR` (a local folder for source builds),
+//! at its path in the repository (so clones and tests need no network), or in the cache the app
+//! configured. Otherwise a background thread downloads it from the configured base URL, checks
+//! its SHA-256, resumes after interruptions and retries with backoff until it lands.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::{StatusCode, header};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// A folder holding assets by their file names; skips both the cache and the network.
+pub const OVERRIDE_ENV: &str = "TAKEAWAY_ASSETS_DIR";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -16,35 +26,134 @@ pub enum Error {
     Status(u16),
     #[error("the downloaded file doesn't match its checksum")]
     Checksum,
+    #[error("{0} isn't downloaded yet")]
+    NotReady(&'static str),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// A file the app can fetch on first use.
 #[derive(Clone, Copy, Debug)]
 pub struct Asset {
-    pub url: &'static str,
+    /// Name in the cache and under the base URL: `<sha256>.<ext>`, so a new file never
+    /// overwrites an old one any release still asks for.
+    pub file: &'static str,
     /// Lowercase hex SHA-256 of the whole file.
     pub sha256: &'static str,
+    /// Where the file sits in the repository this binary was built from, if anywhere.
+    pub bundled: Option<&'static str>,
 }
 
-/// `dest` when it already holds the right bytes. Never touches the network.
-pub async fn ready(asset: &Asset, dest: &Path) -> Option<PathBuf> {
-    (sha256_file(dest).await.ok()? == asset.sha256).then(|| dest.to_path_buf())
+struct Config {
+    cache: PathBuf,
+    base_url: String,
 }
 
-/// Returns `dest` holding the verified file, downloading (or resuming) it if needed.
+static CONFIG: OnceLock<Config> = OnceLock::new();
+static RUNNING: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+
+/// Called once at startup by the app; without it only the override and repository copies count.
+pub fn configure(cache: PathBuf, base_url: String) {
+    let _ = CONFIG.set(Config {
+        cache,
+        base_url: base_url.trim_end_matches('/').to_string(),
+    });
+}
+
+/// The asset's path if it is already here. Never touches the network.
+pub fn locate(asset: &Asset) -> Option<PathBuf> {
+    let overridden = std::env::var_os(OVERRIDE_ENV).map(|dir| PathBuf::from(dir).join(asset.file));
+    let cached = CONFIG.get().map(|config| config.cache.join(asset.file));
+    // The cache only ever receives verified bytes, by rename, so presence is enough there.
+    overridden
+        .into_iter()
+        .chain(asset.bundled.map(PathBuf::from))
+        .chain(cached)
+        .find(|path| path.is_file())
+}
+
+/// Starts downloading in the background unless the asset is here or already on its way.
+pub fn prefetch(asset: &'static Asset) {
+    let Some(config) = CONFIG.get() else {
+        return;
+    };
+    if locate(asset).is_some() {
+        return;
+    }
+    {
+        let mut running = RUNNING.lock().unwrap_or_else(|poison| poison.into_inner());
+        if !running.get_or_insert_with(HashSet::new).insert(asset.file) {
+            return;
+        }
+    }
+    let url = format!("{}/{}", config.base_url, asset.file);
+    let dest = config.cache.join(asset.file);
+    let spawned = std::thread::Builder::new()
+        .name("asset-download".into())
+        .spawn(move || {
+            download_with_retry(asset, &url, &dest);
+            let mut running = RUNNING.lock().unwrap_or_else(|poison| poison.into_inner());
+            running.get_or_insert_with(HashSet::new).remove(asset.file);
+        });
+    if spawned.is_err() {
+        let mut running = RUNNING.lock().unwrap_or_else(|poison| poison.into_inner());
+        running.get_or_insert_with(HashSet::new).remove(asset.file);
+    }
+}
+
+/// The asset's path, starting its download if needed and waiting up to `timeout` for it.
+/// Blocks, so call it off async executors.
+pub fn wait(asset: &'static Asset, timeout: Duration) -> Result<PathBuf> {
+    prefetch(asset);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(path) = locate(asset) {
+            return Ok(path);
+        }
+        if Instant::now() >= deadline || CONFIG.get().is_none() {
+            tracing::warn!(asset = asset.file, "asset_not_ready");
+            return Err(Error::NotReady(asset.file));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn download_with_retry(asset: &Asset, url: &str, dest: &Path) {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let client = reqwest::Client::new();
+    let mut backoff = Duration::from_secs(5);
+    loop {
+        match runtime.block_on(fetch(&client, url, asset, dest, |_, _| {})) {
+            Ok(_) => {
+                tracing::info!(asset = asset.file, "asset_downloaded");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(asset = asset.file, %error, "asset_download_failed");
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(600));
+            }
+        }
+    }
+}
+
+/// Returns `dest` holding the verified file, downloading (or resuming) it from `url` if needed.
 /// `progress` gets (bytes so far, total if known). The caller serialises calls per `dest`.
 pub async fn fetch(
     client: &reqwest::Client,
+    url: &str,
     asset: &Asset,
     dest: &Path,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf> {
-    if let Some(path) = ready(asset, dest).await {
-        return Ok(path);
+    if sha256_file(dest).await.ok().as_deref() == Some(asset.sha256) {
+        return Ok(dest.to_path_buf());
     }
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -52,14 +161,14 @@ pub async fn fetch(
     let partial = dest.with_extension("part");
     let have = tokio::fs::metadata(&partial).await.map_or(0, |m| m.len());
 
-    let mut request = client.get(asset.url);
+    let mut request = client.get(url);
     if have > 0 {
         request = request.header(header::RANGE, format!("bytes={have}-"));
     }
     let response = request
         .send()
         .await
-        .map_err(|_| Error::Offline(asset.url.into()))?;
+        .map_err(|_| Error::Offline(url.into()))?;
     let resumed = response.status() == StatusCode::PARTIAL_CONTENT;
     if !resumed && !response.status().is_success() {
         return Err(Error::Status(response.status().as_u16()));
@@ -78,7 +187,7 @@ pub async fn fetch(
     progress(done, total);
     let mut body = response.bytes_stream();
     while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|_| Error::Offline(asset.url.into()))?;
+        let chunk = chunk.map_err(|_| Error::Offline(url.into()))?;
         file.write_all(&chunk).await?;
         done += chunk.len() as u64;
         progress(done, total);
@@ -129,11 +238,16 @@ mod tests {
             .collect()
     }
 
-    fn asset(server: &MockServer, sha256: String) -> Asset {
+    fn asset(sha256: String) -> Asset {
         Asset {
-            url: Box::leak(format!("{}/m.onnx", server.uri()).into_boxed_str()),
+            file: "m.onnx",
             sha256: Box::leak(sha256.into_boxed_str()),
+            bundled: None,
         }
+    }
+
+    fn url(server: &MockServer) -> String {
+        format!("{}/m.onnx", server.uri())
     }
 
     #[tokio::test]
@@ -146,14 +260,24 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("m.onnx");
-        let asset = asset(&server, hex(BODY));
+        let asset = asset(hex(BODY));
         let client = reqwest::Client::new();
 
-        fetch(&client, &asset, &dest, |_, _| {}).await.unwrap();
+        fetch(&client, &url(&server), &asset, &dest, |_, _| {})
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), BODY);
-        // Second call finds the verified file; `expect(1)` fails the test on another request.
-        fetch(&client, &asset, &dest, |_, _| {}).await.unwrap();
-        assert!(ready(&asset, &dest).await.is_some());
+        // Once verified it is used as is; `expect(1)` fails the test on a second request.
+        drop(server);
+        fetch(
+            &client,
+            "http://127.0.0.1:9/m.onnx",
+            &asset,
+            &dest,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -172,7 +296,8 @@ mod tests {
         let mut last = (0, None);
         fetch(
             &reqwest::Client::new(),
-            &asset(&server, hex(BODY)),
+            &url(&server),
+            &asset(hex(BODY)),
             &dest,
             |done, total| last = (done, total),
         )
@@ -193,7 +318,8 @@ mod tests {
         let dest = dir.path().join("m.onnx");
         let error = fetch(
             &reqwest::Client::new(),
-            &asset(&server, hex(BODY)),
+            &url(&server),
+            &asset(hex(BODY)),
             &dest,
             |_, _| {},
         )
@@ -206,18 +332,38 @@ mod tests {
     #[tokio::test]
     async fn offline_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let asset = Asset {
-            url: "http://127.0.0.1:9/m.onnx",
-            sha256: "00",
-        };
         let error = fetch(
             &reqwest::Client::new(),
-            &asset,
+            "http://127.0.0.1:9/m.onnx",
+            &asset("00".into()),
             &dir.path().join("m.onnx"),
             |_, _| {},
         )
         .await
         .unwrap_err();
         assert!(matches!(error, Error::Offline(_)), "{error}");
+    }
+
+    #[test]
+    fn a_repository_copy_is_found_without_any_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo.onnx");
+        std::fs::write(&path, BODY).unwrap();
+        let bundled: &'static str = Box::leak(path.to_string_lossy().into_owned().into_boxed_str());
+        let asset: &'static Asset = Box::leak(Box::new(Asset {
+            file: "absent.onnx",
+            sha256: "00",
+            bundled: Some(bundled),
+        }));
+        assert_eq!(wait(asset, Duration::ZERO).unwrap(), path);
+        let missing: &'static Asset = Box::leak(Box::new(Asset {
+            file: "absent.onnx",
+            sha256: "00",
+            bundled: Some("/nonexistent/repo.onnx"),
+        }));
+        assert!(matches!(
+            wait(missing, Duration::ZERO),
+            Err(Error::NotReady("absent.onnx"))
+        ));
     }
 }

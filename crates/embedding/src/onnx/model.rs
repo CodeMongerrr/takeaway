@@ -1,4 +1,28 @@
-pub const BYTES: &[u8] = include_bytes!("./embedding.onnx");
+use takeaway_asset_download::Asset;
+
+/// Downloaded on first use rather than shipped: 26.5 MB, a quarter of the app download.
+pub static ASSET: Asset = Asset {
+    file: concat!(
+        "841645a9b5109369",
+        "858ca89695e8b23e",
+        "cfd4486b30bdd5cb",
+        "3f99fef8d1c29205",
+        ".onnx"
+    ),
+    sha256: concat!(
+        "841645a9b5109369",
+        "858ca89695e8b23e",
+        "cfd4486b30bdd5cb",
+        "3f99fef8d1c29205"
+    ),
+    bundled: Some(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/onnx/embedding.onnx"
+    )),
+};
+
+/// How long a first run waits for the download before it goes on without speaker matching.
+pub const DOWNLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub const INPUT_NAME: &str = "feats";
 pub const OUTPUT_NAME: &str = "embs";

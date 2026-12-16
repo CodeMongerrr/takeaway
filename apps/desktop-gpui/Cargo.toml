@@ -52,7 +52,10 @@ takeaway-db-app = { path = "../../crates/db-app", package = "db-app" }
 takeaway-db-core = { path = "../../crates/db-core", package = "db-core" }
 takeaway-db-execute = { path = "../../crates/db-execute", package = "db-execute" }
 takeaway-db-reactive = { path = "../../crates/db-reactive", package = "db-reactive" }
+takeaway-asset-download = { path = "../../crates/asset-download", package = "asset-download" }
 takeaway-desktop-identity = { path = "../../crates/desktop-identity", package = "desktop-identity" }
+takeaway-embedding = { path = "../../crates/embedding", package = "embedding" }
+takeaway-pyannote-local = { path = "../../crates/pyannote-local", package = "pyannote-local" }
 takeaway-detect = { path = "../../crates/detect", package = "detect" }
 takeaway-dictation-ui-macos = { path = "../../crates/dictation-ui-macos", package = "dictation-ui-macos" }
 takeaway-export-core = { path = "../../crates/export-core", package = "export-core" }
@@ -152,7 +155,10 @@ takeaway-calendar = { workspace = true }
 takeaway-calendar-interface = { workspace = true }
 takeaway-db-app = { workspace = true }
 takeaway-db-execute = { workspace = true }
+takeaway-asset-download = { workspace = true }
 takeaway-desktop-identity = { workspace = true }
+takeaway-embedding = { workspace = true }
+takeaway-pyannote-local = { workspace = true }
 takeaway-detect = { workspace = true, features = ["list", "mic", "screen", "sleep"] }
 takeaway-export-core = { workspace = true }
 takeaway-fs-sync-core = { workspace = true }

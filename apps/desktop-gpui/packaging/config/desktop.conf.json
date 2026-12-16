@@ -81,6 +81,9 @@
   "deepLink": {
     "schemes": ["takeaway-dev"]
   },
+  "assets": {
+    "url": "https://takeaway-downloads.theconveniencestore.ai/models"
+  },
   "updater": {
     "active": false,
     "pubkey": ""

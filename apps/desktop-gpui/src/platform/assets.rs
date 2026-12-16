@@ -1,0 +1,72 @@
+//! Models the app downloads once instead of shipping, fetched quietly from first launch so they
+//! are usually in place before the first meeting ends.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+const BASE: &str = include_str!("../../packaging/config/desktop.conf.json");
+const STAGING: &str = include_str!("../../packaging/config/desktop.conf.staging.json");
+
+/// The channel config's `assets.url`: staging has its own host, every other build the base one.
+fn base_url(channel: Option<&str>) -> String {
+    let url = |source: &str| {
+        serde_json::from_str::<Value>(source)
+            .ok()?
+            .pointer("/assets/url")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    (channel == Some("staging"))
+        .then(|| url(STAGING))
+        .flatten()
+        .or_else(|| url(BASE))
+        .expect("desktop.conf.json names assets.url")
+}
+
+/// Points the downloader at this profile's cache and starts any download still missing.
+pub fn start(root: &Path) {
+    takeaway_asset_download::configure(
+        root.join("assets"),
+        base_url(crate::launch::COMPILED_CHANNEL),
+    );
+    takeaway_asset_download::prefetch(&takeaway_embedding::ASSET);
+    takeaway_asset_download::prefetch(&takeaway_pyannote_local::segmentation::ASSET);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_hashes_match_the_repository_models() {
+        use sha2::Digest;
+        for asset in [
+            &takeaway_embedding::ASSET,
+            &takeaway_pyannote_local::segmentation::ASSET,
+        ] {
+            let bytes = std::fs::read(asset.bundled.unwrap()).unwrap();
+            let sha: String = sha2::Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            // upload-models.sh publishes the repository file under this name.
+            assert_eq!(sha, asset.sha256, "{}", asset.file);
+            assert_eq!(asset.file, format!("{sha}.onnx"));
+        }
+    }
+
+    #[test]
+    fn each_channel_reads_its_own_host() {
+        assert_eq!(
+            base_url(Some("staging")),
+            "https://takeaway-staging.theconveniencestore.ai/models"
+        );
+        for channel in [None, Some("stable"), Some("nightly")] {
+            assert_eq!(
+                base_url(channel),
+                "https://takeaway-downloads.theconveniencestore.ai/models"
+            );
+        }
+    }
+}

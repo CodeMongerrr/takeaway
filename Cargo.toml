@@ -30,6 +30,7 @@ takeaway-aec = { path = "crates/aec", package = "aec" }
 takeaway-afconvert = { path = "crates/afconvert", package = "afconvert" }
 takeaway-agent-access = { path = "crates/agent-access", package = "agent-access" }
 takeaway-apple-calendar = { path = "crates/apple-calendar", package = "apple-calendar" }
+takeaway-asset-download = { path = "crates/asset-download", package = "asset-download" }
 takeaway-askama-utils = { path = "crates/askama-utils", package = "askama-utils" }
 takeaway-audacity = { path = "crates/audacity", package = "audacity" }
 takeaway-audio = { path = "crates/audio", package = "audio" }
