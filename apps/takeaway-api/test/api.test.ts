@@ -336,7 +336,7 @@ describe("Soniox words", () => {
         start: 0,
         end: 0.4,
         confidence: expect.closeTo(0.8),
-        channel: 2,
+        channel: 0,
         speaker: 0,
       },
       {
@@ -418,10 +418,10 @@ describe("Soniox words", () => {
     ]);
   });
 
-  it("toWords tags diarized words with the mixed-capture channel", () => {
+  it("toWords leaves diarized words on the mic channel for the app to attribute", () => {
     const words = toWords([piece("Hi", 0), piece(" there", 100, "")]);
     expect(words.map((w) => [w.channel, w.speaker])).toEqual([
-      [2, 0],
+      [0, 0],
       [0, null],
     ]);
   });

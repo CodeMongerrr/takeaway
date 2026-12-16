@@ -273,9 +273,9 @@ export function toWords(tokens: SonioxToken[]): Word[] {
       start: token.start_ms / 1000,
       end: token.end_ms / 1000,
       confidence: token.confidence,
-      // Soniox hears the stereo upload downmixed, so a diarized word is mixed capture (2), as the app's own
-      // Soniox adapter tags it; the app works out mic or system audio from the local recording.
-      channel: speaker === null ? 0 : 2,
+      // The app works out mic or system audio from the local recording, and moves a mono track with several
+      // voices to mixed capture itself; a solo mic recording stays the user's.
+      channel: 0,
       speaker,
       pieces: 1,
     });
