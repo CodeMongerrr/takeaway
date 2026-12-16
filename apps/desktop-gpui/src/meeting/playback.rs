@@ -278,6 +278,7 @@ pub fn decode_waveform(path: &std::path::Path) -> Result<(Arc<[[f32; 2]]>, Durat
     if channels == 0 || rate == 0 {
         return Err(failure("Invalid audio metadata."));
     }
+    let total = decoder.total_duration();
     let mut peaks: Vec<[f32; 2]> = Vec::with_capacity(MAX_PEAKS);
     let mut frames = 0_u64;
     let mut bucket_width = (rate / 100).max(1);
@@ -323,10 +324,16 @@ pub fn decode_waveform(path: &std::path::Path) -> Result<(Arc<[[f32; 2]]>, Durat
             }
         }
     }
-    Ok((
-        peaks.into(),
-        Duration::from_secs_f64(frames as f64 / rate as f64),
-    ))
+    Ok((peaks.into(), waveform_duration(frames, rate, total)))
+}
+
+/// The decoder ends quietly on a bad first packet; the container's length then stands in so
+/// the player doesn't read 00:00 for a recording that has audio.
+fn waveform_duration(frames: u64, rate: u64, total: Option<Duration>) -> Duration {
+    match frames {
+        0 => total.unwrap_or_default(),
+        _ => Duration::from_secs_f64(frames as f64 / rate as f64),
+    }
 }
 
 #[cfg(test)]
@@ -372,5 +379,17 @@ mod tests {
         let player = Player::connect_new(&mixer);
         player.set_speed(3.);
         assert_eq!(player.speed(), 3.);
+    }
+
+    #[test]
+    fn zero_decoded_frames_fall_back_to_the_container_length() {
+        let header = Some(Duration::from_secs(404));
+        assert_eq!(waveform_duration(0, 16_000, header), Duration::from_secs(404));
+        assert_eq!(waveform_duration(0, 16_000, None), Duration::ZERO);
+        // Decoded frames are exact, so they win whenever there are any.
+        assert_eq!(
+            waveform_duration(32_000, 16_000, header),
+            Duration::from_secs(2)
+        );
     }
 }
