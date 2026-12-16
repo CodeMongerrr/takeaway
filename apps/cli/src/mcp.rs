@@ -729,7 +729,7 @@ mod tests {
                 meeting_id: "open".into(),
                 limit: None,
                 offset: None,
-                include_locked: false,
+                open_locked: None,
             }))
             .await
             .unwrap()

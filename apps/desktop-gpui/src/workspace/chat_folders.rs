@@ -12,12 +12,16 @@ use crate::meeting::model::failure;
 const INVALID_PATH: &str = "Use a relative folder path without empty, . or .. segments";
 const READABLE: &str = "(locked = 0 OR id IN (SELECT value FROM json_each(?)))";
 
-async fn folder_paths(runtime: &RuntimeHandle) -> Result<Vec<String>> {
+async fn folder_paths(
+    runtime: &RuntimeHandle,
+    sql: &'static str,
+    params: Vec<Value>,
+) -> Result<Vec<String>> {
     let rows = runtime
-        .read(CancellationToken::new(), |services| async move {
+        .read(CancellationToken::new(), move |services| async move {
             services
                 .executor
-                .execute(LIBRARY_SQL.into(), vec![])
+                .execute(sql.into(), params)
                 .await
                 .map_err(failure)
         })?
@@ -30,6 +34,19 @@ async fn folder_paths(runtime: &RuntimeHandle) -> Result<Vec<String>> {
         .collect())
 }
 
+/// `LIBRARY_SQL` as chat sees it: a folder holding only locked notes not revealed this session
+/// (`?1`) is left out, so the model never learns it exists.
+const CHAT_LIBRARY_SQL: &str = "WITH hidden AS (SELECT folder_path FROM sessions
+        WHERE deleted_at IS NULL AND folder_path != '' AND locked != 0 AND id NOT IN (SELECT value FROM json_each(?1))),
+    shown AS (SELECT folder_path FROM sessions
+        WHERE deleted_at IS NULL AND folder_path != '' AND (locked = 0 OR id IN (SELECT value FROM json_each(?1)))
+        UNION ALL SELECT folder_path FROM folder_attachments WHERE deleted_at IS NULL AND folder_path != '')
+    SELECT path AS folder_path, icon_json FROM folders AS f WHERE deleted_at IS NULL AND path != ''
+        AND NOT (EXISTS (SELECT 1 FROM hidden AS h WHERE h.folder_path = f.path OR substr(h.folder_path, 1, length(f.path) + 1) = f.path || '/')
+            AND NOT EXISTS (SELECT 1 FROM shown AS s WHERE s.folder_path = f.path OR substr(s.folder_path, 1, length(f.path) + 1) = f.path || '/'))
+    UNION ALL SELECT DISTINCT folder_path, NULL FROM shown
+    LIMIT 5000";
+
 pub async fn list(
     runtime: &RuntimeHandle,
     query: String,
@@ -37,11 +54,15 @@ pub async fn list(
     offset: u32,
 ) -> Result<Value> {
     let needle = query.trim().to_lowercase();
-    let paths = folder_paths(runtime)
-        .await?
-        .into_iter()
-        .filter(|path| path.to_lowercase().contains(&needle))
-        .collect::<Vec<_>>();
+    let paths = folder_paths(
+        runtime,
+        CHAT_LIBRARY_SQL,
+        vec![crate::meeting::access::param()],
+    )
+    .await?
+    .into_iter()
+    .filter(|path| path.to_lowercase().contains(&needle))
+    .collect::<Vec<_>>();
     let folders = paths
         .iter()
         .skip(offset as usize)
@@ -84,7 +105,11 @@ where
         return Err(failure("Provide between 1 and 200 meeting ids"));
     }
     let path = normalize_folder_path(&path).map_err(|_| failure(INVALID_PATH))?;
-    if !path.is_empty() && !folder_paths(runtime).await?.contains(&path) {
+    if !path.is_empty()
+        && !folder_paths(runtime, LIBRARY_SQL, vec![])
+            .await?
+            .contains(&path)
+    {
         return Ok(json!({
             "status": "error",
             "message": "Destination folder does not exist. Use list_folders or create_folder first.",

@@ -59,9 +59,10 @@ pub struct ListMeetingsInput {
     pub limit: Option<u32>,
     #[schemars(description = "Number of results to skip; defaults to 0")]
     pub offset: Option<u32>,
-    /// Lists locked meetings too. Only the desktop chat sets it, which opens them on reveal.
+    /// Locked meetings still listed, as a JSON array of ids. Only the desktop chat sets it, to the
+    /// notes revealed this session.
     #[serde(skip)]
-    pub include_locked: bool,
+    pub open_locked: Option<String>,
 }
 
 #[derive(
@@ -112,7 +113,7 @@ pub struct GetRecurringMeetingHistoryInput {
     #[schemars(description = "Number of meetings to skip; defaults to 0")]
     pub offset: Option<u32>,
     #[serde(skip)]
-    pub include_locked: bool,
+    pub open_locked: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
@@ -310,7 +311,7 @@ pub async fn list_meetings(pool: &SqlitePool, input: ListMeetingsInput) -> Resul
             query: input.query.as_deref(),
             series_id: input.series_id.as_deref(),
             folder_path: folder_path.as_deref(),
-            include_locked: input.include_locked,
+            open_locked: input.open_locked.as_deref(),
             limit: limit + 1,
             offset,
         },
@@ -481,7 +482,7 @@ pub async fn get_recurring_meeting_history(
             folder_path: None,
             limit: Some(limit),
             offset: Some(offset),
-            include_locked: input.include_locked,
+            open_locked: input.open_locked,
         },
     )
     .await
@@ -1444,7 +1445,7 @@ mod tests {
                 meeting_id: "meeting-1".to_string(),
                 limit: None,
                 offset: None,
-                include_locked: false,
+                open_locked: None,
             },
         )
         .await

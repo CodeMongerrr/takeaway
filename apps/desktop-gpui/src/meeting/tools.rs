@@ -247,7 +247,7 @@ async fn execute(
             .await
         }
         MeetingTool::ListMeetings(mut input) => {
-            input.include_locked = true;
+            input.open_locked = crate::meeting::access::param().as_str().map(str::to_owned);
             pooled(runtime, cancellation, |pool| async move {
                 takeaway_agent_access::list_meetings(&pool, input)
                     .await
@@ -274,7 +274,7 @@ async fn execute(
             .await
         }
         MeetingTool::GetRecurringMeetingHistory(mut input) => {
-            input.include_locked = true;
+            input.open_locked = crate::meeting::access::param().as_str().map(str::to_owned);
             pooled(runtime, cancellation, |pool| async move {
                 readable(&pool, &input.meeting_id).await.map_err(failure)?;
                 takeaway_agent_access::get_recurring_meeting_history(&pool, input)
