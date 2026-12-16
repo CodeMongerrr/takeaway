@@ -3763,6 +3763,7 @@ async fn retry_pending_keeps_audio_waiting_until_it_can_be_transcribed() {
             fixture.directory.clone(),
             Activities::default(),
             services.recovery_resolver(),
+            std::collections::HashSet::new(),
         )
     };
 

@@ -673,8 +673,16 @@ pub async fn retry_pending(
     vault: PathBuf,
     activities: Activities,
     resolver: RecoveryResolver,
+    // Notes whose tries ran out: left alone until the person asks again.
+    skip: HashSet<SessionId>,
 ) -> Result<RetryPass> {
-    let rows = pending_marker_rows(runtime).await?;
+    let mut rows = pending_marker_rows(runtime).await?;
+    rows.retain(|row| {
+        row["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("capture_lifecycle_pending:"))
+            .is_none_or(|id| !skip.contains(&SessionId(id.into())))
+    });
     let reports = recover_startup_rows(runtime, vault, activities, resolver, rows).await?;
     let waiting = pending_marker_rows(runtime)
         .await?

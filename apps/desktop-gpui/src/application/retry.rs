@@ -1,7 +1,7 @@
 //! Transcribes recordings whose audio still waits while the app runs: on a backoff timer, and
 //! straight away after sign-in, a plan refresh or a recording that ends.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use desktop_runtime::{RuntimeHandle, SessionId};
 use futures::{StreamExt, channel::mpsc, future::Either};
@@ -18,6 +18,10 @@ use crate::meeting::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Waiting {
     pub sessions: HashSet<SessionId>,
+    /// Notes that failed `MAX_TRIES` times in a row, with the last error, left alone until the
+    /// person retries.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub gave_up: HashMap<SessionId, String>,
     pub sign_in: bool,
     /// Held for the note's wording, which waits on approval.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -31,6 +35,7 @@ impl Waiting {
         let text = error.map(|error| error.to_string()).unwrap_or_default();
         Self {
             sessions,
+            gave_up: HashMap::new(),
             sign_in: text.starts_with("Sign in"),
             offline: offline(&text),
         }
@@ -61,11 +66,49 @@ fn offline(error: &str) -> bool {
     MARKERS.iter().any(|marker| error.contains(marker))
 }
 
+/// Failed passes in a row before a note's error is shown and it stops being retried on its own.
+/// Five spans about 2.5 minutes of backoff (5 s doubling), past a passing outage, while a note
+/// that fails for good stops costing an upload every 10 minutes.
+const MAX_TRIES: u32 = 5;
+
+/// Each waiting note's failed passes in a row. Offline passes don't count: nothing was sent.
+#[derive(Default)]
+struct Tries(HashMap<SessionId, (u32, String)>);
+
+impl Tries {
+    fn record(&mut self, reports: &[recovery::InterruptedCapture]) {
+        for report in reports {
+            match &report.result {
+                Ok(()) => {
+                    self.0.remove(&report.session);
+                }
+                Err(error) => {
+                    let text = error.to_string();
+                    if !offline(&text) {
+                        let tries = self.0.entry(report.session.clone()).or_default();
+                        *tries = (tries.0 + 1, text);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The notes that ran out of tries, with their last error.
+    fn gave_up(&self) -> HashMap<SessionId, String> {
+        self.0
+            .iter()
+            .filter(|(_, (tries, _))| *tries >= MAX_TRIES)
+            .map(|(session, (_, error))| (session.clone(), error.clone()))
+            .collect()
+    }
+}
+
 struct Retry(mpsc::UnboundedSender<()>);
 
 impl Global for Retry {}
 
-/// Tries again now and starts the backoff over.
+/// Tries again now, gives every note its tries back, and starts the backoff over. Retry and
+/// Retranscribe come through here, so a note that ran out of tries is never stuck for good.
 pub(crate) fn kick(cx: &App) {
     if let Some(retry) = cx.try_global::<Retry>() {
         let _ = retry.0.unbounded_send(());
@@ -83,7 +126,9 @@ pub(crate) fn start(
     cx.set_global(Retry(sender));
     cx.spawn(async move |cx| {
         let mut backoff = Backoff::default();
+        let mut tries = Tries::default();
         loop {
+            let skip: HashSet<SessionId> = tries.gave_up().into_keys().collect();
             let (work, vault, activities, resolver) = (
                 runtime.clone(),
                 services.vault.clone(),
@@ -91,7 +136,7 @@ pub(crate) fn start(
                 providers.recovery_resolver(),
             );
             let pass = match runtime.service(move |_| async move {
-                recovery::retry_pending(&work, vault, activities, resolver).await
+                recovery::retry_pending(&work, vault, activities, resolver, skip).await
             }) {
                 Ok(reply) => reply.receive().await,
                 Err(error) => Err(error),
@@ -103,9 +148,14 @@ pub(crate) fn start(
                         .iter()
                         .find_map(|report| report.result.as_ref().err())
                         .cloned();
+                    tries.record(&pass.reports);
+                    let mut gave_up = tries.gave_up();
                     let mut sessions = pass.waiting;
                     sessions.retain(|session| !services.capture.is_active(session));
-                    let waiting = Waiting::after(sessions, error.as_ref());
+                    gave_up.retain(|session, _| sessions.contains(session));
+                    sessions.retain(|session| !gave_up.contains_key(session));
+                    let mut waiting = Waiting::after(sessions, error.as_ref());
+                    waiting.gave_up = gave_up;
                     let idle = waiting.sessions.is_empty();
                     cx.update(|cx| {
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
@@ -149,7 +199,10 @@ pub(crate) fn start(
             };
             match kicked {
                 None => break,
-                Some(true) => backoff.reset(),
+                Some(true) => {
+                    backoff.reset();
+                    tries = Tries::default();
+                }
                 Some(false) => {}
             }
             while kicks.try_recv().is_ok() {}
@@ -171,6 +224,54 @@ mod tests {
         );
         let waiting = Waiting::after(HashSet::new(), Some(&error));
         assert!(waiting.offline && !waiting.sign_in);
+    }
+
+    fn report(session: &str, result: desktop_runtime::Result<()>) -> recovery::InterruptedCapture {
+        recovery::InterruptedCapture {
+            session: SessionId(session.into()),
+            transcript: "".into(),
+            title: "".into(),
+            retained: true,
+            result,
+        }
+    }
+
+    #[test]
+    fn a_note_gives_up_after_five_failures_in_a_row_and_not_before() {
+        let mut tries = Tries::default();
+        let failed = || report("s", Err(ServiceError::Failed("status: 500".into())));
+        for _ in 0..MAX_TRIES - 1 {
+            tries.record(&[failed()]);
+        }
+        assert!(tries.gave_up().is_empty());
+        tries.record(&[failed()]);
+        assert_eq!(
+            tries
+                .gave_up()
+                .get(&SessionId("s".into()))
+                .map(String::as_str),
+            Some("status: 500")
+        );
+    }
+
+    #[test]
+    fn offline_passes_dont_count_and_a_success_starts_over() {
+        let mut tries = Tries::default();
+        let offline = report(
+            "s",
+            Err(ServiceError::Failed("error sending request".into())),
+        );
+        for _ in 0..10 {
+            tries.record(std::slice::from_ref(&offline));
+        }
+        assert!(tries.gave_up().is_empty());
+        let failed = || report("s", Err(ServiceError::Failed("status: 500".into())));
+        for _ in 0..MAX_TRIES - 1 {
+            tries.record(&[failed()]);
+        }
+        tries.record(&[report("s", Ok(()))]);
+        tries.record(&[failed()]);
+        assert!(tries.gave_up().is_empty());
     }
 
     #[test]
