@@ -43,6 +43,7 @@
       "../../../LICENSE": "LICENSE.txt",
       "../../../LICENSE-MIT": "LICENSE-MIT.txt",
       "../../../crates/export-core/fonts/OFL.txt": "Pretendard-OFL.txt",
+      "../../../crates/export-core/fonts/OFL-NotoSansDevanagari.txt": "NotoSansDevanagari-OFL.txt",
       "../../../packages/design-system/fonts/InterTight-OFL.txt": "InterTight-OFL.txt",
       "../../../packages/design-system/fonts/Newsreader-OFL.txt": "Newsreader-OFL.txt",
       "../../../THIRD_PARTY_NOTICES.md": "THIRD-PARTY-NOTICES.txt",

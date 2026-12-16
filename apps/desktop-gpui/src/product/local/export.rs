@@ -159,16 +159,23 @@ pub fn content(
                 .as_str()
                 .and_then(|event| serde_json::from_str::<Value>(event).ok())
                 .and_then(|event| event["title"].as_str().map(str::to_owned)),
-            duration: first.zip(last).map(|(start, end)| {
-                let minutes = (end - start).max(0) / 60_000;
-                if minutes >= 60 {
-                    format!("{}h {}m", minutes / 60, minutes % 60)
-                } else {
-                    format!("{minutes}m")
-                }
-            }),
+            duration: first
+                .zip(last)
+                .and_then(|(start, end)| duration_label(end - start)),
         }),
     })
+}
+
+/// "40s" under a minute, else rounded minutes; `None` drops the row for empty recordings.
+fn duration_label(ms: i64) -> Option<String> {
+    let seconds = (ms + 500) / 1000;
+    let minutes = (ms + 30_000) / 60_000;
+    match seconds {
+        ..=0 => None,
+        ..60 => Some(format!("{seconds}s")),
+        _ if minutes >= 60 => Some(format!("{}h {}m", minutes / 60, minutes % 60)),
+        _ => Some(format!("{minutes}m")),
+    }
 }
 
 fn ensure_renderable(value: &Value) -> Result<()> {
@@ -273,7 +280,7 @@ fn render_text(input: &takeaway_export_core::ExportInput, format: Format) -> Str
         })
         .unwrap_or_default();
     for (title, body) in [
-        ("Memo", input.memo_md.as_deref().unwrap_or("")),
+        ("My notes", input.memo_md.as_deref().unwrap_or("")),
         ("Summary", input.enhanced_md.as_str()),
         ("Transcript", transcript.as_str()),
     ] {
@@ -294,12 +301,49 @@ fn render_text(input: &takeaway_export_core::ExportInput, format: Format) -> Str
         } else {
             match format {
                 Format::Text => markdown_to_text(body),
-                Format::Org => markdown_to_org(body),
-                _ => body.into(),
+                Format::Org => markdown_to_org(&nest_headings(body, 1)),
+                _ => nest_headings(body, 2),
             }
         });
     }
     lines.join("\n")
+}
+
+/// Re-levels Markdown headings so the shallowest sits one level under a `section`-level heading.
+/// Lines inside ``` or ~~~ fences are the user's code and stay untouched.
+fn nest_headings(markdown: &str, section: usize) -> String {
+    let mut fence: Option<&str> = None;
+    let lines: Vec<(&str, Option<usize>)> = markdown
+        .split_inclusive('\n')
+        .map(|line| {
+            let trimmed = line.trim_start();
+            let marker = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m));
+            match (fence, marker) {
+                (None, Some(marker)) => fence = Some(marker),
+                (Some(open), Some(marker)) if open == marker => fence = None,
+                (Some(_), _) => {}
+                (None, None) => {
+                    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+                    let spaced = line[hashes..].starts_with(|c: char| c.is_whitespace());
+                    if (1..=6).contains(&hashes) && spaced {
+                        return (line, Some(hashes));
+                    }
+                }
+            }
+            (line, None)
+        })
+        .collect();
+    let Some(shallowest) = lines.iter().filter_map(|(_, level)| *level).min() else {
+        return markdown.into();
+    };
+    let shift = (section + 1).saturating_sub(shallowest);
+    lines
+        .into_iter()
+        .map(|(line, level)| match level {
+            Some(level) => format!("{}{}", "#".repeat((level + shift).min(6)), &line[level..]),
+            None => line.into(),
+        })
+        .collect()
 }
 
 fn markdown_to_text(markdown: &str) -> String {
@@ -343,4 +387,56 @@ fn markdown_to_org(markdown: &str) -> String {
             .into_owned();
     }
     output.trim().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duration_label_shows_seconds_under_a_minute_and_rounds_minutes() {
+        assert_eq!(duration_label(0), None);
+        assert_eq!(duration_label(-5), None);
+        assert_eq!(duration_label(40_000).as_deref(), Some("40s"));
+        assert_eq!(duration_label(89_000).as_deref(), Some("1m"));
+        assert_eq!(duration_label(90_000).as_deref(), Some("2m"));
+        assert_eq!(duration_label(3_720_000).as_deref(), Some("1h 2m"));
+    }
+
+    #[test]
+    fn markdown_and_org_nest_note_headings_under_their_section() {
+        let input = takeaway_export_core::ExportInput {
+            enhanced_md: "# Discussion\n## Detail\ntext".into(),
+            memo_md: Some("# Mine".into()),
+            transcript: None,
+            metadata: Some(takeaway_export_core::ExportMetadata {
+                title: "Sync".into(),
+                created_at: String::new(),
+                participants: Vec::new(),
+                event_title: None,
+                duration: None,
+            }),
+        };
+        let markdown = render_text(&input, Format::Markdown);
+        assert!(markdown.contains("## My notes\n### Mine"), "{markdown}");
+        assert!(
+            markdown.contains("## Summary\n### Discussion\n#### Detail"),
+            "{markdown}"
+        );
+        let org = render_text(&input, Format::Org);
+        assert!(org.contains("* My notes\n** Mine"), "{org}");
+        assert!(
+            org.contains("* Summary\n** Discussion\n*** Detail"),
+            "{org}"
+        );
+    }
+
+    #[test]
+    fn nest_headings_skips_fenced_code_and_closes_level_gaps() {
+        assert_eq!(
+            nest_headings("## Plan\n```sh\n# install deps\n```\n### Step\n~~~\n## kept\n~~~\n", 2),
+            "### Plan\n```sh\n# install deps\n```\n#### Step\n~~~\n## kept\n~~~\n"
+        );
+        assert_eq!(nest_headings("#hashtag\ntext", 2), "#hashtag\ntext");
+    }
 }

@@ -267,7 +267,7 @@ pub fn build_typst_content(input: &ExportInput) -> String {
     if let Some(memo_md) = &input.memo_md {
         let memo_content = markdown_to_typst(memo_md);
         if !memo_content.trim().is_empty() {
-            content.push_str("= Memo\n\n");
+            content.push_str("= My notes\n\n");
             content.push_str(&memo_content);
             content.push_str("\n\n");
         }
