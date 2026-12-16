@@ -697,29 +697,6 @@ pub async fn retry_pending(
     Ok(RetryPass { reports, waiting })
 }
 
-/// A transcription failure, typed by the hosted contract's kind, so what happens next never
-/// depends on the words a person reads.
-pub(crate) fn transcription_failure(error: takeaway_listener2_core::Error) -> ServiceError {
-    use desktop_runtime::TranscriptionErrorKind as Kind;
-    use speech_client::TranscriptionErrorKind as Wire;
-    let kind = match error.transcription_kind() {
-        Wire::SignedOut => Kind::SignedOut,
-        Wire::OutOfHours => Kind::OutOfHours,
-        Wire::Paused => Kind::Paused,
-        Wire::Offline => Kind::Offline,
-        Wire::RejectedFormat => Kind::RejectedFormat,
-        Wire::TooLong => Kind::TooLong,
-        Wire::ProviderDown => Kind::ProviderDown,
-        Wire::RateLimited => Kind::RateLimited,
-        Wire::NoRoute => Kind::NoRoute,
-        Wire::BadRequest | Wire::Other => Kind::Other,
-    };
-    ServiceError::Transcription {
-        kind,
-        message: error.to_string().into(),
-    }
-}
-
 /// An answer every chunk would get, such as signed out, out of hours or paused. Sending more
 /// chunks in the same pass only spends uploads.
 pub(super) fn is_refusal(error: &ServiceError) -> bool {
@@ -2328,7 +2305,7 @@ impl Recovery {
                 .into();
             Some(tokio::select! {
                 _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
-                result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(transcription_failure)?,
+                result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(super::hosted::transcription_failure)?,
             })
         };
         self.check(generation)?;

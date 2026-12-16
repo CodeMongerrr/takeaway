@@ -1,5 +1,6 @@
 mod direct;
 mod google_cloud;
+mod hosted;
 mod local;
 
 pub(super) use direct::{CHANNEL_SPLIT_METADATA_KEY, run_direct_batch_for_adapter_kind};

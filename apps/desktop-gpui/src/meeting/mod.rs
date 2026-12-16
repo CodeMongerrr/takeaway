@@ -11,6 +11,7 @@ pub mod floating;
 pub mod foundation;
 pub mod hooks;
 pub mod host;
+pub mod hosted;
 pub mod icons;
 pub mod live;
 pub mod model;

@@ -9,6 +9,8 @@ use crate::adapter::{BatchFuture, BatchSttAdapter, ClientWithMiddleware, append_
 use crate::error::Error;
 
 impl BatchSttAdapter for TakeawayAdapter {
+    const HOSTED: bool = true;
+
     fn provider_name(&self) -> &'static str {
         STT_PROXY_PROVIDER_NAME
     }

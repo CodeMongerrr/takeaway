@@ -238,7 +238,7 @@ fn a_piece_keeps_its_chunk_key_across_retries_and_another_piece_gets_its_own() {
     std::fs::write(&first, b"the same audio").unwrap();
     std::fs::write(&again, b"the same audio").unwrap();
     std::fs::write(&other, b"other audio").unwrap();
-    let key = |path: &Path| super::direct::chunk_key("rec 1/../é", path.to_str().unwrap()).unwrap();
+    let key = |path: &Path| super::hosted::chunk_key("rec 1/../é", path.to_str().unwrap()).unwrap();
     assert_eq!(key(&first), key(&again));
     assert_ne!(key(&first), key(&other));
     assert!(key(&first).starts_with("chunk_rec1.._"));
@@ -248,18 +248,18 @@ fn a_piece_keeps_its_chunk_key_across_retries_and_another_piece_gets_its_own() {
         "{}",
         key(&first)
     );
-    let long = super::direct::chunk_key(&"x".repeat(500), first.to_str().unwrap()).unwrap();
+    let long = super::hosted::chunk_key(&"x".repeat(500), first.to_str().unwrap()).unwrap();
     assert!(long.len() <= 102);
     assert!(
         long.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
     );
-    assert!(super::direct::chunk_key("rec", "/no/such/file").is_none());
+    assert!(super::hosted::chunk_key("rec", "/no/such/file").is_none());
 }
 
 #[test]
 fn only_mp3_and_wav_go_to_the_hosted_api_as_they_are() {
-    use super::direct::hosted_takes_as_is;
+    use super::hosted::takes_as_is as hosted_takes_as_is;
     assert!(hosted_takes_as_is("/rec/audio.mp3"));
     assert!(hosted_takes_as_is("/rec/staged.WAV"));
     for path in ["/rec/audio.ogg", "/rec/audio.m4a", "/rec/audio"] {
@@ -269,7 +269,7 @@ fn only_mp3_and_wav_go_to_the_hosted_api_as_they_are() {
 
 #[test]
 fn stereo_goes_to_the_hosted_api_as_mono_and_mono_mp3_or_wav_as_it_is() {
-    use super::direct::hosted_reencodes;
+    use super::hosted::reencodes as hosted_reencodes;
     let dir = tempfile::tempdir().unwrap();
     let write = |name: &str, channels: u16| {
         let path = dir.path().join(name);
@@ -1522,4 +1522,17 @@ async fn a_hosted_piece_retried_after_a_timeout_carries_the_same_name() {
     assert!(names[0].starts_with("chunk_timeout-test_"), "{names:?}");
     assert_eq!(names[0], names[1]);
     server.abort();
+}
+
+#[test]
+fn only_the_takeaway_adapter_is_hosted_by_its_type() {
+    use speech_client::{BatchSttAdapter, DeepgramAdapter, TakeawayAdapter};
+    let dir = tempfile::tempdir().unwrap();
+    let stereo = dir.path().join("stereo.ogg");
+    std::fs::write(&stereo, b"not read").unwrap();
+    let limit = speech_client::AdapterKind::Takeaway.batch_upload_limit(None);
+    let path = stereo.to_str().unwrap();
+    assert!(TakeawayAdapter::HOSTED && !DeepgramAdapter::HOSTED);
+    assert!(super::hosted::segments::<TakeawayAdapter>(path, limit).is_some());
+    assert!(super::hosted::segments::<DeepgramAdapter>(path, limit).is_none());
 }
