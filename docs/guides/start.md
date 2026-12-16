@@ -22,12 +22,12 @@ Tell people on the call when you record them. Some places require their consent.
 
 ## Make your account
 
-Takeaway needs a free account, even if you use your own provider key or a model on your Mac. With an account, Takeaway runs the transcripts and summaries for you. Your audio and transcripts go to our servers and to the speech and AI providers we use.
+Takeaway needs a free account, even if you use your own provider key or a model on your Mac. With an account, Takeaway writes the transcripts and clean notes for you. Your audio and transcripts go to our servers and to the speech and AI providers we use. Your audio is deleted once it's transcribed.
 
 1. Click **Continue with email** or **Continue with Google**. Your browser opens.
 2. Sign in, then press Allow in the browser to come back to Takeaway.
 
-A new account comes with a 14-day free trial. It covers 30 hours with a work or school email and 5 with a personal one. See [Account and plans](account.md).
+A new account comes with a 14-day free trial. It starts when you sign in and needs no card. It covers 30 hours with a work or school email and 5 with a personal one. See [Account and plans](account.md).
 
 With a personal email, the next screen offers more. Click **Add work or school email** to verify a work or school address in your browser and grow your trial to 30 hours, or **Keep going**. You can add one later in **Settings**, under **Account**.
 
@@ -37,13 +37,15 @@ Prefer your own provider key or keeping audio on this Mac? Pick a provider in **
 
 With a calendar connected, Takeaway reminds you when a meeting starts and names the note after it.
 
-Click **Connect Apple Calendar** and allow access when your Mac asks. Takeaway turns on every calendar it finds. You can also click **Connect Google Calendar**. You can change which calendars it follows later in the calendar sidebar.
+If you signed in with Google, your Google Calendar is already connected. The button reads **Google Calendar connected**. Otherwise click **Connect Google Calendar** and sign in to Google in your browser.
+
+To add Apple Calendar, click **Connect Apple Calendar** and allow access when your Mac asks. Takeaway turns on the calendars your meetings live in. Birthdays and holidays stay off. Setup moves on by itself once Apple Calendar connects, so connect Google first if you want both. You can change which calendars it follows later in the calendar sidebar.
 
 You can also click **Skip for now**.
 
 ## Open Takeaway
 
-Click **Open Takeaway**. The app opens a note called **Welcome to Takeaway**.
+Click **Open Takeaway**. You land on Home. A note called **Welcome to Takeaway** is waiting in your notes.
 
 ## Make your first recording
 

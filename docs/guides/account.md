@@ -38,20 +38,30 @@ Takeaway reminds you when 7 days and 3 days are left, and again when the trial e
 - **Heavy** is $24 a month for 150 hours.
 - **Teams** is $18 a seat a month, at least 3 seats. Each person gets 35 hours a month. Hours aren't shared between people.
 
+Prices are monthly, in US dollars, plus tax where it applies.
+
 Hours count the length of each recording that Takeaway transcribes for you. Clean notes and chat come with every plan.
 
-If you're on a team plan, the **Billing** page in **Settings** has **Manage team**, where the person who pays invites and removes people. For help with a team, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai).
+If you're on a team plan, the **Billing** page in **Settings** has **Manage team**, where the person who pays invites and removes people. Adding a seat bills you straight away for the rest of the current month. If the payment fails, the seat isn't added. For help with a team, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai).
 
 ## Choose a plan
 
-During your trial, the sidebar shows the days left and an **Upgrade** button. Once the trial ends, it shows **Choose a plan**, and so does the **Billing** page in **Settings**.
+During your trial, the sidebar shows the hours you have left, such as **4 h 56 min of 5 h free**, with **Trial ends** and the date under it. The **Billing** page in **Settings** shows the same line. Choose a plan from either place.
 
-1. Select **Upgrade** or **Choose a plan**. Your browser opens.
+1. Select **Upgrade** in the sidebar, or **Choose a plan** on the **Billing** page. The button reads **Opening plans…** while your browser opens.
 2. Pick a plan and pay.
 
 Paying starts your plan today and ends your free trial straight away.
 
-The **Billing** page shows your plan. Under **Usage**, it shows the hours you have left.
+On a plan, the **Billing** page shows your plan and when it renews. Under **Usage**, it shows the hours you have left. **Choose a plan** moves you to another plan.
+
+## When your trial or hours run out
+
+Once the trial hours are used, the sidebar shows **Free hours used up**. Choose a plan to keep transcribing, even if days are left. When the 14 days are over, the sidebar shows **Your trial has ended** and **Choose a plan**.
+
+On a plan, hours count per month. They reset when your plan renews. There are no daily limits. If you use all your hours, Takeaway says **You've used everything your plan includes. Choose a plan to keep going.** Press **Choose a plan** to move up a plan, or wait for next month's hours.
+
+Either way, you keep recording. Your notes and recordings stay on your Mac. A recording that can't be transcribed yet waits on your Mac, and Takeaway transcribes it once you choose a plan. You can also switch to an on-device model or your own key in **Settings**. Both keep working with your free account.
 
 ## Manage billing or cancel
 
@@ -59,7 +69,11 @@ The **Billing** page shows your plan. Under **Usage**, it shows the hours you ha
 2. Select **Manage billing**. The billing portal opens in your browser.
 3. Update your card or cancel your subscription there.
 
-After you cancel, the **Billing** page shows the date your plan ends.
+On a team plan, the team owner changes seats on the **Manage team** page and updates the card or cancels under **Billing and receipts** there.
+
+After you cancel, the **Billing** page shows the date your plan ends. Your plan keeps working until then. After that, Takeaway's own transcription and AI stop until you choose a plan again. On-device models and your own key keep working.
+
+Billing is monthly only.
 
 For a refund, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai).
 
@@ -77,6 +91,8 @@ Takeaway then shows the sign-in step until you sign in again. Your notes stay on
 3. Select **Delete my account**.
 
 Deleting it ends your paid plan now. It also deletes your account in our other apps.
+
+If you own a team with other people in it, you can't delete your account yet. Remove them from **Manage team** first, or email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) to hand the team to someone else.
 
 If that page doesn't work, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) from the address you sign in with.
 

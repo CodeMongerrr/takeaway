@@ -22,6 +22,8 @@ Takeaway needs a transcription provider before it can write a transcript. When n
 2. Under **Configure providers**, set up a provider. Some providers ask for an **API key**.
 3. Come back to the note and press **Re-transcribe**.
 
+If you see **You've used everything your plan includes. Choose a plan to keep going.**, your hosted hours for the month are used up. Press **Choose a plan** to move up a plan, or wait for next month's hours. During the free trial you may see **Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow.** Press **Use on-device** to keep going on this Mac, or try again tomorrow. See [When your trial or hours run out](account.md#when-your-trial-or-hours-run-out).
+
 If the **Clean notes** tab shows **Turn on AI notes**, the transcript works but no model is set to write the notes. Press **Choose a plan**, or press **Add API key** to open **Intelligence**. See [Models](models.md) for the choices. On-device models can take a few minutes to warm up before summary text appears.
 
 The transcript area of a note tells you what to do next.
@@ -29,6 +31,16 @@ The transcript area of a note tells you what to do next.
 - **Transcription failed**. Press **Re-transcribe**.
 - **Audio available**. Press **Re-transcribe** or **Upload transcript**.
 - **No transcript available**. Press **Upload audio** or **Upload transcript**.
+
+## A note says it's waiting to transcribe
+
+**Waiting to transcribe. You're offline, so it starts when you're back online.** means the recording is safe on your Mac. Takeaway transcribes it by itself once you're online again, while the app is open. See [Record without internet](recording.md#record-without-internet).
+
+If it says **Waiting to transcribe. Sign in to start.**, sign in and it starts.
+
+## The recording stopped when my Mac slept
+
+A Mac that goes to sleep stops the recording. What was recorded is saved. When the Mac wakes, choose **Resume recording** in the notification to carry on in the same note. See [If your Mac sleeps](recording.md#if-your-mac-sleeps).
 
 ## Takeaway needs an update
 

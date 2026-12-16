@@ -12,7 +12,7 @@ Takeaway keeps your meetings on your Mac. Three things let an AI agent work with
 - The **MCP server** gives the same meetings to any AI app that supports MCP.
 - The agent skill teaches coding agents when and how to use both.
 
-The CLI and MCP server read the library on your Mac, so reading meetings this way doesn't sign in again.
+The CLI and MCP server read the library on your Mac. Reading meetings this way needs no internet and no separate sign-in.
 
 ## Install the command-line tool
 
@@ -65,9 +65,11 @@ Ask your AI something like "What did we decide in the last launch meeting?" The 
 - Read transcripts and earlier meetings in a recurring series
 - Export a meeting
 - Suggest a replacement for clean notes or a memo
-- Import a recording from your Mac while Takeaway is open
+- Import a recording from your Mac while Takeaway is open. Takeaway shows a notice first, and nothing is imported until you select **Import**. Closing the notice declines it.
 
-An imported recording uses your speech-to-text and summary settings, so its audio can go to the provider you chose. See [Models and keys](models.md) and [Your data and privacy](privacy.md).
+An agent can't change a meeting without your review, and it can't see locked notes. Locked notes stay hidden from the CLI and the MCP server until you unlock them in the app. See [Lock a note](notes.md#lock-a-note).
+
+An imported recording uses your speech-to-text and summary settings, so its audio can go to the provider you chose. With Takeaway's own transcription, it uses your trial or plan hours. See [Models and keys](models.md) and [Your data and privacy](privacy.md).
 
 ## Review suggested edits
 
@@ -75,7 +77,7 @@ A suggested edit does not change the meeting. It waits as a pending edit until y
 
 1. Open the meeting in Takeaway. A banner shows the number of pending edits.
 2. Select **Review clean notes** or **Review memo**.
-3. Choose **Apply to summary**, **Apply to memo** or **Decline**.
+3. Choose **Apply to summary** to replace the clean notes, **Apply to memo** to replace the memo, or **Decline**.
 
 ## Verify webhooks
 
