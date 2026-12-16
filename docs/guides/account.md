@@ -38,6 +38,8 @@ Takeaway reminds you when 7 days and 3 days are left, and again when the trial e
 - **Heavy** is $24 a month for 150 hours.
 - **Teams** is $18 a seat a month, at least 3 seats. Each person gets 35 hours a month. Hours aren't shared between people.
 
+Prices are monthly, in US dollars, plus tax where it applies.
+
 Hours count the length of each recording that Takeaway transcribes for you. Clean notes and chat come with every plan.
 
 If you're on a team plan, the **Billing** page in **Settings** has **Manage team**, where the person who pays invites and removes people. For help with a team, email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai).
