@@ -240,20 +240,23 @@ const UNSPACED =
   /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
 /**
- * Soniox sends word pieces; a piece that starts with a space, an unspaced-script piece or a new speaker starts a
- * new word. Speakers "1".. become 0..
+ * Soniox sends word pieces; a piece after a space (its own, a trailing one or a space-only piece), an
+ * unspaced-script piece or a new speaker starts a new word. Speakers "1".. become 0..
  */
 export function toWords(tokens: SonioxToken[]): Word[] {
   const words: (Word & { pieces: number })[] = [];
+  let boundary = false;
   for (const token of tokens) {
     const text = token.text.trim();
+    const spaced = boundary || /^\s/.test(token.text);
+    boundary = /\s$/.test(token.text);
     if (!text) continue;
     const last = words[words.length - 1];
     const number = Number(token.speaker);
     const speaker = Number.isInteger(number) && number > 0 ? number - 1 : null;
     if (
       last &&
-      !token.text.startsWith(" ") &&
+      !spaced &&
       !UNSPACED.test(text) &&
       last.speaker === speaker
     ) {
@@ -270,7 +273,9 @@ export function toWords(tokens: SonioxToken[]): Word[] {
       start: token.start_ms / 1000,
       end: token.end_ms / 1000,
       confidence: token.confidence,
-      channel: 0,
+      // Soniox hears the stereo upload downmixed, so a diarized word is mixed capture (2), as the app's own
+      // Soniox adapter tags it; the app works out mic or system audio from the local recording.
+      channel: speaker === null ? 0 : 2,
       speaker,
       pieces: 1,
     });

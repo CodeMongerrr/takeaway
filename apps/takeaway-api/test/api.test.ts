@@ -336,7 +336,7 @@ describe("Soniox words", () => {
         start: 0,
         end: 0.4,
         confidence: expect.closeTo(0.8),
-        channel: 0,
+        channel: 2,
         speaker: 0,
       },
       {
@@ -400,6 +400,30 @@ describe("Soniox words", () => {
   it("split Thai, which has no spaces either, into its pieces", () => {
     const words = toWords([piece("สวัสดี", 0), piece("ครับ", 100)]);
     expect(words.map((w) => w.punctuated_word)).toEqual(["สวัสดี", "ครับ"]);
+  });
+
+  it("toWords keeps a word boundary after a whitespace-only token", () => {
+    const words = toWords([
+      piece("Wi-Fi", 0),
+      piece(" ", 100),
+      piece("right", 200),
+      piece(" Record ", 300),
+      piece("right", 400),
+    ]);
+    expect(words.map((w) => w.punctuated_word)).toEqual([
+      "Wi-Fi",
+      "right",
+      "Record",
+      "right",
+    ]);
+  });
+
+  it("toWords tags diarized words with the mixed-capture channel", () => {
+    const words = toWords([piece("Hi", 0), piece(" there", 100, "")]);
+    expect(words.map((w) => [w.channel, w.speaker])).toEqual([
+      [2, 0],
+      [0, null],
+    ]);
   });
 });
 
