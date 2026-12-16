@@ -3,7 +3,27 @@ use takeaway_onnx::{
     ort::{self, session::Session, value::TensorRef},
 };
 
-const SEGMENTATION_ONNX: &[u8] = include_bytes!("./data/segmentation.onnx");
+/// Downloaded on first use rather than shipped, with the embedding model.
+pub static ASSET: takeaway_asset_download::Asset = takeaway_asset_download::Asset {
+    file: concat!(
+        "057ee564753071c0",
+        "b09b5b611648b50a",
+        "c188d50846bff5f0",
+        "1e9f7bbf1591ea25",
+        ".onnx"
+    ),
+    sha256: concat!(
+        "057ee564753071c0",
+        "b09b5b611648b50a",
+        "c188d50846bff5f0",
+        "1e9f7bbf1591ea25"
+    ),
+    size: 5986908,
+    bundled: Some(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/data/segmentation.onnx"
+    )),
+};
 
 pub const SAMPLE_RATE: u32 = 16_000;
 /// The model is trained on 10 s windows and only accepts that length.
@@ -70,7 +90,9 @@ pub struct Segmenter {
 
 impl Segmenter {
     pub fn new() -> Result<Self, crate::Error> {
-        let session = takeaway_onnx::load_model_from_bytes(SEGMENTATION_ONNX)?;
+        let path = takeaway_asset_download::wait(&ASSET, takeaway_embedding::DOWNLOAD_WAIT)?;
+        let bytes = std::fs::read(path).map_err(takeaway_asset_download::Error::Io)?;
+        let session = takeaway_onnx::load_model_from_bytes(&bytes)?;
         Ok(Self { session })
     }
 

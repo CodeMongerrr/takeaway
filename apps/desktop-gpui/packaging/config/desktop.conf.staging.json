@@ -2,6 +2,9 @@
   "productName": "Takeaway Staging",
   "mainBinaryName": "takeaway-staging",
   "identifier": "ai.theconveniencestore.takeaway.staging",
+  "assets": {
+    "url": "https://takeaway-staging.theconveniencestore.ai/models"
+  },
   "deepLink": {
     "schemes": ["takeaway-staging"]
   },
@@ -22,7 +25,6 @@
     ],
     "macOS": {
       "files": {
-        "Resources/mlx-swift_Cmlx.bundle/default.metallib": "resources/mlx.metallib",
         "Resources/AppIcon.icns": "resources/staging/AppIcon.icns"
       },
       "dmg": {

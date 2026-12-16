@@ -109,6 +109,15 @@ jobs:
           PRODUCTION_BUCKET: ${{ vars.TAKEAWAY_PRODUCTION_BUCKET }}
           PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
         run: apps/desktop-gpui/packaging/publish-production.sh upload
+      # shortcut: GitHub keeps artifacts at most 90 days; copy older releases' symbols to R2 if
+      # crash reports from them still need reading.
+      - name: Keep the crash symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsym-production-${{ github.run_number }}
+          path: apps/desktop-gpui/target/dsym/*.dSYM.zip
+          if-no-files-found: error
+          retention-days: 90
 
   # A tag per published version, on the commit it was built from.
   tag:

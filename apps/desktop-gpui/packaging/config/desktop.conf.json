@@ -74,13 +74,15 @@
         }
       },
       "files": {
-        "Resources/mlx-swift_Cmlx.bundle/default.metallib": "resources/mlx.metallib",
         "Resources/AppIcon.icns": "resources/dev/AppIcon.icns"
       }
     }
   },
   "deepLink": {
     "schemes": ["takeaway-dev"]
+  },
+  "assets": {
+    "url": "https://takeaway-downloads.theconveniencestore.ai/models"
   },
   "updater": {
     "active": false,

@@ -11,6 +11,7 @@ coreml = ["takeaway-onnx/coreml", "takeaway-embedding/coreml"]
 directml = ["takeaway-onnx/directml", "takeaway-embedding/directml"]
 
 [dependencies]
+takeaway-asset-download = { workspace = true }
 takeaway-embedding = { workspace = true }
 takeaway-onnx = { workspace = true }
 takeaway-voiceprint = { workspace = true }

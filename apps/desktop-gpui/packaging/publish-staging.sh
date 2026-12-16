@@ -27,6 +27,8 @@ echo "== Meeting helpers"
 
 echo "== App"
 (cd "$APP" && CARGO_TARGET_DIR="$CACHE/app" cargo build --locked --release)
+# The app ships stripped; its dSYM turns crash reports back into names and lines.
+"$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-Staging-$VERSION.dSYM.zip"
 
 echo "== Bundle"
 # Ad-hoc unless a Developer ID identity is given; APPLE_NOTARY_PROFILE turns on notarisation.
@@ -44,6 +46,8 @@ put() {
 echo "== Upload"
 # The installer and the update archive go first, the feed last, so no app sees a version
 # before its files are there.
+# The models and fonts this build downloads on first use, before anything that points at it.
+"$APP/packaging/upload-models.sh" "$STAGING_BUCKET" "$STAGING_DOWNLOADS"
 put Takeaway-Staging.dmg "$DMG" application/x-apple-diskimage no-cache
 put Takeaway-Staging.app.tar.gz "$BUNDLE/update/Takeaway-Staging.app.tar.gz" application/gzip no-cache
 put latest.json "$BUNDLE/update/latest.json" application/json no-store

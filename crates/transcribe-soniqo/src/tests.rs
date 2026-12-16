@@ -7,13 +7,27 @@ fn parses_model_ids_and_repo_aliases() {
         "soniqo-parakeet-streaming".parse::<SoniqoModel>().unwrap(),
         SoniqoModel::ParakeetStreaming
     );
+    // Qwen3 (MLX) is gone; anyone who stored it lands on Parakeet Batch instead of a dead engine.
+    for stored in [
+        "soniqo-qwen3-small",
+        "soniqo-qwen3-large",
+        "aufklarer/Qwen3-ASR-0.6B-MLX-4bit",
+        "aufklarer/Qwen3-ASR-1.7B-MLX-8bit",
+    ] {
+        assert_eq!(
+            stored.parse::<SoniqoModel>().unwrap(),
+            SoniqoModel::ParakeetBatch
+        );
+    }
+    for stored in ["\"soniqo-qwen3-small\"", "\"soniqo-qwen3-large\""] {
+        assert_eq!(
+            serde_json::from_str::<SoniqoModel>(stored).unwrap(),
+            SoniqoModel::ParakeetBatch
+        );
+    }
     assert_eq!(
-        "soniqo-qwen3-small".parse::<SoniqoModel>().unwrap(),
-        SoniqoModel::Qwen3Small
-    );
-    assert_eq!(
-        "soniqo-qwen3-large".parse::<SoniqoModel>().unwrap(),
-        SoniqoModel::Qwen3Large
+        serde_json::to_string(&SoniqoModel::ParakeetBatch).unwrap(),
+        "\"soniqo-parakeet-batch\""
     );
 
     assert_eq!(
@@ -47,8 +61,6 @@ fn language_support_per_model() {
     assert!(!SoniqoModel::ParakeetStreaming.supports_language(&korean));
     assert!(!SoniqoModel::ParakeetBatch.supports_language(&korean));
     assert!(SoniqoModel::Omnilingual.supports_language(&french));
-    assert!(SoniqoModel::Qwen3Small.supports_language(&french));
-    assert!(SoniqoModel::Qwen3Large.supports_language(&french));
 }
 
 #[test]

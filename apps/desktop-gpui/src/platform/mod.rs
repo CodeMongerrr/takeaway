@@ -1,5 +1,6 @@
 use desktop_runtime::ServiceError;
 
+pub mod assets;
 pub mod deeplinks;
 pub mod device_auth;
 pub mod dialogs;
@@ -16,6 +17,7 @@ pub mod system_settings;
 pub mod terminate;
 pub mod tray;
 pub mod updater;
+pub mod wake;
 pub mod window_level;
 pub mod windows;
 

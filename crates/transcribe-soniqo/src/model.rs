@@ -50,14 +50,15 @@ pub fn local_model_from_request(base_url: &str, model: &str) -> Option<SoniqoMod
 pub enum SoniqoModel {
     #[serde(rename = "soniqo-parakeet-streaming")]
     ParakeetStreaming,
-    #[serde(rename = "soniqo-parakeet-batch")]
+    // Qwen3 (MLX) was never selectable and never ran; stored ids for it now load Parakeet Batch.
+    #[serde(
+        rename = "soniqo-parakeet-batch",
+        alias = "soniqo-qwen3-small",
+        alias = "soniqo-qwen3-large"
+    )]
     ParakeetBatch,
     #[serde(rename = "soniqo-omnilingual")]
     Omnilingual,
-    #[serde(rename = "soniqo-qwen3-small")]
-    Qwen3Small,
-    #[serde(rename = "soniqo-qwen3-large")]
-    Qwen3Large,
 }
 
 impl SoniqoModel {
@@ -71,8 +72,6 @@ impl SoniqoModel {
         Self::ParakeetStreaming,
         Self::ParakeetBatch,
         Self::Omnilingual,
-        Self::Qwen3Small,
-        Self::Qwen3Large,
     ];
 
     const SELECTABLE: &'static [Self] = &[Self::ParakeetBatch];
@@ -90,8 +89,6 @@ impl SoniqoModel {
             Self::ParakeetStreaming => "soniqo-parakeet-streaming",
             Self::ParakeetBatch => "soniqo-parakeet-batch",
             Self::Omnilingual => "soniqo-omnilingual",
-            Self::Qwen3Small => "soniqo-qwen3-small",
-            Self::Qwen3Large => "soniqo-qwen3-large",
         }
     }
 
@@ -100,8 +97,6 @@ impl SoniqoModel {
             Self::ParakeetStreaming => "aufklarer/Parakeet-EOU-120M-CoreML-INT8",
             Self::ParakeetBatch => "aufklarer/Parakeet-TDT-v3-CoreML-INT8-30s",
             Self::Omnilingual => "aufklarer/Omnilingual-ASR-CTC-300M-CoreML-INT8-10s",
-            Self::Qwen3Small => "aufklarer/Qwen3-ASR-0.6B-MLX-4bit",
-            Self::Qwen3Large => "aufklarer/Qwen3-ASR-1.7B-MLX-8bit",
         }
     }
 
@@ -110,8 +105,6 @@ impl SoniqoModel {
             Self::ParakeetStreaming => "Parakeet Streaming",
             Self::ParakeetBatch => "Parakeet Batch",
             Self::Omnilingual => "Omnilingual ASR",
-            Self::Qwen3Small => "Qwen3 ASR 0.6B",
-            Self::Qwen3Large => "Qwen3 ASR 1.7B",
         }
     }
 
@@ -122,8 +115,6 @@ impl SoniqoModel {
                 "Batch transcription with on-device speaker labels for 25 European languages."
             }
             Self::Omnilingual => "Multilingual batch transcription.",
-            Self::Qwen3Small => "Multilingual batch transcription.",
-            Self::Qwen3Large => "Multilingual batch transcription.",
         }
     }
 
@@ -132,17 +123,11 @@ impl SoniqoModel {
             Self::ParakeetStreaming => 120 * 1024 * 1024,
             Self::ParakeetBatch => 632 * 1024 * 1024,
             Self::Omnilingual => 300 * 1024 * 1024,
-            Self::Qwen3Small => 600 * 1024 * 1024,
-            Self::Qwen3Large => 1_700 * 1024 * 1024,
         }
     }
 
     pub const fn is_available_on_current_platform(self) -> bool {
-        cfg!(all(target_os = "macos", target_arch = "aarch64")) && !self.requires_macos_15()
-    }
-
-    pub(crate) const fn requires_macos_15(self) -> bool {
-        matches!(self, Self::Qwen3Small | Self::Qwen3Large)
+        cfg!(all(target_os = "macos", target_arch = "aarch64"))
     }
 
     pub const fn batch_model(self) -> Self {
@@ -157,7 +142,7 @@ impl SoniqoModel {
             Self::ParakeetStreaming | Self::ParakeetBatch => {
                 takeaway_language::is_parakeet_tdt_v3_language(language)
             }
-            Self::Omnilingual | Self::Qwen3Small | Self::Qwen3Large => true,
+            Self::Omnilingual => true,
         }
     }
 
@@ -172,7 +157,14 @@ impl SoniqoModel {
             || value == self.repo()
             || matches!(
                 (self, value),
-                (Self::ParakeetBatch, "aufklarer/Parakeet-TDT-v3-CoreML-INT8")
+                (
+                    Self::ParakeetBatch,
+                    "aufklarer/Parakeet-TDT-v3-CoreML-INT8"
+                        | "soniqo-qwen3-small"
+                        | "soniqo-qwen3-large"
+                        | "aufklarer/Qwen3-ASR-0.6B-MLX-4bit"
+                        | "aufklarer/Qwen3-ASR-1.7B-MLX-8bit"
+                )
             )
     }
 }

@@ -559,6 +559,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "asset-download"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest 0.13.2",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3005,6 +3019,7 @@ name = "embedding"
 version = "0.1.0"
 dependencies = [
  "approx",
+ "asset-download",
  "data",
  "knf-rs",
  "onnx",
@@ -3162,6 +3177,7 @@ dependencies = [
 name = "export-core"
 version = "0.1.0"
 dependencies = [
+ "asset-download",
  "chrono",
  "pulldown-cmark",
  "serde",
@@ -7376,6 +7392,7 @@ checksum = "e0c5ccf5294c6ccd63a74f1565028353830a9c2f5eb0c682c355c471726a6e3f"
 name = "pyannote-local"
 version = "0.1.0"
 dependencies = [
+ "asset-download",
  "data",
  "embedding",
  "onnx",

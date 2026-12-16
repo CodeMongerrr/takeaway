@@ -86,6 +86,7 @@ build() (
 
   echo "== App"
   (cd "$APP" && CARGO_TARGET_DIR="$CACHE/app" cargo build --locked --release)
+  "$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-$VERSION.dSYM.zip"
 )
 
 sign() (
@@ -134,6 +135,8 @@ upload() (
   # The release under its version first. The feed points at that archive, which never changes,
   # and a rollback puts this feed back in place. Then the installer, and the feed last, so no app
   # sees a version before its files are there.
+  # The speaker models this build downloads on first launch, before anything points at it.
+  "$APP/packaging/upload-models.sh" "$PRODUCTION_BUCKET" "$PRODUCTION_DOWNLOADS"
   put "releases/$VERSION/Takeaway.dmg" "$DMG" application/x-apple-diskimage "public, max-age=31536000, immutable"
   put "releases/$VERSION/Takeaway.app.tar.gz" "$BUNDLE/update/Takeaway.app.tar.gz" application/gzip no-cache
   put "releases/$VERSION/latest.json" "$BUNDLE/update/latest.json" application/json no-cache

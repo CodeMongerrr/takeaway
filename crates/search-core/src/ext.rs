@@ -360,9 +360,12 @@ impl IndexState {
 
         register_tokenizers(&index);
 
+        // Every commit below reloads the reader itself, and only this process opens the index.
+        // OnCommitWithDelay would add a thread polling meta.json every 500 ms for nothing.
+        // index_query_update_delete_and_batch_lifecycle checks writes show up straight away.
         let reader = index
             .reader_builder()
-            .reload_policy(ReloadPolicy::OnCommitWithDelay)
+            .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
 
         let writer = create_index_writer(&index)?;

@@ -6,3 +6,4 @@ mod world;
 
 pub use compile::compile_to_pdf;
 pub use content::build_typst_content;
+pub use world::PRETENDARD;

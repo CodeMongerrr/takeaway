@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 chrono = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+takeaway-asset-download = { workspace = true }
 thiserror = { workspace = true }
 
 pulldown-cmark = { version = "0.13.0", default-features = false }

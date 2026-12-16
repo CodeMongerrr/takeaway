@@ -510,6 +510,8 @@ impl ApplicationView {
                         this.watch_platform(account, cx);
                     }
                     this.native = Some(native);
+                    // Events that queued while services started run now, not on the 1 s fallback.
+                    crate::platform::wake::wake();
                     if let Some(pending) = this.pending_product.take()
                         && this.workspace.read(cx).current_route() == pending.workspace_route
                     {

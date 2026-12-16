@@ -236,7 +236,7 @@ fn replay(cx: &mut App, keystroke: &'static str) {
 
 #[derive(Clone)]
 pub struct NativeEvents {
-    sender: mpsc::SyncSender<NativeEvent>,
+    sender: Sender,
     receiver: Arc<Mutex<mpsc::Receiver<NativeEvent>>>,
     links: NativeDeepLinks,
 }
@@ -304,11 +304,26 @@ impl Waiting {
 
 const QUEUE: usize = 64;
 
+/// Every queued event wakes the native tick, which otherwise sleeps while the app is idle.
+#[derive(Clone)]
+struct Sender(mpsc::SyncSender<NativeEvent>);
+
+impl Sender {
+    fn try_send(
+        &self,
+        event: NativeEvent,
+    ) -> std::result::Result<(), mpsc::TrySendError<NativeEvent>> {
+        let sent = self.0.try_send(event);
+        crate::platform::wake::wake();
+        sent
+    }
+}
+
 impl Default for NativeEvents {
     fn default() -> Self {
         let (sender, receiver) = mpsc::sync_channel(QUEUE);
         Self {
-            sender,
+            sender: Sender(sender),
             receiver: Arc::new(Mutex::new(receiver)),
             links: NativeDeepLinks::default(),
         }

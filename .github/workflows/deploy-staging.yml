@@ -92,6 +92,15 @@ jobs:
           STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
           UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.TAKEAWAY_STAGING_UPDATER_KEY }}
         run: apps/desktop-gpui/packaging/publish-staging.sh
+      # shortcut: GitHub keeps artifacts at most 90 days; copy older releases' symbols to R2 if
+      # crash reports from them still need reading.
+      - name: Keep the crash symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsym-staging-${{ github.run_number }}
+          path: apps/desktop-gpui/target/dsym/*.dSYM.zip
+          if-no-files-found: error
+          retention-days: 90
       - name: Remove the signing keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
