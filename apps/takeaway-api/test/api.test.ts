@@ -24,6 +24,11 @@ import worker, {
 } from "../src/index";
 import { Mp3Frames, probe } from "../src/audio";
 import contract from "../contract/transcription.json";
+import admitFixture from "./contract/admitWork.json";
+import assistantsFixture from "./contract/assistants.json";
+import planFixture from "./contract/planChanged.json";
+import settleFixture from "./contract/settle.json";
+import { normalise } from "./contract/normalise";
 import { JOB_CANCEL_MS } from "../src/pieces";
 import { b64url, type AccessClaims } from "../src/platform";
 
@@ -85,6 +90,7 @@ const platform = env.PLATFORM as unknown as {
   trials(userId: string): Promise<({ device?: string } | undefined)[]>;
   asked(userId: string): Promise<object[]>;
   setGenerate(userId: string, answer: object): Promise<void>;
+  setPlan(userId: string, head: { plan: string; status: string }): Promise<void>;
   generated(userId: string): Promise<Record<string, unknown>[]>;
   /** Every alert since the last read, from any test. */
   alerts(): Promise<[string, Record<string, unknown>?][]>;
@@ -2999,5 +3005,156 @@ describe("retryOf comes from the record, never the request", () => {
     expect(res.status).toBe(402);
     const asked = await platform.asked("usr_retry_claim");
     expect(asked.at(-1)).not.toHaveProperty("retryOf");
+  });
+});
+
+describe("Platform's own answers (contract fixtures v0.27, Platform 8874bf3)", () => {
+  /** A fixture answer with its placeholders filled in as this test environment's values. */
+  const fill = (answer: unknown) =>
+    JSON.parse(
+      JSON.stringify(answer)
+        .replaceAll("<issuer>", "http://localhost:8790")
+        .replaceAll("<iso>", "2027-01-01T00:00:00Z"),
+    );
+  const sendAs = async (userId: string, answer: unknown) => {
+    await platform.setAdmit(userId, fill(answer));
+    return call("/stt/jobs", {
+      method: "POST",
+      headers: { "content-type": "audio/mpeg" },
+      claims: { sub: userId },
+      body: SECOND,
+    });
+  };
+  /** What the app gets for each admitWork answer: its status and the kind it acts on. */
+  const expected: Record<string, [number, string | undefined]> = {
+    "new key": [202, undefined],
+    "retry of a known key": [202, undefined],
+    "retry of a known key after the plan ended": [202, undefined],
+    "free re-run, covered": [202, undefined],
+    "free re-run of a piece never billed": [503, "provider_down"],
+    "new key with no plan": [402, "out_of_hours"],
+    "too many calls": [429, "rate_limited"],
+    "no route for the model": [503, "no_route"],
+    "paused at the spend ceiling": [503, "paused"],
+    "signed out": [401, undefined],
+  };
+
+  it("send admitWork what Platform expects, and answer each of its replies as the app's own kind", async () => {
+    fakeSoniox(60);
+    expect(admitFixture.cases.map((c) => c.name).sort()).toEqual(Object.keys(expected).sort());
+    for (const [i, c] of admitFixture.cases.entries()) {
+      const userId = `usr_fixture_admit_${i}`;
+      const res = await sendAs(userId, c.response);
+      const [status, kind] = expected[c.name];
+      expect(res.status, c.name).toBe(status);
+      if (kind) expect(((await res.json()) as { kind?: string }).kind, c.name).toBe(kind);
+      // A refusal with no allowance (rate_limited, signed_out) is never read as 0 hours.
+      if (c.name === "too many calls" || c.name === "signed out")
+        expect(status, c.name).not.toBe(402);
+      // What the Worker asked for has the fields Platform's own request has.
+      const asked = (await platform.asked(userId))[0] as Record<string, unknown>;
+      const wanted = (c.request as { work: Record<string, unknown> }).work;
+      // Platform's no-route case names a model that doesn't exist to get that refusal.
+      const fields = ["feature", "waiting", "limit", "provider", ...(c.name.startsWith("no route") ? [] : ["model"])];
+      for (const field of fields) expect(asked[field], `${c.name}: ${field}`).toEqual(wanted[field]);
+      expect(typeof asked.quantity, c.name).toBe("number");
+      expect(String(asked.key), c.name).toMatch(/^chunk_/);
+    }
+  });
+
+  it("put on the ledger the same usage message Platform settles a hold with", async () => {
+    const sim = sonioxSim();
+    expect(
+      (
+        await call("/stt/jobs", {
+          method: "POST",
+          headers: { "content-type": "audio/mpeg" },
+          claims: { sub: "usr_fixture_settle" },
+          body: SECOND,
+        })
+      ).status,
+    ).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    await runDurableObjectAlarm(env.USERS.get(env.USERS.idFromName("usr_fixture_settle")) as any);
+    await vi.waitFor(async () =>
+      expect((await platform.sent("usr_fixture_settle")).some((m) => m.kind === "usage")).toBe(true),
+    );
+    const ours = (await platform.sent("usr_fixture_settle")).find((m) => m.kind === "usage") as Record<string, unknown>;
+    const theirs = settleFixture.cases[0].request as Record<string, unknown>;
+    // Every field Platform reads is there, of the same kind; ours adds only the meeting's ref.
+    expect(Object.keys(ours).filter((k) => !(k in theirs))).toEqual(["ref"]);
+    for (const field of ["v", "kind", "app", "metric", "feature", "provider", "model"])
+      expect(ours[field], field).toEqual(theirs[field]);
+    expect(String(ours.hold)).toBe(`hold_k_${ours.id}`);
+    expect(normalise(ours.at)).toBe("<iso>");
+  });
+
+  it("drop the cached plan on every change Billing reports, and pass its status on", async () => {
+    for (const [i, c] of planFixture.cases.entries()) {
+      const userId = `usr_fixture_plan_${i}`;
+      const { change } = (c.response as { change: { plan: string; status: string } });
+      const stub = env.USERS.get(env.USERS.idFromName(userId)) as any;
+      const claims = { sub: userId, iat: Math.floor(Date.now() / 1000), sid: "s" };
+      await stub.allowanceFor(claims); // cached as it was
+      await platform.setPlan(userId, { plan: change.plan, status: change.status });
+      await exports.PlatformHooks.planChanged(userId, fill(change));
+      const now = await stub.allowanceFor(claims);
+      // The status rides along: a cancellation keeps the plan's name, so "light" alone isn't Light.
+      expect([now.plan, now.status], c.name).toEqual([change.plan, change.status]);
+      const seen = await (await call("/allowance", { claims: { sub: userId } })).json();
+      expect((seen as { status: string }).status, c.name).toBe(change.status);
+    }
+  });
+
+  it("a cancelled plan is never treated as Light being active", async () => {
+    const userId = "usr_fixture_cancelled";
+    const cancelled = planFixture.cases.find((c) => c.name === "cancelled")!;
+    const { change } = cancelled.response as { change: { plan: string; status: string } };
+    expect([change.plan, change.status]).toEqual(["light", "canceled"]);
+    await platform.setPlan(userId, { plan: "light", status: "canceled" });
+    await exports.PlatformHooks.planChanged(userId, fill(change));
+    const seen = (await (await call("/allowance", { claims: { sub: userId } })).json()) as {
+      plan: string;
+      status: string;
+    };
+    // The Worker never reads a plan on its own: what the app sees carries "canceled" with it.
+    expect(seen).toMatchObject({ plan: "light", status: "canceled" });
+  });
+
+  it("answer every connected-assistants reply as Platform gave it, and an assistant's token as refused", async () => {
+    const swapped = (answer: unknown) =>
+      JSON.parse(JSON.stringify(fill(answer)).replaceAll("<client_id>", "client_claude"));
+    for (const [i, c] of assistantsFixture.cases.entries()) {
+      const userId = `usr_fixture_assist_${i}`;
+      const request = c.request as { call: string; clientId?: string };
+      if (request.call === "assistants") {
+        await (platform as unknown as { setAssistants(u: string, l: unknown): Promise<void> }).setAssistants(
+          userId,
+          swapped(c.response),
+        );
+        const res = await call("/assistants", { claims: { sub: userId } });
+        if ((c.response as { refused?: boolean }).refused) {
+          expect(res.status, c.name).toBe(403);
+          expect(await res.json()).toEqual({ error: "refused" });
+        } else
+          expect(normalise(await res.json(), { client_claude: "<client_id>" }), c.name).toEqual(
+            c.response,
+          );
+      } else {
+        const connected = c.name === "disconnect" ? [{ clientId: "client_claude", name: "Claude" }] : [];
+        await (platform as unknown as { setAssistants(u: string, l: unknown): Promise<void> }).setAssistants(
+          userId,
+          connected,
+        );
+        const body = JSON.stringify({ clientId: "client_claude" });
+        const res = await call("/assistants/disconnect", {
+          method: "POST",
+          claims: { sub: userId },
+          headers: { "content-length": String(body.length) },
+          body,
+        });
+        expect(await res.json(), c.name).toEqual(c.response);
+      }
+    }
   });
 });

@@ -149,7 +149,10 @@ async function assistantsAnswer(
       { status: 503, headers: { "Retry-After": "60" } },
     );
   }
-  const refused = answer as Partial<Refused> | null;
+  const refused = answer as (Partial<Refused> & { refused?: boolean }) | null;
+  // An assistant's own token is answered { refused: true } (v0.27 §20): only the person may ask.
+  if (refused && typeof refused === "object" && refused.refused === true)
+    return Response.json({ error: "refused" }, { status: 403 });
   if (refused && typeof refused === "object" && refused.ok === false)
     return refused.reason === "signed_out"
       ? signIn()

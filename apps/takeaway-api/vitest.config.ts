@@ -27,6 +27,8 @@ const seen = new Set();
 const sentAll = [];
 const holds = new Map();
 const assistantsOf = new Map();
+// A plan and status a test sets, as Platform reports them (a cancellation keeps the plan name).
+const overrides = new Map();
 const admits = new Map();
 const asked = [];
 const keys = new Set();
@@ -37,12 +39,13 @@ const trials = [];
 const SSE = 'event: message_start\\ndata: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}\\n\\n' +
   'event: content_block_delta\\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Routed"}}\\n\\n';
 const allowance = (userId) => {
+  const override = overrides.get(userId) ?? {};
   const limit = limits.get(userId) ?? 7200;
   const aiLimit = limits.get(userId + ':ai') ?? 200000;
   const used = (metric) => received.filter((m) => m.userId === userId && m.metric === metric).reduce((a, m) => a + m.quantity, 0);
   const usedS = used('transcribe_batch_seconds');
   const usedT = used('ai_tokens');
-  return { plan: 'test', status: 'active', period: { start: '2026-12-01T00:00:00Z', end: '2027-01-01T00:00:00Z' },
+  return { ...{ plan: 'test', status: 'active' }, ...override.head, period: { start: '2026-12-01T00:00:00Z', end: '2027-01-01T00:00:00Z' },
     limits: { transcribe_seconds: limit, ai_tokens: aiLimit }, used: { transcribe_seconds: usedS, ai_tokens: usedT },
     remaining: { transcribe_seconds: limit - usedS, ai_tokens: userId === 'usr_no_ai' ? 0 : aiLimit - usedT }, asOf: new Date().toISOString() };
 };
@@ -116,6 +119,7 @@ export class AppApi extends OldAppApi {
   async setAdmit(userId, answer) { admits.set(userId, answer); }
   // v0.27 §20: what each person connected, or a refusal a test sets.
   async setAssistants(userId, list) { assistantsOf.set(userId, list); }
+  async setPlan(userId, head) { overrides.set(userId, { head }); }
   async assistants(token) {
     proof(token);
     const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
