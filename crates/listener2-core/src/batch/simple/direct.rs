@@ -455,9 +455,10 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
                 let raw_error = format!("{err:?}");
                 let message = format_user_friendly_error(&raw_error);
                 log_batch_failure("direct_batch_transcription", &raw_error);
-                return Err(crate::BatchFailure::DirectRequestFailed {
+                return Err(crate::BatchFailure::Rejected {
                     provider: provider.to_string(),
                     message,
+                    kind: err.transcription_kind(),
                 }
                 .into());
             }
