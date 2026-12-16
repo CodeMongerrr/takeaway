@@ -1,6 +1,6 @@
 {
   "scripts": {
-    "check:clean": "node tools/repo-guard/check-clean.ts --no-local-values",
+    "check:clean": "node tools/repo-guard/check-clean.ts",
     "fmt:check": "dprint check",
     "fmt": "dprint fmt"
   },

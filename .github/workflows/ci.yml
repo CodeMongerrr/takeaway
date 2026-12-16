@@ -70,7 +70,8 @@ jobs:
           # The scan reads every commit, so it needs the whole history.
           fetch-depth: 0
       - uses: ./.github/actions/pnpm_install
-      - run: pnpm check:clean
+      # CI has no *.local.json files, so account values can't be looked for there.
+      - run: pnpm check:clean --no-local-values
       - run: swift test --package-path tools/meeting-capture
       - run: python3 -m unittest test_bundle
         working-directory: apps/desktop-gpui/packaging
