@@ -5155,6 +5155,37 @@ mod tests {
         let _ = futures::executor::block_on(fixture.runtime.shutdown());
     }
 
+    /// File > New note with Settings showing made the note out of sight, so it seemed to do
+    /// nothing and left an empty note behind each time.
+    #[gpui::test]
+    fn new_note_from_the_menu_bar_leaves_settings_to_show_it(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        cx.update(|cx| {
+            cx.update_window(fixture.main_window, |_, window, cx| {
+                fixture.app_entity.update(cx, |app, cx| {
+                    app.open_product(ProductRoute::Settings, window, cx);
+                    app.native_event(crate::native_events::NativeEvent::NewNote, window, cx);
+                });
+            })
+            .unwrap();
+        });
+        let route = |cx: &mut gpui::TestAppContext| {
+            cx.read(|cx| {
+                fixture
+                    .app_entity
+                    .read(cx)
+                    .workspace
+                    .read(cx)
+                    .current_route()
+            })
+        };
+        wait_until(cx, |cx| {
+            matches!(route(cx), crate::workspace::navigation::Route::Session(id) if id != fixture.session_id)
+        });
+        assert!(product_route(&fixture, cx).is_none());
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
     /// A sign-in refused mid-meeting lets the recording finish, then shows the sign-in step.
     #[gpui::test]
     fn signing_out_while_recording_waits_for_the_recording_to_end(cx: &mut gpui::TestAppContext) {

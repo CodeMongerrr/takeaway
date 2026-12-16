@@ -814,6 +814,107 @@ mod tests {
         shut_down(&runtime, cx);
     }
 
+    fn note_count(runtime: &RuntimeHandle) -> usize {
+        let reply = runtime
+            .submit(|services| async move {
+                let rows = services
+                    .executor
+                    .execute(
+                        "SELECT id FROM sessions WHERE deleted_at IS NULL".into(),
+                        vec![],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(rows.len())
+            })
+            .unwrap();
+        block_on(reply.receive()).unwrap()
+    }
+
+    /// Record pressed during a calendar meeting made an "Untitled note" with nobody in it, so
+    /// the summary could not name anyone.
+    #[gpui::test]
+    fn record_during_a_calendar_meeting_uses_its_note_and_people(cx: &mut gpui::TestAppContext) {
+        let (_directory, runtime, workspace, cx) = workspace(cx);
+        let seed = runtime
+            .submit(|services| async move {
+                services.executor.execute(
+                    r#"INSERT INTO events(id,title,started_at,ended_at,meeting_link,participants_json)
+                    VALUES ('standup','Standup',strftime('%Y-%m-%dT%H:%M:%SZ','now','-2 minutes'),
+                        strftime('%Y-%m-%dT%H:%M:%SZ','now','+13 minutes'),'https://meet.example/x',
+                        '[{"name":"Maya","email":"maya@example.com","is_organizer":true},{"name":"Jordan","email":"jordan@example.com"},{"name":"Ana","email":"ana@example.com"},{"name":"Li","email":"li@example.com"}]')"#
+                        .into(),
+                    vec![],
+                ).await.map_err(failure)
+            })
+            .unwrap();
+        block_on(seed.receive()).unwrap();
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let starts = starts.clone();
+            cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+                if matches!(event, WorkspaceEvent::Meeting(MeetingIntent::Start { .. })) {
+                    starts.set(starts.get() + 1);
+                }
+            })
+        });
+        workspace.update(cx, |workspace, cx| workspace.create(true, cx));
+        settle(cx, |_| starts.get() == 1);
+        // Record again with the meeting's note already showing: it starts once more, at once,
+        // and leaves nothing armed to start on the next open.
+        workspace.update(cx, |workspace, cx| workspace.create(true, cx));
+        settle(cx, |_| starts.get() == 2);
+        workspace.read_with(cx, |workspace, _| assert!(workspace.auto_start.is_none()));
+        let reply = runtime
+            .submit(|services| async move {
+                let rows = services
+                    .executor
+                    .execute(
+                        "SELECT s.title, s.event_id, (SELECT COUNT(*) FROM session_participants p
+                            WHERE p.session_id = s.id AND p.deleted_at IS NULL) AS people
+                        FROM sessions s WHERE s.deleted_at IS NULL"
+                            .into(),
+                        vec![],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(rows)
+            })
+            .unwrap();
+        let rows = block_on(reply.receive()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["event_id"], "standup");
+        assert_eq!(rows[0]["title"], "Standup");
+        assert_eq!(rows[0]["people"], 4);
+        shut_down(&runtime, cx);
+    }
+
+    /// File > New note while signed out on an official build wrote an unseen empty note.
+    #[gpui::test]
+    fn new_note_does_nothing_while_sign_in_is_required(cx: &mut gpui::TestAppContext) {
+        let (_directory, runtime, workspace, cx) = workspace(cx);
+        cx.update(|_, cx| {
+            cx.set_global(crate::product::account::Required);
+            crate::product::account::set(crate::product::account::Account::default(), cx);
+        });
+        workspace.update(cx, |workspace, cx| workspace.create(false, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            crate::product::account::set(
+                crate::product::account::Account {
+                    stored_sign_in: true,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        workspace.update(cx, |workspace, cx| workspace.create(false, cx));
+        // The runtime runs writes in order, so a gated note would already be there.
+        settle(cx, |_| note_count(&runtime) > 0);
+        assert_eq!(note_count(&runtime), 1);
+        shut_down(&runtime, cx);
+    }
+
     /// Deleting a note within the save debounce of an edit lost the edit: its save ran after
     /// the tombstone and was rejected, so Undo restored the older body.
     #[gpui::test]

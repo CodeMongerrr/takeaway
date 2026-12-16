@@ -602,7 +602,7 @@ impl CalendarService {
         self.apply_selection(runtime, id, None, None, cancel).await
     }
 
-    /// Refetches the calendar's events in `range`, or a week back and a month ahead.
+    /// Refetches the calendar's events in `range`, or the default window.
     pub async fn refresh(
         &self,
         runtime: &RuntimeHandle,
@@ -646,10 +646,7 @@ impl CalendarService {
         let enabled = desired.unwrap_or(!previous);
         let provider = super::parse_provider(row["provider"].as_str().unwrap_or(""))?;
         let connection_id = row["connection_id"].as_str().unwrap_or("").to_owned();
-        let (from, to) = range.unwrap_or_else(|| {
-            let from = Utc::now() - chrono::Duration::days(7);
-            (from, from + chrono::Duration::days(37))
-        });
+        let (from, to) = range.unwrap_or_else(|| default_window(Utc::now()));
         let events = if enabled {
             self.events(
                 provider,
@@ -866,9 +863,27 @@ ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded
     }))
 }
 
+/// A week back and about four months ahead, so Home and the next months never wait on the
+/// calendar view fetching the month it shows.
+fn default_window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+    (
+        now - chrono::Duration::days(7),
+        now + chrono::Duration::days(120),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Synced on 14 Dec, the old month-ahead window left January empty after the 13th.
+    #[test]
+    fn default_window_reaches_four_months_ahead() {
+        let now = Utc::now();
+        let (from, to) = default_window(now);
+        assert_eq!(now - from, chrono::Duration::days(7));
+        assert!(to - now >= chrono::Duration::days(119));
+    }
 
     #[tokio::test]
     async fn forgetting_google_deletes_its_events_and_hidden_flags_but_keeps_notes() {

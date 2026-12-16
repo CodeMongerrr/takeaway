@@ -22,10 +22,12 @@ use super::{
     calendar_rules::{self, RuleChange, SeriesRules, TemplateRuleChange},
     folder_picker::{FolderPicker, FolderPickerEvent},
     mutations::{failure, statement, transaction},
+    picker::{has_related_content, note_document},
     series_template_picker::{
         SeriesTemplatePicker, SeriesTemplatePickerEvent, resolve_series_template,
     },
     templates::{self, Library as TemplateLibrary},
+    timeline::{SessionActivity, is_empty_past_session_fields, meetings_only},
 };
 use crate::ui::a11y::Accessible;
 use crate::ui::theme::{Theme, radius, theme};
@@ -288,12 +290,13 @@ fn field(row: &Value, key: &str) -> Arc<str> {
         .into()
 }
 
-const ITEM_QUERY: &str = "WITH visible_events AS MATERIALIZED (
+const ITEM_QUERY: &str = concat!("WITH visible_events AS MATERIALIZED (
         SELECT e.id, e.calendar_id, e.tracking_id_event, e.provider,
             substr(e.title,1,4096) AS title, e.started_at AS start, e.ended_at AS end,
             e.is_all_day AS all_day, COALESCE(c.color,'') AS color,
             substr(e.location,1,4096) AS location, substr(e.meeting_link,1,4096) AS meeting_link,
             substr(e.description,1,16384) AS description, e.recurrence_series_id AS series,
+            e.participants_json,
             COALESCE(
                 (SELECT s.id FROM sessions s
                  WHERE s.event_id = e.id AND s.deleted_at IS NULL
@@ -349,11 +352,17 @@ const ITEM_QUERY: &str = "WITH visible_events AS MATERIALIZED (
         ve.location, ve.meeting_link, ve.description,
         ve.resolved_session_id AS session_id,
         COALESCE(linked.folder_path, '') AS folder,
-        ve.series, ve.tracking_id_event AS tracking
+        ve.series, ve.tracking_id_event AS tracking,
+        1 AS has_event, 1 AS has_related_content, '' AS note_body, '' AS note_format
     FROM visible_events ve
     LEFT JOIN sessions linked ON linked.id = ve.resolved_session_id
+    WHERE ve.resolved_session_id IS NOT NULL OR ", meetings_only!("ve"), "
     UNION ALL
-    SELECT 1, s.id, substr(s.title,1,4096), s.created_at, '', 0, '', '', '', '', s.id, s.folder_path, '', ''
+    SELECT n.*,
+        CASE WHEN n.has_related_content = 0 THEN ", note_document!("n", "body"), " ELSE '' END,
+        CASE WHEN n.has_related_content = 0 THEN ", note_document!("n", "body_format"), " ELSE '' END
+    FROM (SELECT 1, s.id AS id, substr(s.title,1,4096), s.created_at, '', 0, '', '', '', '', s.id AS session_id,
+        s.folder_path, '', '', s.event_id <> '', ", has_related_content!("s"), " AS has_related_content
     FROM sessions s
     WHERE s.deleted_at IS NULL AND s.title <> '' AND s.event_json = ''
         AND s.created_at >= ?1 AND s.created_at < ?2
@@ -383,8 +392,8 @@ const ITEM_QUERY: &str = "WITH visible_events AS MATERIALIZED (
                         )
                     )
             )
-        )
-    ORDER BY start, id LIMIT 1001";
+        )) n
+    ORDER BY start, id LIMIT 1001");
 
 /// Stored timestamps are UTC, so the query is padded by a day on each side and the
 /// exact local day is decided in `by_day`.
@@ -400,6 +409,7 @@ pub fn load_calendar(
     from: NaiveDate,
     to: NaiveDate,
     cancel: CancellationToken,
+    locale: &'static str,
 ) -> Result<Reply<CalendarPage>> {
     runtime.read(cancel, move |services| async move {
         let rows = services
@@ -417,8 +427,29 @@ pub fn load_calendar(
             .execute(templates::LIBRARY_SQL.into(), vec![])
             .await
             .map_err(failure)?;
+        // Empty past notes stay out, as on Home.
+        let now = Utc::now();
         let items = rows
             .iter()
+            .filter(|row| {
+                row["note"] != 1
+                    || !is_empty_past_session_fields(
+                        SessionActivity {
+                            title: row["title"].as_str().unwrap_or_default(),
+                            created_at: row["start"].as_str().unwrap_or_default(),
+                            event_start: "",
+                            event_end: "",
+                            has_event: row["has_event"] == 1,
+                            has_content: row["has_related_content"] == 1
+                                || desktop_runtime::has_note_body_content(
+                                    row["note_body"].as_str().unwrap_or_default(),
+                                    row["note_format"].as_str().unwrap_or_default(),
+                                ),
+                        },
+                        now,
+                        locale,
+                    )
+            })
             .take(MAX_ITEMS)
             .map(|row| CalendarItem {
                 id: field(row, "id"),
@@ -1030,7 +1061,13 @@ impl CalendarView {
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         let generation = self.generation.advance();
-        let reply = load_calendar(&self.runtime, from, to, self.cancel.clone());
+        let reply = load_calendar(
+            &self.runtime,
+            from,
+            to,
+            self.cancel.clone(),
+            crate::i18n::current_locale(cx),
+        );
         cx.spawn(async move |this, cx| {
             let result = match reply {
                 Ok(reply) => reply.receive().await,
@@ -3085,12 +3122,13 @@ mod tests {
                     "INSERT INTO calendars(id,tracking_id_calendar,name,enabled,provider,connection_id) VALUES
                         ('cal-g-work','work@example.com','Work',1,'apple','apple-1'),
                         ('cal-g-personal','personal@example.com','Personal',1,'apple','apple-1')",
-                    "INSERT INTO events(id,tracking_id_event,calendar_id,title,started_at,ended_at,provider,deleted_at) VALUES
-                        ('evt-g-work-old','abcde','cal-g-work','Work Standup','2026-11-16T11:00:00Z','2026-11-16T11:30:00Z','apple','2026-11-15T00:00:00Z'),
-                        ('evt-g-personal','abcde','cal-g-personal','Dentist','2026-11-16T12:00:00Z','2026-11-16T12:30:00Z','apple',NULL)",
+                    "INSERT INTO events(id,tracking_id_event,calendar_id,title,started_at,ended_at,provider,deleted_at,meeting_link) VALUES
+                        ('evt-g-work-old','abcde','cal-g-work','Work Standup','2026-11-16T11:00:00Z','2026-11-16T11:30:00Z','apple','2026-11-15T00:00:00Z',''),
+                        ('evt-g-personal','abcde','cal-g-personal','Dentist','2026-11-16T12:00:00Z','2026-11-16T12:30:00Z','apple',NULL,'https://meet.example/x')",
                     "INSERT INTO sessions(id,title,event_id,external_event_id,external_provider,folder_path,event_json,created_at) VALUES
                         ('sess-g-work','Work Standup','evt-g-work-old','abcde','apple','Work','{\"tracking_id\":\"abcde\",\"calendar_id\":\"cal-g-work\"}','2026-11-16T11:00:00Z'),
                         ('sess-g-work-standalone','Orphan Work Note','evt-g-work-old','abcde','apple','','','2026-11-16T11:05:00Z')",
+                    "INSERT INTO session_attachments(id,session_id) VALUES ('orphan-file','sess-g-work-standalone')",
                 ] {
                     services
                         .executor
@@ -3105,11 +3143,17 @@ mod tests {
             .await
             .unwrap();
         let day = date("2026-11-16");
-        let page = load_calendar(&runtime, day, day, CancellationToken::new())
-            .unwrap()
-            .receive()
-            .await
-            .unwrap();
+        let page = load_calendar(
+            &runtime,
+            day,
+            day,
+            CancellationToken::new(),
+            crate::i18n::SOURCE_LOCALE,
+        )
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
 
         // Same stable calendar resolves its filed note across recreated local event/calendar rows.
         let sales_item = page
@@ -3161,11 +3205,17 @@ mod tests {
             .receive()
             .await
             .unwrap();
-        let after_work_live = load_calendar(&runtime, day, day, CancellationToken::new())
-            .unwrap()
-            .receive()
-            .await
-            .unwrap();
+        let after_work_live = load_calendar(
+            &runtime,
+            day,
+            day,
+            CancellationToken::new(),
+            crate::i18n::SOURCE_LOCALE,
+        )
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
         assert!(
             !after_work_live
                 .items
@@ -3218,7 +3268,7 @@ mod tests {
                         format!("2025-01-{:02}T09:00:00Z", 1 + (i % 28))
                     };
                     statements.push(statement(
-                        "INSERT INTO events(id,tracking_id_event,calendar_id,title,started_at,ended_at,provider) VALUES (?,?,?,?,?,?,?)".into(),
+                        "INSERT INTO events(id,tracking_id_event,calendar_id,title,started_at,ended_at,provider,meeting_link) VALUES (?,?,?,?,?,?,?,'https://meet.example/x')".into(),
                         vec![
                             json!(format!("evt-{i}")),
                             json!(format!("ext-{i}")),
@@ -3305,13 +3355,20 @@ mod tests {
             );
         }
 
-        let page = load_calendar(&runtime, day, day, CancellationToken::new())
-            .unwrap()
-            .receive()
-            .await
-            .unwrap();
+        let page = load_calendar(
+            &runtime,
+            day,
+            day,
+            CancellationToken::new(),
+            crate::i18n::SOURCE_LOCALE,
+        )
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
         assert_eq!(page.items.iter().filter(|item| !item.note).count(), 10);
-        assert_eq!(page.items.iter().filter(|item| item.note).count(), 10);
+        // The five notes of a missing event are empty, so they stay hidden as on Home.
+        assert_eq!(page.items.iter().filter(|item| item.note).count(), 5);
         runtime.shutdown().await.unwrap();
     }
 
@@ -3456,9 +3513,9 @@ mod tests {
             vec![],
         );
         sql(
-            "INSERT INTO events (id,tracking_id_event,calendar_id,title,started_at,ended_at,recurrence_series_id) VALUES
-             ('ev-rec','t-rec','cal','Weekly Sync',?,?,'weekly-sync'),
-             ('ev-one','t-one','cal','One-Off Chat',?,?,'')",
+            "INSERT INTO events (id,tracking_id_event,calendar_id,title,started_at,ended_at,recurrence_series_id,meeting_link) VALUES
+             ('ev-rec','t-rec','cal','Weekly Sync',?,?,'weekly-sync','https://meet.example/x'),
+             ('ev-one','t-one','cal','One-Off Chat',?,?,'','https://meet.example/x')",
             vec![json!(start), json!(end), json!(single_start), json!(single_end)],
         );
 
@@ -3610,8 +3667,8 @@ mod tests {
                     services
                         .executor
                         .execute(
-                            "INSERT INTO events (id,tracking_id_event,calendar_id,title,started_at,ended_at)
-                             VALUES ('ev-one','t-one','cal','Design review',?,?)"
+                            "INSERT INTO events (id,tracking_id_event,calendar_id,title,started_at,ended_at,meeting_link)
+                             VALUES ('ev-one','t-one','cal','Design review',?,?,'https://meet.example/x')"
                                 .into(),
                             vec![json!(start), json!(end)],
                         )

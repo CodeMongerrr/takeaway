@@ -188,14 +188,7 @@ impl ApplicationView {
             return;
         }
         match command {
-            Command::NewNote => {
-                if self.product.is_some() {
-                    self.leave_product(Route::Empty, cx);
-                }
-                if self.product.is_none() {
-                    self.workspace.update(cx, |view, cx| view.create(false, cx));
-                }
-            }
+            Command::NewNote => self.new_note(cx),
             Command::Settings(page) => self.leave_product(Route::settings(page), cx),
             Command::Close => self.close_main(window, cx),
             Command::Quit => self.quit_now(window, cx),

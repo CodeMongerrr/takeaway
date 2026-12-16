@@ -81,7 +81,7 @@ pub struct WorkspaceView {
     pub(super) dirty: HashSet<SessionId>,
     pub(super) recording: HashSet<SessionId>,
     viewer: Option<Arc<str>>,
-    auto_start: Option<SessionId>,
+    pub(super) auto_start: Option<SessionId>,
     /// The Invite window while it is open.
     pub(super) invite: Option<(Entity<super::invite::InviteDialog>, Subscription)>,
     pub(super) route_content: Option<(Route, AnyView)>,
@@ -431,6 +431,17 @@ impl WorkspaceView {
                     .update(cx, |library, cx| library.set_opening(None, cx));
                 match result {
                     Ok(id) => {
+                        // The note already showing never fires `Opened`, so start it here.
+                        let showing = this
+                            .navigation
+                            .current()
+                            .is_some_and(|tab| tab.route == Route::Session(id.clone()));
+                        if listen && showing {
+                            cx.emit(WorkspaceEvent::Meeting(MeetingIntent::Start {
+                                session_id: id,
+                            }));
+                            return;
+                        }
                         if listen {
                             this.auto_start = Some(id.clone());
                         }
@@ -1012,7 +1023,7 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// Reloads timeline events whenever events, their notes or ignored events change.
+    /// Reloads timeline events whenever events or the settings that filter them change.
     fn watch_events(&mut self, cx: &mut Context<Self>) {
         let reply = super::timeline::watch_events(&self.runtime);
         let cancel = self.watch_cancel.clone();
@@ -1152,7 +1163,37 @@ impl WorkspaceView {
     }
 
     pub fn create(&mut self, listen: bool, cx: &mut Context<Self>) {
-        if !self.ready || !self.can_navigate(cx) {
+        // Signed out on an official build the window shows only sign-in, so a note made now
+        // would land unseen in the library.
+        if !self.ready || !self.can_navigate(cx) || crate::product::account::gated(cx) {
+            return;
+        }
+        if !listen {
+            return self.create_note(false, cx);
+        }
+        // Recording during a calendar meeting records into that meeting's note, so its title and
+        // people come along.
+        let reply = super::timeline::current_meeting(&self.runtime);
+        self.creating = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let meeting = match reply {
+                Ok(reply) => reply.receive().await.ok().flatten(),
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.creating = false;
+                match meeting {
+                    Some(event) => this.open_event(event, true, cx),
+                    None => this.create_note(true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn create_note(&mut self, listen: bool, cx: &mut Context<Self>) {
+        if !self.can_navigate(cx) {
             return;
         }
         let untitled = crate::i18n::t_resolved("Untitled note", cx);

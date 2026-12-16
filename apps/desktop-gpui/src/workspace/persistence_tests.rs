@@ -135,7 +135,7 @@ async fn start() -> (tempfile::TempDir, RuntimeHandle) {
 }
 
 #[test]
-fn timeline_events_skip_ignored_declined_and_noted_events() {
+fn timeline_events_skip_ignored_declined_and_unanswered_but_keep_noted_events() {
     block_on(async {
         let (_directory, runtime) = start().await;
         execute(
@@ -154,13 +154,19 @@ fn timeline_events_skip_ignored_declined_and_noted_events() {
                 Some(r#"{"self_status":"declined"}"#),
             ),
             ("noted", "d", "+1 hours", None),
+            (
+                "unanswered",
+                "e",
+                "+2 hours",
+                Some(r#"{"self_status":"pending"}"#),
+            ),
             ("next-week", "f", "+8 days", None),
         ] {
             execute(
                 &runtime,
-                "INSERT INTO events(id,title,calendar_id,tracking_id_event,started_at,ended_at,attendance_json)
+                "INSERT INTO events(id,title,calendar_id,tracking_id_event,started_at,ended_at,attendance_json,meeting_link)
                 VALUES (?1,?1,'work',?2,strftime('%Y-%m-%dT%H:%M:%SZ','now',?3),
-                    strftime('%Y-%m-%dT%H:%M:%SZ','now',?3,'+1 hours'),?4)",
+                    strftime('%Y-%m-%dT%H:%M:%SZ','now',?3,'+1 hours'),?4,'https://meet.example/x')",
                 vec![json!(id), json!(tracking), json!(offset), json!(attendance)],
             )
             .await;
@@ -182,12 +188,14 @@ fn timeline_events_skip_ignored_declined_and_noted_events() {
             .receive()
             .await
             .unwrap();
-        let ids = window
+        let mut ids = window
             .events
             .iter()
             .map(|event| event.id.as_ref())
             .collect::<Vec<_>>();
-        assert_eq!(ids, ["upcoming"]);
+        ids.sort();
+        // A meeting that already has a note stays in Coming up; opening it opens the note.
+        assert_eq!(ids, ["noted", "upcoming"]);
         assert!(
             window.later,
             "next week's event leaves more for the calendar"
@@ -1070,7 +1078,7 @@ fn calendar_lists_events_and_unlinked_notes_on_their_start_day() {
             ),
             ("outside", "far", "2024-05-01T12:00:00Z", "", 0),
         ] {
-            execute(&runtime,"INSERT INTO events(id,title,calendar_id,tracking_id_event,started_at,ended_at,is_all_day) VALUES (?,?,'work',?,?,?,?)",
+            execute(&runtime,"INSERT INTO events(id,title,calendar_id,tracking_id_event,started_at,ended_at,is_all_day,meeting_link) VALUES (?,?,'work',?,?,?,?,'https://meet.example/x')",
                 vec![json!(id),json!(id),json!(tracking),json!(start),json!(end),json!(all_day)]).await;
         }
         execute(
@@ -1096,6 +1104,7 @@ fn calendar_lists_events_and_unlinked_notes_on_their_start_day() {
             days[0],
             *days.last().unwrap(),
             CancellationToken::new(),
+            crate::i18n::SOURCE_LOCALE,
         )
         .unwrap()
         .receive()
@@ -1141,9 +1150,9 @@ fn deleting_an_event_or_its_series_hides_it_from_the_timeline() {
         ] {
             execute(
                 &runtime,
-                "INSERT INTO events(id,title,calendar_id,tracking_id_event,recurrence_series_id,started_at,ended_at)
+                "INSERT INTO events(id,title,calendar_id,tracking_id_event,recurrence_series_id,started_at,ended_at,meeting_link)
                 VALUES (?1,?1,'work',?2,?3,strftime('%Y-%m-%dT%H:%M:%SZ','now',?4),
-                    strftime('%Y-%m-%dT%H:%M:%SZ','now',?4,'+1 hours'))",
+                    strftime('%Y-%m-%dT%H:%M:%SZ','now',?4,'+1 hours'),'https://meet.example/x')",
                 vec![json!(id), json!(tracking), json!(series), json!(offset)],
             )
             .await;
@@ -1179,6 +1188,133 @@ fn deleting_an_event_or_its_series_hides_it_from_the_timeline() {
             .await
             .unwrap();
         assert!(events().await.is_empty());
+        runtime.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn meetings_only_hides_solo_and_holiday_events_until_turned_off() {
+    block_on(async {
+        let (_directory, runtime) = start().await;
+        for (id, link, participants) in [
+            (
+                "solo",
+                "",
+                r#"[{"is_organizer":true,"is_current_user":true}]"#,
+            ),
+            (
+                "holiday",
+                "",
+                r#"[{"email":"holidays@group.example","is_organizer":true}]"#,
+            ),
+            ("call", "https://meet.example/x", "[]"),
+            (
+                "invite",
+                "",
+                r#"[{"email":"maya@example.com","is_organizer":true},{"email":"me@example.com"}]"#,
+            ),
+        ] {
+            execute(
+                &runtime,
+                "INSERT INTO events(id,title,started_at,ended_at,meeting_link,participants_json)
+                VALUES (?1,?1,strftime('%Y-%m-%dT%H:%M:%SZ','now','+1 hours'),
+                    strftime('%Y-%m-%dT%H:%M:%SZ','now','+2 hours'),?2,?3)",
+                vec![json!(id), json!(link), json!(participants)],
+            )
+            .await;
+        }
+        let ids = || async {
+            let today = chrono::Utc::now().date_naive();
+            let mut calendar = load_calendar(
+                &runtime,
+                today,
+                today,
+                CancellationToken::new(),
+                crate::i18n::SOURCE_LOCALE,
+            )
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .items
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect::<Vec<_>>();
+            calendar.sort();
+            let mut home = super::timeline::load_events(&runtime, CancellationToken::new())
+                .unwrap()
+                .receive()
+                .await
+                .unwrap()
+                .events
+                .iter()
+                .map(|event| event.id.to_string())
+                .collect::<Vec<_>>();
+            home.sort();
+            (calendar, home)
+        };
+        let meetings = vec!["call".to_owned(), "invite".to_owned()];
+        assert_eq!(ids().await, (meetings.clone(), meetings));
+        execute(
+            &runtime,
+            "INSERT INTO app_settings(id,value_json) VALUES ('calendar_meetings_only','false')",
+            vec![],
+        )
+        .await;
+        let all = vec!["call", "holiday", "invite", "solo"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(ids().await, (all.clone(), all));
+        runtime.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn calendar_hides_empty_past_notes_like_home() {
+    block_on(async {
+        let (_directory, runtime) = start().await;
+        let empty = r#"{"type":"doc","content":[{"type":"paragraph"}]}"#;
+        let typed = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Agenda"}]}]}"#;
+        for (id, title, offset, body) in [
+            ("empty-past", "Untitled note", "-2 hours", empty),
+            ("typed-past", "Untitled note", "-2 hours", typed),
+            ("named-past", "Budget", "-2 hours", empty),
+            ("empty-future", "Untitled note", "+2 hours", empty),
+        ] {
+            execute(
+                &runtime,
+                "INSERT INTO sessions(id,title,created_at)
+                VALUES (?1,?2,strftime('%Y-%m-%dT%H:%M:%SZ','now',?3))",
+                vec![json!(id), json!(title), json!(offset)],
+            )
+            .await;
+            execute(
+                &runtime,
+                "INSERT INTO session_documents(id,session_id,body,body_format)
+                VALUES (?1,?1,?2,'prosemirror_json')",
+                vec![json!(id), json!(body)],
+            )
+            .await;
+        }
+        let today = chrono::Utc::now().date_naive();
+        let mut ids = load_calendar(
+            &runtime,
+            today - chrono::Days::new(1),
+            today + chrono::Days::new(1),
+            CancellationToken::new(),
+            crate::i18n::SOURCE_LOCALE,
+        )
+        .unwrap()
+        .receive()
+        .await
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| item.id.to_string())
+        .collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, ["empty-future", "named-past", "typed-past"]);
         runtime.shutdown().await.unwrap();
     });
 }
