@@ -27,8 +27,6 @@ private enum SpeechModelKind: String, CaseIterable {
   case parakeetStreaming = "soniqo-parakeet-streaming"
   case parakeetBatch = "soniqo-parakeet-batch"
   case omnilingual = "soniqo-omnilingual"
-  case qwen3Small = "soniqo-qwen3-small"
-  case qwen3Large = "soniqo-qwen3-large"
 
   static func resolve(_ identifier: String) -> Self? {
     Self(rawValue: identifier) ?? Self.allCases.first(where: { $0.repo == identifier })
@@ -42,10 +40,6 @@ private enum SpeechModelKind: String, CaseIterable {
       return "Soniqo Parakeet Batch"
     case .omnilingual:
       return "Soniqo Omnilingual"
-    case .qwen3Small:
-      return "Soniqo Qwen3 0.6B"
-    case .qwen3Large:
-      return "Soniqo Qwen3 1.7B"
     }
   }
 
@@ -57,16 +51,12 @@ private enum SpeechModelKind: String, CaseIterable {
       return "aufklarer/Parakeet-TDT-v3-CoreML-INT8-30s"
     case .omnilingual:
       return "aufklarer/Omnilingual-ASR-CTC-300M-CoreML-INT8-10s"
-    case .qwen3Small:
-      return "aufklarer/Qwen3-ASR-0.6B-MLX-4bit"
-    case .qwen3Large:
-      return "aufklarer/Qwen3-ASR-1.7B-MLX-8bit"
     }
   }
 
   var fileTranscriptionChunkSeconds: Double? {
     switch self {
-    case .parakeetStreaming, .qwen3Small, .qwen3Large:
+    case .parakeetStreaming:
       return nil
     case .parakeetBatch:
       return parakeetBatchMaximumChunkSeconds
@@ -79,7 +69,7 @@ private enum SpeechModelKind: String, CaseIterable {
     switch self {
     case .parakeetBatch:
       return parakeetBatchMinimumChunkSeconds
-    case .parakeetStreaming, .omnilingual, .qwen3Small, .qwen3Large:
+    case .parakeetStreaming, .omnilingual:
       return nil
     }
   }
@@ -88,7 +78,7 @@ private enum SpeechModelKind: String, CaseIterable {
     switch self {
     case .parakeetBatch:
       return parakeetBatchMaximumChunkSeconds
-    case .parakeetStreaming, .omnilingual, .qwen3Small, .qwen3Large:
+    case .parakeetStreaming, .omnilingual:
       return nil
     }
   }
@@ -123,11 +113,6 @@ private enum SpeechModelKind: String, CaseIterable {
         && Self.compiledCoreMLModelReady(
           at: directory.appendingPathComponent("omnilingual-ctc-300m-int8.mlmodelc")
         )
-    case .qwen3Small, .qwen3Large:
-      return Self.regularFileExists(at: directory.appendingPathComponent("vocab.json"))
-        && Self.regularFileExists(at: directory.appendingPathComponent("merges.txt"))
-        && Self.regularFileExists(at: directory.appendingPathComponent("tokenizer_config.json"))
-        && Self.directoryContainsFile(withExtension: "safetensors", in: directory)
     }
   }
 
@@ -173,8 +158,6 @@ private enum SpeechModelKind: String, CaseIterable {
           progressHandler: progressHandler
         )
       )
-    case .qwen3Small, .qwen3Large:
-      throw SoniqoBridgeError.message("\(label) requires macOS 15 or newer.")
     }
   }
 
@@ -231,12 +214,6 @@ private enum SpeechModelKind: String, CaseIterable {
         "tokenizer.model",
         "config.json",
       ]
-    case .qwen3Small, .qwen3Large:
-      return [
-        "vocab.json",
-        "merges.txt",
-        "tokenizer_config.json",
-      ]
     }
   }
 
@@ -275,30 +252,6 @@ private enum SpeechModelKind: String, CaseIterable {
       && regularFileExists(at: directory.appendingPathComponent("plda.safetensors"))
       && compiledCoreMLModelReady(at: directory.appendingPathComponent("segmentation.mlmodelc"))
       && compiledCoreMLModelReady(at: directory.appendingPathComponent("embedding.mlmodelc"))
-  }
-
-  private static func directoryContainsFile(withExtension pathExtension: String, in directory: URL)
-    -> Bool
-  {
-    guard
-      let contents = try? FileManager.default.contentsOfDirectory(
-        at: directory,
-        includingPropertiesForKeys: [.isRegularFileKey]
-      )
-    else {
-      return false
-    }
-
-    return contents.contains { candidate in
-      guard
-        candidate.pathExtension == pathExtension,
-        let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey])
-      else {
-        return false
-      }
-
-      return values.isRegularFile == true
-    }
   }
 
   private static func directoryContainsRegularFile(at directory: URL) -> Bool {

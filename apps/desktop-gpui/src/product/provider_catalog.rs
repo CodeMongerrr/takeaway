@@ -734,8 +734,6 @@ pub fn stt_model_label(model: &str) -> &str {
         "soniqo-parakeet-streaming" => "Parakeet Streaming",
         "soniqo-parakeet-batch" => "Parakeet Batch",
         "soniqo-omnilingual" => "Omnilingual ASR",
-        "soniqo-qwen3-small" => "Qwen3 ASR 0.6B",
-        "soniqo-qwen3-large" => "Qwen3 ASR 1.7B",
         "parakeet-tdt-0.6b-v3" => "Parakeet TDT 0.6B V3",
         "faster-whisper-large-v3-turbo" => "Faster Whisper Large V3 Turbo",
         "assemblyai/universal-3-6-pro" => "Universal 3.6 Pro",

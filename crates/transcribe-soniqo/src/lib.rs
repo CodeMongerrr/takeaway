@@ -20,25 +20,21 @@ pub use model::{
 pub use responses::{batch_response_from_channels, batch_response_from_text};
 pub use types::{DiarizationSegment, FileTranscript, FileTranscriptChunk, ModelDownloadState};
 
-fn ensure_supported_platform(model: SoniqoModel) -> Result<()> {
+fn ensure_supported_platform() -> Result<()> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err(Error::UnsupportedPlatform);
-    }
-
-    if model.requires_macos_15() {
-        return Err(Error::RequiresMacOs15(model));
     }
 
     Ok(())
 }
 
 pub fn model_cache_dir(model: SoniqoModel) -> Result<PathBuf> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     platform::model_cache_dir(model)
 }
 
 pub fn model_download_state(model: SoniqoModel) -> Result<ModelDownloadState> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     let mut state = platform::model_download_state(model)?;
     state.error = state
         .error
@@ -48,12 +44,12 @@ pub fn model_download_state(model: SoniqoModel) -> Result<ModelDownloadState> {
 }
 
 pub fn start_model_download(model: SoniqoModel) -> Result<()> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     platform::start_model_download(model)
 }
 
 pub fn reset_model(model: SoniqoModel) -> Result<()> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     platform::reset_model(model)
 }
 
@@ -87,7 +83,7 @@ pub fn transcribe_file(
     path: impl AsRef<Path>,
     language: Option<&str>,
 ) -> Result<FileTranscript> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
 
     let path = path.as_ref();
     let language = language.unwrap_or_default();
@@ -143,7 +139,7 @@ pub fn diarize_samples(
     samples: &[f32],
     exact_speakers: usize,
 ) -> Result<Vec<DiarizationSegment>> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     if model.batch_model() != SoniqoModel::ParakeetBatch {
         return Err(Error::Bridge(format!(
             "{} does not support speaker diarization",
