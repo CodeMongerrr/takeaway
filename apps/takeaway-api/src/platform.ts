@@ -149,13 +149,6 @@ export interface Allowance {
     | { tier: "full" }
     | { tier: "small"; growUrl: string }
     | { tier: "none"; why: "disposable" | "used" };
-  /** Today's use, on plans with a daily cap. */
-  today?: {
-    limits: Record<string, number>;
-    used: Record<string, number>;
-    remaining: Record<string, number>;
-    resetsAt: string;
-  };
 }
 
 /** env.PLATFORM: service platform-metering, entrypoint AppApi, props { app: "takeaway" }. */
@@ -287,7 +280,6 @@ export interface Refused {
     | "signed_out"
     | "no_plan"
     | "limit"
-    | "daily_limit"
     | "paused"
     | "app_paused"
     | "trial_paused"
@@ -297,11 +289,11 @@ export interface Refused {
     | "no_route"
     | "not_covered";
   allowance?: Allowance;
-  /** With `limit` and `daily_limit`, the limit that ran out. */
+  /** With `limit`, the limit that ran out. */
   ranOut?: string;
-  /** With `limit` and `daily_limit`, when it fills again. */
+  /** With `limit`, when it fills again. */
   resetsAt?: string;
-  /** With `no_plan`, `limit` and `daily_limit`, the plan page, absent when no plan gives more. */
+  /** With `no_plan` and `limit`, the plan page, absent when no plan gives more. */
   checkoutUrl?: string;
 }
 

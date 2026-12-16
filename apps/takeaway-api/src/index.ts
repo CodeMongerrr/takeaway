@@ -355,5 +355,5 @@ export {
   toWords,
   transcribeWait,
 } from "./soniox";
-export { limitReached, spent } from "./metering";
+export { limitReached, refusedResponse, spent } from "./metering";
 export { SCOPE, outputBudget, scoped } from "./llm";

@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
-import { daily, platform, type Pool, spent } from "./metering";
+import { monthly, platform, type Pool, spent } from "./metering";
 import * as pieces from "./pieces";
 import { type Ctx } from "./pieces";
 import {
@@ -113,7 +113,7 @@ export class UserState extends DurableObject<Env> {
       Date.now() - this.cached.at < ALLOWANCE_CACHE_MS
     )
       return this.cached.allowance;
-    const allowance = await platform(this.env).allowance(userId);
+    const allowance = monthly(await platform(this.env).allowance(userId));
     this.cached = { allowance, at: Date.now() };
     return allowance;
   }
@@ -151,10 +151,8 @@ export class UserState extends DurableObject<Env> {
     );
     const mine = holds.filter((hold) => hold.pool === pool);
     const left =
-      Math.min(
-        allowance.remaining[pool] ?? 0,
-        daily(allowance, pool)?.remaining[pool] ?? Infinity,
-      ) - mine.reduce((sum, hold) => sum + hold.amount, 0);
+      (allowance.remaining[pool] ?? 0) -
+      mine.reduce((sum, hold) => sum + hold.amount, 0);
     if (left <= 0 || (live && mine.length >= MAX_RECORDINGS_AT_ONCE))
       return { allowance };
     const id = crypto.randomUUID();
@@ -175,12 +173,10 @@ export class UserState extends DurableObject<Env> {
     const pool = holds.find((hold) => hold.id === id)?.pool;
     // The platform counts it only once it reads the ledger queue, so the cache counts it now.
     if (pool && this.cached)
-      for (const remaining of [
-        this.cached.allowance.remaining,
-        this.cached.allowance.today?.remaining,
-      ])
-        if (remaining)
-          remaining[pool] = Math.max(0, (remaining[pool] ?? 0) - used);
+      this.cached.allowance.remaining[pool] = Math.max(
+        0,
+        (this.cached.allowance.remaining[pool] ?? 0) - used,
+      );
   }
 
   /** Null when this token was signed out or the account is deleted. */
@@ -189,9 +185,8 @@ export class UserState extends DurableObject<Env> {
     device?: string,
   ): Promise<Allowance | null> {
     if (await this.revoked(claims)) return null;
-    const allowance = await platform(this.env).startTrial(
-      claims.sub,
-      device ? { device } : {},
+    const allowance = monthly(
+      await platform(this.env).startTrial(claims.sub, device ? { device } : {}),
     );
     this.cached = { allowance, at: Date.now() };
     return allowance;

@@ -196,16 +196,23 @@ export function refusedResponse(
   const untilMidnight = {
     "Retry-After": String(Math.ceil((midnight - Date.now()) / 1000)),
   };
-  switch (refused.reason) {
+  // No plan has a daily limit (owner's rule). Platform's own daily pool (its trial and spend
+  // guard) running out is answered as the apps' busy-today (a trial) or paused, never as hours.
+  let reason = refused.reason;
+  if ((reason as string) === "daily_limit") {
+    const tier = refused.allowance?.trial?.tier;
+    reason = tier && tier !== "none" ? "trial_paused" : "paused";
+    console.error(`platform sent a daily_limit refusal; answered as ${reason}`);
+  }
+  switch (reason) {
     case "signed_out":
       return signIn();
     case "no_plan":
     case "limit":
-    case "daily_limit":
       return Response.json(
         {
           error: "limit_reached",
-          reason: refused.reason,
+          reason,
           plan: refused.allowance?.plan ?? "none",
           ranOut: refused.ranOut ?? pool,
           resetsAt: refused.resetsAt,
@@ -227,7 +234,7 @@ export function refusedResponse(
       // Everyone's, not this person's: the apps say so, with the time it ends.
       return Response.json(
         {
-          error: refused.reason,
+          error: reason,
           resetsAt: new Date(midnight).toISOString(),
           ...(ai ? {} : { kind: "paused" }),
         },
@@ -247,7 +254,7 @@ export function refusedResponse(
       return ai
         ? new Response(message, { status: 503, headers })
         : transcriptionError(
-            refused.reason === "no_route" ? "no_route" : "provider_down",
+            reason === "no_route" ? "no_route" : "provider_down",
             503,
             message,
             { headers },
@@ -261,17 +268,20 @@ export const twice = <T>(send: () => Promise<T>) => send().catch(() => send());
 
 export type Pool = "transcribe_seconds" | "ai_tokens";
 
-/** Today's use where a daily cap applies. Only AI tokens have one; hours are monthly. */
-export function daily(allowance: Allowance, pool: Pool) {
-  return pool === "ai_tokens" ? allowance.today : undefined;
+/**
+ * Platform's allowance as the apps get it. No plan has a daily limit (owner's rule), so a daily
+ * field, should Platform ever send one, is dropped and logged, never counted or shown.
+ */
+export function monthly(allowance: Allowance): Allowance {
+  if (!("today" in allowance)) return allowance;
+  console.error("platform sent a daily allowance field; ignored");
+  const { today: _, ...rest } = allowance as Allowance & { today?: unknown };
+  return rest;
 }
 
-/** Out for the period, or for today on a pool with a daily cap. */
+/** Out of this period's allowance. */
 export function spent(allowance: Allowance, pool: Pool): boolean {
-  return (
-    (allowance.remaining[pool] ?? 0) <= 0 ||
-    (daily(allowance, pool)?.remaining[pool] ?? 1) <= 0
-  );
+  return (allowance.remaining[pool] ?? 0) <= 0;
 }
 
 /** The plan ran out: say what ran out, when it comes back, and where to buy more. */
@@ -281,17 +291,13 @@ export function limitReached(
   ranOut: Pool,
 ): Response {
   const noPlan = !allowance.plan || allowance.plan === "none";
-  const today =
-    (allowance.remaining[ranOut] ?? 0) > 0
-      ? daily(allowance, ranOut)
-      : undefined;
   return Response.json(
     {
       error: "limit_reached",
-      reason: noPlan ? "no_plan" : today ? "daily_limit" : "limit",
+      reason: noPlan ? "no_plan" : "limit",
       plan: allowance.plan,
       ranOut,
-      resetsAt: today ? today.resetsAt : allowance.period.end,
+      resetsAt: allowance.period.end,
       // Nothing higher to buy on the top plan, so no link there.
       ...(allowance.plan === "heavy"
         ? {}

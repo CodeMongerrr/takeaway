@@ -14,6 +14,7 @@ import worker, {
   sweepSoniox,
   toWords,
   limitReached,
+  refusedResponse,
   spent,
   SCOPE,
   inviteEmails,
@@ -1168,7 +1169,14 @@ describe("Soniox sweep", () => {
   });
 });
 
-describe("daily caps", () => {
+describe("no daily limits (owner's rule)", () => {
+  const today = {
+    limits: { transcribe_seconds: 13500, ai_tokens: 200000 },
+    used: { transcribe_seconds: 13500, ai_tokens: 200000 },
+    remaining: { transcribe_seconds: 0, ai_tokens: 0 },
+    resetsAt: "2026-12-11T00:00:00Z",
+  };
+  // As Platform might send it one day: a daily field with nothing left today.
   const light = {
     plan: "light",
     status: "active",
@@ -1177,36 +1185,101 @@ describe("daily caps", () => {
     used: { transcribe_seconds: 36000 },
     remaining: { transcribe_seconds: 18000, ai_tokens: 400000 },
     asOf: "2026-12-10T12:00:00Z",
-    today: {
-      limits: { transcribe_seconds: 13500, ai_tokens: 200000 },
-      used: { transcribe_seconds: 13500, ai_tokens: 200000 },
-      remaining: { transcribe_seconds: 0, ai_tokens: 0 },
-      resetsAt: "2026-12-11T00:00:00Z",
-    },
+    today,
   };
+  const issuer = { PLATFORM_ISSUER: "https://issuer.example.com" } as Env;
 
-  it("refuse AI once today's tokens are used, even with tokens left this month", async () => {
-    expect(spent(light, "ai_tokens")).toBe(true);
-    const res = limitReached(
-      { PLATFORM_ISSUER: "https://issuer.example.com" } as Env,
-      light,
-      "ai_tokens",
-    );
-    expect(res.status).toBe(402);
-    expect(await res.json()).toEqual({
-      error: "limit_reached",
-      reason: "daily_limit",
-      plan: "light",
-      ranOut: "ai_tokens",
-      resetsAt: "2026-12-11T00:00:00Z",
-      checkoutUrl: "https://issuer.example.com/billing/checkout?app=takeaway",
-    });
+  it("count only the month, whatever a daily field says", () => {
+    expect(spent(light, "ai_tokens")).toBe(false);
+    expect(spent(light, "transcribe_seconds")).toBe(false);
   });
 
-  it("keep hours monthly, whatever today's numbers say", () => {
-    expect(spent(light, "transcribe_seconds")).toBe(false);
-    const { today: _, ...monthly } = light;
-    expect(spent(monthly, "ai_tokens")).toBe(false);
+  it("never answer daily_limit, from Platform's refusals or our own", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reasons = [
+      "signed_out",
+      "no_plan",
+      "limit",
+      "daily_limit",
+      "paused",
+      "app_paused",
+      "trial_paused",
+      "unavailable",
+      "busy",
+      "rate_limited",
+      "no_route",
+      "not_covered",
+    ];
+    const answers: Response[] = [];
+    for (const pool of ["transcribe_seconds", "ai_tokens"] as const) {
+      for (const reason of reasons)
+        answers.push(
+          refusedResponse(
+            {
+              ok: false,
+              reason,
+              allowance: light,
+              ranOut: pool,
+              resetsAt: today.resetsAt,
+            } as any,
+            pool,
+          ),
+        );
+      answers.push(limitReached(issuer, light, pool));
+      answers.push(
+        limitReached(issuer, { ...light, remaining: { [pool]: 0 } }, pool),
+      );
+    }
+    for (const res of answers) {
+      const text = await res.text();
+      expect(text).not.toMatch(/daily/i);
+    }
+    // Platform's own daily pool running out: busy today on a trial, paused otherwise, never
+    // hours. Logged for us.
+    const onTrial = { ...light, plan: "none", trial: { tier: "full" } };
+    for (const [allowance, error] of [
+      [light, "paused"],
+      [onTrial, "trial_paused"],
+    ] as const) {
+      for (const pool of ["transcribe_seconds", "ai_tokens"] as const) {
+        const res = refusedResponse(
+          { ok: false, reason: "daily_limit", allowance } as any,
+          pool,
+        );
+        expect(res.status, `${error} ${pool}`).toBe(503);
+        const text = await res.text();
+        expect(text).not.toMatch(/out_of_hours|limit_reached|daily/);
+        if (error === "trial_paused")
+          expect(JSON.parse(text)).toMatchObject({ error: "trial_paused" });
+        else if (pool === "transcribe_seconds")
+          expect(JSON.parse(text)).toMatchObject({ kind: "paused" });
+        else expect(text).toContain("paused");
+      }
+      expect(log).toHaveBeenCalledWith(
+        `platform sent a daily_limit refusal; answered as ${error}`,
+      );
+    }
+    log.mockRestore();
+  });
+
+  it("drop a daily field from the allowance the app reads, and log it", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await platform.setPlan("usr_daily_field", {
+      plan: "light",
+      status: "active",
+      today,
+    } as any);
+    const res = await call("/allowance", {
+      claims: { sub: "usr_daily_field" },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).not.toMatch(/today|daily/i);
+    expect(JSON.parse(body)).toMatchObject({ plan: "light" });
+    expect(log).toHaveBeenCalledWith(
+      "platform sent a daily allowance field; ignored",
+    );
+    log.mockRestore();
   });
 });
 
@@ -1606,11 +1679,8 @@ describe("generate", () => {
         },
         402,
       ],
-      [
-        "daily_limit",
-        { allowance: { plan: "light" }, resetsAt, checkoutUrl },
-        402,
-      ],
+      // Platform's own daily pool, should it run out: paused, never hours.
+      ["daily_limit", { allowance: { plan: "light" } }, 503],
       ["no_plan", { checkoutUrl }, 402],
       ["paused", {}, 503],
       ["app_paused", {}, 503],
@@ -1636,7 +1706,7 @@ describe("generate", () => {
           ...(reason === "no_plan" ? {} : { resetsAt }),
           checkoutUrl,
         });
-      if (reason === "paused") {
+      if (reason === "paused" || reason === "daily_limit") {
         const wait = Number(res.headers.get("Retry-After"));
         expect(wait).toBeGreaterThan(0);
         expect(wait).toBeLessThanOrEqual(86400);
@@ -3527,6 +3597,31 @@ describe("Platform's own answers (contract fixtures v0.28, Platform 716fb7b)", (
       expect(typeof asked.quantity, c.name).toBe("number");
       expect(String(asked.key), c.name).toMatch(/^chunk_/);
     }
+  });
+
+  it("answer Platform's daily pool running out as busy or paused, never as hours", async () => {
+    fakeSoniox(60);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const noPlan = admitFixture.cases.find(
+      (c) => c.name === "new key with no plan",
+    )!.response as Record<string, any>;
+    for (const [trial, error] of [
+      [undefined, "paused"],
+      [{ tier: "full" }, "trial_paused"],
+    ] as const) {
+      const userId = `usr_fixture_daily_${error}`;
+      const res = await sendAs(userId, {
+        ...noPlan,
+        reason: "daily_limit",
+        allowance: { ...noPlan.allowance, ...(trial ? { trial } : {}) },
+      });
+      expect(res.status, error).toBe(503);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body.kind, error).toBe("paused");
+      if (trial) expect(body.error).toBe("trial_paused");
+      expect(JSON.stringify(body)).not.toMatch(/daily|out_of_hours|limit/);
+    }
+    log.mockRestore();
   });
 
   it("put on the ledger the same usage message Platform settles a hold with", async () => {
