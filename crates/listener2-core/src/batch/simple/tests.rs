@@ -223,6 +223,45 @@ fn direct_timeout_scales_with_audio_duration_and_is_bounded() {
 }
 
 #[test]
+fn the_app_waits_past_the_hosted_apis_least_wait_and_an_upload() {
+    assert!(DIRECT_BATCH_TIMEOUT_FLOOR > Duration::from_secs(15 * 60));
+}
+
+#[test]
+fn a_piece_keeps_its_chunk_key_across_retries_and_another_piece_gets_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, again, other) = (
+        dir.path().join("a.mp3"),
+        dir.path().join("b.mp3"),
+        dir.path().join("c.mp3"),
+    );
+    std::fs::write(&first, b"the same audio").unwrap();
+    std::fs::write(&again, b"the same audio").unwrap();
+    std::fs::write(&other, b"other audio").unwrap();
+    let key = |path: &Path| super::direct::chunk_key("rec 1/../é", path.to_str().unwrap()).unwrap();
+    assert_eq!(key(&first), key(&again));
+    assert_ne!(key(&first), key(&other));
+    assert!(key(&first).starts_with("chunk_rec1.._"));
+    let long = super::direct::chunk_key(&"x".repeat(500), first.to_str().unwrap()).unwrap();
+    assert!(long.len() <= 110);
+    assert!(
+        long.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
+    );
+    assert!(super::direct::chunk_key("rec", "/no/such/file").is_none());
+}
+
+#[test]
+fn only_mp3_and_wav_go_to_the_hosted_api_as_they_are() {
+    use super::direct::hosted_takes_as_is;
+    assert!(hosted_takes_as_is("/rec/audio.mp3"));
+    assert!(hosted_takes_as_is("/rec/staged.WAV"));
+    for path in ["/rec/audio.ogg", "/rec/audio.m4a", "/rec/audio"] {
+        assert!(!hosted_takes_as_is(path), "{path}");
+    }
+}
+
+#[test]
 fn segments_only_when_a_provider_limit_is_exceeded() {
     let source = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
     write_test_wav_samples(source.path(), TARGET_SAMPLE_RATE as usize);

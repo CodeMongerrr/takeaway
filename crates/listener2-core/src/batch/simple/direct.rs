@@ -21,7 +21,9 @@ use super::super::{
 };
 use crate::BatchRuntime;
 
-pub(super) const DIRECT_BATCH_TIMEOUT_FLOOR: Duration = Duration::from_secs(15 * 60);
+/// Past the hosted API's own least wait for Soniox (15 minutes) plus an upload, so the app doesn't
+/// give up on a piece the server is about to answer and send it again.
+pub(super) const DIRECT_BATCH_TIMEOUT_FLOOR: Duration = Duration::from_secs(20 * 60);
 pub(super) const DIRECT_BATCH_TIMEOUT_CEILING: Duration = Duration::from_secs(6 * 60 * 60);
 const DIRECT_BATCH_TIMEOUT_BUFFER: Duration = Duration::from_secs(5 * 60);
 const DIRECT_BATCH_AUDIO_DURATION_MULTIPLIER: u32 = 2;
@@ -125,7 +127,14 @@ pub(super) async fn run_direct_batch<A: BatchSttAdapter>(
     let audio_duration = audio_duration(&params.file_path);
     let timeout = direct_batch_timeout_for_audio(audio_duration);
 
-    match segment_plan(&params.file_path, audio_duration, limit) {
+    // The hosted API takes only MP3 and WAV, so anything else goes as re-encoded mono MP3 pieces.
+    let plan = segment_plan(&params.file_path, audio_duration, limit).or_else(|| {
+        (speech_client::is_takeaway_proxy(&params.base_url)
+            && !hosted_takes_as_is(&params.file_path))
+        .then(|| limit.map(|limit| limit.max_duration))
+        .flatten()
+    });
+    match plan {
         Some(segment_duration) => {
             run_segmented_batch::<A>(provider, params, listen_params, segment_duration, timeout)
                 .await
@@ -419,12 +428,20 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
     let span = session_span(&params.session_id);
 
     async {
-        let client = speech_client::BatchClient::<A>::builder()
+        let mut client = speech_client::BatchClient::<A>::builder()
             .api_base(params.base_url.clone())
             .api_key(params.api_key.clone())
             .params(listen_params)
-            .extra_header("x-device-fingerprint", takeaway_host::fingerprint())
-            .build();
+            .extra_header("x-device-fingerprint", takeaway_host::fingerprint());
+        if speech_client::is_takeaway_proxy(&params.base_url) {
+            let (session, path) = (params.session_id.clone(), params.file_path.clone());
+            if let Ok(Some(key)) =
+                tokio::task::spawn_blocking(move || chunk_key(&session, &path)).await
+            {
+                client = client.extra_header("x-takeaway-chunk", key);
+            }
+        }
+        let client = client.build();
 
         tracing::debug!("transcribing file");
         let response = match tokio::time::timeout(
@@ -527,6 +544,43 @@ fn server_retry_delay(body: &str) -> Option<Duration> {
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
         .map(Duration::from_secs_f64)
+}
+
+/// Whether the hosted API accepts this file as it is: it refuses anything but MP3 and WAV.
+pub(super) fn hosted_takes_as_is(file_path: &str) -> bool {
+    std::path::Path::new(file_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("mp3") || extension.eq_ignore_ascii_case("wav")
+        })
+}
+
+/// The hosted API's fixed name for one upload, `chunk_<recording>_<n>` with `n` a hash of its
+/// bytes. A retry of the same piece, even after a restart, gets the same name, so the server holds
+/// and bills it once (Platform v0.24); a different piece, segment or channel gets another.
+/// FNV-1a, since it only has to tell one recording's pieces apart and never changes between builds.
+pub(super) fn chunk_key(session_id: &str, file_path: &str) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(file_path).ok()?;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        for &byte in &buffer[..read] {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    // The server takes `chunk_` and up to 104 of `A-Za-z0-9_.:-`.
+    let recording: String = session_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "_.:-".contains(*c))
+        .take(87)
+        .collect();
+    Some(format!("chunk_{recording}_{hash:016x}"))
 }
 
 pub(super) fn direct_batch_timeout_for_audio(audio_duration: Option<Duration>) -> Duration {
