@@ -276,7 +276,7 @@ pub(super) fn merge_channel_responses(responses: Vec<Response>) -> Response {
     }
 }
 
-async fn run_segmented_batch<A: BatchSttAdapter>(
+pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
     provider: &str,
     params: BatchParams,
     mut listen_params: speech_interface::ListenParams,
@@ -286,10 +286,21 @@ async fn run_segmented_batch<A: BatchSttAdapter>(
     let segments = split_batch_upload(&params.file_path, segment_duration, provider).await?;
     listen_params.channels = 1;
 
+    let kept = hosted::Kept::for_recording::<A>(&params.file_path);
     let mut responses = Vec::with_capacity(segments.paths().len());
     for path in segments.paths() {
         let mut segment_params = params.clone();
         segment_params.file_path = path.to_string_lossy().into_owned();
+        let name = match &kept {
+            Some(_) => hosted::name::<A>(&params.session_id, &segment_params.file_path).await,
+            None => None,
+        };
+        if let (Some(kept), Some(name)) = (&kept, &name)
+            && let Some(response) = kept.get(name)
+        {
+            responses.push(response);
+            continue;
+        }
 
         let output = run_direct_batch_with_timeout::<A>(
             provider,
@@ -298,7 +309,13 @@ async fn run_segmented_batch<A: BatchSttAdapter>(
             timeout,
         )
         .await?;
+        if let (Some(kept), Some(name)) = (&kept, &name) {
+            kept.put(name, &output.response);
+        }
         responses.push(output.response);
+    }
+    if let Some(kept) = kept {
+        kept.clear();
     }
 
     Ok(BatchRunOutput {
@@ -431,6 +448,9 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
             .extra_header("x-device-fingerprint", takeaway_host::fingerprint());
         if let Some(name) = hosted::name::<A>(&params.session_id, &params.file_path).await {
             client = client.extra_header(hosted::NAME_HEADER, name);
+            if hosted::retranscribing() {
+                client = client.extra_header(hosted::RETRANSCRIBE_HEADER, "1");
+            }
         }
         let client = client.build();
 

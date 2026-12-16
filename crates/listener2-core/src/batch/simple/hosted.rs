@@ -19,6 +19,61 @@ use super::super::upload::audio_channels;
 
 /// The header the Worker reads the piece's name from.
 pub(super) const NAME_HEADER: &str = "x-takeaway-chunk";
+/// The header that asks for a new transcript of audio already transcribed: new, billed work.
+pub(super) const RETRANSCRIBE_HEADER: &str = "x-takeaway-retranscribe";
+
+tokio::task_local! {
+    /// Set around a transcription the person asked for again (Retranscribe). Without it, the
+    /// hosted API answers a piece it already transcribed with that transcript, never new work.
+    pub static RETRANSCRIBE: bool;
+}
+
+/// Whether this run is the person's Retranscribe.
+pub(super) fn retranscribing() -> bool {
+    RETRANSCRIBE.try_with(|flag| *flag).unwrap_or(false)
+}
+
+/// The transcripts of a hosted recording's segments that already came back, kept beside it until
+/// the whole recording is done, so a retry never sends a delivered segment again (the hosted API
+/// would refuse it once its own copy is dropped). Deleted once every segment is in; a
+/// Retranscribe starts from none.
+pub(super) struct Kept {
+    dir: std::path::PathBuf,
+}
+
+impl Kept {
+    pub(super) fn for_recording<A: BatchSttAdapter>(source: &str) -> Option<Self> {
+        if !A::HOSTED {
+            return None;
+        }
+        let kept = Self {
+            dir: format!("{source}.kept").into(),
+        };
+        if retranscribing() {
+            let _ = std::fs::remove_dir_all(&kept.dir);
+        }
+        Some(kept)
+    }
+
+    pub(super) fn get(&self, name: &str) -> Option<speech_interface::batch::Response> {
+        let bytes = std::fs::read(self.dir.join(format!("{name}.json"))).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub(super) fn put(&self, name: &str, response: &speech_interface::batch::Response) {
+        // Best effort: a segment that isn't kept is only sent again.
+        let _ = std::fs::create_dir_all(&self.dir).and_then(|()| {
+            std::fs::write(
+                self.dir.join(format!("{name}.json")),
+                serde_json::to_vec(response).unwrap_or_default(),
+            )
+        });
+    }
+
+    pub(super) fn clear(self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
 
 /// The segment length to re-encode a hosted piece into mono MP3, when it must be: the hosted API
 /// takes only MP3 and WAV, and stereo is twice the upload for nothing, since the server answers

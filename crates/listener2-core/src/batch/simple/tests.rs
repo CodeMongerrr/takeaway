@@ -1534,3 +1534,149 @@ fn only_the_takeaway_adapter_is_hosted_by_its_type() {
     assert!(super::hosted::segments::<TakeawayAdapter>(path, limit).is_some());
     assert!(super::hosted::segments::<DeepgramAdapter>(path, limit).is_none());
 }
+
+#[derive(Clone, Default)]
+struct KeepingProxy {
+    /// Each request's piece name and whether it asked to retranscribe.
+    seen: Arc<std::sync::Mutex<Vec<(String, bool)>>>,
+    /// Requests to answer with a 502, by their order.
+    fail: Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+async fn keeping_proxy(
+    State(state): State<KeepingProxy>,
+    headers: axum::http::HeaderMap,
+    // Read whole, as a server does, so the client never writes into a closed socket.
+    _body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let index = {
+        let mut seen = state.seen.lock().unwrap();
+        seen.push((
+            header("x-takeaway-chunk").unwrap_or_default(),
+            header("x-takeaway-retranscribe").as_deref() == Some("1"),
+        ));
+        seen.len() - 1
+    };
+    if state.fail.lock().unwrap().contains(&index) {
+        return (StatusCode::BAD_GATEWAY, r#"{"kind":"provider_down"}"#).into_response();
+    }
+    axum::Json(serde_json::json!({ "metadata": {}, "results": { "channels": [] } })).into_response()
+}
+
+async fn serve_keeping_proxy(state: KeepingProxy) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new().fallback(keeping_proxy).with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{address}/stt"), server)
+}
+
+fn hosted_params(base_url: String, file_path: &Path) -> BatchParams {
+    BatchParams {
+        session_id: "keep-test".to_string(),
+        provider: super::super::BatchProvider::Takeaway,
+        file_path: file_path.to_string_lossy().into_owned(),
+        model: None,
+        base_url,
+        api_key: "test".to_string(),
+        languages: vec![],
+        keywords: vec![],
+        num_speakers: None,
+        min_speakers: None,
+        max_speakers: None,
+        known_speakers: vec![],
+    }
+}
+
+#[tokio::test]
+async fn a_retried_hosted_recording_never_sends_a_segment_that_already_came_back() {
+    let state = KeepingProxy::default();
+    // The second segment fails the first time round.
+    state.fail.lock().unwrap().push(1);
+    let (base, server) = serve_keeping_proxy(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    // A rising tone, so no two segments are the same bytes (identical audio shares a name).
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: TARGET_SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&audio, spec).unwrap();
+    for i in 0..TARGET_SAMPLE_RATE * 3 {
+        let pitch = 200.0 + i as f32 / 100.0;
+        let t = i as f32 / TARGET_SAMPLE_RATE as f32;
+        writer
+            .write_sample((8000.0 * (t * pitch * std::f32::consts::TAU).sin()) as i16)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+    let run = || {
+        super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+            "takeaway",
+            hosted_params(base.clone(), &audio),
+            speech_interface::ListenParams::default(),
+            Duration::from_secs(1),
+            Duration::from_secs(30),
+        )
+    };
+    let first = run().await;
+    assert!(first.is_err(), "{:?}", state.seen.lock().unwrap());
+    run().await.unwrap();
+    let names: Vec<String> = state
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    // First pass: segment 1, segment 2 (failed). Retry: segment 2, segment 3 only.
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(names[1], names[2]);
+    assert_eq!(names.iter().filter(|name| **name == names[0]).count(), 1);
+    assert!(!dir.path().join("audio.wav.kept").exists());
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_retranscribe_asks_the_hosted_api_for_new_work_and_starts_from_no_kept_segments() {
+    let state = KeepingProxy::default();
+    let (base, server) = serve_keeping_proxy(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    write_test_wav_samples(&audio, TARGET_SAMPLE_RATE as usize);
+    let plain = run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
+        "takeaway",
+        hosted_params(base.clone(), &audio),
+        speech_interface::ListenParams::default(),
+        Duration::from_secs(30),
+    );
+    plain.await.unwrap();
+    let again = super::super::RETRANSCRIBE.scope(
+        true,
+        run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
+            "takeaway",
+            hosted_params(base, &audio),
+            speech_interface::ListenParams::default(),
+            Duration::from_secs(30),
+        ),
+    );
+    again.await.unwrap();
+    let seen = state.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen.iter().map(|(_, again)| *again).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(seen[0].0, seen[1].0);
+    server.abort();
+}

@@ -1484,7 +1484,18 @@ impl Uploads {
                     move |host, session, updates, cancellation| {
                         Box::pin(async move {
                             let _lease = host.activities.acquire(session.clone())?;
-                            transcribe_and_retain(&host, session, audio, updates, cancellation)
+                            // The person asked for a new transcript: the hosted API bills it as new work.
+                            takeaway_listener2_core::RETRANSCRIBE
+                                .scope(
+                                    true,
+                                    transcribe_and_retain(
+                                        &host,
+                                        session,
+                                        audio,
+                                        updates,
+                                        cancellation,
+                                    ),
+                                )
                                 .await
                         })
                     },
