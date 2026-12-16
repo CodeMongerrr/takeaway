@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use takeaway_transcript::{
     ChannelProfile, ProvisionalSpeakerLabel, RenderTranscriptHuman, RenderTranscriptInput,
-    RenderTranscriptRequest, RenderedTranscriptSegment, SpeakerContext, SpeakerResolutionReason,
+    RenderTranscriptRequest, RenderedTranscriptSegment, SpeakerContext, SpeakerContextInterval,
+    SpeakerResolutionReason,
 };
 
 use super::model::failure;
@@ -232,14 +233,51 @@ pub async fn load_session_speaker_context(
     let rows = services
         .executor
         .execute(
-            "SELECT metadata_json FROM sessions WHERE id = ? AND deleted_at IS NULL LIMIT 1".into(),
+            "SELECT metadata_json, (COALESCE(event_id, '') <> '') AS has_event FROM sessions WHERE id = ? AND deleted_at IS NULL LIMIT 1".into(),
             vec![json!(session_id)],
         )
         .await
         .map_err(failure)?;
-    Ok(rows
-        .first()
-        .and_then(|row| parse_speaker_context(row["metadata_json"].as_str())))
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    if let Some(context) = parse_speaker_context(row["metadata_json"].as_str()) {
+        return Ok(Some(context));
+    }
+    if row["has_event"].as_i64().unwrap_or(0) == 0 {
+        return Ok(None);
+    }
+    let participants = services
+        .executor
+        .execute(
+            "SELECT DISTINCT p.human_id, COALESCE(NULLIF(h.name, ''), p.display_name, '') AS name FROM session_participants p LEFT JOIN humans h ON h.id = p.human_id AND h.deleted_at IS NULL WHERE p.session_id = ? AND p.deleted_at IS NULL AND p.human_id <> '' AND p.source <> 'excluded'".into(),
+            vec![json!(session_id)],
+        )
+        .await
+        .map_err(failure)?
+        .into_iter()
+        .map(|row| serde_json::from_value::<RenderTranscriptHuman>(row).map_err(failure))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(calendar_call_context(participants))
+}
+
+/// A calendar meeting recorded without capture evidence (hosted transcripts) is still a call
+/// with its invitees, so a one-on-one can name the guest.
+fn calendar_call_context(participants: Vec<RenderTranscriptHuman>) -> Option<SpeakerContext> {
+    (!participants.is_empty()).then(|| SpeakerContext {
+        intervals: vec![SpeakerContextInterval {
+            start_ms: 0,
+            end_ms: i64::MAX,
+            active_call: false,
+            calendar_call: true,
+            mic_isolated: None,
+            shared_microphone: false,
+            title: String::new(),
+            self_names: Vec::new(),
+            participants,
+        }],
+        meetings: Vec::new(),
+    })
 }
 
 pub async fn set_self_human_id(conn: &mut SqliteConnection, id: &str, now: &str) -> Result<()> {
@@ -625,6 +663,43 @@ mod tests {
         let unset = make(None, "");
         assert_eq!(unset[0].speaker_label, "You");
         assert_eq!(unset[1].speaker_label, "Speaker 1");
+    }
+
+    #[test]
+    fn event_session_without_stored_context_names_sole_remote_participant() {
+        let person = |id: &str, name: &str| RenderTranscriptHuman {
+            human_id: id.into(),
+            name: name.into(),
+        };
+        let make = |guests: &[(&str, &str)]| {
+            let mut participants = vec![person("h-me", "Jane")];
+            participants.extend(guests.iter().map(|(id, name)| person(id, name)));
+            render_transcript_segments(
+                RenderTranscriptRequest {
+                    speaker_context: calendar_call_context(participants),
+                    preview: None,
+                    transcripts: vec![RenderTranscriptInput {
+                        started_at: Some(1_765_000_000_000),
+                        words: vec![word("w1", "Hello", 0, 0), word("w2", "Hi back", 200, 1)],
+                        assignments: vec![],
+                    }],
+                    participant_human_ids: vec![],
+                    self_human_id: Some("h-me".into()),
+                    humans: vec![person("h-me", "Jane")],
+                },
+                true,
+            )
+        };
+
+        let one_on_one = make(&[("h-guest", "Priya")]);
+        assert_eq!(one_on_one[0].speaker_label, "Jane");
+        assert_eq!(one_on_one[1].speaker_label, "Priya");
+
+        let standup = make(&[("h-a", "Ana"), ("h-b", "Ben"), ("h-c", "Cy")]);
+        assert_eq!(standup[0].speaker_label, "Jane");
+        assert_eq!(standup[1].speaker_label, "Speaker 1");
+
+        assert!(calendar_call_context(Vec::new()).is_none());
     }
 
     #[test]
