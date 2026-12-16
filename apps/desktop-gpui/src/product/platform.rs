@@ -772,10 +772,17 @@ impl Platform {
 
     /// Loads who is signed in and their plan, and starts the trial for a new account.
     pub async fn refresh_account(&self) -> Result<()> {
+        let started = std::time::Instant::now();
+        self.load_account().await?;
+        // Only a load that worked counts as fresh, so a failed one is tried again soon.
         *self
             .checked_at
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(started);
+        Ok(())
+    }
+
+    async fn load_account(&self) -> Result<()> {
         if self.tokens.lock().await.is_none() {
             self.account.send_modify(|account| {
                 account.user = None;
@@ -1379,6 +1386,40 @@ mod tests {
         let platform = platform(&server, store).await;
         assert!(platform.provider_access().await.is_err());
         assert!(platform.account().claims.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_plan_check_is_tried_again_at_once() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "usr_1" })),
+            )
+            .mount(&server)
+            .await;
+        let down = Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount_as_scoped(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let platform = platform(&server, store).await;
+        let window = Duration::from_secs(300);
+        assert!(platform.refresh_if_older(window).await.is_err());
+        drop(down);
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(allowance("light", "active", 3_600)),
+            )
+            .mount(&server)
+            .await;
+        platform.refresh_if_older(window).await.unwrap();
+        assert!(platform.account().claims.is_some());
     }
 
     #[tokio::test]
