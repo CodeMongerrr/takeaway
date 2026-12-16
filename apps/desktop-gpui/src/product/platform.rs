@@ -39,6 +39,9 @@ const SCOPE: &str = "takeaway:read takeaway:write takeaway:record google.calenda
 const TOKENS_KEY: &str = "platform:session";
 /// How long the browser has to come back.
 const SIGN_IN_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// How long after checkout opens a return to the app still reads the plan, since the payment
+/// webhook can land well after the browser tab closes.
+const CHECKOUT_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// Refresh this long before the access token runs out.
 const REFRESH_EARLY_SECONDS: u64 = 60;
 /// Longer than one token request can take, so a live holder is always waited out.
@@ -195,6 +198,11 @@ pub struct Allowance {
     pub trial: Option<TrialTier>,
 }
 
+fn plan_of(account: &Account) -> Option<(String, String)> {
+    let claims = account.claims.as_ref()?;
+    Some((claims.plan.clone(), claims.status.clone()))
+}
+
 /// What to say for Platform's busy refusal, which carries no allowance (contract `admitWork`
 /// `rate_limited`), so it never reads as a plan with nothing left. `signed_out` is handled with
 /// the refused tokens in `api_with`.
@@ -324,6 +332,9 @@ pub struct Platform {
     /// Set by the grow page: every return reads the plan until the small trial has grown, since
     /// the emailed link may be tapped after an earlier return.
     grow_pending: std::sync::atomic::AtomicBool,
+    /// Set when checkout opens, with the plan and status then: returns read the plan until it
+    /// changes or [`CHECKOUT_WINDOW`] ends.
+    checkout: std::sync::Mutex<Option<(std::time::Instant, Option<(String, String)>)>>,
     /// Reads the machine's own ID for the trial key. Swapped in tests.
     machine_uid: fn() -> Option<String>,
     /// The refresh token last read from or written to the store, to tell a session another
@@ -394,6 +405,7 @@ impl Platform {
             outlook: Mutex::new(None),
             checked_at: std::sync::Mutex::new(None),
             grow_pending: std::sync::atomic::AtomicBool::new(false),
+            checkout: std::sync::Mutex::new(None),
             machine_uid: takeaway_host::machine_uid,
             in_store: std::sync::Mutex::new(in_store),
             issued: std::sync::Mutex::new(None),
@@ -800,6 +812,14 @@ impl Platform {
                 self.grow_pending
                     .store(false, std::sync::atomic::Ordering::Relaxed);
             }
+            let mut checkout = self.checkout_pending();
+            if checkout
+                .as_ref()
+                .is_some_and(|(_, before)| plan_of(&account) != *before)
+            {
+                *checkout = None;
+            }
+            drop(checkout);
             self.account.send_replace(account);
         }
         Ok(())
@@ -840,6 +860,28 @@ impl Platform {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Checkout opened: returns read the plan until it changes, for up to [`CHECKOUT_WINDOW`].
+    pub fn checkout_opened(&self) {
+        let before = plan_of(&self.account());
+        *self.checkout_pending() = Some((std::time::Instant::now(), before));
+    }
+
+    fn checkout_pending(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<(std::time::Instant, Option<(String, String)>)>> {
+        let mut checkout = self
+            .checkout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if checkout
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= CHECKOUT_WINDOW)
+        {
+            *checkout = None;
+        }
+        checkout
+    }
+
     /// Reloads the plan unless it was asked for within `within`.
     pub async fn refresh_if_older(&self, within: Duration) -> Result<()> {
         let fresh = self
@@ -847,7 +889,10 @@ impl Platform {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some_and(|at| at.elapsed() < within);
-        if fresh && !self.grow_pending.load(std::sync::atomic::Ordering::Relaxed) {
+        if fresh
+            && !self.grow_pending.load(std::sync::atomic::Ordering::Relaxed)
+            && self.checkout_pending().is_none()
+        {
             return Ok(());
         }
         self.refresh_account().await
@@ -1584,6 +1629,52 @@ mod tests {
         let claims = platform.account().claims.unwrap();
         assert!(claims.small_trial() && claims.trial());
         assert_eq!(platform.grow_url().unwrap().as_str(), grow);
+    }
+
+    #[tokio::test]
+    async fn after_checkout_a_return_reads_the_plan_until_it_changes() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "usr_1" })),
+            )
+            .mount(&server)
+            .await;
+        let trial = Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(allowance("trial", "trialing", 108_000)),
+            )
+            .mount_as_scoped(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let platform = platform(&server, store).await;
+        platform.refresh_account().await.unwrap();
+        let reads = || async { server.received_requests().await.unwrap().len() };
+        let within = Duration::from_secs(300);
+        platform.checkout_opened();
+        // The quick watch reads it unchanged and gives up before the payment lands.
+        platform.refresh_account().await.unwrap();
+        let before = reads().await;
+        platform.refresh_if_older(within).await.unwrap();
+        assert!(reads().await > before, "a return after the watch still reads");
+        drop(trial);
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(allowance("light", "active", 54_000)),
+            )
+            .mount(&server)
+            .await;
+        platform.refresh_if_older(within).await.unwrap();
+        assert_eq!(platform.account().claims.unwrap().plan, "light");
+        let paid = reads().await;
+        platform.refresh_if_older(within).await.unwrap();
+        assert_eq!(reads().await, paid, "once the plan changed, a fresh plan isn't read");
     }
 
     #[tokio::test]

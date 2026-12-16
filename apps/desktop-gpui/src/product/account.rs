@@ -107,6 +107,11 @@ async fn watch_checkout(
             .claims
             .map(|claims| (claims.plan, claims.status))
     };
+    // One watch at a time: another checkout click while it runs doesn't add a second poller.
+    static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if WATCHING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let before = plan(&account);
     watch_plan(
         before,
@@ -118,6 +123,7 @@ async fn watch_checkout(
         },
     )
     .await;
+    WATCHING.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Refreshes every [`PLAN_POLL`] until the plan differs from `before` or [`PLAN_WATCH`] ends.

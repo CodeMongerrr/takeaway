@@ -146,6 +146,9 @@ impl HostEffects for Effects {
 pub struct PlatformAccount {
     pub platform: Arc<Platform>,
     runtime: RuntimeHandle,
+    /// The runtime's executor, for plan reads that mustn't wait behind the service lane, where a
+    /// sign-in can hold a slot for minutes.
+    tokio: tokio::runtime::Handle,
     host: Arc<NativeHost>,
 }
 
@@ -155,25 +158,19 @@ impl PlatformAccount {
     /// Reloads who is signed in and their plan.
     pub fn refresh(&self) -> BoxFuture<'static, Result<()>> {
         let platform = self.platform.clone();
-        let runtime = self.runtime.clone();
-        Box::pin(async move {
-            runtime
-                .service(move |_| async move { platform.refresh_account().await })?
-                .receive()
-                .await
-        })
+        let read = self
+            .tokio
+            .spawn(async move { platform.refresh_account().await });
+        Box::pin(async move { read.await.map_err(|_| ServiceError::Closed)? })
     }
 
     /// Reloads the plan unless it was asked for within `within`.
     pub fn recheck(&self, within: std::time::Duration) -> BoxFuture<'static, Result<()>> {
         let platform = self.platform.clone();
-        let runtime = self.runtime.clone();
-        Box::pin(async move {
-            runtime
-                .service(move |_| async move { platform.refresh_if_older(within).await })?
-                .receive()
-                .await
-        })
+        let read = self
+            .tokio
+            .spawn(async move { platform.refresh_if_older(within).await });
+        Box::pin(async move { read.await.map_err(|_| ServiceError::Closed)? })
     }
 
     /// Opens the page that adds a work or school email. The next return to the app reads the
@@ -277,7 +274,7 @@ impl PlatformAccount {
             host.open_url(url?).await?;
             if checkout {
                 // Coming back to the app reads the plan again, even inside the recheck window.
-                platform.recheck_on_return();
+                platform.checkout_opened();
             }
             Ok(())
         })
@@ -387,13 +384,19 @@ impl NativeServices {
                 // shortcut: sandbox profiles share one store across folders, fine for dev only.
                 config.session_lock = Some(profile.join("platform-session.lock"));
                 let store = store.clone();
-                let platform = runtime
-                    .service(move |_| async move { Ok(Platform::new(config, store).await) })?
+                let (platform, tokio) = runtime
+                    .service(move |_| async move {
+                        Ok((
+                            Platform::new(config, store).await,
+                            tokio::runtime::Handle::current(),
+                        ))
+                    })?
                     .receive()
                     .await?;
                 Some(PlatformAccount {
                     platform,
                     runtime: runtime.clone(),
+                    tokio,
                     host: host.clone(),
                 })
             }
@@ -594,6 +597,13 @@ mod tests {
         })
         .unwrap();
         futures::executor::block_on(ready.receive()).unwrap();
+        let tokio = futures::executor::block_on(
+            runtime
+                .service(|_| async { Ok(tokio::runtime::Handle::current()) })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
         // A sign-in waiting on the browser and stuck cleanup hold every slot and the queue.
         let mut held = Vec::new();
         while let Ok(reply) = runtime.service(|_| futures::future::pending::<Result<()>>()) {
@@ -613,6 +623,7 @@ mod tests {
         let account = super::PlatformAccount {
             platform,
             runtime,
+            tokio,
             host,
         };
         let open = cx.background_executor.spawn(account.billing(true));
@@ -622,5 +633,8 @@ mod tests {
             Some("https://signin.example.com/billing/checkout?app=takeaway")
         );
         futures::executor::block_on(open).unwrap();
+        // Reading the plan back doesn't wait for the lane either.
+        futures::executor::block_on(account.refresh()).unwrap();
+        futures::executor::block_on(account.recheck(std::time::Duration::ZERO)).unwrap();
     }
 }
