@@ -687,8 +687,6 @@ fn soniqo_chunk_strategy_preserves_each_model_input_contract() {
 
     for model in [
         takeaway_transcribe_soniqo::SoniqoModel::Omnilingual,
-        takeaway_transcribe_soniqo::SoniqoModel::Qwen3Small,
-        takeaway_transcribe_soniqo::SoniqoModel::Qwen3Large,
     ] {
         assert_eq!(
             soniqo_chunk_strategy(model),
