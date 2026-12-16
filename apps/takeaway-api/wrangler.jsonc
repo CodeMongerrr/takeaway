@@ -33,8 +33,8 @@
     { "name": "STT_LIMITER", "namespace_id": "3001", "simple": { "limit": 10, "period": 60 } },
     { "name": "LLM_LIMITER", "namespace_id": "3002", "simple": { "limit": 60, "period": 60 } },
   ],
-  // Hourly, deletes recordings and jobs left on Soniox by a request that never reached its cleanup.
-  "triggers": { "crons": ["0 * * * *"] },
+  // Every ten minutes, deletes recordings and jobs left on Soniox by a request that never reached its cleanup.
+  "triggers": { "crons": ["*/10 * * * *"] },
   // Failures are logged in the operator's account, never meeting content. A recording's query can
   // carry custom words such as names, so request URLs are logged without it.
   "observability": { "enabled": true, "redact_query_string": true },

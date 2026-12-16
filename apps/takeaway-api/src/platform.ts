@@ -123,6 +123,15 @@ export interface PlatformHooks {
   ): Promise<{ done: true } | { done: false; retryAfterSeconds?: number }>;
   exportUser(userId: string): Promise<ReadableStream<Uint8Array>>;
   revoke(userId: string, r: Revocation): Promise<void>;
+  /** Called by Billing when any of these change, once per team member, possibly twice (v0.25). */
+  planChanged?(userId: string, plan: PlanChange): Promise<void>;
+}
+
+export interface PlanChange {
+  plan: string;
+  status: string;
+  periodEnd: string;
+  teamId?: string;
 }
 
 export interface Allowance {
@@ -186,6 +195,11 @@ export interface AppApiRpc {
       quantity?: number;
       provider?: string;
       model?: string;
+      /**
+       * v0.24: up to 120 of `A-Za-z0-9_.:-`. The same key always returns the same hold,
+       * `hold_k_<key>`, held, reported or expired, so a retry is never held or charged again.
+       */
+      key?: string;
     },
   ): Promise<{ ok: true; allowance: Allowance; hold?: string } | Refused>;
   /**
@@ -207,7 +221,7 @@ export interface AppApiRpc {
 export type AiFeature =
   "meeting_summary" | "note_title" | "note_chat" | "clean_copy";
 
-/** The Messages API request, minus the model. maxTokens is clamped to 16,000..64,000. */
+/** The Messages API request, minus the model. Platform caps maxTokens per feature from its registry. */
 export interface Generate {
   messages: unknown[];
   system?: unknown;
@@ -241,6 +255,9 @@ export interface Refused {
    * `app_paused`: it is stopped for everyone in the app until then. Not their doing.
    * `trial_paused`: today's pool for every trial is spent until then. Paid plans are untouched.
    * `busy`: two of this person's pieces are already held; try again when one finishes.
+   * `rate_limited`: too many requests from this person for now (v0.25).
+   * `no_route`: no model route serves this feature now (v0.25).
+   * `unavailable`: Platform's own outage, the only refusal a deployment's own key may cover.
    */
   reason:
     | "signed_out"
@@ -251,7 +268,9 @@ export interface Refused {
     | "app_paused"
     | "trial_paused"
     | "unavailable"
-    | "busy";
+    | "busy"
+    | "rate_limited"
+    | "no_route";
   allowance?: Allowance;
   /** With `limit` and `daily_limit`, the limit that ran out. */
   ranOut?: string;

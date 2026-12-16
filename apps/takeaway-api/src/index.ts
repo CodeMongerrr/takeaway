@@ -20,33 +20,44 @@ import {
   type LedgerMessage,
   type PlatformHooks as Hooks,
   type Refused,
+  type PlanChange,
   type Revocation,
 } from "./platform";
+import { MAX_PREFIX_BYTES, probe, type Mp3Frames } from "./audio";
 
 const SONIOX = "https://api.soniox.com/v1";
 /** Soniox's file model, unless the deployment names another in SONIOX_MODEL. */
 const SONIOX_MODEL = "stt-async-v6";
-/** A recording Soniox hasn't finished by then is reported as failed, so the app can retry. */
+/** The least a recording waits for Soniox before it's reported as failed, so the app can retry. */
 const TRANSCRIBE_TIMEOUT_MS = 15 * 60_000;
+/** The most: a quarter of the audio's length, so a long imported file gets longer, up to an hour. */
+const MAX_TRANSCRIBE_WAIT_MS = 60 * 60_000;
 /** Every Soniox call but the upload, so a hung one fails instead of holding the request. */
 const SONIOX_CALL_MS = 30_000;
 const POLL_MS = 1_000;
-const MAX_POLL_MS = 5_000;
+const MAX_POLL_MS = 2_000;
 /** Just under Cloudflare's 100 MB request body limit. The apps compress or refuse anything bigger. */
 export const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
-/** Past the transcription timeout, so anything this old on Soniox lost its request. */
-const ORPHAN_AGE_MS = 30 * 60_000;
+/** A slow uplink gets 32 kB a second, never under the least wait. */
+const uploadTimeout = (size: number) => Math.max(TRANSCRIBE_TIMEOUT_MS, size / 32);
+/** Upload, job, three transcript tries and the deletes: the longest one recording can take. */
+export const LONGEST_REQUEST_MS =
+  uploadTimeout(MAX_UPLOAD_BYTES) + MAX_TRANSCRIBE_WAIT_MS + 8 * SONIOX_CALL_MS;
+/** Past the longest request, so anything this old on Soniox lost its request. */
+export const ORPHAN_AGE_MS = LONGEST_REQUEST_MS + 10 * 60_000;
 
 const ALLOWANCE_CACHE_MS = 5 * 60_000;
 
-/** The apps' 128 kbps MP3. The real length is counted once Soniox has it. */
-const AUDIO_BYTES_PER_SECOND = 16_000;
-/** A long meeting. The real length is counted once Soniox has it. */
+/** A long meeting. The apps split anything longer than an hour. */
 const MAX_HOLD_SECONDS = 4 * 3600;
+/** An MP3 may play a little longer than its first frame's bitrate says before it's cut off. */
+const LENGTH_SLACK = 1.02;
+const LENGTH_SLACK_SECONDS = 2;
 /** Two devices recording at once is real use; more is not. */
 const MAX_RECORDINGS_AT_ONCE = 2;
-/** The fixed reply budget, which the model also thinks inside. */
-const LLM_MAX_TOKENS = 16000;
+/** Reply budgets, as Platform's registry caps generate: a title is a few words. */
+const OUTPUT_BUDGET: Partial<Record<AiFeature, number>> = { note_title: 64 };
+const DEFAULT_OUTPUT_BUDGET = 4000;
 /** About four bytes a token, so a request's input is guessed from its body. */
 const BYTES_PER_TOKEN = 4;
 /** A four-hour transcript is well under 1 MB. */
@@ -54,6 +65,12 @@ const MAX_LLM_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_INVITES_BODY_BYTES = 16 * 1024;
 /** How often an unknown signing key may send us to the issuer for its keys. */
 const JWKS_REFETCH_MS = 60_000;
+/**
+ * The app's fixed name for one piece of one recording, `chunk_<recording>_<n>`. It is Platform's
+ * key for the hold and the usage id, so a retried piece is held and billed once (v0.24). The
+ * longest is 110, leaving room for the suffixes below within Platform's 120.
+ */
+const CHUNK_KEY = /^chunk_[\w.:-]{1,104}$/;
 
 /** A request's share of a pool, kept from admission until its usage is on the ledger. */
 interface Hold {
@@ -72,9 +89,9 @@ type AlertKind =
   | "soniox_failed"
   /** A job wasn't finished in time, Soniox slow or every poll failing. */
   | "soniox_timeout"
-  /** The hourly sweep found recordings or jobs a request never deleted. */
+  /** The sweep found recordings or jobs a request never deleted. */
   | "soniox_leftovers"
-  /** The hourly sweep couldn't list or delete them. */
+  /** The sweep couldn't list or delete them. */
   | "soniox_cleanup_failed";
 
 /**
@@ -209,6 +226,11 @@ export class UserState extends DurableObject<Env> {
     return allowance;
   }
 
+  /** planChanged: drop the cached plan. Idempotent, as Platform may call it twice. */
+  forgetAllowance() {
+    this.cached = undefined;
+  }
+
   /** deleteUser: leave the tombstone first, so nothing for this user is served or written again. */
   async forget() {
     await this.ctx.storage.put("deleted", true);
@@ -307,20 +329,109 @@ function badUpload(req: Request): Response | null {
   return null;
 }
 
+/** One piece of a recording, read far enough to know what it is and admitted for its real length. */
+export interface Piece {
+  /** The body as it streams on to Soniox, the bytes read so far first. */
+  body: ReadableStream<Uint8Array>;
+  size: number;
+  /** Its real length, as held. */
+  seconds: number;
+  /** True once an MP3 has played past what was held, and the upload was cut off for it. */
+  overran: () => boolean;
+  /** The app's fixed name for it, when it sends one. */
+  key?: string;
+}
+
 /**
- * A finished recording, sent as the request body, already checked by badUpload. Soniox transcribes it with speaker labels and the
- * meeting's own words, and both the uploaded file and the job are deleted on Soniox once it's done.
- * The body is streamed through, never held whole, so a long recording fits in the Worker's memory.
+ * Reads the start of an upload already checked by badUpload: an MP3 or WAV with its real length,
+ * or the answer that refuses it. Nothing is held or sent anywhere before this says yes.
+ */
+async function readPiece(req: Request): Promise<Piece | Response> {
+  const size = Number(req.headers.get("content-length"));
+  const reader = req.body!.getReader();
+  const head: Uint8Array[] = [];
+  let got = 0;
+  const prefix = () => {
+    const all = new Uint8Array(got);
+    head.reduce((at, part) => (all.set(part, at), at + part.length), 0);
+    return all;
+  };
+  let probed = probe(new Uint8Array(0), size);
+  while (probed === "more" && got < MAX_PREFIX_BYTES) {
+    const read = await reader.read().catch(() => null);
+    if (!read || read.done) break;
+    head.push(read.value);
+    got += read.value.length;
+    probed = probe(prefix(), size);
+  }
+  if (!probed || probed === "more") {
+    reader.cancel().catch(() => {});
+    return new Response("send the recording as MP3 or WAV audio", { status: 415 });
+  }
+  const seconds = Math.ceil(probed.seconds);
+  if (seconds > MAX_HOLD_SECONDS) {
+    reader.cancel().catch(() => {});
+    return new Response("the recording is over four hours, split it to transcribe", {
+      status: 413,
+    });
+  }
+  const frames: Mp3Frames | undefined =
+    probed.format === "mp3" ? probed.frames : undefined;
+  const most = seconds * LENGTH_SLACK + LENGTH_SLACK_SECONDS;
+  let overran = false;
+  const key = req.headers.get("x-takeaway-chunk") ?? "";
+  return {
+    size,
+    seconds,
+    overran: () => overran,
+    key: CHUNK_KEY.test(key) ? key : undefined,
+    body: new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const part of head) c.enqueue(part);
+      },
+      async pull(c) {
+        const read = await reader.read();
+        if (read.done) return c.close();
+        frames?.feed(read.value);
+        if (frames && frames.seconds > most) {
+          // More audio than was held: stop before Soniox has it all, so nothing runs unbilled.
+          overran = true;
+          reader.cancel().catch(() => {});
+          return c.error(new Error("longer than held"));
+        }
+        c.enqueue(read.value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+    }),
+  };
+}
+
+/** How the request's usage went on the ledger: never twice, and never none for finished work. */
+interface Billing {
+  reported: boolean;
+}
+
+/** How long to wait for Soniox on a piece of this length. */
+export const transcribeWait = (seconds: number) =>
+  Math.min(MAX_TRANSCRIBE_WAIT_MS, Math.max(TRANSCRIBE_TIMEOUT_MS, seconds * 250));
+
+/**
+ * A finished recording, already read by readPiece. Soniox transcribes it with speaker labels and
+ * the meeting's own words, and both the uploaded file and the job are deleted on Soniox once it's
+ * done. The body is streamed through, never held whole, so a long recording fits in the Worker's
+ * memory. Once Soniox has finished, its real length is reported even if the transcript can't be read.
  */
 async function transcribe(
   req: Request,
+  piece: Piece,
   env: Env,
   ctx: ExecutionContext,
   userId: string,
+  billing: Billing,
   /** Platform's hold for this piece, ended by the usage message that carries it back. */
   hold?: string,
 ): Promise<Response> {
-  const size = Number(req.headers.get("content-length"));
+  const { size, key } = piece;
   const query = new URL(req.url).searchParams;
   const auth = { authorization: `Bearer ${env.SONIOX_API_KEY}` };
   const unavailable = () =>
@@ -346,7 +457,7 @@ async function transcribe(
     const writer = writable.getWriter();
     await writer.write(head);
     writer.releaseLock();
-    await req.body!.pipeTo(writable, { preventClose: true });
+    await piece.body.pipeTo(writable, { preventClose: true });
     const rest = writable.getWriter();
     await rest.write(tail);
     await rest.close();
@@ -358,9 +469,11 @@ async function transcribe(
       "content-type": `multipart/form-data; boundary=${boundary}`,
     },
     body: readable,
-    // This also times the app's own upload, so a slow uplink gets 32 kB a second (size / 32 ms), never under 15 minutes.
-    signal: AbortSignal.timeout(Math.max(TRANSCRIBE_TIMEOUT_MS, size / 32)),
-  }).catch(() => null); // the app hung up, or sent less than its Content-Length
+    // This also times the app's own upload.
+    signal: AbortSignal.timeout(uploadTimeout(size)),
+  }).catch(() => null); // the app hung up, sent less than its Content-Length, or more audio than held
+  if (piece.overran())
+    return new Response("the recording plays longer than its file says", { status: 422 });
   if (!uploaded) return unavailable();
   if (!uploaded.ok) {
     console.error("soniox upload failed", uploaded.status);
@@ -396,7 +509,7 @@ async function transcribe(
     }
     jobId = (await created.json<{ id: string }>()).id;
 
-    const until = Date.now() + TRANSCRIBE_TIMEOUT_MS;
+    const until = Date.now() + transcribeWait(piece.seconds);
     let job: { status: string; audio_duration_ms?: number } | undefined;
     for (let wait = POLL_MS; ; wait = Math.min(wait * 2, MAX_POLL_MS)) {
       const polled = await fetch(`${SONIOX}/transcriptions/${jobId}`, {
@@ -407,6 +520,7 @@ async function transcribe(
       if (polled?.ok) job = await polled.json();
       else console.error("soniox poll failed", polled?.status);
       if (job?.status === "completed" || job?.status === "error") break;
+      // Soniox never said it finished, so nothing is billed and the app tries again.
       if (Date.now() > until) return fail("soniox_timeout");
       await new Promise((done) => setTimeout(done, wait));
     }
@@ -414,19 +528,8 @@ async function transcribe(
       console.error("soniox transcription failed");
       return fail("soniox_failed", { step: "job" });
     }
-    const transcript = await fetch(
-      `${SONIOX}/transcriptions/${jobId}/transcript`,
-      { headers: auth, signal: AbortSignal.timeout(SONIOX_CALL_MS) },
-    ).catch(() => null);
-    if (!transcript?.ok) {
-      console.error("soniox transcript failed", transcript?.status);
-      return fail("soniox_failed", {
-        step: "transcript",
-        status: transcript?.status,
-      });
-    }
-    const { tokens } = await transcript.json<{ tokens: SonioxToken[] }>();
 
+    // Soniox did the work, so it's billed from here, whether or not the transcript can be read.
     // Rounded, not up, since a meeting arrives as many chunks.
     const seconds = Math.round((job.audio_duration_ms ?? 0) / 1000);
     const ref = meetingRef(query) ?? `mtg_${crypto.randomUUID()}`;
@@ -435,7 +538,8 @@ async function transcribe(
       {
         v: 1,
         kind: "usage",
-        id: crypto.randomUUID(),
+        // The piece's fixed name, so a retry after a lost answer is dropped as a repeat.
+        id: key ?? crypto.randomUUID(),
         app: "takeaway",
         userId,
         metric: "transcribe_batch_seconds",
@@ -451,7 +555,7 @@ async function transcribe(
       {
         v: 1,
         kind: "event",
-        id: crypto.randomUUID(),
+        id: key ? `${key}:recorded` : crypto.randomUUID(),
         app: "takeaway",
         userId,
         type: "meeting.recorded",
@@ -459,11 +563,36 @@ async function transcribe(
         subject: { type: "meeting", id: ref },
       },
     ];
-    ctx.waitUntil(
-      twice(() =>
-        env.PLATFORM_LEDGER.sendBatch(messages.map((body) => ({ body }))),
-      ).catch((e) => console.error("ledger send failed", e)),
-    );
+    const report = () => {
+      billing.reported = true;
+      ctx.waitUntil(
+        twice(() =>
+          env.PLATFORM_LEDGER.sendBatch(messages.map((body) => ({ body }))),
+        ).catch((e) => console.error("ledger send failed", e)),
+      );
+    };
+    // Without a fixed name a retry would be billed again, so an older app's piece is billed only
+    // once its transcript is read, as before.
+    if (key) report();
+
+    let transcript: Response | null = null;
+    for (const wait of [0, 1000, 2000]) {
+      if (wait) await new Promise((done) => setTimeout(done, wait));
+      transcript = await fetch(`${SONIOX}/transcriptions/${jobId}/transcript`, {
+        headers: auth,
+        signal: AbortSignal.timeout(SONIOX_CALL_MS),
+      }).catch(() => null);
+      if (transcript?.ok) break;
+    }
+    if (!transcript?.ok) {
+      console.error("soniox transcript failed", transcript?.status);
+      return fail("soniox_failed", {
+        step: "transcript",
+        status: transcript?.status,
+      });
+    }
+    const { tokens } = await transcript.json<{ tokens: SonioxToken[] }>();
+    if (!key) report();
 
     const words = toWords(tokens);
     const confidence = words.length
@@ -491,17 +620,25 @@ async function transcribe(
     });
   } finally {
     // The recording leaves Soniox before the app gets its answer, and under waitUntil if the app
-    // has hung up by now. A request cut off before this line is caught by the hourly sweep.
-    const removed = (async () => {
-      for (const path of [
-        jobId && `transcriptions/${jobId}`,
-        `files/${fileId}`,
-      ])
-        if (path) await removeAtSoniox(env, path);
-    })();
+    // has hung up by now. A request cut off before this line is caught by the sweep.
+    const removed = removeJobAndFile(env, jobId, fileId);
     ctx.waitUntil(removed);
     await removed;
   }
+}
+
+/**
+ * Deletes a job and its file at once. Soniox may keep a file while its job exists, so a file that
+ * won't go is tried again once the job is gone.
+ */
+async function removeJobAndFile(env: Env, jobId: string | undefined, fileId: string) {
+  const job = jobId ? removeAtSoniox(env, `transcriptions/${jobId}`) : Promise.resolve(true);
+  await Promise.all([
+    job,
+    removeAtSoniox(env, `files/${fileId}`, false).then(
+      (gone) => gone || job.then(() => removeAtSoniox(env, `files/${fileId}`)),
+    ),
+  ]);
 }
 
 const meetingRef = (query: URLSearchParams) => {
@@ -524,6 +661,8 @@ async function admitRecording(
   env: Env,
   token: string,
   quantity: number,
+  /** The piece's fixed name: the same one always gets the same hold back (v0.24). */
+  key?: string,
 ): Promise<{ ok: true; hold?: string } | Refused | null> {
   if (!env.PLATFORM) return null;
   const admit = () =>
@@ -536,6 +675,7 @@ async function admitRecording(
       // So Platform holds the most the piece can cost on the spend ceilings too (v0.19).
       provider: "soniox",
       model: env.SONIOX_MODEL || SONIOX_MODEL,
+      ...(key ? { key } : {}),
     });
   try {
     // busy: two of this person's pieces are already held. One finishes soon, so wait here.
@@ -559,11 +699,13 @@ function endHold(
   env: Env,
   userId: string,
   hold: string,
+  key?: string,
 ): Promise<unknown> {
   const body: LedgerMessage = {
     v: 1,
     kind: "usage",
-    id: crypto.randomUUID(),
+    // Never the piece's own name: a retry that then works must still be billed under it.
+    id: key ? `${key}:0` : crypto.randomUUID(),
     app: "takeaway",
     userId,
     metric: "transcribe_batch_seconds",
@@ -621,7 +763,12 @@ function refusedResponse(
         { error: refused.reason, resetsAt: new Date(midnight).toISOString() },
         { status: 503, headers: untilMidnight },
       );
-    default: // unavailable, and busy once the retries are spent: the same 503 the apps retry
+    case "rate_limited":
+      return new Response("too many requests, wait a minute and try again", {
+        status: 429,
+        headers: { "Retry-After": "60" },
+      });
+    default: // unavailable, no_route, and busy once the retries are spent: the same 503 the apps retry
       return new Response(
         `${ai ? "the model" : "transcription"} is unavailable, try again`,
         {
@@ -636,14 +783,15 @@ function refusedResponse(
 const twice = <T>(send: () => Promise<T>) => send().catch(() => send());
 
 /** True once it's gone from Soniox. */
-async function removeAtSoniox(env: Env, path: string) {
+async function removeAtSoniox(env: Env, path: string, log = true) {
   const res = await fetch(`${SONIOX}/${path}`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${env.SONIOX_API_KEY}` },
     signal: AbortSignal.timeout(SONIOX_CALL_MS),
   }).catch(() => null);
   if (res && (res.ok || res.status === 404)) return true;
-  console.error(
+  if (log)
+    console.error(
     `soniox cleanup failed: DELETE ${path.split("/")[0]}`,
     res?.status,
   );
@@ -751,6 +899,11 @@ export class PlatformHooks extends WorkerEntrypoint<Env> implements Hooks {
   async deleteUser(userId: string) {
     await user(this.env, userId).forget();
     return { done: true as const };
+  }
+
+  /** Billing changed the plan: the next request reads the new one, not the cached one (v0.25). */
+  async planChanged(userId: string, _plan: PlanChange) {
+    await user(this.env, userId).forgetAllowance();
   }
 
   /** Notes live on the person's devices, so there is nothing here to export. */
@@ -876,19 +1029,55 @@ export function featureOf(req: Request): AiFeature {
     : "note_chat";
 }
 
-/** The meeting-only rule ahead of the app's own instructions, and only the app's own tools. */
-function scoped(body: Body) {
+/** The reply budget for a feature: what the app asks for, never past what Platform allows it. */
+export function outputBudget(feature: AiFeature, body: Body): number {
+  const most = OUTPUT_BUDGET[feature] ?? DEFAULT_OUTPUT_BUDGET;
+  const asked = body.max_tokens;
+  return typeof asked === "number" && Number.isSafeInteger(asked) && asked > 0
+    ? Math.min(asked, most)
+    : most;
+}
+
+type Block = Record<string, unknown>;
+const blocks = (content: unknown): Block[] =>
+  Array.isArray(content) ? content.filter((b) => b && typeof b === "object") : [];
+
+/**
+ * The meeting-only rule ahead of the app's own instructions, only the app's own tools, and cache
+ * marks on the instructions and the latest message. A chat resends the whole transcript each
+ * turn, so the provider then reads it from cache at about a tenth of the price. An app that marks
+ * its own request is left as it is.
+ */
+export function scoped(body: Body) {
   // The apps send their own instructions; this part is the one a caller cannot remove.
-  body.system =
+  const system: Block[] =
     typeof body.system === "string" && body.system
-      ? `${SCOPE}\n\n${body.system}`
+      ? [{ type: "text", text: `${SCOPE}\n\n${body.system}` }]
       : Array.isArray(body.system)
-        ? [{ type: "text", text: SCOPE }, ...body.system]
-        : SCOPE;
+        ? [{ type: "text", text: SCOPE }, ...blocks(body.system)]
+        : [{ type: "text", text: SCOPE }];
   if (Array.isArray(body.tools))
     body.tools = body.tools.filter(
       (tool) => !tool?.type || tool.type === "custom",
     );
+  const messages = body.messages as { content?: unknown }[];
+  const marked = [system, ...messages.map((m) => blocks(m?.content))].some(
+    (list) => list.some((b) => "cache_control" in b),
+  );
+  body.system = system;
+  if (marked) return;
+  const mark = { type: "ephemeral" };
+  system[system.length - 1] = { ...system[system.length - 1], cache_control: mark };
+  const last = messages[messages.length - 1];
+  if (!last || typeof last !== "object") return;
+  if (typeof last.content === "string" && last.content)
+    last.content = [{ type: "text", text: last.content, cache_control: mark }];
+  else {
+    const content = blocks(last.content);
+    const end = content[content.length - 1];
+    // Thinking blocks can't carry a mark; the system mark still caches the transcript.
+    if (end && !String(end.type).includes("thinking")) end.cache_control = mark;
+  }
 }
 
 /**
@@ -910,21 +1099,22 @@ async function generate(
       waiting: true,
       messages: body.messages as unknown[],
       system: body.system,
-      maxTokens: LLM_MAX_TOKENS,
+      maxTokens: outputBudget(featureOf(req), body),
       tools: body.tools as unknown[] | undefined,
       toolChoice: body.tool_choice,
       stream: true,
     });
   } catch (e) {
-    // Only a missing method means an older Platform. Anything else must not let work through.
-    if (String(e).includes("does not implement")) return null;
+    // A missing method means an older Platform. Platform failing to answer at all is an outage,
+    // which this deployment's own key covers when it has one.
+    if (String(e).includes("does not implement") || env.LLM_API_KEY) return null;
     throw e;
   }
   if (answer.ok)
     return new Response(answer.body as ReadableStream<Uint8Array>, {
       headers: SSE,
     });
-  // Never around a plan, limit or pause: only Platform being unable to answer at all.
+  // Never around a plan, limit, pause, rate limit or missing route: only an outage.
   if (answer.reason === "unavailable" && env.LLM_API_KEY) return null;
   return refusedResponse(answer, "ai_tokens");
 }
@@ -935,6 +1125,7 @@ async function generate(
  */
 async function llm(
   body: Body,
+  budget: number,
   env: Env,
   ctx: ExecutionContext,
   userId: string,
@@ -942,7 +1133,7 @@ async function llm(
 ): Promise<Response> {
   let used = Promise.resolve(0);
   try {
-    return await ask(body, env, userId, (metered) => (used = metered));
+    return await ask(body, budget, env, userId, (metered) => (used = metered));
   } finally {
     ctx.waitUntil(
       used.catch((e) => (console.error("ledger send failed", e), 0)).then(done),
@@ -953,6 +1144,7 @@ async function llm(
 /** The request itself. `meter` gets the tokens used, once they're sent to the ledger. */
 async function ask(
   body: Body,
+  budget: number,
   env: Env,
   userId: string,
   meter: (used: Promise<number>) => void,
@@ -960,9 +1152,8 @@ async function ask(
   // The model comes from this deployment's settings, and provider-run tools are not offered.
   body.model = env.LLM_MODEL;
   body.stream = true;
-  // The model thinks inside this budget too, so a small ask would cut the answer short, and a
-  // bigger one would only spend more.
-  body.max_tokens = LLM_MAX_TOKENS;
+  // The same budget Platform's registry gives the feature.
+  body.max_tokens = budget;
   // Any provider that speaks the Anthropic Messages API. Anthropic takes x-api-key, others a bearer token.
   const base = env.LLM_BASE_URL || "https://api.anthropic.com/v1";
   const host = new URL(base).hostname;
@@ -1148,13 +1339,10 @@ export default {
       // Before any hold, since a bad body has nothing to transcribe.
       const bad = badUpload(req);
       if (bad) return bad;
-      const seconds = Math.min(
-        Math.ceil(
-          Number(req.headers.get("content-length")) / AUDIO_BYTES_PER_SECOND,
-        ),
-        MAX_HOLD_SECONDS,
-      );
-      const admitted = await admitRecording(req, env, token, seconds);
+      const piece = await readPiece(req);
+      if (piece instanceof Response) return piece;
+      const { seconds, key } = piece;
+      const admitted = await admitRecording(req, env, token, seconds, key);
       if (admitted && !admitted.ok) return refusedResponse(admitted);
       let release = () => {};
       // With Platform's hold (v0.18) Platform holds the time and caps two at once. Without it,
@@ -1174,9 +1362,11 @@ export default {
       }
       // Under waitUntil, so the usage is reported and any hold let go even when the app hangs up.
       const hold = admitted?.hold;
-      // Only a 200 reported real usage; anything else, thrown or answered, ends the hold at zero.
-      const failed = () => hold && endHold(req, env, claims.sub, hold);
-      const work = transcribe(req, env, ctx, claims.sub, hold)
+      // Work Soniox finished is reported at its real length; anything else ends the hold at zero.
+      const billing: Billing = { reported: false };
+      const failed = () =>
+        hold && !billing.reported && endHold(req, env, claims.sub, hold, key);
+      const work = transcribe(req, piece, env, ctx, claims.sub, billing, hold)
         .then(
           async (res) => (res.ok || (await failed()), res),
           async (e) => {
@@ -1199,10 +1389,11 @@ export default {
       if (routed) return routed;
       // On this deployment's own key: held and reported here, as Platform doesn't see it.
       const input = Number(req.headers.get("content-length"));
+      const budget = outputBudget(featureOf(req), body);
       const held = await me.reserve(
         claims,
         "ai_tokens",
-        LLM_MAX_TOKENS + Math.ceil(input / BYTES_PER_TOKEN),
+        budget + Math.ceil(input / BYTES_PER_TOKEN),
       );
       if (!held) return signIn();
       const { allowance, id } = held;
@@ -1210,7 +1401,9 @@ export default {
         return spent(allowance, "ai_tokens")
           ? limitReached(env, allowance, "ai_tokens")
           : tooMany();
-      return llm(body, env, ctx, claims.sub, (used) => me.release(id, used));
+      return llm(body, budget, env, ctx, claims.sub, (used) =>
+        me.release(id, used),
+      );
     }
     if (route === "GET /allowance") {
       // Live, since the app asks right after a purchase.

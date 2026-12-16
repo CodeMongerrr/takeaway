@@ -14,7 +14,7 @@ const { kty, crv, x, y, d } = await crypto.subtle.exportKey(
 
 // Stands in for platform-metering: AppApi with per-user limits the tests set (userId:ai for AI
 // tokens) less what the ledger has received, and the ledger queue's consumer, which keeps what
-// arrives so the tests can read it. admitWork answers what a test set for the user (one answer or a
+// arrives so the tests can read it, dropping ids it has seen as Platform does. admitWork answers what a test set for the user (one answer or a
 // list in turn), or ok with no hold as before v0.18, and keeps what it was asked. startTrial keeps its options. OldAppApi is a platform from before admitWork. AppApi has no alert, as
 // before v0.19. GenAppApi adds generate, which streams a fixed reply or answers what a test set and keeps what it was asked, and
 // alert, which keeps each alert until a test reads them.
@@ -22,6 +22,7 @@ const fakePlatform = `
 import { WorkerEntrypoint } from 'cloudflare:workers';
 const limits = new Map();
 const received = [];
+const seen = new Set();
 const admits = new Map();
 const asked = [];
 const generates = new Map();
@@ -61,7 +62,8 @@ export class AppApi extends OldAppApi {
     const set = admits.get(userId);
     // A list is answered in turn, its last answer from then on.
     if (Array.isArray(set)) return set.length > 1 ? set.shift() : set[0];
-    return set ?? { ok: true, allowance: allowance(userId) };
+    // Like v0.24: a key always gets the same hold back.
+    return set ?? { ok: true, allowance: allowance(userId), ...(work.key ? { hold: 'hold_k_' + work.key } : {}) };
   }
   async setAdmit(userId, answer) { admits.set(userId, answer); }
   async asked(userId) { return asked.filter((a) => a.userId === userId).map((a) => a.work); }
@@ -74,16 +76,21 @@ export class GenAppApi extends AppApi {
     proof(token);
     const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
     generated.push({ userId, work });
-    return generates.get(userId) ?? { ok: true, provider: 'openrouter', model: 'anthropic/claude-haiku-5.5', body: new Response(SSE).body };
+    const set = generates.get(userId);
+    if (set?.throw) throw new Error(set.throw);
+    return set ?? { ok: true, provider: 'openrouter', model: 'anthropic/claude-haiku-5.5', body: new Response(SSE).body };
   }
   async alert(kind, detail) { alerts.push([kind, detail]); }
 }
 export default {
   fetch() { return new Response('ok'); },
-  async queue(batch) { for (const m of batch.messages) received.push(m.body); },
+  // Like Platform's ledger: a message id it has seen is dropped as a repeat.
+  async queue(batch) { for (const m of batch.messages) { const id = m.body.userId + ' ' + m.body.id; if (!seen.has(id)) { seen.add(id); received.push(m.body); } } },
 };`;
 
 export default defineConfig({
+  // A transcript read that fails is tried three times over three seconds.
+  test: { testTimeout: 20_000 },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
