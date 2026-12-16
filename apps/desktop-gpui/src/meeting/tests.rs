@@ -3800,15 +3800,48 @@ fn transcription_retries_back_off_and_wait_as_long_as_the_service_asks() {
     let waits: Vec<u64> = (0..10).map(|_| backoff.after(None).as_secs()).collect();
     assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 600, 600, 600]);
     backoff.reset();
-    let busy = super::model::failure(
-        r#"UnexpectedStatus { status: 503, body: "transcription is unavailable, try again" }"#,
+    let typed = |kind| ServiceError::Transcription {
+        kind,
+        message: "any words at all".into(),
+    };
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    assert_eq!(
+        backoff.after(Some(&typed(Kind::ProviderDown))).as_secs(),
+        60
     );
-    assert_eq!(backoff.after(Some(&busy)).as_secs(), 60);
-    let paused = super::model::failure(
-        r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#,
-    );
-    let until_midnight = backoff.after(Some(&paused)).as_secs();
+    let until_midnight = backoff.after(Some(&typed(Kind::Paused))).as_secs();
     assert!((1..=86_400).contains(&until_midnight));
+}
+
+#[test]
+fn retries_are_decided_by_kind_whatever_the_words_say() {
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    let typed = |kind, message: &str| ServiceError::Transcription {
+        kind,
+        message: message.into(),
+    };
+    // Words that once meant "stop" don't, and new words for a refusal still do.
+    assert!(!super::recovery::is_refusal(&typed(
+        Kind::ProviderDown,
+        "status: 402 paused limit_reached"
+    )));
+    for kind in [Kind::SignedOut, Kind::OutOfHours, Kind::Paused] {
+        assert!(super::recovery::is_refusal(&typed(
+            kind,
+            "Reworded entirely."
+        )));
+    }
+    let mut backoff = super::recovery::Backoff::default();
+    assert_eq!(
+        backoff
+            .after(Some(&typed(Kind::Other, "paused status: 503")))
+            .as_secs(),
+        5
+    );
+    // The app's own answers before any request still stop the pass.
+    assert!(super::recovery::is_refusal(&super::model::failure(
+        "Sign in to transcribe this recording."
+    )));
 }
 
 #[tokio::test]

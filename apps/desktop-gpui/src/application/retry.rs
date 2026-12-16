@@ -2,10 +2,13 @@
 //! straight away after sign-in, a plan refresh or a recording that ends.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use desktop_runtime::{RuntimeHandle, SessionId};
 use futures::{StreamExt, channel::mpsc, future::Either};
 use gpui::{App, Global};
+
+use desktop_runtime::TranscriptionErrorKind;
 
 use crate::meeting::{
     MeetingServices,
@@ -18,10 +21,9 @@ use crate::meeting::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Waiting {
     pub sessions: HashSet<SessionId>,
-    /// Notes that failed `MAX_TRIES` times in a row, with the last error, left alone until the
-    /// person retries.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub gave_up: HashMap<SessionId, String>,
+    /// Notes that failed `MAX_TRIES` times in a row, or for good, with the last error, left
+    /// alone until the person retries.
+    pub gave_up: HashMap<SessionId, Arc<str>>,
     pub sign_in: bool,
     /// Held for the note's wording, which waits on approval.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -32,13 +34,22 @@ impl Global for Waiting {}
 
 impl Waiting {
     fn after(sessions: HashSet<SessionId>, error: Option<&desktop_runtime::ServiceError>) -> Self {
-        let text = error.map(|error| error.to_string()).unwrap_or_default();
         Self {
             sessions,
             gave_up: HashMap::new(),
-            sign_in: text.starts_with("Sign in"),
-            offline: offline(&text),
+            sign_in: error.is_some_and(needs_sign_in),
+            offline: error.is_some_and(offline),
         }
+    }
+
+    /// The error a note that ran out of tries stopped on, for the transcript pane to show.
+    pub(crate) fn gave_up_on(&self, session: &SessionId) -> Option<Arc<str>> {
+        self.gave_up.get(session).cloned()
+    }
+
+    /// Hands a note its tries back, ahead of the pass the kick starts.
+    fn retry(&mut self, session: &SessionId) -> bool {
+        self.gave_up.remove(session).is_some()
     }
 
     /// `Some(sign_in)` while `session` waits to be transcribed.
@@ -49,10 +60,24 @@ impl Waiting {
     }
 }
 
-/// Whether a failed pass could not reach the network at all.
-/// shortcut: reads the error text, as `sign_in` does; carry a typed transport error through
-/// recovery if a wording ever goes missing here.
-fn offline(error: &str) -> bool {
+/// Whether signing in would let the recording go on: the service said so, or the app knew first.
+fn needs_sign_in(error: &desktop_runtime::ServiceError) -> bool {
+    match error.transcription_kind() {
+        Some(kind) => kind == TranscriptionErrorKind::SignedOut,
+        None => error.to_string().starts_with("Sign in"),
+    }
+}
+
+/// Whether a failed pass could not reach the network at all. A transcription failure says so by
+/// kind; anything else, such as reaching the account service first, by its transport's words.
+fn offline(error: &desktop_runtime::ServiceError) -> bool {
+    match error.transcription_kind() {
+        Some(kind) => kind == TranscriptionErrorKind::Offline,
+        None => offline_text(&error.to_string()),
+    }
+}
+
+fn offline_text(error: &str) -> bool {
     const MARKERS: &[&str] = &[
         "error sending request",
         "dns error",
@@ -73,7 +98,7 @@ const MAX_TRIES: u32 = 5;
 
 /// Each waiting note's failed passes in a row. Offline passes don't count: nothing was sent.
 #[derive(Default)]
-struct Tries(HashMap<SessionId, (u32, String)>);
+struct Tries(HashMap<SessionId, (u32, Arc<str>)>);
 
 impl Tries {
     fn record(&mut self, reports: &[recovery::InterruptedCapture]) {
@@ -82,19 +107,28 @@ impl Tries {
                 Ok(()) => {
                     self.0.remove(&report.session);
                 }
-                Err(error) => {
-                    let text = error.to_string();
-                    if !offline(&text) {
-                        let tries = self.0.entry(report.session.clone()).or_default();
-                        *tries = (tries.0 + 1, text);
-                    }
+                Err(error) if !offline(error) => {
+                    let tries = self.0.entry(report.session.clone()).or_default();
+                    // A format or length the service refuses won't change by trying again.
+                    let hopeless = matches!(
+                        error.transcription_kind(),
+                        Some(
+                            TranscriptionErrorKind::RejectedFormat
+                                | TranscriptionErrorKind::TooLong
+                        )
+                    );
+                    *tries = (
+                        if hopeless { MAX_TRIES } else { tries.0 + 1 },
+                        error.to_string().into(),
+                    );
                 }
+                Err(_) => {}
             }
         }
     }
 
     /// The notes that ran out of tries, with their last error.
-    fn gave_up(&self) -> HashMap<SessionId, String> {
+    fn gave_up(&self) -> HashMap<SessionId, Arc<str>> {
         self.0
             .iter()
             .filter(|(_, (tries, _))| *tries >= MAX_TRIES)
@@ -106,6 +140,28 @@ impl Tries {
 struct Retry(mpsc::UnboundedSender<()>);
 
 impl Global for Retry {}
+
+/// The error a note stopped on after running out of tries, or None while it still retries.
+// The transcript pane's "Transcription failed" screen reads this (wired by the lead at merge).
+#[allow(dead_code)]
+pub(crate) fn gave_up(session: &SessionId, cx: &App) -> Option<Arc<str>> {
+    cx.try_global::<Waiting>()
+        .and_then(|waiting| waiting.gave_up_on(session))
+}
+
+/// The person asked to transcribe a note that ran out of tries: clear its error at once and try
+/// every waiting note again.
+// Retranscribe on that screen calls this (wired by the lead at merge).
+#[allow(dead_code)]
+pub(crate) fn retry_now(session: &SessionId, cx: &mut App) {
+    if let Some(mut waiting) = cx.try_global::<Waiting>().cloned()
+        && waiting.retry(session)
+    {
+        cx.set_global(waiting);
+        cx.refresh_windows();
+    }
+    kick(cx);
+}
 
 /// Tries again now, gives every note its tries back, and starts the backoff over. Retry and
 /// Retranscribe come through here, so a note that ran out of tries is never stuck for good.
@@ -226,6 +282,59 @@ mod tests {
         assert!(waiting.offline && !waiting.sign_in);
     }
 
+    #[test]
+    fn a_note_that_ran_out_of_tries_shows_its_error_until_retried() {
+        let session = SessionId("s".into());
+        let mut waiting = Waiting::default();
+        waiting
+            .gave_up
+            .insert(session.clone(), "Transcription failed.".into());
+        assert_eq!(
+            waiting.gave_up_on(&session).as_deref(),
+            Some("Transcription failed.")
+        );
+        assert!(waiting.retry(&session));
+        assert_eq!(waiting.gave_up_on(&session), None);
+        assert!(!waiting.retry(&session));
+    }
+
+    #[test]
+    fn a_refused_format_or_length_gives_up_at_once() {
+        let mut tries = Tries::default();
+        let refused = ServiceError::Transcription {
+            kind: TranscriptionErrorKind::RejectedFormat,
+            message: "Send MP3 or WAV.".into(),
+        };
+        tries.record(&[report("s", Err(refused))]);
+        assert_eq!(
+            tries.gave_up().get(&SessionId("s".into())).map(|e| &**e),
+            Some("Send MP3 or WAV.")
+        );
+    }
+
+    #[test]
+    fn a_typed_offline_or_sign_in_failure_marks_waiting_whatever_its_words() {
+        let typed = |kind| ServiceError::Transcription {
+            kind,
+            message: "Something new".into(),
+        };
+        let offline = Waiting::after(
+            HashSet::new(),
+            Some(&typed(TranscriptionErrorKind::Offline)),
+        );
+        assert!(offline.offline && !offline.sign_in);
+        let sign_in = Waiting::after(
+            HashSet::new(),
+            Some(&typed(TranscriptionErrorKind::SignedOut)),
+        );
+        assert!(sign_in.sign_in && !sign_in.offline);
+        let mut tries = Tries::default();
+        for _ in 0..10 {
+            tries.record(&[report("s", Err(typed(TranscriptionErrorKind::Offline)))]);
+        }
+        assert!(tries.gave_up().is_empty());
+    }
+
     fn report(session: &str, result: desktop_runtime::Result<()>) -> recovery::InterruptedCapture {
         recovery::InterruptedCapture {
             session: SessionId(session.into()),
@@ -249,7 +358,7 @@ mod tests {
             tries
                 .gave_up()
                 .get(&SessionId("s".into()))
-                .map(String::as_str),
+                .map(|e| &**e),
             Some("status: 500")
         );
     }

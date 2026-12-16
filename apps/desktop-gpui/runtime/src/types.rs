@@ -37,6 +37,112 @@ pub enum ServiceError {
     Unsupported(Arc<str>),
     #[error("{0}")]
     Failed(Arc<str>),
+    /// Transcription failed in a way the app acts on by `kind`, never by the words in `message`.
+    #[error("{message}")]
+    Transcription {
+        kind: TranscriptionErrorKind,
+        message: Arc<str>,
+    },
+}
+
+/// What went wrong with a recording's transcription. The names are the hosted Worker's wire
+/// values (apps/takeaway-api/contract/transcription.json), plus `offline` and `other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptionErrorKind {
+    /// Signed out, or the token can't record: signing in again lets it go on.
+    SignedOut,
+    /// The plan's hours ran out: a plan change lets it go on.
+    OutOfHours,
+    /// Hosted transcription is paused until the next UTC day.
+    Paused,
+    /// The server was never reached, so nothing was sent or billed.
+    Offline,
+    /// The server refuses this audio's format.
+    RejectedFormat,
+    /// The recording is longer than one request may be, or than its file says.
+    TooLong,
+    /// The speech provider failed or is down: trying again later can work.
+    ProviderDown,
+    RateLimited,
+    /// No model route serves transcription right now.
+    NoRoute,
+    Other,
+}
+
+impl TranscriptionErrorKind {
+    /// Whether trying the same recording again later can work without the person doing anything.
+    pub fn retries(self) -> bool {
+        matches!(
+            self,
+            Self::Paused | Self::Offline | Self::ProviderDown | Self::RateLimited | Self::NoRoute
+        )
+    }
+}
+
+impl ServiceError {
+    /// The transcription kind, when this is a typed transcription failure.
+    pub fn transcription_kind(&self) -> Option<TranscriptionErrorKind> {
+        match self {
+            Self::Transcription { kind, .. } => Some(*kind),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod transcription_error_tests {
+    use super::*;
+
+    #[test]
+    fn kinds_keep_the_workers_wire_names() {
+        let names = [
+            (TranscriptionErrorKind::SignedOut, "signed_out"),
+            (TranscriptionErrorKind::OutOfHours, "out_of_hours"),
+            (TranscriptionErrorKind::Paused, "paused"),
+            (TranscriptionErrorKind::Offline, "offline"),
+            (TranscriptionErrorKind::RejectedFormat, "rejected_format"),
+            (TranscriptionErrorKind::TooLong, "too_long"),
+            (TranscriptionErrorKind::ProviderDown, "provider_down"),
+            (TranscriptionErrorKind::RateLimited, "rate_limited"),
+            (TranscriptionErrorKind::NoRoute, "no_route"),
+            (TranscriptionErrorKind::Other, "other"),
+        ];
+        for (kind, name) in names {
+            let wire = serde_json::to_value(kind).unwrap();
+            assert_eq!(wire, name);
+            assert_eq!(
+                serde_json::from_value::<TranscriptionErrorKind>(wire).unwrap(),
+                kind
+            );
+        }
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../takeaway-api/contract/transcription.json"
+        ))
+        .unwrap();
+        for listed in contract["errors"].as_array().unwrap() {
+            let kind = listed["kind"].as_str().unwrap();
+            // bad_request is the server's own fault or a client bug: nothing to act on but show it.
+            if kind != "bad_request" {
+                assert!(names.iter().any(|(_, name)| *name == kind), "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_typed_failure_reads_as_its_message() {
+        let error = ServiceError::Transcription {
+            kind: TranscriptionErrorKind::OutOfHours,
+            message: "You've used this month's hours.".into(),
+        };
+        assert_eq!(error.to_string(), "You've used this month's hours.");
+        assert_eq!(
+            error.transcription_kind(),
+            Some(TranscriptionErrorKind::OutOfHours)
+        );
+        assert!(!TranscriptionErrorKind::OutOfHours.retries());
+        assert!(TranscriptionErrorKind::Offline.retries());
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ServiceError>;

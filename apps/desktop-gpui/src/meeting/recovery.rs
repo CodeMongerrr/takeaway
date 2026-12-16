@@ -697,21 +697,41 @@ pub async fn retry_pending(
     Ok(RetryPass { reports, waiting })
 }
 
+/// A transcription failure, typed by the hosted contract's kind, so what happens next never
+/// depends on the words a person reads.
+pub(crate) fn transcription_failure(error: takeaway_listener2_core::Error) -> ServiceError {
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    use speech_client::TranscriptionErrorKind as Wire;
+    let kind = match error.transcription_kind() {
+        Wire::SignedOut => Kind::SignedOut,
+        Wire::OutOfHours => Kind::OutOfHours,
+        Wire::Paused => Kind::Paused,
+        Wire::Offline => Kind::Offline,
+        Wire::RejectedFormat => Kind::RejectedFormat,
+        Wire::TooLong => Kind::TooLong,
+        Wire::ProviderDown => Kind::ProviderDown,
+        Wire::RateLimited => Kind::RateLimited,
+        Wire::NoRoute => Kind::NoRoute,
+        Wire::BadRequest | Wire::Other => Kind::Other,
+    };
+    ServiceError::Transcription {
+        kind,
+        message: error.to_string().into(),
+    }
+}
+
 /// An answer every chunk would get, such as signed out, out of hours or paused. Sending more
 /// chunks in the same pass only spends uploads.
 pub(super) fn is_refusal(error: &ServiceError) -> bool {
-    let text = error.to_string();
-    text.starts_with("Sign in")
-        || text == crate::product::account::PLAN_LIMIT
-        || [
-            "status: 401",
-            "status: 402",
-            "status: 403",
-            "limit_reached",
-            "paused",
-        ]
-        .iter()
-        .any(|answer| text.contains(answer))
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    match error.transcription_kind() {
+        Some(kind) => matches!(kind, Kind::SignedOut | Kind::OutOfHours | Kind::Paused),
+        // The app's own answers before any request: no session, or no plan.
+        None => {
+            let text = error.to_string();
+            text.starts_with("Sign in") || text == crate::product::account::PLAN_LIMIT
+        }
+    }
 }
 
 /// How long to wait before transcription that failed is tried again: 5 s, doubling to 10 min,
@@ -742,21 +762,23 @@ impl Backoff {
     }
 }
 
-/// shortcut: the batch client drops response headers, so this reads the hosted service's
-/// known answers instead of its Retry-After (a pause lasts until UTC midnight, busy for 60 s);
-/// carry the header through speech-client if other providers need it.
+/// The service's known waits, by kind: a pause lasts until UTC midnight, and a busy, rate
+/// limited or unrouted service gets a minute. shortcut: the batch client drops response
+/// headers, so Retry-After itself isn't read; carry it through speech-client if it ever varies.
 fn retry_after(error: &ServiceError) -> std::time::Duration {
-    let text = error.to_string();
-    if text.contains("paused") {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        std::time::Duration::from_secs(86_400 - now % 86_400)
-    } else if text.contains("status: 503") || text.contains("status: 429") {
-        std::time::Duration::from_secs(60)
-    } else {
-        std::time::Duration::ZERO
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    match error.transcription_kind() {
+        Some(Kind::Paused) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            std::time::Duration::from_secs(86_400 - now % 86_400)
+        }
+        Some(Kind::ProviderDown | Kind::RateLimited | Kind::NoRoute) => {
+            std::time::Duration::from_secs(60)
+        }
+        _ => std::time::Duration::ZERO,
     }
 }
 
@@ -2306,7 +2328,7 @@ impl Recovery {
                 .into();
             Some(tokio::select! {
                 _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
-                result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(failure)?,
+                result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(transcription_failure)?,
             })
         };
         self.check(generation)?;
