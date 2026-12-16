@@ -86,6 +86,7 @@ build() (
 
   echo "== App"
   (cd "$APP" && CARGO_TARGET_DIR="$CACHE/app" cargo build --locked --release)
+  "$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-$VERSION.dSYM.zip"
 )
 
 sign() (

@@ -7,6 +7,11 @@ debug = true
 opt-level = 1
 debug = false
 
+# The CLI ships inside the Mac app; its symbols only add size there.
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
 [workspace]
 resolver = "2"
 exclude = ["apps/desktop-gpui", "crates/tiptap/vendor/mdast_util_to_markdown"]

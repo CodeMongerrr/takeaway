@@ -91,6 +91,19 @@ wiremock = "0.6"
 opt-level = 1
 debug = false
 
+# Measured 12-16 on an M-series Mac (6 jobs, busy machine), binary before bundling:
+#   no LTO, unstripped (installed staging)   232 MB
+#   thin LTO, stripped                       205.3 MB, 1974 s, rustc peak RSS 5.2 GB
+#   fat LTO, stripped                        187.6 MB, 1689 s, rustc peak RSS 8.1 GB
+# Fat is smaller, but its 8.1 GB peak is over a standard macOS runner's 7 GB, so release CI
+# would swap or fail. Line tables plus packed split debuginfo give a dSYM that release
+# scripts archive (packaging/archive-dsym.sh), so stripped crash reports still symbolicate.
+[profile.release]
+lto = "thin"
+debug = "line-tables-only"
+split-debuginfo = "packed"
+strip = "symbols"
+
 [dependencies]
 anyhow = { workspace = true }
 arboard = { version = "=3.6.1", features = ["wayland-data-control"] }

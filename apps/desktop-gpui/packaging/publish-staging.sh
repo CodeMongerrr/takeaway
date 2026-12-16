@@ -27,6 +27,8 @@ echo "== Meeting helpers"
 
 echo "== App"
 (cd "$APP" && CARGO_TARGET_DIR="$CACHE/app" cargo build --locked --release)
+# The app ships stripped; its dSYM turns crash reports back into names and lines.
+"$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-Staging-$VERSION.dSYM.zip"
 
 echo "== Bundle"
 # Ad-hoc unless a Developer ID identity is given; APPLE_NOTARY_PROFILE turns on notarisation.
