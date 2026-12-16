@@ -239,4 +239,110 @@ mod tests {
         let thin = radius::clamped_quad_radii(px(6.), size(px(120.), px(8.)));
         assert_eq!(thin.top_left, px(4.));
     }
+
+    /// WCAG 2.1 contrast of `fg` drawn over `bg` (alpha blended onto `bg`).
+    fn contrast(fg: gpui::Hsla, bg: gpui::Hsla) -> f32 {
+        fn luminance(c: gpui::Rgba) -> f32 {
+            let lin = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        }
+        let (f, b) = (fg.to_rgb(), bg.to_rgb());
+        let mix = |x: f32, y: f32| x * f.a + y * (1. - f.a);
+        let f = gpui::Rgba {
+            r: mix(f.r, b.r),
+            g: mix(f.g, b.g),
+            b: mix(f.b, b.b),
+            a: 1.,
+        };
+        let (hi, lo) = {
+            let (x, y) = (luminance(f), luminance(b));
+            (x.max(y), x.min(y))
+        };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn key_token_pairs_meet_wcag_aa_in_both_themes() {
+        for (name, t) in [
+            ("light", super::Theme::light()),
+            ("dark", super::Theme::dark()),
+        ] {
+            // The today badge: Ink text on a 14% Ink tint over the page.
+            let today = {
+                let tint = t.primary.opacity(0.14).to_rgb();
+                let page = t.background.to_rgb();
+                let mix = |x: f32, y: f32| x * tint.a + y * (1. - tint.a);
+                gpui::Hsla::from(gpui::Rgba {
+                    r: mix(tint.r, page.r),
+                    g: mix(tint.g, page.g),
+                    b: mix(tint.b, page.b),
+                    a: 1.,
+                })
+            };
+            let text = [
+                ("foreground/background", t.foreground, t.background),
+                ("card-foreground/card", t.card_foreground, t.card),
+                (
+                    "popover-foreground/popover",
+                    t.popover_foreground,
+                    t.popover,
+                ),
+                (
+                    "muted-foreground/background",
+                    t.muted_foreground,
+                    t.background,
+                ),
+                ("muted-foreground/card", t.muted_foreground, t.card),
+                ("muted-foreground/muted", t.muted_foreground, t.muted),
+                ("muted-foreground/popover", t.muted_foreground, t.popover),
+                (
+                    "secondary-foreground/secondary",
+                    t.secondary_foreground,
+                    t.secondary,
+                ),
+                ("accent-foreground/accent", t.accent_foreground, t.accent),
+                ("foreground/sidebar-accent", t.foreground, t.sidebar_accent),
+                (
+                    "primary-foreground/primary",
+                    t.primary_foreground,
+                    t.primary,
+                ),
+                (
+                    "primary-foreground/primary-hover",
+                    t.primary_foreground,
+                    t.primary_hover,
+                ),
+                ("primary/background", t.primary, t.background),
+                ("primary/card", t.primary, t.card),
+                ("primary/today badge", t.primary, today),
+                ("destructive/background", t.destructive, t.background),
+                ("destructive/popover", t.destructive, t.popover),
+                ("destructive/accent", t.destructive, t.accent),
+                (
+                    "destructive-foreground/destructive",
+                    t.destructive_foreground,
+                    t.destructive,
+                ),
+                ("alert-foreground/alert", t.alert_foreground, t.alert),
+            ];
+            let ui = [
+                ("input/background", t.input, t.background),
+                ("input/card", t.input, t.card),
+                ("primary/background (switch)", t.primary, t.background),
+                ("ring/card", t.ring, t.card),
+            ];
+            for (pairs, need) in [(&text[..], 4.5), (&ui[..], 3.0)] {
+                for (pair, fg, bg) in pairs {
+                    let ratio = contrast(*fg, *bg);
+                    assert!(ratio >= need, "{name} {pair}: {ratio:.2} < {need}");
+                }
+            }
+        }
+    }
 }

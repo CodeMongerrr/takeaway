@@ -18,7 +18,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::{
-    calendar::parse_color,
+    calendar::calendar_color,
     calendar_accounts::{AppleAccess, CalendarAccounts, CalendarSync, SyncStatus},
     mutations::{statement, transaction},
     resource_list::{dialog_button, glass_dialog, modal},
@@ -991,7 +991,7 @@ impl CalendarSidebar {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let enabled = self.pending.get(&row.id).copied().unwrap_or(row.enabled);
-        let color = parse_color(&row.color).unwrap_or(colors.muted_foreground);
+        let color = calendar_color(&row.color, &colors);
         let target = row.clone();
         let row_name = if row.name.is_empty() {
             crate::i18n::t_shared("Untitled", cx)

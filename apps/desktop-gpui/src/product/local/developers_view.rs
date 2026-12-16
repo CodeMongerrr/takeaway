@@ -676,13 +676,23 @@ impl DevelopersView {
                 .children(detail),
             button(
                 "install-cli",
-                Variant::Primary,
+                // Reinstalling is a secondary action; only the first install stays filled.
+                if mcp_ready {
+                    Variant::Outline
+                } else {
+                    Variant::Primary
+                },
                 can_install && !self.installing,
                 colors,
             )
             .map(|button| {
                 if self.installing {
-                    button.child(spinner("cli-installing", 14., colors.primary_foreground))
+                    let tint = if mcp_ready {
+                        colors.foreground
+                    } else {
+                        colors.primary_foreground
+                    };
+                    button.child(spinner("cli-installing", 14., tint))
                 } else if replace_with_backup {
                     button.child(i18n::t("Replace (keep backup)", cx))
                 } else if mcp_ready {
@@ -777,11 +787,7 @@ impl DevelopersView {
                         ),
                     button(
                         SharedString::from(format!("connect-{agent:?}")),
-                        if ready {
-                            Variant::Outline
-                        } else {
-                            Variant::Primary
-                        },
+                        Variant::Outline,
                         enabled,
                         colors,
                     )

@@ -181,6 +181,15 @@ pub(crate) fn parse_instant(value: &str) -> Option<DateTime<Utc>> {
         })
 }
 
+/// A calendar's own colour, calmed for the theme: saturation capped at 40% and lightness fixed
+/// at 40% on Paper or 70% on Night, so any colour a provider sends sits quietly and stays legible.
+pub(crate) fn calendar_color(value: &str, colors: &Theme) -> Hsla {
+    parse_color(value).map_or(colors.muted_foreground, |color| {
+        let dark = colors.background.l < 0.5;
+        gpui::hsla(color.h, color.s.min(0.4), if dark { 0.7 } else { 0.4 }, 1.)
+    })
+}
+
 pub(crate) fn parse_color(value: &str) -> Option<Hsla> {
     let hex = value.trim().strip_prefix('#')?;
     let expanded = match hex.len() {
@@ -1616,7 +1625,7 @@ impl CalendarView {
         colors: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let color = parse_color(&item.color).unwrap_or(colors.muted_foreground);
+        let color = calendar_color(&item.color, &colors);
         let popover = Popover::Item(day, item.id.clone());
         let selected = self.popover.as_ref() == Some(&popover);
         let start = parse_instant(&item.start).map(|at| self.clock.time(self.clock.local(at)));
@@ -1672,8 +1681,8 @@ impl CalendarView {
                 .py(px(2.))
                 .rounded(radius::ROUND)
                 .truncate()
-                .bg(color)
-                .text_color(colors.primary_foreground)
+                .bg(color.opacity(0.18))
+                .text_color(colors.foreground)
                 .child(title)
         } else {
             let marker = div()
@@ -2370,7 +2379,7 @@ impl CalendarView {
                         .text_sm()
                         .font_weight(crate::ui::theme::MEDIUM)
                         .text_color(if today {
-                            colors.background
+                            colors.primary
                         } else if !in_month {
                             colors.muted_foreground.opacity(0.7)
                         } else if weekend {
@@ -2378,7 +2387,11 @@ impl CalendarView {
                         } else {
                             colors.foreground
                         })
-                        .when(today, |badge| badge.bg(colors.foreground))
+                        .when(today, |badge| {
+                            badge
+                                .bg(colors.primary.opacity(0.14))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                        })
                         .child(day.day().to_string()),
                 ),
             )
@@ -2882,6 +2895,24 @@ impl Render for CalendarView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_colours_are_softened_for_each_theme() {
+        let (paper, night) = (Theme::light(), Theme::dark());
+        let green = parse_color("#2EA468").unwrap();
+        for (colors, lightness) in [(&paper, 0.4), (&night, 0.7)] {
+            let soft = calendar_color("#2EA468", colors);
+            assert!((soft.h - green.h).abs() < 1e-4);
+            assert!((soft.s - 0.4).abs() < 1e-4);
+            assert!((soft.l - lightness).abs() < 1e-4);
+            assert_eq!(
+                calendar_color("not a colour", colors),
+                colors.muted_foreground
+            );
+        }
+        // A colour already calm keeps its saturation.
+        assert!((calendar_color("#808080", &paper).s - 0.).abs() < 1e-4);
+    }
 
     type Range = Option<(DateTime<Utc>, DateTime<Utc>)>;
 
