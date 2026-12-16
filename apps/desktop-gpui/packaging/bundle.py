@@ -12,6 +12,7 @@ from `apps/desktop-gpui/packaging/`.
 """
 
 import argparse
+import hashlib
 import glob
 import json
 import os
@@ -145,10 +146,33 @@ LINUX_APPIMAGE_EXCLUDED_LIB_PATTERNS = [
     ]
 ]
 
-APPIMAGETOOL_URLS = {
-    "x86_64": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage",
-    "aarch64": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-aarch64.AppImage",
+# A tagged release, checked against the SHA-256 GitHub publishes for it, so the packaging run
+# never executes whatever the upstream "continuous" build happens to be that day.
+APPIMAGETOOL_VERSION = "1.9.1"
+APPIMAGETOOL = {
+    "x86_64": (
+        f"https://github.com/AppImage/appimagetool/releases/download/{APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage",
+        "ed4ce84f0d9caff6"
+        "6f50bcca6ff6f35a"
+        "ae54ce8135408b3f"
+        "a33abfc3cb384eb0",
+    ),
+    "aarch64": (
+        f"https://github.com/AppImage/appimagetool/releases/download/{APPIMAGETOOL_VERSION}/appimagetool-aarch64.AppImage",
+        "f0837e7448a0c1e4"
+        "e650a93bb3e85802"
+        "546e60654ef28757"
+        "6f46c71c126a9158",
+    ),
 }
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(1 << 16), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def platform_of(target):
@@ -1066,16 +1090,20 @@ def find_or_fetch_appimagetool(arch: str, env=None) -> Path:
     if found:
         return Path(found)
     cache_home = Path(run_env.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    cached = cache_home / "takeaway" / f"appimagetool-{arch}.AppImage"
-    if cached.is_file() and cached.stat().st_size > 0:
+    pinned = APPIMAGETOOL.get(arch)
+    if not pinned:
+        sys.exit(f"No appimagetool download configured for architecture {arch}")
+    url, sha256 = pinned
+    cached = cache_home / "takeaway" / f"appimagetool-{APPIMAGETOOL_VERSION}-{arch}.AppImage"
+    if cached.is_file() and sha256_of(cached) == sha256:
         cached.chmod(cached.stat().st_mode | 0o755)
         return cached
-    url = APPIMAGETOOL_URLS.get(arch)
-    if not url:
-        sys.exit(f"No appimagetool download configured for architecture {arch}")
     cached.parent.mkdir(parents=True, exist_ok=True)
     tmp = cached.with_suffix(".tmp")
     urllib.request.urlretrieve(url, tmp)
+    if sha256_of(tmp) != sha256:
+        tmp.unlink(missing_ok=True)
+        sys.exit(f"appimagetool {APPIMAGETOOL_VERSION} from {url} doesn't match its pinned SHA-256")
     tmp.chmod(0o755)
     tmp.replace(cached)
     return cached

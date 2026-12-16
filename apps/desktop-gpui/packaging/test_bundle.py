@@ -187,6 +187,29 @@ def make_args(bundle_dir: Path, *, target="x86_64-unknown-linux-gnu"):
 
 
 class ConfigAndGeneratorTests(unittest.TestCase):
+    def test_appimagetool_download_must_match_its_pinned_sha256(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as home:
+            env = {"XDG_CACHE_HOME": home, "PATH": ""}
+            cached = Path(home) / "takeaway" / f"appimagetool-{bundle.APPIMAGETOOL_VERSION}-x86_64.AppImage"
+            cached.parent.mkdir(parents=True)
+            # A cached copy with the wrong bytes is never trusted.
+            cached.write_bytes(b"stale")
+            fetched = []
+
+            def fake_download(url, path):
+                fetched.append(url)
+                Path(path).write_bytes(b"not the pinned release")
+
+            with mock.patch.object(bundle.urllib.request, "urlretrieve", fake_download):
+                with self.assertRaises(SystemExit) as stopped:
+                    bundle.find_or_fetch_appimagetool("x86_64", env=env)
+            self.assertIn("pinned SHA-256", str(stopped.exception))
+            self.assertEqual(len(fetched), 1)
+            self.assertIn(f"/download/{bundle.APPIMAGETOOL_VERSION}/", fetched[0])
+            self.assertFalse(cached.with_suffix(".tmp").exists())
+
     def test_load_config_merges_channel_and_target_configs(self):
         arm_stable = bundle.load_config("stable", "aarch64-apple-darwin")
         self.assertEqual(arm_stable["productName"], "Takeaway")
