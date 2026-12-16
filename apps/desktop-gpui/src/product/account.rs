@@ -65,20 +65,67 @@ pub fn limit_message(error: &str) -> Option<String> {
 }
 
 /// Opens checkout in the browser. The account refreshes on its own while payment finishes.
-pub fn open_checkout(cx: &App) {
+pub fn open_checkout(cx: &mut App) {
     if let Some(account) = cx
         .try_global::<crate::application_services::PlatformAccount>()
         .cloned()
     {
-        let open = account.billing(true);
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(error) = open.await {
-                    tracing::warn!(%error, "checkout did not open");
-                }
-            })
-            .detach();
+        track_opening(account.billing(true), cx);
     }
+}
+
+/// Set by an upgrade click until the browser opens, the open fails, or it times out.
+struct OpeningPlans(bool);
+
+impl Global for OpeningPlans {}
+
+/// Whether an upgrade click is still waiting for the browser.
+pub fn opening_plans(cx: &App) -> bool {
+    cx.try_global::<OpeningPlans>()
+        .is_some_and(|opening| opening.0)
+}
+
+/// What an upgrade button says, "Opening plans…" while its click waits for the browser.
+pub fn choose_plan_label(cx: &App) -> &'static str {
+    if opening_plans(cx) {
+        "Opening plans…"
+    } else {
+        "Choose a plan"
+    }
+}
+
+const OPENING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Shows upgrade buttons opening until `open` finishes or times out.
+pub fn track_opening<E: std::fmt::Display + Send + 'static>(
+    open: impl std::future::Future<Output = Result<(), E>> + Send + 'static,
+    cx: &mut App,
+) {
+    // A second click while the first is opening would open checkout twice.
+    if opening_plans(cx) {
+        return;
+    }
+    cx.set_global(OpeningPlans(true));
+    cx.refresh_windows();
+    let open = cx
+        .background_executor()
+        .spawn(async move { open.await.map_err(|error| error.to_string()) });
+    let timeout = cx.background_executor().timer(OPENING_TIMEOUT);
+    cx.spawn(async move |cx| {
+        match futures::future::select(open, timeout).await {
+            futures::future::Either::Left((Err(error), _)) => {
+                tracing::warn!(%error, "checkout did not open")
+            }
+            futures::future::Either::Left((Ok(()), _)) => {}
+            // The browser may still open; only the spinner gives up.
+            futures::future::Either::Right((_, open)) => open.detach(),
+        }
+        cx.update(|cx| {
+            cx.set_global(OpeningPlans(false));
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 /// Opens the page that adds a work or school email, which grows a small trial. The plan is read
@@ -439,6 +486,25 @@ mod tests {
         assert!(!claims.has(LANGUAGE));
         let spent = left(TRANSCRIPTION, 0.);
         assert!(!spent.has(TRANSCRIPTION) && !spent.has_any());
+    }
+
+    #[gpui::test]
+    fn the_plans_spinner_clears_when_the_browser_opens_fails_or_stalls(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let opening = |cx: &mut gpui::TestAppContext| cx.update(|cx| opening_plans(cx));
+        for result in [Ok(()), Err("offline")] {
+            cx.update(|cx| track_opening(async move { result }, cx));
+            assert!(opening(cx));
+            cx.run_until_parked();
+            assert!(!opening(cx));
+        }
+        cx.update(|cx| track_opening(futures::future::pending::<Result<(), &str>>(), cx));
+        cx.run_until_parked();
+        assert!(opening(cx));
+        cx.executor().advance_clock(OPENING_TIMEOUT);
+        cx.run_until_parked();
+        assert!(!opening(cx));
     }
 
     #[test]

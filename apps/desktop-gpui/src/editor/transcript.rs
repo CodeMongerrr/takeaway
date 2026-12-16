@@ -2703,7 +2703,10 @@ impl Render for TranscriptView {
                                     button(
                                         "transcript-checkout",
                                         colors,
-                                        crate::i18n::t("Choose a plan", cx),
+                                        crate::i18n::t(
+                                            crate::product::account::choose_plan_label(cx),
+                                            cx,
+                                        ),
                                         None,
                                         true,
                                     )

@@ -1,5 +1,5 @@
 pub mod account;
-mod account_view;
+pub(crate) mod account_view;
 pub mod art;
 pub mod assets;
 mod controls;

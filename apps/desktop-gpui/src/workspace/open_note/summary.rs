@@ -1048,7 +1048,7 @@ impl NoteView {
         let failed = crate::i18n::t_resolved("Couldn't write your notes", cx);
         let retry = crate::i18n::t_resolved("Retry", cx);
         let plan = (error == crate::product::account::PLAN_LIMIT)
-            .then(|| crate::i18n::t_resolved("Choose a plan", cx));
+            .then(|| crate::i18n::t_resolved(crate::product::account::choose_plan_label(cx), cx));
         centered()
             // 400px plus the scroll box's padding.
             .min_h(px(504.))

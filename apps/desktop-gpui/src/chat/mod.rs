@@ -37,7 +37,7 @@ use composer::{Composer, ComposerEvent, ContextRef};
 use search::MentionKind;
 use state::{ChatEvent, ChatMode, SentHistory};
 use store::{ChatGroup, ChatMessage, Display, ToolPart};
-pub use view::{overlay, reserved_width, right_panel};
+pub use view::{overlay, reserved_width, right_panel, spinner};
 
 struct Entry {
     message: ChatMessage,

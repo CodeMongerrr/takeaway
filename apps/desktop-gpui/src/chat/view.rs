@@ -32,7 +32,7 @@ pub(super) fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
-pub(super) fn spinner(id: impl Into<gpui::ElementId>, size: f32, color: Hsla) -> impl IntoElement {
+pub fn spinner(id: impl Into<gpui::ElementId>, size: f32, color: Hsla) -> impl IntoElement {
     icon("chat/LoaderCircleIcon.svg", size, color).with_animation(
         id,
         Animation::new(Duration::from_secs(1)).repeat(),
@@ -1105,7 +1105,10 @@ impl ChatView {
                             .when(
                                 error.as_str() == crate::product::account::PLAN_LIMIT,
                                 |pill| {
-                                    let plan = crate::i18n::t_resolved("Choose a plan", cx);
+                                    let plan = crate::i18n::t_resolved(
+                                        crate::product::account::choose_plan_label(cx),
+                                        cx,
+                                    );
                                     pill.child(
                                         div()
                                             .id("chat-error-plan")

@@ -548,6 +548,27 @@ pub fn until_line(days: i64, cx: &gpui::App) -> String {
     until_line_for(crate::i18n::current_locale(cx), end, now)
 }
 
+/// "Trial ends Dec 28", or that it ends today. Billing and the sidebar give this once, under
+/// the hours left, instead of counting days.
+pub fn ends_line_for(locale: &str, end: i64, now: i64) -> String {
+    use chrono::TimeZone;
+    let day = |at: i64| chrono::Local.timestamp_opt(at, 0).single();
+    match (day(end), day(now)) {
+        (Some(end), Some(now)) if end.date_naive() == now.date_naive() => {
+            crate::i18n::t_for(locale, "Trial ends today").into_owned()
+        }
+        (end, _) => crate::i18n::tf_for(
+            locale,
+            "Trial ends {endsOn}",
+            &[(
+                "endsOn",
+                &end.map(|at| at.format("%b %-d").to_string())
+                    .unwrap_or_default(),
+            )],
+        ),
+    }
+}
+
 fn until_line_for(locale: &str, end: i64, now: i64) -> String {
     use chrono::TimeZone;
     let date = |at: i64| {
@@ -828,5 +849,10 @@ mod tests {
             until_line_for("en", noon + 3600, noon),
             "Free trial ends today"
         );
+        assert_eq!(
+            ends_line_for("en", noon + 15 * day, noon),
+            "Trial ends Dec 28"
+        );
+        assert_eq!(ends_line_for("en", noon + 3600, noon), "Trial ends today");
     }
 }

@@ -159,6 +159,10 @@ fn main() {
         trials(&mut cx, window, &out);
         return;
     }
+    if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("billing") {
+        account_states(&mut cx, window, &out);
+        return;
+    }
     if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("settings") {
         settings_pages(&mut cx, window, &runtime, &out);
         developers(&mut cx, window, &runtime, &out);
@@ -1657,7 +1661,7 @@ fn account_states(
         ("account-signed-in", free.clone(), "account"),
         ("billing-free", free.clone(), "billing"),
         ("dictation-free", free.clone(), "dictation"),
-        ("billing-trial", trial, "billing"),
+        ("billing-trial", trial.clone(), "billing"),
         ("billing-paid", paid.clone(), "billing"),
         ("billing-past-due", past_due, "billing"),
         ("billing-canceled", canceled, "billing"),
@@ -1676,6 +1680,22 @@ fn account_states(
         }
         capture(cx, window, out, &format!("settings-{name}"));
     }
+    // The sidebar's trial card, then every upgrade button while checkout opens.
+    cx.update(|cx| account::set(trial, cx));
+    settle(cx);
+    // The backdrop closes each queued trial dialog; the corner is empty without one.
+    for _ in 0..3 {
+        click(cx, window, 1000., 700.);
+    }
+    open(cx, window, Route::Empty);
+    capture(cx, window, out, "sidebar-trial");
+    let (opened, opening) = futures::channel::oneshot::channel::<()>();
+    cx.update(|cx| account::track_opening(opening, cx));
+    capture(cx, window, out, "sidebar-trial-opening");
+    open(cx, window, Route::Settings("billing".into()));
+    capture(cx, window, out, "settings-billing-trial-opening");
+    drop(opened);
+    settle(cx);
     // Recording a dictation shortcut.
     cx.update(|cx| account::set(paid, cx));
     open(cx, window, Route::Settings("dictation".into()));

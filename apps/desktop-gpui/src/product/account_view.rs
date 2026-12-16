@@ -34,6 +34,28 @@ fn plan_label(plan: &str, cx: &gpui::App) -> String {
     }
 }
 
+/// The trial's one limit, "4 h 56 min of 5 h free". `None` off a trial or while its hours are
+/// unknown.
+pub fn trial_hours_line(claims: &account::Claims, locale: &str) -> Option<String> {
+    let key = account::TRANSCRIPTION;
+    let left = claims.remaining.get(key).filter(|_| claims.trial())?;
+    let total = claims.limits.get(key).filter(|total| **total > 0.)?;
+    Some(crate::i18n::tf_for(
+        locale,
+        "{left} of {total} free",
+        &[
+            ("left", &amount(key, *left)),
+            ("total", &amount(key, *total)),
+        ],
+    ))
+}
+
+/// Billing's buttons as (Choose a plan, Manage billing). A team seat is bought by the team, and
+/// only a subscription has a portal to manage.
+fn billing_buttons(claims: &account::Claims) -> (bool, bool) {
+    (claims.team_id.is_none(), claims.paid())
+}
+
 /// An allowance amount for display. Keys ending in `_seconds` read as time.
 fn amount(key: &str, value: f64) -> String {
     if !key.ends_with("_seconds") {
@@ -693,9 +715,12 @@ impl ProductPane {
         }
         page(crate::i18n::t_resolved("Billing", cx))
             .child(self.plan_card(account, colors, cx))
-            .when_some(self.plan_usage(account, colors, cx), |view, usage| {
-                view.child(usage)
-            })
+            // A trial's hours already lead its plan card.
+            .when_some(
+                self.plan_usage(account, colors, cx)
+                    .filter(|_| !account.claims.as_ref().is_some_and(account::Claims::trial)),
+                |view, usage| view.child(usage),
+            )
             .children(self.error_notice(colors))
     }
 
@@ -703,6 +728,9 @@ impl ProductPane {
     fn plan_card(&mut self, account: &Account, colors: &Theme, cx: &mut Context<Self>) -> Div {
         let claims = account.claims.clone().unwrap_or_default();
         let busy = self.account_ui.busy;
+        let (checkout, manage) = billing_buttons(&claims);
+        // Nothing to offer until the plan has loaded.
+        let checkout = checkout && account.claims.is_some();
         let label = account
             .claims
             .as_ref()
@@ -719,11 +747,21 @@ impl ProductPane {
                 cx,
             ),
         });
-        let status: Option<AnyElement> = if let Some(days) = claims.trial_days_left(account::now())
-        {
+        let now = account::now();
+        let locale = crate::i18n::current_locale(cx);
+        let trial_end = claims
+            .period_end
+            .filter(|_| claims.trial_days_left(now).is_some());
+        let status: Option<AnyElement> = if let Some(end) = trial_end {
             Some(
                 div()
-                    .child(crate::product::trial::until_line(days, cx))
+                    .children(trial_hours_line(&claims, locale).map(|line| {
+                        div()
+                            .text_color(colors.foreground)
+                            .font_weight(crate::ui::theme::MEDIUM)
+                            .child(line)
+                    }))
+                    .child(crate::product::trial::ends_line_for(locale, end, now))
                     .into_any_element(),
             )
         } else if let Some(line) = standing {
@@ -814,29 +852,34 @@ impl ProductPane {
                             .flex()
                             .items_center()
                             .gap_2()
-                            // The trial starts by itself after sign-in, so only checkout needs a button.
-                            .when(claims.offer() == Some(account::Offer::Checkout), |row| {
+                            .when(checkout, |row| {
                                 row.child(
                                     pill(
                                         "billing-checkout",
-                                        crate::i18n::t_resolved("Choose a plan", cx),
+                                        crate::i18n::t_resolved(
+                                            account::choose_plan_label(cx),
+                                            cx,
+                                        ),
                                         true,
                                         false,
                                         colors,
                                     )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.account_action(
-                                                Surface::Account,
-                                                Action::Checkout,
-                                                vec![],
-                                                cx,
-                                            )
-                                        }))
-                                        .when(busy, |view| view.opacity(0.5)),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(account::opening_plans(cx), |view| {
+                                        view.child(crate::chat::spinner(
+                                            "billing-checkout-spinner",
+                                            12.,
+                                            colors.primary_foreground,
+                                        ))
+                                    })
+                                    // Shares the upgrade flow so every surface shows it opening.
+                                    .on_click(|_, _, cx| account::open_checkout(cx))
+                                    .when(busy, |view| view.opacity(0.5)),
                                 )
                             })
-                            // A trial has no subscription, so the portal would have nothing to show.
-                            .when(claims.paid(), |row| {
+                            .when(manage, |row| {
                                 row.child(
                                     pill(
                                         "billing-manage",
@@ -990,5 +1033,50 @@ mod tests {
         assert_eq!(amount("transcribe_seconds", 9000.), "2 h 30 min");
         assert_eq!(amount("transcribe_seconds", 1500.), "25 min");
         assert_eq!(amount("summaries", 12.4), "12");
+    }
+
+    #[test]
+    fn billing_shows_one_trial_limit_and_the_right_buttons() {
+        use super::{account::Claims, billing_buttons, trial_hours_line};
+        let hours = |left: f64, total: f64| Claims {
+            remaining: [(super::account::TRANSCRIPTION.to_owned(), left)].into(),
+            limits: [(super::account::TRANSCRIPTION.to_owned(), total)].into(),
+            ..Claims::default()
+        };
+        let trial = Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            ..hours(17_760., 18_000.)
+        };
+        assert_eq!(
+            trial_hours_line(&trial, "en").as_deref(),
+            Some("4 h 56 min of 5 h free")
+        );
+        assert_eq!(billing_buttons(&trial), (true, false));
+        // The limit is unknown until the service reports it.
+        let unknown = Claims {
+            limits: Default::default(),
+            ..trial.clone()
+        };
+        assert_eq!(trial_hours_line(&unknown, "en"), None);
+        let paid = Claims {
+            plan: "light".into(),
+            status: "active".into(),
+            ..hours(32_400., 54_000.)
+        };
+        assert_eq!(trial_hours_line(&paid, "en"), None);
+        assert_eq!(billing_buttons(&paid), (true, true));
+        let free = Claims {
+            plan: super::account::NO_PLAN.into(),
+            ..Claims::default()
+        };
+        assert_eq!(billing_buttons(&free), (true, false));
+        let seat = Claims {
+            plan: "teams".into(),
+            status: "active".into(),
+            team_id: Some("team".into()),
+            ..Claims::default()
+        };
+        assert_eq!(billing_buttons(&seat), (false, false));
     }
 }
