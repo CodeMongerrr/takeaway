@@ -88,3 +88,27 @@ fn renders_full_document() {
     let bytes = std::fs::read(&path).unwrap();
     assert!(bytes.starts_with(b"%PDF"));
 }
+
+#[test]
+fn pdf_shapes_devanagari_with_a_devanagari_font() {
+    let input = ExportInput {
+        metadata: Some(ExportMetadata {
+            title: "बैठक के नोट्स".to_string(),
+            created_at: "Friday".to_string(),
+            participants: vec![],
+            event_title: None,
+            duration: None,
+        }),
+        memo_md: Some("**क्षमा कीजिए**, किताब".to_string()),
+        enhanced_md: "# नमस्ते दुनिया\n\nकिताब".to_string(),
+        transcript: None,
+    };
+    let path = std::env::temp_dir().join("export-core-devanagari-test.pdf");
+    export_pdf(&path, input).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    // Without a bundled Devanagari font, Typst falls back to the math font, which cannot shape it.
+    assert!(has(b"NotoSansDevanagari-Regular"));
+    assert!(has(b"NotoSansDevanagari-Bold"));
+    assert!(!has(b"NewCMMath"));
+}

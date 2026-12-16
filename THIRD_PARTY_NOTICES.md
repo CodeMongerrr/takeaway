@@ -42,6 +42,7 @@ The app's icons are SVGs from these sets. Brand marks are the trademarks of thei
 | What | Where | License |
 | --- | --- | --- |
 | Pretendard typeface, used in PDF export | `crates/export-core/fonts/` | OFL 1.1, [OFL.txt](crates/export-core/fonts/OFL.txt) |
+| Noto Sans Devanagari typeface, used in PDF export | `crates/export-core/fonts/` | OFL 1.1, [OFL-NotoSansDevanagari.txt](crates/export-core/fonts/OFL-NotoSansDevanagari.txt) |
 | mdast-util-to-markdown | `crates/tiptap/vendor/mdast_util_to_markdown/` | MIT, licence beside the code |
 
 ## Test data

@@ -34,7 +34,7 @@ fn build_preamble() -> String {
 )
 
 #set text(
-  font: "Pretendard",
+  font: ("Pretendard", "Noto Sans Devanagari"),
   size: 10.5pt,
   fill: ink,
   lang: "en",
@@ -66,7 +66,7 @@ fn build_preamble() -> String {
   stroke: (bottom: 0.5pt + hairline),
   inset: (bottom: 8pt),
 )[
-  #text(font: "Libertinus Serif", size: 20pt, weight: "bold", fill: ink, it.body)
+  #text(font: ("Libertinus Serif", "Noto Sans Devanagari"), size: 20pt, weight: "bold", fill: ink, it.body)
 ]
 
 #show heading.where(level: 2): it => block(
@@ -157,7 +157,7 @@ fn build_cover_page(
 
     let escaped_title = escape_typst_string(title);
     cover.push_str(&format!(
-        "    #text(font: \"Libertinus Serif\", size: 33pt, weight: \"bold\", fill: ink)[{}]\n",
+        "    #text(font: (\"Libertinus Serif\", \"Noto Sans Devanagari\"), size: 33pt, weight: \"bold\", fill: ink)[{}]\n",
         escaped_title
     ));
     cover.push_str("    #v(8mm)\n");
