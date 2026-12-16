@@ -586,7 +586,8 @@ mod tests {
             }
         });
 
-        let app = axum::Router::new().fallback(move || {
+        // Reads the upload whole, as a server does, so the client never writes into a closed socket.
+        let app = axum::Router::new().fallback(move |_upload: axum::body::Bytes| {
             let body = deepgram_body.clone();
             async move { axum::Json(body) }
         });
