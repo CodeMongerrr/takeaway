@@ -2,7 +2,8 @@
 -- all-day holiday pills and timed bars from a second calendar. All in the past, so Home's
 -- Coming up and the chips the calendar captures click by position stay as they were. The
 -- holidays have no call link or other people, so Show only meetings (on by default) hides
--- them; the timed ones have a link and stay.
+-- them and the pills show only in captures taken with it off (calendar-popover); the timed
+-- ones have a link and stay.
 INSERT INTO
   calendars (id, name, enabled, provider, source, color)
 VALUES
