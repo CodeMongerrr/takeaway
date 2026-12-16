@@ -355,10 +355,7 @@ mod tests {
         assert!(tries.gave_up().is_empty());
         tries.record(&[failed()]);
         assert_eq!(
-            tries
-                .gave_up()
-                .get(&SessionId("s".into()))
-                .map(|e| &**e),
+            tries.gave_up().get(&SessionId("s".into())).map(|e| &**e),
             Some("status: 500")
         );
     }
