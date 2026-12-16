@@ -401,6 +401,30 @@ describe("Soniox words", () => {
     const words = toWords([piece("สวัสดี", 0), piece("ครับ", 100)]);
     expect(words.map((w) => w.punctuated_word)).toEqual(["สวัสดี", "ครับ"]);
   });
+
+  it("toWords keeps a word boundary after a whitespace-only token", () => {
+    const words = toWords([
+      piece("Wi-Fi", 0),
+      piece(" ", 100),
+      piece("right", 200),
+      piece(" Record ", 300),
+      piece("right", 400),
+    ]);
+    expect(words.map((w) => w.punctuated_word)).toEqual([
+      "Wi-Fi",
+      "right",
+      "Record",
+      "right",
+    ]);
+  });
+
+  it("toWords leaves diarized words on the mic channel for the app to attribute", () => {
+    const words = toWords([piece("Hi", 0), piece(" there", 100, "")]);
+    expect(words.map((w) => [w.channel, w.speaker])).toEqual([
+      [0, 0],
+      [0, null],
+    ]);
+  });
 });
 
 describe("routes", () => {

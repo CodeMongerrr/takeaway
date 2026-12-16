@@ -824,7 +824,8 @@ fn mark_shared_track(words: &mut [StoredTranscriptWord], hints: &mut [StoredSpea
             .flatten()
     };
     let speakers: std::collections::BTreeSet<i64> = hints.iter().filter_map(speaker).collect();
-    if speakers.len() < 2 {
+    // Words already split into mic (0) and system audio (1) are not one mixed track.
+    if speakers.len() < 2 || words.iter().any(|word| word.channel == Some(1.0)) {
         return;
     }
     for word in words.iter_mut() {
@@ -1969,6 +1970,61 @@ mod tests {
         let mut hints = vec![hint("a", 0), hint("b", 0)];
         mark_shared_track(&mut words, &mut hints);
         assert!(words.iter().all(|word| word.channel == Some(0.0)));
+    }
+
+    #[test]
+    fn attributed_hosted_words_keep_you_and_name_the_guest() {
+        let word = |text: &str, start: f64, channel: i32, speaker: usize| Word {
+            word: text.to_lowercase(),
+            start,
+            end: start + 0.4,
+            confidence: 1.,
+            channel,
+            speaker: Some(speaker),
+            punctuated_word: Some(text.into()),
+        };
+        // A hosted 1:1 after loudness attribution: one transcript channel, two voices.
+        let response = Response {
+            metadata: json!({}),
+            results: Results {
+                channels: vec![Channel {
+                    alternatives: vec![Alternatives {
+                        transcript: "Hello Hi back".into(),
+                        confidence: 1.,
+                        words: vec![
+                            word("Hello", 0.0, 0, 0),
+                            word("Hi", 1.0, 1, 1),
+                            word("back", 1.5, 1, 1),
+                        ],
+                    }],
+                }],
+            },
+        };
+        let (mut words, mut hints) = stored_words(&response, "takeaway");
+        mark_shared_track(&mut words, &mut hints);
+        let input =
+            takeaway_transcript::render_input_from_stored(Some(1_765_000_000_000), &words, &hints)
+                .unwrap();
+        let person = |id: &str, name: &str| takeaway_transcript::RenderTranscriptHuman {
+            human_id: id.into(),
+            name: name.into(),
+        };
+        let segments = crate::meeting::speaker::render_transcript_segments(
+            takeaway_transcript::RenderTranscriptRequest {
+                speaker_context: takeaway_transcript::SpeakerContext::calendar_call(vec![
+                    person("h-me", "Jane"),
+                    person("h-guest", "Priya"),
+                ]),
+                preview: None,
+                transcripts: vec![input],
+                participant_human_ids: vec![],
+                self_human_id: Some("h-me".into()),
+                humans: vec![person("h-me", "Jane")],
+            },
+            true,
+        );
+        let labels: Vec<_> = segments.iter().map(|s| s.speaker_label.as_str()).collect();
+        assert_eq!(labels, ["Jane", "Priya"]);
     }
 
     use super::*;

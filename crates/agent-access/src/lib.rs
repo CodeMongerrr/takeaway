@@ -574,7 +574,7 @@ pub async fn get_local_meeting_export(
 }
 
 pub async fn get_meeting_export(pool: &SqlitePool, meeting_id: String) -> Result<MeetingExport> {
-    let (meeting, transcript_rows, speaker_context) = tokio::try_join!(
+    let (meeting, transcript_rows, (speaker_context, has_event)) = tokio::try_join!(
         get_meeting(
             pool,
             GetMeetingInput {
@@ -594,6 +594,11 @@ pub async fn get_meeting_export(pool: &SqlitePool, meeting_id: String) -> Result
         .map(Transcript::from)
         .collect::<Vec<_>>();
     let speakers = load_speakers(pool, &meeting, &transcripts, self_human_id).await?;
+    let speaker_context = speaker_context.or_else(|| {
+        has_event
+            .then(|| calendar_call_context(&meeting.participants))
+            .flatten()
+    });
     Ok(MeetingExport {
         meeting,
         transcripts,
@@ -602,22 +607,49 @@ pub async fn get_meeting_export(pool: &SqlitePool, meeting_id: String) -> Result
     })
 }
 
-async fn load_speaker_context(pool: &SqlitePool, meeting_id: &str) -> Result<Option<Value>> {
-    let metadata_json: Option<String> =
-        sqlx::query_scalar("SELECT metadata_json FROM sessions WHERE id = ?")
-            .bind(meeting_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|source| Error::Database {
-                action: "load speaker context",
-                source,
-            })?;
-    Ok(metadata_json
+/// The stored speaker context, and whether the session belongs to a calendar event.
+async fn load_speaker_context(
+    pool: &SqlitePool,
+    meeting_id: &str,
+) -> Result<(Option<Value>, bool)> {
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT metadata_json, COALESCE(event_id, '') <> '' FROM sessions WHERE id = ?",
+    )
+    .bind(meeting_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|source| Error::Database {
+        action: "load speaker context",
+        source,
+    })?;
+    let (metadata_json, has_event) = row.unwrap_or_default();
+    let context = metadata_json
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|mut metadata| match metadata.get_mut("speaker_context") {
             Some(context) if context.is_object() => Some(context.take()),
             _ => None,
-        }))
+        });
+    Ok((context, has_event))
+}
+
+/// Same fallback as the desktop view: a calendar meeting without capture evidence is a call
+/// with its invitees, so a one-on-one names the guest.
+fn calendar_call_context(participants: &[Participant]) -> Option<Value> {
+    let mut invitees: Vec<takeaway_transcript::RenderTranscriptHuman> = Vec::new();
+    for participant in participants {
+        if !participant.human_id.is_empty()
+            && !invitees
+                .iter()
+                .any(|human| human.human_id == participant.human_id)
+        {
+            invitees.push(takeaway_transcript::RenderTranscriptHuman {
+                human_id: participant.human_id.clone(),
+                name: participant.display_name.trim().to_string(),
+            });
+        }
+    }
+    takeaway_transcript::SpeakerContext::calendar_call(invitees)
+        .and_then(|context| serde_json::to_value(context).ok())
 }
 
 async fn load_speakers(
@@ -1254,6 +1286,50 @@ mod tests {
             markdown.ends_with("## Transcript\n\nSpeaker 1: Hello there\n\nAlice: Hi"),
             "{markdown}"
         );
+    }
+
+    #[tokio::test]
+    async fn meeting_export_names_a_calendar_one_on_one_guest_without_stored_context() {
+        let db = test_db().await;
+        sqlx::query(
+            "INSERT INTO sessions (id, title, started_at, owner_user_id, event_id)
+             VALUES ('meeting-1', 'Sync', '2026-07-13', 'self-1', 'event-1')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO humans (id, name) VALUES ('self-1', 'Me'), ('human-1', 'Alice')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO session_participants (id, session_id, human_id, display_name)
+             VALUES ('participant-0', 'meeting-1', 'self-1', 'Me'),
+                    ('participant-1', 'meeting-1', 'human-1', 'Alice')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let words = serde_json::json!([
+            {"id": "w1", "text": "Hello", "start_ms": 0, "end_ms": 400, "channel": 0},
+            {"id": "w2", "text": "Hi", "start_ms": 1000, "end_ms": 1400, "channel": 1},
+        ]);
+        sqlx::query(
+            "INSERT INTO transcripts
+             (id, session_id, owner_user_id, started_at_ms, words_json, speaker_hints_json)
+             VALUES ('transcript-1', 'meeting-1', 'self-1', 0, ?, '[]')",
+        )
+        .bind(words.to_string())
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let export = get_meeting_export(db.pool(), "meeting-1".to_string())
+            .await
+            .unwrap();
+        assert!(export.speaker_context.is_some());
+        let markdown = export.to_markdown();
+        assert!(markdown.ends_with("Alice: Hi"), "{markdown}");
     }
 
     #[tokio::test]
