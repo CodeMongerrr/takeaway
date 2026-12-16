@@ -242,9 +242,9 @@ fn a_piece_keeps_its_chunk_key_across_retries_and_another_piece_gets_its_own() {
     assert_eq!(key(&first), key(&again));
     assert_ne!(key(&first), key(&other));
     assert!(key(&first).starts_with("chunk_rec1.._"));
-    // The digest the server checks: SHA-256 of "the same audio", first 16 hex.
+    // The digest the server checks: SHA-256 of "the same audio", first 32 hex (128 bits).
     assert!(
-        key(&first).ends_with("_ef8f5c4d11553afc"),
+        key(&first).ends_with(concat!("_ef8f5c4d11553afc", "3dcf044e114335ed")),
         "{}",
         key(&first)
     );
@@ -1597,22 +1597,16 @@ fn hosted_params(base_url: String, file_path: &Path) -> BatchParams {
     }
 }
 
-#[tokio::test]
-async fn a_retried_hosted_recording_never_sends_a_segment_that_already_came_back() {
-    let state = KeepingProxy::default();
-    // The second segment fails the first time round.
-    state.fail.lock().unwrap().push(1);
-    let (base, server) = serve_keeping_proxy(state.clone()).await;
-    let dir = tempfile::tempdir().unwrap();
-    let audio = dir.path().join("audio.wav");
-    // A rising tone, so no two segments are the same bytes (identical audio shares a name).
+/// Three seconds of a rising tone, so no two one-second segments are the same bytes (identical
+/// audio shares a name).
+fn rising_tone(audio: &Path) {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: TARGET_SAMPLE_RATE,
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(&audio, spec).unwrap();
+    let mut writer = hound::WavWriter::create(audio, spec).unwrap();
     for i in 0..TARGET_SAMPLE_RATE * 3 {
         let pitch = 200.0 + i as f32 / 100.0;
         let t = i as f32 / TARGET_SAMPLE_RATE as f32;
@@ -1621,6 +1615,61 @@ async fn a_retried_hosted_recording_never_sends_a_segment_that_already_came_back
             .unwrap();
     }
     writer.finalize().unwrap();
+}
+
+#[tokio::test]
+async fn a_retranscribe_that_fails_part_way_bills_its_finished_segments_once() {
+    // The retry after the failed Retranscribe: another Retranscribe, then a plain retry.
+    for again in [true, false] {
+        let state = KeepingProxy::default();
+        let (base, server) = serve_keeping_proxy(state.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("audio.wav");
+        rising_tone(&audio);
+        let run = |retranscribe: bool| {
+            let run = super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+                "takeaway",
+                hosted_params(base.clone(), &audio),
+                speech_interface::ListenParams::default(),
+                Duration::from_secs(1),
+                Duration::from_secs(30),
+            );
+            async move {
+                match retranscribe {
+                    true => super::super::RETRANSCRIBE.scope(true, run).await,
+                    false => run.await,
+                }
+            }
+        };
+        // A plain run stops at segment 2, leaving segment 1's old transcript kept.
+        state.fail.lock().unwrap().push(1);
+        assert!(run(false).await.is_err());
+        // The Retranscribe sends all three as new work, and segment 3 fails once.
+        state.fail.lock().unwrap().push(4);
+        assert!(run(true).await.is_err());
+        run(again).await.unwrap();
+        let seen = state.seen.lock().unwrap().clone();
+        let names: Vec<&str> = seen.iter().map(|(name, _)| name.as_str()).collect();
+        let fresh: Vec<bool> = seen.iter().map(|(_, fresh)| *fresh).collect();
+        assert_eq!(names.len(), 6, "{seen:?}");
+        assert_eq!(fresh[..5], [false, false, true, true, true], "{seen:?}");
+        assert_eq!((names[2], names[3]), (names[0], names[1]));
+        // Only segment 3 goes again; segments 1 and 2 were billed once by the Retranscribe.
+        assert_eq!((names[5], fresh[5]), (names[4], again), "{seen:?}");
+        assert!(!dir.path().join("audio.wav.kept").exists());
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_retried_hosted_recording_never_sends_a_segment_that_already_came_back() {
+    let state = KeepingProxy::default();
+    // The second segment fails the first time round.
+    state.fail.lock().unwrap().push(1);
+    let (base, server) = serve_keeping_proxy(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    rising_tone(&audio);
     let run = || {
         super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
             "takeaway",

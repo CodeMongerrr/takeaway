@@ -35,10 +35,13 @@ pub(super) fn retranscribing() -> bool {
 
 /// The transcripts of a hosted recording's segments that already came back, kept beside it until
 /// the whole recording is done, so a retry never sends a delivered segment again (the hosted API
-/// would refuse it once its own copy is dropped). Deleted once every segment is in; a
-/// Retranscribe starts from none.
+/// would refuse it once its own copy is dropped). Deleted once every segment is in. The folder is
+/// tagged with the kind of run that started it: a Retranscribe keeps only what an unfinished
+/// Retranscribe kept (those segments are already billed as new work), and drops a plain run's
+/// copies; a plain retry reuses whatever is there.
 pub(super) struct Kept {
     dir: std::path::PathBuf,
+    run: &'static str,
 }
 
 impl Kept {
@@ -48,8 +51,14 @@ impl Kept {
         }
         let kept = Self {
             dir: format!("{source}.kept").into(),
+            run: if retranscribing() {
+                "retranscribe"
+            } else {
+                "plain"
+            },
         };
-        if retranscribing() {
+        let started_by = std::fs::read_to_string(kept.dir.join("run")).ok();
+        if kept.run == "retranscribe" && started_by.as_deref() != Some("retranscribe") {
             let _ = std::fs::remove_dir_all(&kept.dir);
         }
         Some(kept)
@@ -62,7 +71,11 @@ impl Kept {
 
     pub(super) fn put(&self, name: &str, response: &speech_interface::batch::Response) {
         // Best effort: a segment that isn't kept is only sent again.
+        let run = self.dir.join("run");
         let _ = std::fs::create_dir_all(&self.dir).and_then(|()| {
+            if !run.exists() {
+                std::fs::write(&run, self.run)?;
+            }
             std::fs::write(
                 self.dir.join(format!("{name}.json")),
                 serde_json::to_vec(response).unwrap_or_default(),
@@ -114,7 +127,7 @@ pub(super) fn reencodes(file_path: &str) -> bool {
 }
 
 /// The hosted API's fixed name for one upload, `chunk_<recording>_<digest>`, with `digest` the
-/// first 16 hex of the upload's SHA-256. A retry of the same piece, even after a restart, gets the
+/// first 32 hex (128 bits) of the upload's SHA-256. A retry of the same piece, even after a restart, gets the
 /// same name, so the server holds and bills it once (Platform v0.24); a different piece, segment
 /// or channel gets another. The server hashes the body too and refuses a name that doesn't match,
 /// so a name billed once can never carry other audio.
@@ -131,15 +144,15 @@ pub(super) fn chunk_key(session_id: &str, file_path: &str) -> Option<String> {
         }
         hash.update(&buffer[..read]);
     }
-    let digest: String = hash.finalize()[..8]
+    let digest: String = hash.finalize()[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    // The server takes `chunk_`, up to 79 of `A-Za-z0-9_.:-`, then `_` and the digest.
+    // The server takes `chunk_`, up to 63 of `A-Za-z0-9_.:-`, then `_` and the digest.
     let recording: String = session_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || "_.:-".contains(*c))
-        .take(79)
+        .take(63)
         .collect();
     Some(format!("chunk_{recording}_{digest}"))
 }
