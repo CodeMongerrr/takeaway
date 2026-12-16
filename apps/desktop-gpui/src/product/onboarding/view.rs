@@ -496,7 +496,8 @@ impl OnboardingView {
     }
 
     pub(super) fn sign_in_with(&mut self, provider: Option<&'static str>, cx: &mut Context<Self>) {
-        if !self.live || self.state.signing_in {
+        // A click while waiting reopens the sign-in page, e.g. after its tab was closed.
+        if !self.live {
             return;
         }
         crate::telemetry::track(

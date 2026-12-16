@@ -325,6 +325,8 @@ pub struct Platform {
     refreshing: Mutex<()>,
     /// One sign-in at a time.
     signing_in: Mutex<()>,
+    /// The waiting sign-in's page, without a provider, so a second click can open it again.
+    sign_in_url: std::sync::Mutex<Option<Url>>,
     account: watch::Sender<Account>,
     /// Google's short-lived calendar token and when it runs out, in Unix seconds.
     google: Mutex<Option<(String, u64)>>,
@@ -403,6 +405,7 @@ impl Platform {
             tokens: Mutex::new(tokens),
             refreshing: Mutex::new(()),
             signing_in: Mutex::new(()),
+            sign_in_url: std::sync::Mutex::new(None),
             account: watch::channel(account).0,
             google: Mutex::new(None),
             outlook: Mutex::new(None),
@@ -439,7 +442,7 @@ impl Platform {
         F: std::future::Future<Output = Result<()>>,
     {
         let Ok(_one) = self.signing_in.try_lock() else {
-            return Err(failure("Sign-in is already open in your browser."));
+            return self.reopen_sign_in(provider, open).await;
         };
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -461,14 +464,19 @@ impl Platform {
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("resource", &self.config.audience);
+        *self.sign_in_page() = Some(url.clone());
         if let Some(provider) = provider {
             url.query_pairs_mut().append_pair("provider", provider);
         }
-        open(url).await?;
-
-        let code = tokio::time::timeout(SIGN_IN_WINDOW, wait_for_code(&listener, &state))
-            .await
-            .map_err(|_| failure("Sign-in wasn't finished. Try again."))??;
+        let waited = async {
+            open(url).await?;
+            tokio::time::timeout(SIGN_IN_WINDOW, wait_for_code(&listener, &state))
+                .await
+                .map_err(|_| failure("Sign-in wasn't finished. Try again."))?
+        }
+        .await;
+        *self.sign_in_page() = None;
+        let code = waited?;
         let tokens = self
             .token_request(&[
                 ("grant_type", "authorization_code"),
@@ -486,6 +494,37 @@ impl Platform {
             self.keep(Some(tokens)).await;
         }
         self.refresh_account().await
+    }
+
+    fn sign_in_page(&self) -> std::sync::MutexGuard<'_, Option<Url>> {
+        self.sign_in_url
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A second sign-in while one waits, e.g. after the tab was closed: opens the waiting page
+    /// again, for this provider, and finishes when that sign-in does.
+    async fn reopen_sign_in<F>(
+        &self,
+        provider: Option<&str>,
+        open: impl FnOnce(Url) -> F,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = Result<()>>,
+    {
+        let Some(mut url) = self.sign_in_page().clone() else {
+            return Err(failure("Sign-in is already open in your browser."));
+        };
+        if let Some(provider) = provider {
+            url.query_pairs_mut().append_pair("provider", provider);
+        }
+        open(url).await?;
+        let _finished = self.signing_in.lock().await;
+        if self.tokens.lock().await.is_some() {
+            Ok(())
+        } else {
+            Err(failure("Sign-in wasn't finished. Try again."))
+        }
     }
 
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<Tokens> {
@@ -1441,6 +1480,75 @@ mod tests {
             .expect("the silent connection stalled the callback")
             .unwrap();
         assert_eq!(code, "the-code");
+    }
+
+    #[tokio::test]
+    async fn a_second_sign_in_reopens_the_waiting_page_and_finishes_with_it() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "access-1", "refresh_token": "refresh-1", "expires_in": 600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "usr_1" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(allowance("light", "active", 3_600)),
+            )
+            .mount(&server)
+            .await;
+        let platform = platform(&server, Arc::new(MemoryStore::default())).await;
+        let param = |url: &Url, name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        };
+
+        // The first tab is closed before the person finishes.
+        let (first_url, opened) = tokio::sync::oneshot::channel();
+        let first = tokio::spawn({
+            let platform = platform.clone();
+            async move {
+                platform
+                    .sign_in(Some("google"), |url| async move {
+                        let _ = first_url.send(url);
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        let first_url = opened.await.unwrap();
+        assert_eq!(param(&first_url, "provider").as_deref(), Some("google"));
+
+        // Clicking again opens the same sign-in, here with another provider, and the browser
+        // finishes it.
+        platform
+            .sign_in(Some("github"), |url| async move {
+                assert_eq!(param(&url, "state"), param(&first_url, "state"));
+                assert_eq!(param(&url, "provider").as_deref(), Some("github"));
+                let back = format!(
+                    "{}?code=the-code&state={}",
+                    param(&url, "redirect_uri").unwrap(),
+                    param(&url, "state").unwrap()
+                );
+                tokio::spawn(reqwest::get(back));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        first.await.unwrap().unwrap();
+        assert_eq!(platform.account().user.unwrap().id.as_ref(), "usr_1");
+        assert!(platform.sign_in_page().is_none());
     }
 
     #[tokio::test]
