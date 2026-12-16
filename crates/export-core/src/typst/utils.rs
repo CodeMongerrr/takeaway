@@ -12,6 +12,8 @@ pub(super) fn escape_typst_string(s: &str) -> String {
         .replace('*', "\\*")
         .replace('_', "\\_")
         .replace('`', "\\`")
+        // `//` and `/*` open comments in markup.
+        .replace('/', "\\/")
 }
 
 pub(super) fn escape_typst_literal(s: &str) -> String {

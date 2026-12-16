@@ -13,3 +13,57 @@ pub fn compile_to_pdf(content: &str) -> Result<Vec<u8>, crate::Error> {
 
     Ok(pdf)
 }
+
+#[cfg(test)]
+mod tests {
+    use typst::layout::{Frame, FrameItem, PagedDocument};
+
+    use crate::{ExportInput, ExportMetadata, Transcript, TranscriptItem};
+
+    fn text_of(frame: &Frame, out: &mut String) {
+        for (_, item) in frame.items() {
+            match item {
+                FrameItem::Group(group) => text_of(&group.frame, out),
+                FrameItem::Text(text) => out.push_str(&text.text),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn slashes_keep_the_text_after_them() {
+        let input = ExportInput {
+            metadata: Some(ExportMetadata {
+                title: "Q3 // planning /* draft".to_string(),
+                created_at: "Friday".to_string(),
+                participants: vec![],
+                event_title: None,
+                duration: None,
+            }),
+            memo_md: Some("Owner: Sam // follow up Friday".to_string()),
+            enhanced_md: "Docs at https://example.com/a/b and a // b".to_string(),
+            transcript: Some(Transcript {
+                items: vec![TranscriptItem {
+                    speaker: Some("Sam".to_string()),
+                    text: "see /* this part */ and a // b".to_string(),
+                }],
+            }),
+        };
+        let world = super::TypstWorld::new(super::super::build_typst_content(&input)).unwrap();
+        let document: PagedDocument = typst::compile(&world).output.unwrap();
+        let mut text = String::new();
+        for page in &document.pages {
+            text_of(&page.frame, &mut text);
+        }
+        let text: String = text.split_whitespace().collect();
+        for needle in [
+            "Q3//planning/*draft",
+            "Owner:Sam//followupFriday",
+            "https://example.com/a/b",
+            "anda//b",
+            "see/*thispart*/anda//b",
+        ] {
+            assert!(text.contains(needle), "{needle} missing from {text}");
+        }
+    }
+}
