@@ -1,5 +1,5 @@
 {
-  "contract": "v0.27",
+  "contract": "v0.28",
   "call": "settle",
   "how": "The app queues one usage message per finished piece on its ledger queue (env.LEDGER.send(message)), naming the hold admitWork gave. request is the message; response is what the ledger then shows.",
   "cases": [

@@ -1,5 +1,5 @@
 {
-  "contract": "v0.27",
+  "contract": "v0.28",
   "call": "admitWork",
   "how": "env.PLATFORM.admitWork(accessToken, work), or POST <issuer>/tenant/v1/admitWork with { accessToken, work } and the app key. accessToken is the person's current token from the app's own client. Values that change each run read <iso> or <issuer>.",
   "cases": [
@@ -127,6 +127,93 @@
           "asOf": "<iso>"
         },
         "hold": "hold_k_chunk_rec1_0"
+      }
+    },
+    {
+      "name": "new try of a failed piece, after the plan ended",
+      "says": "A try failed (its 0 report sent), and the app starts a new try with a new key and retryOf naming the failed one. It is checked like a retry of a known key: signed in, not paused, within the rate, no plan or allowance room needed. It is held afresh under its own key. Only for a key admitted for this person, once per try (so each new try names the one before it), and at most 10 new tries per original piece; otherwise it is new work. Retranscribe tries never send retryOf.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0.r1",
+          "retryOf": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": true,
+        "allowance": {
+          "plan": "none",
+          "status": "none",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "hold": "hold_k_chunk_rec1_0.r1"
+      }
+    },
+    {
+      "name": "a second new try of the same failed try",
+      "says": "Each try can be named by retryOf once. A second new try of the same one is new work, so with no plan it is refused no_plan.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0.rr",
+          "retryOf": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "no_plan",
+        "allowance": {
+          "plan": "none",
+          "status": "none",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "checkoutUrl": "<issuer>/billing/checkout?app=takeaway"
       }
     },
     {

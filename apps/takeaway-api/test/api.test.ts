@@ -2911,13 +2911,11 @@ describe("one record per piece, under any interleaving", () => {
         const status = await poll();
         if (status === 202) continue;
         const res = await send();
-        // Read and dropped: only the person's Retranscribe runs it again.
-        if (res.status === 410) {
-          const again = await send({ retranscribe: true });
-          if (again.status === 402 && trialEnded) {
-            planRefused = true;
-            break;
-          }
+        // Past the trial, Platform v0.28 lets a piece's failed try be retried 10 times; after
+        // that it is new work, and with no plan the answer is out of hours.
+        if (res.status === 402 && trialEnded) {
+          planRefused = true;
+          break;
         }
         if (res.status === 429) late += 3600_000;
       }
@@ -2969,13 +2967,21 @@ describe("one record per piece, under any interleaving", () => {
         (await platform.asked(userId)).length,
         context,
       ).toBeGreaterThanOrEqual(sim.created);
-      // Nothing is left held once the piece is settled.
-      expect(
-        await (
+      // Nothing is left held once the piece is settled (the queue may still be delivering).
+      const openHolds = () =>
+        (
           platform as unknown as { openHolds(u: string): Promise<string[]> }
-        ).openHolds(userId),
-        context,
-      ).toEqual([]);
+        ).openHolds(userId);
+      await vi
+        .waitFor(async () => expect(await openHolds()).toEqual([]), {
+          timeout: 5000,
+        })
+        .catch(async () =>
+          expect(
+            await openHolds(),
+            `${context}, asked ${JSON.stringify(asked.map((w: any) => [w.key, w.retryOf, w.rerun]))}`,
+          ).toEqual([]),
+        );
       vi.restoreAllMocks();
     }
   }, 420_000);
@@ -3152,6 +3158,52 @@ describe("the billing rules, one by one (review 3)", () => {
       [`${key}:0`, 0],
       [`${key}.r1`, 60],
     ]);
+  });
+
+  it("chain each new try to the failed one, and answer an 11th past the trial as out of hours", async () => {
+    const sim = sonioxSim();
+    sim.createFails = 11;
+    // Past the 10-a-minute limiter: 12 requests in a row.
+    const go = () =>
+      uncapped("/stt/jobs?meeting_id=m-rules", {
+        method: "POST",
+        headers: {
+          "content-type": "audio/mpeg",
+          "content-length": String(SECOND.length),
+          "x-takeaway-chunk": key,
+        },
+        claims: { sub: "usr_rule_chain" },
+        body: SECOND,
+      });
+    await platform.setLimit("usr_rule_chain", 120);
+    expect((await go()).status).toBe(502);
+    await platform.setLimit("usr_rule_chain", 0);
+    for (let n = 1; n <= 10; n++) expect((await go()).status).toBe(502);
+    const tryOf = (n: number) => (n ? `${key}.r${n}` : key);
+    expect(
+      (await platform.asked("usr_rule_chain")).map((a: any) => [
+        a.key,
+        a.retryOf,
+      ]),
+    ).toEqual(
+      Array.from({ length: 11 }, (_, n) => [
+        tryOf(n),
+        n ? tryOf(n - 1) : undefined,
+      ]),
+    );
+    // Platform's guard: an 11th new try is new work, and the trial is over.
+    const eleventh = await go();
+    expect(eleventh.status).toBe(402);
+    expect(await eleventh.json()).toMatchObject({ kind: "out_of_hours" });
+    // With a plan again, the next try (the refused one counts as failed) is billed once.
+    await platform.setLimit("usr_rule_chain", 120);
+    expect((await go()).status).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    expect((await poll("usr_rule_chain")).status).toBe(200);
+    const billed = (await sent("usr_rule_chain")).filter(
+      ([, q]) => Number(q) > 0,
+    );
+    expect(billed).toEqual([[`${key}.r12`, 60]]);
   });
 
   it("never cap a heavy real day: 8 hours of 60 s pieces, each lost and re-run twice", async () => {
@@ -3406,7 +3458,7 @@ describe("retryOf comes from the record, never the request", () => {
   });
 });
 
-describe("Platform's own answers (contract fixtures v0.27, Platform 8874bf3)", () => {
+describe("Platform's own answers (contract fixtures v0.28, Platform 716fb7b)", () => {
   /** A fixture answer with its placeholders filled in as this test environment's values. */
   const fill = (answer: unknown) =>
     JSON.parse(
@@ -3435,6 +3487,8 @@ describe("Platform's own answers (contract fixtures v0.27, Platform 8874bf3)", (
     "no route for the model": [503, "no_route"],
     "paused at the spend ceiling": [503, "paused"],
     "signed out": [401, undefined],
+    "new try of a failed piece, after the plan ended": [202, undefined],
+    "a second new try of the same failed try": [402, "out_of_hours"],
   };
 
   it("send admitWork what Platform expects, and answer each of its replies as the app's own kind", async () => {

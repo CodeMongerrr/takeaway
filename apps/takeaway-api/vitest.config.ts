@@ -32,6 +32,9 @@ const overrides = new Map();
 const admits = new Map();
 const asked = [];
 const keys = new Set();
+// v0.28: the tries already named by a retryOf, and how many new tries each key is from its piece.
+const retried = new Set();
+const tries = new Map();
 const generates = new Map();
 const generated = [];
 const alerts = [];
@@ -97,8 +100,13 @@ export class AppApi extends OldAppApi {
     if (set) return set;
     if (work.key && keys.has(userId + ' ' + work.key))
       return { ok: true, allowance: allowance(userId), hold: 'hold_k_' + work.key };
-    // A new try of a recording already let in: held afresh, with no plan or room needed.
-    if (work.key && work.retryOf && keys.has(userId + ' ' + work.retryOf)) {
+    // A new try of a recording already let in: held afresh, with no plan or room needed. Like
+    // v0.28, each try names one new try at most, and a piece gets 10 new tries; past that, new work.
+    const first = work.retryOf && (tries.get(userId + ' ' + work.retryOf) ?? { tries: 0 });
+    if (work.key && work.retryOf && keys.has(userId + ' ' + work.retryOf)
+        && !retried.has(userId + ' ' + work.retryOf) && first.tries < 10) {
+      retried.add(userId + ' ' + work.retryOf);
+      tries.set(userId + ' ' + work.key, { tries: first.tries + 1 });
       keys.add(userId + ' ' + work.key);
       holds.set('hold_k_' + work.key, { userId, quantity: work.quantity, open: true });
       return { ok: true, allowance: allowance(userId), hold: 'hold_k_' + work.key };

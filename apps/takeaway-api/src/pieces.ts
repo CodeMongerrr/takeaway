@@ -37,8 +37,10 @@ export interface PieceRecord {
   /** This run re-runs a lost piece already billed: Platform covers it, and it bills nothing. */
   free?: boolean;
   /**
-   * This try retries an earlier one that failed: the same recording, so Platform lets it in on
-   * the earlier key's standing, without a plan (a meeting at a trial's end still transcribes).
+   * The failed try this one retries: the same recording, so Platform lets it in on that try's
+   * standing, without a plan (a meeting at a trial's end still transcribes). Platform v0.28 takes
+   * each try as a retryOf once and at most 10 new tries per piece; past that it is new work, and
+   * with no plan the person sees the usual out-of-hours answer.
    */
   retryOf?: string;
   /** The piece's size in bytes, fixed when first seen: a free re-run must send the same audio. */
@@ -62,10 +64,9 @@ export interface PieceRecord {
 }
 
 export type Claim =
-  /** retryOf: the earlier try of the same recording this one retries, which Platform knows. */
+  /** retryOf: the failed try this one retries, which Platform knows (v0.28: once per try). */
   | { act: "run"; id: string; free: boolean; retryOf?: string }
   | { act: "wait"; id: string }
-  /** expired: read and dropped, so only Retranscribe runs it again. busy: re-run rate limit. */
   /**
    * busy: the last try's bill isn't out yet, so a Retranscribe waits. capped: the abuse guard on
    * free re-runs (never a limit a person sees; the app just tries again later). mismatch: a free
@@ -212,8 +213,7 @@ export async function claim(
         ? run(await begin(last.n + 1, false))
         : { act: "refuse", id, why: "busy" };
     case "failed":
-      if (!last.free)
-        return run(await begin(last.n + 1, false, last.retryOf ?? id));
+      if (!last.free) return run(await begin(last.n + 1, false, id));
     // A free re-run that failed is still owed: as for lost.
     // falls through
     case "lost":

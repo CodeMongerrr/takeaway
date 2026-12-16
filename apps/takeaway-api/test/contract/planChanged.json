@@ -1,5 +1,5 @@
 {
-  "contract": "v0.27",
+  "contract": "v0.28",
   "call": "planChanged",
   "how": "Platform calls the app's PlatformHooks.planChanged(userId, change) within seconds of a plan change, and once more if the first call fails. An app outside our account gets it as a signed webhook with hook: planChanged. A team plan's change reaches every member, with teamId set. request names the Dodo event that caused it.",
   "cases": [
