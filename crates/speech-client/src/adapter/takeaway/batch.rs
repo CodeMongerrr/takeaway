@@ -44,6 +44,8 @@ async fn do_transcribe_file(
     let mut url: url::Url = api_base
         .parse()
         .map_err(|e: url::ParseError| Error::AudioProcessing(e.to_string()))?;
+    let mut jobs = url.clone();
+    append_path_if_missing(&mut jobs, "jobs");
     append_path_if_missing(&mut url, "listen");
     {
         let mut q = url.query_pairs_mut();
@@ -74,7 +76,35 @@ async fn do_transcribe_file(
         }
     }
 
-    let file = tokio::fs::File::open(&file_path)
+    jobs.set_query(url.query());
+    // A piece goes as a background job, so a sleep or a dropped connection loses nothing. A
+    // server from before jobs (404), or a piece sent without its name (400), goes the old way.
+    let submitted = send_file(client, jobs.clone(), api_key, &file_path).await?;
+    match submitted.status().as_u16() {
+        202 => {
+            let id = submitted.json::<Submitted>().await?.id;
+            poll_job(client, &jobs, &id, api_key).await
+        }
+        400 | 404 => answer(send_file(client, url, api_key, &file_path).await?).await,
+        _ => answer(submitted).await,
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Submitted {
+    id: String,
+}
+
+/// How often a running job is asked after, unless the server says otherwise.
+const POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn send_file(
+    client: &ClientWithMiddleware,
+    url: url::Url,
+    api_key: &str,
+    file_path: &Path,
+) -> Result<reqwest::Response, Error> {
+    let file = tokio::fs::File::open(file_path)
         .await
         .map_err(|e| Error::AudioProcessing(format!("failed to open file: {e}")))?;
     let content_length = file
@@ -82,16 +112,44 @@ async fn do_transcribe_file(
         .await
         .map_err(|e| Error::AudioProcessing(format!("failed to inspect file: {e}")))?
         .len();
-
-    let response = client
+    Ok(client
         .post(url.to_string())
         .header("Authorization", format!("Bearer {api_key}"))
-        .header("Content-Type", mime_type_from_extension(&file_path))
+        .header("Content-Type", mime_type_from_extension(file_path))
         .header("Content-Length", content_length)
         .body(file)
         .send()
-        .await?;
+        .await?)
+}
 
+/// Asks after a job until it ends. A failed ask is a passing network error, so it asks again;
+/// the caller's timeout bounds the whole wait.
+async fn poll_job(
+    client: &ClientWithMiddleware,
+    jobs: &url::Url,
+    id: &str,
+    api_key: &str,
+) -> Result<BatchResponse, Error> {
+    let mut url = jobs.clone();
+    url.set_query(None);
+    append_path_if_missing(&mut url, id);
+    loop {
+        tokio::time::sleep(POLL).await;
+        let Ok(response) = client
+            .get(url.as_str())
+            .header("Authorization", format!("Bearer {api_key}"))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if response.status().as_u16() != 202 {
+            return answer(response).await;
+        }
+    }
+}
+
+async fn answer(response: reqwest::Response) -> Result<BatchResponse, Error> {
     let status = response.status();
     if status.is_success() {
         Ok(response.json().await?)
@@ -110,6 +168,76 @@ mod tests {
 
     use super::*;
     use crate::http_client::create_client;
+
+    #[tokio::test]
+    async fn submits_a_job_and_polls_until_it_ends() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "id": "chunk_rec_1"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(202))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "metadata": { "duration": 1 },
+                "results": { "channels": [] }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/listen"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let response = do_transcribe_file(
+            &create_client(),
+            &server.uri(),
+            "test-key",
+            &ListenParams::default(),
+            takeaway_data::english_1::AUDIO_PATH.into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.metadata["duration"], 1);
+    }
+
+    #[tokio::test]
+    async fn sends_the_old_way_to_a_server_without_jobs() {
+        let server = MockServer::start().await;
+        Mock::given(path("/jobs"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/listen"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "metadata": {},
+                "results": { "channels": [] }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        do_transcribe_file(
+            &create_client(),
+            &server.uri(),
+            "test-key",
+            &ListenParams::default(),
+            takeaway_data::english_1::AUDIO_PATH.into(),
+        )
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn forwards_audio_format_to_proxy() {
