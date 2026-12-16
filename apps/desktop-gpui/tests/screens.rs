@@ -1690,7 +1690,7 @@ fn account_states(
     open(cx, window, Route::Empty);
     capture(cx, window, out, "sidebar-trial");
     let (opened, opening) = futures::channel::oneshot::channel::<()>();
-    cx.update(|cx| account::track_opening(opening, cx));
+    cx.update(|cx| account::track_opening(opening, cx, |_, _| {}));
     capture(cx, window, out, "sidebar-trial-opening");
     open(cx, window, Route::Settings("billing".into()));
     capture(cx, window, out, "settings-billing-trial-opening");

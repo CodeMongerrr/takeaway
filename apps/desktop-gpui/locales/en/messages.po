@@ -2617,3 +2617,9 @@ msgstr "Trial ends {endsOn}"
 
 msgid "Trial ends today"
 msgstr "Trial ends today"
+
+msgid "Free hours used up"
+msgstr "Free hours used up"
+
+msgid "Free trial"
+msgstr "Free trial"

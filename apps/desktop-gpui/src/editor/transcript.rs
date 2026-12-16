@@ -2710,8 +2710,23 @@ impl Render for TranscriptView {
                                         None,
                                         true,
                                     )
-                                    .on_click(|_, _, cx| {
-                                        crate::product::account::open_checkout(cx)
+                                    .map(|button| {
+                                        if crate::product::account::opening_plans(cx) {
+                                            // Reversed so the spinner leads the label.
+                                            button
+                                                .flex_row_reverse()
+                                                .opacity(0.85)
+                                                .cursor_default()
+                                                .child(crate::chat::spinner(
+                                                    "transcript-checkout-spinner",
+                                                    12.,
+                                                    colors.primary_foreground,
+                                                ))
+                                        } else {
+                                            button.on_click(|_, _, cx| {
+                                                crate::product::account::open_checkout(cx)
+                                            })
+                                        }
                                     }),
                                 )
                             })

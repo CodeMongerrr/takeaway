@@ -56,6 +56,11 @@ fn billing_buttons(claims: &account::Claims) -> (bool, bool) {
     (claims.team_id.is_none(), claims.paid())
 }
 
+/// Whether Billing shows the Usage box. A trial's hours already lead its plan card.
+fn show_usage(claims: Option<&account::Claims>) -> bool {
+    !claims.is_some_and(account::Claims::trial)
+}
+
 /// An allowance amount for display. Keys ending in `_seconds` read as time.
 fn amount(key: &str, value: f64) -> String {
     if !key.ends_with("_seconds") {
@@ -715,10 +720,9 @@ impl ProductPane {
         }
         page(crate::i18n::t_resolved("Billing", cx))
             .child(self.plan_card(account, colors, cx))
-            // A trial's hours already lead its plan card.
             .when_some(
                 self.plan_usage(account, colors, cx)
-                    .filter(|_| !account.claims.as_ref().is_some_and(account::Claims::trial)),
+                    .filter(|_| show_usage(account.claims.as_ref())),
                 |view, usage| view.child(usage),
             )
             .children(self.error_notice(colors))
@@ -867,15 +871,26 @@ impl ProductPane {
                                     .flex()
                                     .items_center()
                                     .gap_2()
+                                    // Reversed so the spinner leads the label, as in the sidebar.
                                     .when(account::opening_plans(cx), |view| {
-                                        view.child(crate::chat::spinner(
+                                        view.flex_row_reverse().child(crate::chat::spinner(
                                             "billing-checkout-spinner",
                                             12.,
                                             colors.primary_foreground,
                                         ))
                                     })
                                     // Shares the upgrade flow so every surface shows it opening.
-                                    .on_click(|_, _, cx| account::open_checkout(cx))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.account_ui.error = None;
+                                        cx.notify();
+                                        let pane = cx.weak_entity();
+                                        account::open_checkout_then(cx, move |error, cx| {
+                                            let _ = pane.update(cx, |this, cx| {
+                                                this.account_ui.error = Some(error);
+                                                cx.notify();
+                                            });
+                                        });
+                                    }))
                                     .when(busy, |view| view.opacity(0.5)),
                                 )
                             })
@@ -1053,6 +1068,7 @@ mod tests {
             Some("4 h 56 min of 5 h free")
         );
         assert_eq!(billing_buttons(&trial), (true, false));
+        assert!(!super::show_usage(Some(&trial)));
         // The limit is unknown until the service reports it.
         let unknown = Claims {
             limits: Default::default(),
@@ -1066,11 +1082,13 @@ mod tests {
         };
         assert_eq!(trial_hours_line(&paid, "en"), None);
         assert_eq!(billing_buttons(&paid), (true, true));
+        assert!(super::show_usage(Some(&paid)));
         let free = Claims {
             plan: super::account::NO_PLAN.into(),
             ..Claims::default()
         };
         assert_eq!(billing_buttons(&free), (true, false));
+        assert!(super::show_usage(Some(&free)));
         let seat = Claims {
             plan: "teams".into(),
             status: "active".into(),

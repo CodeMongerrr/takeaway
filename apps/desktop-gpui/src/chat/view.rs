@@ -1115,11 +1115,26 @@ impl ChatView {
                                             .a11y_button(plan.text)
                                             .a11y_language(plan.locale)
                                             .mt_1()
-                                            .underline()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
                                             .font_weight(crate::ui::theme::MEDIUM)
-                                            .cursor_pointer()
-                                            .on_click(|_, _, cx| {
-                                                crate::product::account::open_checkout(cx)
+                                            .map(|plan| {
+                                                if crate::product::account::opening_plans(cx) {
+                                                    plan.child(spinner(
+                                                        "chat-error-plan-spinner",
+                                                        12.,
+                                                        colors.alert_foreground,
+                                                    ))
+                                                } else {
+                                                    plan.underline().cursor_pointer().on_click(
+                                                        |_, _, cx| {
+                                                            crate::product::account::open_checkout(
+                                                                cx,
+                                                            )
+                                                        },
+                                                    )
+                                                }
                                             })
                                             .child(plan.text),
                                     )

@@ -208,13 +208,15 @@ const FOOTER: [(&str, &str, &str); 2] = [
 fn upgrade_message(
     claims: &crate::product::account::Claims,
     now: i64,
+    locale: &str,
 ) -> Option<(String, &'static str)> {
+    let t = |msgid| crate::i18n::t_for(locale, msgid).into_owned();
     if claims.trial_days_left(now).is_some() {
         let line = if !claims.has(crate::product::account::TRANSCRIPTION) {
-            "Free hours used up".to_owned()
+            t("Free hours used up")
         } else {
-            crate::product::account_view::trial_hours_line(claims, "en")
-                .unwrap_or_else(|| "Free trial".to_owned())
+            crate::product::account_view::trial_hours_line(claims, locale)
+                .unwrap_or_else(|| t("Free trial"))
         };
         return Some((line, "Upgrade"));
     }
@@ -222,7 +224,7 @@ fn upgrade_message(
     (claims.plan == crate::product::account::NO_PLAN
         && claims.trial_available == Some(false)
         && claims.no_trial().is_none())
-    .then(|| ("Your trial has ended".to_owned(), "Choose a plan"))
+    .then(|| (t("Your trial has ended"), "Choose a plan"))
 }
 
 fn upgrade_card(colors: Theme, cx: &mut Context<WorkspaceView>) -> Option<gpui::Div> {
@@ -231,11 +233,12 @@ fn upgrade_card(colors: Theme, cx: &mut Context<WorkspaceView>) -> Option<gpui::
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64);
     let claims = account.claims.as_ref()?;
-    let (line, action) = upgrade_message(claims, now)?;
+    let locale = crate::i18n::current_locale(cx);
+    let (line, action) = upgrade_message(claims, now, locale)?;
     let ends = claims
         .period_end
         .filter(|_| claims.trial_days_left(now).is_some())
-        .map(|end| crate::product::trial::ends_line_for(crate::i18n::current_locale(cx), end, now));
+        .map(|end| crate::product::trial::ends_line_for(locale, end, now));
     let opening = crate::product::account::opening_plans(cx);
     let action = crate::i18n::t_resolved(if opening { "Opening plans…" } else { action }, cx);
     Some(
@@ -679,7 +682,7 @@ mod upgrade_tests {
             ..Default::default()
         };
         assert_eq!(
-            super::upgrade_message(&used_up, now),
+            super::upgrade_message(&used_up, now, "en"),
             Some(("Free hours used up".into(), "Upgrade"))
         );
         let trial = Claims {
@@ -687,7 +690,7 @@ mod upgrade_tests {
             ..used_up
         };
         assert_eq!(
-            super::upgrade_message(&trial, now),
+            super::upgrade_message(&trial, now, "en"),
             Some(("Free trial".into(), "Upgrade"))
         );
         let trial = Claims {
@@ -695,7 +698,7 @@ mod upgrade_tests {
             ..trial
         };
         assert_eq!(
-            super::upgrade_message(&trial, now),
+            super::upgrade_message(&trial, now, "en"),
             Some(("4 h 56 min of 5 h free".into(), "Upgrade"))
         );
         let ended = Claims {
@@ -704,7 +707,7 @@ mod upgrade_tests {
             ..Default::default()
         };
         assert_eq!(
-            super::upgrade_message(&ended, now),
+            super::upgrade_message(&ended, now, "en"),
             Some(("Your trial has ended".into(), "Choose a plan"))
         );
         let refused = Claims {
@@ -715,13 +718,13 @@ mod upgrade_tests {
             }),
             ..ended
         };
-        assert_eq!(super::upgrade_message(&refused, now), None);
+        assert_eq!(super::upgrade_message(&refused, now, "en"), None);
         let paid = Claims {
             plan: "medium".into(),
             status: "active".into(),
             ..Default::default()
         };
-        assert_eq!(super::upgrade_message(&paid, now), None);
+        assert_eq!(super::upgrade_message(&paid, now, "en"), None);
     }
 }
 

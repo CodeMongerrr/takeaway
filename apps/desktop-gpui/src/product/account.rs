@@ -66,11 +66,16 @@ pub fn limit_message(error: &str) -> Option<String> {
 
 /// Opens checkout in the browser. The account refreshes on its own while payment finishes.
 pub fn open_checkout(cx: &mut App) {
+    open_checkout_then(cx, |_, _| {});
+}
+
+/// Opens checkout like [`open_checkout`], handing a failure to `on_error` for a page that shows it.
+pub fn open_checkout_then(cx: &mut App, on_error: impl FnOnce(String, &mut App) + 'static) {
     if let Some(account) = cx
         .try_global::<crate::application_services::PlatformAccount>()
         .cloned()
     {
-        track_opening(account.billing(true), cx);
+        track_opening(account.billing(true), cx, on_error);
     }
 }
 
@@ -100,6 +105,7 @@ const OPENING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub fn track_opening<E: std::fmt::Display + Send + 'static>(
     open: impl std::future::Future<Output = Result<(), E>> + Send + 'static,
     cx: &mut App,
+    on_error: impl FnOnce(String, &mut App) + 'static,
 ) {
     // A second click while the first is opening would open checkout twice.
     if opening_plans(cx) {
@@ -112,17 +118,24 @@ pub fn track_opening<E: std::fmt::Display + Send + 'static>(
         .spawn(async move { open.await.map_err(|error| error.to_string()) });
     let timeout = cx.background_executor().timer(OPENING_TIMEOUT);
     cx.spawn(async move |cx| {
-        match futures::future::select(open, timeout).await {
+        let failed = match futures::future::select(open, timeout).await {
             futures::future::Either::Left((Err(error), _)) => {
-                tracing::warn!(%error, "checkout did not open")
+                tracing::warn!(%error, "checkout did not open");
+                Some(error)
             }
-            futures::future::Either::Left((Ok(()), _)) => {}
+            futures::future::Either::Left((Ok(()), _)) => None,
             // The browser may still open; only the spinner gives up.
-            futures::future::Either::Right((_, open)) => open.detach(),
-        }
+            futures::future::Either::Right((_, open)) => {
+                open.detach();
+                None
+            }
+        };
         cx.update(|cx| {
             cx.set_global(OpeningPlans(false));
             cx.refresh_windows();
+            if let Some(error) = failed {
+                on_error(error, cx);
+            }
         });
     })
     .detach();
@@ -494,12 +507,26 @@ mod tests {
     ) {
         let opening = |cx: &mut gpui::TestAppContext| cx.update(|cx| opening_plans(cx));
         for result in [Ok(()), Err("offline")] {
-            cx.update(|cx| track_opening(async move { result }, cx));
+            let reported = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let report = reported.clone();
+            cx.update(|cx| {
+                track_opening(async move { result }, cx, move |error, _| {
+                    *report.borrow_mut() = Some(error)
+                })
+            });
             assert!(opening(cx));
             cx.run_until_parked();
             assert!(!opening(cx));
+            // Billing shows the failure instead of quietly going back to Choose a plan.
+            assert_eq!(reported.borrow().as_deref(), result.err());
         }
-        cx.update(|cx| track_opening(futures::future::pending::<Result<(), &str>>(), cx));
+        cx.update(|cx| {
+            track_opening(
+                futures::future::pending::<Result<(), &str>>(),
+                cx,
+                |_, _| panic!("a stalled open is not a failure"),
+            )
+        });
         cx.run_until_parked();
         assert!(opening(cx));
         cx.executor().advance_clock(OPENING_TIMEOUT);
