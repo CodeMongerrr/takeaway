@@ -1271,7 +1271,8 @@ impl LibraryView {
                 .top_0()
                 .left_0()
                 .right_0()
-                .bg(colors.background)
+                // The page surface, so the pinned heading masks rows without a tinted block.
+                .bg(colors.card)
         };
         // The heading, its `pb_1` and the hairline.
         let pinned = px(HEADING_HEIGHT + 5.);
@@ -1303,7 +1304,6 @@ fn heading(label: Arc<str>, colors: Theme) -> gpui::Div {
         .pl_3()
         .flex()
         .items_end()
-        .bg(colors.background)
         // A quiet label, so the notes are what the eye lands on.
         .text_color(colors.muted_foreground)
         .font_weight(crate::ui::theme::MEDIUM)
@@ -1534,10 +1534,10 @@ impl Render for LibraryView {
             .when_some(now_indicator, |view, layer| view.child(layer))
             // Rows fade out at both clipped edges rather than being cut by a hard line.
             .when(offset > px(0.), |view| {
-                view.child(crate::ui::scroll::edge_fade(true, colors.background).top(covered))
+                view.child(crate::ui::scroll::edge_fade(true, colors.card).top(covered))
             })
             .when(remaining > px(0.5), |view| {
-                view.child(crate::ui::scroll::edge_fade(false, colors.background))
+                view.child(crate::ui::scroll::edge_fade(false, colors.card))
             })
             .when_some(sticky, |view, (sticky, _)| view.child(sticky))
             .when_some(chips, |view, chips| view.child(chips))
@@ -1606,6 +1606,16 @@ impl Render for LibraryView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_headings_have_no_fill_of_their_own() {
+        // Light Paper's background is cream but the list sits on the card surface, so a
+        // filled heading showed as a short tinted block behind "Today".
+        for colors in [Theme::light(), Theme::dark()] {
+            let mut label = heading("Today".into(), colors);
+            assert!(gpui::Styled::style(&mut label).background.is_none());
+        }
+    }
 
     #[gpui::test]
     fn opening_a_note_scrolls_only_a_hidden_timeline_row_into_view(cx: &mut gpui::TestAppContext) {
