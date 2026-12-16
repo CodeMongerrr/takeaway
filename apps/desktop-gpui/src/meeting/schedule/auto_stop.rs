@@ -514,7 +514,14 @@ mod tests {
     #[test]
     fn a_quiet_non_meeting_app_never_becomes_a_trigger() {
         let memos = MicApp::new("com.apple.VoiceMemos", "Voice Memos");
-        assert!(adopt_quiet_meeting_apps(&[], &[memos.id.clone()], &[memos]).is_empty());
+        assert!(
+            adopt_quiet_meeting_apps(
+                &[],
+                std::slice::from_ref(&memos.id),
+                std::slice::from_ref(&memos)
+            )
+            .is_empty()
+        );
     }
 
     #[gpui::test]

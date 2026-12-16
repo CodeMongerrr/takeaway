@@ -355,7 +355,8 @@ impl Navigation {
                 .take(tab.cursor)
                 .filter(|(route, _)| route.same_resource(resource))
                 .count();
-            tab.history.retain(|(route, _)| !route.same_resource(resource));
+            tab.history
+                .retain(|(route, _)| !route.same_resource(resource));
             for (_, origin) in &mut tab.history {
                 if origin
                     .as_ref()

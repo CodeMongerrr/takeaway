@@ -1032,7 +1032,10 @@ mod tests {
         assert_eq!(unused_path(first.clone()), first);
         std::fs::write(&first, "one").unwrap();
         let second = unused_path(first.clone());
-        assert_eq!(second, directory.path().join("Sync 2026-11-17 17.51.28 (2).md"));
+        assert_eq!(
+            second,
+            directory.path().join("Sync 2026-11-17 17.51.28 (2).md")
+        );
         std::fs::write(&second, "two").unwrap();
         assert_eq!(
             unused_path(first),

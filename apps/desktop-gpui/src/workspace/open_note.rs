@@ -4493,7 +4493,9 @@ mod tests {
             note.rename(cx);
         });
         settle(cx, |cx| note.read_with(cx, |note, _| !note.busy));
-        note.read_with(cx, |note, _| assert!(note.message.is_empty(), "{}", note.message));
+        note.read_with(cx, |note, _| {
+            assert!(note.message.is_empty(), "{}", note.message)
+        });
         let stored = execute(
             &fixture.runtime,
             "SELECT title FROM sessions WHERE id = ?",
@@ -4505,9 +4507,7 @@ mod tests {
     /// A note keeps its skeleton until its details arrive instead of flashing an empty body; a
     /// note with no content shows its body at once so its memo editor can take focus.
     #[gpui::test]
-    fn an_opening_note_shows_the_skeleton_until_its_details_arrive(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn an_opening_note_shows_the_skeleton_until_its_details_arrive(cx: &mut gpui::TestAppContext) {
         let (fixture, cx) = summary_fixture(cx, "Sync", &["summary"]);
         let note = fixture.note.clone();
         let mut empty = fixture.open.clone();
@@ -4529,6 +4529,8 @@ mod tests {
         missing.summary.id = SessionId("missing".into());
         missing.summary.has_content = true;
         note.update(cx, |note, cx| note.show(missing, cx));
-        settle(cx, |cx| !note.read_with(cx, |note, _| note.details_pending()));
+        settle(cx, |cx| {
+            !note.read_with(cx, |note, _| note.details_pending())
+        });
     }
 }

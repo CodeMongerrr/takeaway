@@ -172,7 +172,7 @@ fn duration_label(ms: i64) -> Option<String> {
     let minutes = (ms + 30_000) / 60_000;
     match seconds {
         ..=0 => None,
-        ..60 => Some(format!("{seconds}s")),
+        1..60 => Some(format!("{seconds}s")),
         _ if minutes >= 60 => Some(format!("{}h {}m", minutes / 60, minutes % 60)),
         _ => Some(format!("{minutes}m")),
     }
@@ -432,16 +432,16 @@ mod tests {
         );
         let org = render_text(&input, Format::Org);
         assert!(org.contains("* My notes\n** Mine"), "{org}");
-        assert!(
-            org.contains("* Notes\n** Discussion\n*** Detail"),
-            "{org}"
-        );
+        assert!(org.contains("* Notes\n** Discussion\n*** Detail"), "{org}");
     }
 
     #[test]
     fn nest_headings_skips_fenced_code_and_closes_level_gaps() {
         assert_eq!(
-            nest_headings("## Plan\n```sh\n# install deps\n```\n### Step\n~~~\n## kept\n~~~\n", 2),
+            nest_headings(
+                "## Plan\n```sh\n# install deps\n```\n### Step\n~~~\n## kept\n~~~\n",
+                2
+            ),
             "### Plan\n```sh\n# install deps\n```\n#### Step\n~~~\n## kept\n~~~\n"
         );
         assert_eq!(nest_headings("#hashtag\ntext", 2), "#hashtag\ntext");

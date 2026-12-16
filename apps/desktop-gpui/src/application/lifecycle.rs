@@ -5179,9 +5179,10 @@ mod tests {
                     .current_route()
             })
         };
-        wait_until(cx, |cx| {
-            matches!(route(cx), crate::workspace::navigation::Route::Session(id) if id != fixture.session_id)
-        });
+        wait_until(
+            cx,
+            |cx| matches!(route(cx), crate::workspace::navigation::Route::Session(id) if id != fixture.session_id),
+        );
         assert!(product_route(&fixture, cx).is_none());
         let _ = futures::executor::block_on(fixture.runtime.shutdown());
     }
