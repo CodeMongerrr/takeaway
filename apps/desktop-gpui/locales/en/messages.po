@@ -62,6 +62,9 @@ msgstr "A little more history will help"
 msgid "A to Z"
 msgstr "A to Z"
 
+msgid "About you"
+msgstr "About you"
+
 msgid "Add a work or school email"
 msgstr "Add a work or school email"
 
@@ -203,6 +206,9 @@ msgstr "Coming up"
 
 msgid "Delete this recording for good?"
 msgstr "Delete this recording for good?"
+
+msgid "Delete “{title}”?"
+msgstr "Delete “{title}”?"
 
 msgid "Five free hours are ready. Add a work or school email and get thirty."
 msgstr "Five free hours are ready. Add a work or school email and get thirty."
@@ -867,11 +873,17 @@ msgstr "General"
 msgid "Recording stopped"
 msgstr "Recording stopped"
 
+msgid "Searching…"
+msgstr "Searching…"
+
 msgid "See plans"
 msgstr "See plans"
 
 msgid "Stop recording and quit?"
 msgstr "Stop recording and quit?"
+
+msgid "Takeaway's AI sees this when you mention yourself in chat."
+msgstr "Takeaway's AI sees this when you mention yourself in chat."
 
 msgid "This email can't start a hosted trial"
 msgstr "This email can't start a hosted trial"
@@ -887,6 +899,9 @@ msgstr "Waiting to transcribe"
 
 msgid "Waiting to transcribe. Sign in to start."
 msgstr "Waiting to transcribe. Sign in to start."
+
+msgid "Waiting to transcribe. You're offline, so it starts when you're back online."
+msgstr "Waiting to transcribe. You're offline, so it starts when you're back online."
 
 msgid "We'll send a link. Your trial grows once you tap it."
 msgstr "We'll send a link. Your trial grows once you tap it."

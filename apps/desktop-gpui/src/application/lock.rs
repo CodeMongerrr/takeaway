@@ -25,6 +25,15 @@ pub const OPEN_APP: &str = "open";
 pub const LOCK_NOTE: &str = "lock this note";
 pub const UNLOCK_NOTE: &str = "unlock this note";
 
+/// The reason for deleting `count` notes, one of them or more locked.
+pub fn delete_reason(count: usize) -> &'static str {
+    if count == 1 {
+        "delete this note"
+    } else {
+        "delete these notes"
+    }
+}
+
 const LOCKED_NOTES_SQL: &str =
     "SELECT json_group_array(id) AS ids FROM sessions WHERE locked = 1 AND deleted_at IS NULL";
 

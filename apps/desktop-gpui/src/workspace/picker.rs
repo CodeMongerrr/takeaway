@@ -9,9 +9,9 @@ use desktop_runtime::{
     SearchRequest, ServiceError, SessionId,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, KeyDownEvent,
-    ListAlignment, ListState, MouseButton, Pixels, Render, SharedString, Subscription, Task,
-    TextRun, Window, div, list, prelude::*, px, svg,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
+    HighlightStyle, KeyDownEvent, ListAlignment, ListState, MouseButton, Pixels, Render,
+    SharedString, StyledText, Subscription, Task, TextRun, Window, div, list, prelude::*, px, svg,
 };
 use serde_json::json;
 
@@ -131,6 +131,8 @@ pub struct NotePicker {
     content: Vec<(Note, Arc<str>)>,
     content_query: String,
     content_task: Option<Task<()>>,
+    /// Content search for `content_query` has not answered yet.
+    content_pending: bool,
     _subscription: Subscription,
     _locale_subscription: Subscription,
 }
@@ -181,6 +183,7 @@ impl NotePicker {
             content: Vec::new(),
             content_query: String::new(),
             content_task: None,
+            content_pending: false,
             _subscription: subscription,
             _locale_subscription: locale_subscription,
         };
@@ -398,6 +401,7 @@ impl NotePicker {
     /// typing stops. Title matches show at once; these join them when they arrive.
     fn search_content(&mut self, query: String, cx: &mut Context<Self>) {
         self.content_task = None;
+        self.content_pending = !query.is_empty();
         if query.is_empty() {
             return;
         }
@@ -421,33 +425,43 @@ impl NotePicker {
                     ..SearchOptions::default()
                 },
             };
-            let Ok(result) =
-                crate::chat::search::query(&runtime, request, CancellationToken::new()).await
-            else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.content_query != query {
-                    return;
-                }
-                this.content = result
-                    .hits
-                    .into_iter()
-                    .filter_map(|hit| {
-                        let route = Route::Session(SessionId(hit.document.id.as_str().into()));
-                        let note = this.notes.iter().find(|note| note.route == route)?.clone();
-                        let line = hit
-                            .content_snippet
-                            .map(|snippet| snippet.fragment)
-                            .unwrap_or_default();
-                        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-                        Some((note, Arc::from(line)))
-                    })
-                    .take(8)
-                    .collect();
-                this.refilter(true, cx);
-            });
+            let result =
+                crate::chat::search::query(&runtime, request, CancellationToken::new()).await;
+            let _ = this.update(cx, |this, cx| this.content_answered(&query, result, cx));
         }));
+    }
+
+    /// Takes content search's answer for `query`, unless the query has moved on since.
+    fn content_answered(
+        &mut self,
+        query: &str,
+        result: desktop_runtime::Result<desktop_runtime::SearchResult>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.content_query != query {
+            return;
+        }
+        self.content_pending = false;
+        let Ok(result) = result else {
+            cx.notify();
+            return;
+        };
+        self.content = result
+            .hits
+            .into_iter()
+            .filter_map(|hit| {
+                let route = Route::Session(SessionId(hit.document.id.as_str().into()));
+                let note = self.notes.iter().find(|note| note.route == route)?.clone();
+                let line = hit
+                    .content_snippet
+                    .map(|snippet| snippet.fragment)
+                    .unwrap_or_default();
+                let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                Some((note, Arc::from(line)))
+            })
+            .take(8)
+            .collect();
+        self.refilter(true, cx);
     }
 
     fn select(&mut self, movement: Move) {
@@ -564,7 +578,17 @@ impl NotePicker {
                     } else {
                         note.title.clone().into()
                     };
-                    let snippet = SharedString::from(snippet.to_string());
+                    let bold = HighlightStyle {
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        color: Some(colors.foreground),
+                        ..HighlightStyle::default()
+                    };
+                    let snippet = StyledText::new(SharedString::from(snippet.to_string()))
+                        .with_highlights(
+                            search::match_ranges(snippet, &self.content_query)
+                                .into_iter()
+                                .map(|range| (range, bold)),
+                        );
                     return div()
                         .id(index)
                         .a11y_option(title.clone(), self.selected == Some(index))
@@ -826,7 +850,7 @@ impl Render for NotePicker {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismiss)))
             });
         let results = if self.rows.is_empty() {
-            let empty_text = crate::i18n::t_resolved("No results found.", cx);
+            let empty_text = crate::i18n::t_resolved(search::empty_text(self.content_pending), cx);
             div()
                 .p_2()
                 .child(crate::i18n::locale_scope(
@@ -928,5 +952,68 @@ impl Render for NotePicker {
                     ),
             );
         crate::ui::motion::fade("open-note-fade", dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    fn empty_text(picker: &Entity<NotePicker>, cx: &mut TestAppContext) -> &'static str {
+        picker.read_with(cx, |picker, _| search::empty_text(picker.content_pending))
+    }
+
+    fn type_query(picker: &Entity<NotePicker>, query: &str, cx: &mut TestAppContext) {
+        picker.update(cx, |picker, cx| {
+            picker
+                .input
+                .update(cx, |input, cx| input.set_text(query.into(), cx));
+            picker.refilter(false, cx);
+        });
+    }
+
+    fn wait_answered(picker: &Entity<NotePicker>, cx: &mut TestAppContext) {
+        for _ in 0..1000 {
+            // Past the typing pause before content search runs.
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            if !picker.read_with(cx, |picker, _| picker.content_pending) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn says_searching_until_content_search_answers_or_fails(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let picker = cx.new(|cx| NotePicker::new(runtime.clone(), cx));
+
+        type_query(&picker, "roadmap", cx);
+        assert_eq!(empty_text(&picker, cx), "Searching…");
+        wait_answered(&picker, cx);
+        assert_eq!(empty_text(&picker, cx), "No results found.");
+
+        // An answer for a query the user has typed past leaves the new one searching.
+        type_query(&picker, "budget", cx);
+        picker.update(cx, |picker, cx| {
+            picker.content_answered("roadmap", Err(ServiceError::Closed), cx)
+        });
+        assert_eq!(empty_text(&picker, cx), "Searching…");
+
+        // A failed search stops saying Searching….
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+        type_query(&picker, "hiring", cx);
+        assert_eq!(empty_text(&picker, cx), "Searching…");
+        wait_answered(&picker, cx);
+        assert_eq!(empty_text(&picker, cx), "No results found.");
     }
 }

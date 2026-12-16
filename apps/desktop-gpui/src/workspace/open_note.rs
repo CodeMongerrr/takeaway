@@ -1228,11 +1228,12 @@ impl NoteView {
         self.current.as_ref().map(|session| &session.summary.id)
     }
 
-    /// `Some(sign_in)` while this note's recording waits to be transcribed.
-    fn waiting_to_transcribe(&self, cx: &gpui::App) -> Option<bool> {
+    /// `Some((sign_in, note))` while this note's recording waits to be transcribed.
+    fn waiting_to_transcribe(&self, cx: &gpui::App) -> Option<(bool, &'static str)> {
         self.session_id()
             .filter(|_| self.mode == SessionMode::Inactive)
             .and_then(|session| crate::application::retry::Waiting::of(session, cx))
+            .map(|waiting| (waiting.sign_in, waiting.note()))
     }
 
     /// The shown note's memo and summary editors.
@@ -3627,15 +3628,8 @@ impl Render for NoteView {
             .when_some(
                 self.waiting_to_transcribe(cx)
                     .filter(|_| self.message.is_empty()),
-                |view, sign_in| {
-                    let text = crate::i18n::t(
-                        if sign_in {
-                            "Waiting to transcribe. Sign in to start."
-                        } else {
-                            "Waiting to transcribe"
-                        },
-                        cx,
-                    );
+                |view, (sign_in, note)| {
+                    let text = crate::i18n::t(note, cx);
                     view.child(
                         div()
                             .id("note-waiting")
