@@ -207,7 +207,7 @@ pub fn theme(window: &Window) -> Theme {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gpui::{Bounds, point, px, rgb, size};
 
     use super::radius;
@@ -240,8 +240,21 @@ mod tests {
         assert_eq!(thin.top_left, px(4.));
     }
 
+    /// `fg` alpha blended onto an opaque `bg`.
+    pub(crate) fn over(fg: gpui::Hsla, bg: gpui::Hsla) -> gpui::Hsla {
+        let (f, b) = (fg.to_rgb(), bg.to_rgb());
+        let mix = |x: f32, y: f32| x * f.a + y * (1. - f.a);
+        gpui::Rgba {
+            r: mix(f.r, b.r),
+            g: mix(f.g, b.g),
+            b: mix(f.b, b.b),
+            a: 1.,
+        }
+        .into()
+    }
+
     /// WCAG 2.1 contrast of `fg` drawn over `bg` (alpha blended onto `bg`).
-    fn contrast(fg: gpui::Hsla, bg: gpui::Hsla) -> f32 {
+    pub(crate) fn contrast(fg: gpui::Hsla, bg: gpui::Hsla) -> f32 {
         fn luminance(c: gpui::Rgba) -> f32 {
             let lin = |v: f32| {
                 if v <= 0.04045 {
@@ -252,16 +265,8 @@ mod tests {
             };
             0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
         }
-        let (f, b) = (fg.to_rgb(), bg.to_rgb());
-        let mix = |x: f32, y: f32| x * f.a + y * (1. - f.a);
-        let f = gpui::Rgba {
-            r: mix(f.r, b.r),
-            g: mix(f.g, b.g),
-            b: mix(f.b, b.b),
-            a: 1.,
-        };
         let (hi, lo) = {
-            let (x, y) = (luminance(f), luminance(b));
+            let (x, y) = (luminance(over(fg, bg).to_rgb()), luminance(bg.to_rgb()));
             (x.max(y), x.min(y))
         };
         (hi + 0.05) / (lo + 0.05)
@@ -274,17 +279,7 @@ mod tests {
             ("dark", super::Theme::dark()),
         ] {
             // The today badge: Ink text on a 14% Ink tint over the page.
-            let today = {
-                let tint = t.primary.opacity(0.14).to_rgb();
-                let page = t.background.to_rgb();
-                let mix = |x: f32, y: f32| x * tint.a + y * (1. - tint.a);
-                gpui::Hsla::from(gpui::Rgba {
-                    r: mix(tint.r, page.r),
-                    g: mix(tint.g, page.g),
-                    b: mix(tint.b, page.b),
-                    a: 1.,
-                })
-            };
+            let today = over(t.primary.opacity(0.14), t.background);
             let text = [
                 ("foreground/background", t.foreground, t.background),
                 ("card-foreground/card", t.card_foreground, t.card),
@@ -334,7 +329,9 @@ mod tests {
             let ui = [
                 ("input/background", t.input, t.background),
                 ("input/card", t.input, t.card),
-                ("primary/background (switch)", t.primary, t.background),
+                // The off switch: an input-coloured knob and rim on a muted track.
+                ("input/muted (switch off)", t.input, t.muted),
+                ("input/popover", t.input, t.popover),
                 ("ring/card", t.ring, t.card),
             ];
             for (pairs, need) in [(&text[..], 4.5), (&ui[..], 3.0)] {

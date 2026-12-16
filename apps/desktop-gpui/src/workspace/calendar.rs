@@ -2897,6 +2897,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn softened_calendar_colours_stay_legible() {
+        use crate::ui::theme::tests::{contrast, over};
+        for colors in [Theme::light(), Theme::dark()] {
+            for hue in [
+                "#ff0000", "#ffff00", "#00ff00", "#0000ff", "#ff00ff", "#2EA468",
+            ] {
+                let color = calendar_color(hue, &colors);
+                let pill = over(color.opacity(0.18), colors.card);
+                for (pair, ratio, need) in [
+                    ("bar/card", contrast(color, colors.card), 3.),
+                    ("check/box", contrast(colors.primary_foreground, color), 3.),
+                    ("text/pill", contrast(colors.foreground, pill), 4.5),
+                ] {
+                    assert!(ratio >= need, "{hue} {pair}: {ratio:.2} < {need}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn calendar_colours_are_softened_for_each_theme() {
         let (paper, night) = (Theme::light(), Theme::dark());
         let green = parse_color("#2EA468").unwrap();
