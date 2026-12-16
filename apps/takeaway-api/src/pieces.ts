@@ -8,16 +8,16 @@
 //
 // failed starts a new try (`<key>.rN`) with a fresh hold. gone after billing re-runs the same try
 // free, at most FREE_RERUNS times, so a transcript the person never got is never paid for twice.
-import {
-  SONIOX,
-  SONIOX_CALL_MS,
-  recordedMessages,
-  removeAtSoniox,
-  twice,
-  zeroReport,
-} from "./index";
+import { recordedMessages, twice, zeroReport } from "./metering";
+import { SONIOX, SONIOX_CALL_MS, removeAtSoniox } from "./soniox";
 
-export type PieceState = "uploading" | "running" | "done" | "delivered" | "failed" | "gone";
+export type PieceState =
+  | "uploading"
+  | "running"
+  | "done"
+  | "delivered"
+  | "failed"
+  | "gone";
 
 export interface PieceRecord {
   user: string;
@@ -66,7 +66,12 @@ export const attemptId = (key: string, n: number) => (n ? `${key}.r${n}` : key);
 /** The piece's own name, from a try's key. */
 export const pieceOf = (id: string) => id.replace(/\.r\d+$/, "");
 
-const ACTIVE: readonly PieceState[] = ["uploading", "running", "done", "delivered"];
+const ACTIVE: readonly PieceState[] = [
+  "uploading",
+  "running",
+  "done",
+  "delivered",
+];
 
 /** The Durable Object's storage, env and a per-piece lock, which settle() runs under. */
 export interface Ctx {
@@ -96,7 +101,13 @@ async function current(ctx: Ctx, id: string) {
  */
 export async function claim(
   ctx: Ctx,
-  input: { user: string; key: string; seconds: number; ref: string; leaseMs: number },
+  input: {
+    user: string;
+    key: string;
+    seconds: number;
+    ref: string;
+    leaseMs: number;
+  },
 ): Promise<Claim> {
   const now = Date.now();
   const last = await ctx.storage.get<PieceRecord>(name(input.key));
@@ -121,10 +132,14 @@ export async function claim(
       return { act: "wait", id: attemptId(last.key, last.n) };
     // Its uploader is gone: take the try over, hold and all.
     next = { ...last, lease: now, leaseMs: input.leaseMs };
-  } else if (last.state === "failed" && !last.free) next = begin(last.n + 1, false);
+  } else if (last.state === "failed" && !last.free)
+    next = begin(last.n + 1, false);
   else if (last.state === "gone" || last.state === "failed")
     // Owed a transcript already paid for: re-run free, a bounded number of times.
-    next = last.freeRuns < FREE_RERUNS ? begin(last.n, true) : begin(last.n + 1, false);
+    next =
+      last.freeRuns < FREE_RERUNS
+        ? begin(last.n, true)
+        : begin(last.n + 1, false);
   else return { act: "wait", id: attemptId(last.key, last.n) };
   await save(ctx, next);
   return {
@@ -144,7 +159,11 @@ export async function admitted(ctx: Ctx, id: string, hold?: string) {
 }
 
 /** Soniox has the job. False when the try ended meanwhile, so the caller deletes what it made. */
-export async function started(ctx: Ctx, id: string, soniox: { job: string; file: string }) {
+export async function started(
+  ctx: Ctx,
+  id: string,
+  soniox: { job: string; file: string },
+) {
   const record = await current(ctx, id);
   if (record?.state !== "uploading") return false;
   await save(ctx, { ...record, state: "running", soniox, lease: undefined });
@@ -177,7 +196,12 @@ async function fail(ctx: Ctx, record: PieceRecord) {
   // Best effort: a hold whose zero report is lost runs out by itself at Platform.
   if (record.hold && !record.billed && !record.free)
     await zeroReport(ctx.env, record.user, record.hold, record.ref, id);
-  await save(ctx, { ...record, state: "failed", soniox: undefined, lease: undefined });
+  await save(ctx, {
+    ...record,
+    state: "failed",
+    soniox: undefined,
+    lease: undefined,
+  });
 }
 
 const sonioxGet = (env: Env, path: string) =>
@@ -190,31 +214,49 @@ const sonioxGet = (env: Env, path: string) =>
  * Brings a piece up to date with Soniox, one call at a time per piece: the only place a try
  * ends, bills or drops its transcript. A Soniox answer it couldn't get changes nothing.
  */
-export function settle(ctx: Ctx, key: string): Promise<PieceRecord | undefined> {
+export function settle(
+  ctx: Ctx,
+  key: string,
+): Promise<PieceRecord | undefined> {
   const run = (ctx.locks.get(key) ?? Promise.resolve())
     .catch(() => {})
     .then(() => settleNow(ctx, key));
   ctx.locks.set(key, run);
-  run.finally(() => ctx.locks.get(key) === run && ctx.locks.delete(key)).catch(() => {});
+  run
+    .finally(() => ctx.locks.get(key) === run && ctx.locks.delete(key))
+    .catch(() => {});
   return run;
 }
 
-async function settleNow(ctx: Ctx, key: string): Promise<PieceRecord | undefined> {
+async function settleNow(
+  ctx: Ctx,
+  key: string,
+): Promise<PieceRecord | undefined> {
   const { env } = ctx;
   let record = await ctx.storage.get<PieceRecord>(name(key));
   if (!record) return undefined;
   const now = Date.now();
-  if (record.state === "uploading" && now - (record.lease ?? 0) >= record.leaseMs) {
+  if (
+    record.state === "uploading" &&
+    now - (record.lease ?? 0) >= record.leaseMs
+  ) {
     await fail(ctx, record);
     return ctx.storage.get<PieceRecord>(name(key));
   }
   if (record.state === "running" && record.soniox) {
     const res = await sonioxGet(env, `transcriptions/${record.soniox.job}`);
     const job = res?.ok
-      ? await res.json<{ status: string; audio_duration_ms?: number }>().catch(() => undefined)
+      ? await res
+          .json<{ status: string; audio_duration_ms?: number }>()
+          .catch(() => undefined)
       : undefined;
     if (job?.status === "completed") {
-      record = { ...record, state: "done", durationMs: job.audio_duration_ms ?? 0, doneAt: now };
+      record = {
+        ...record,
+        state: "done",
+        durationMs: job.audio_duration_ms ?? 0,
+        doneAt: now,
+      };
       await save(ctx, record);
       // The audio leaves Soniox the moment the job ends; the transcript waits for the app.
       await removeAtSoniox(env, `files/${record.soniox!.file}`);
@@ -232,11 +274,23 @@ async function settleNow(ctx: Ctx, key: string): Promise<PieceRecord | undefined
       }
     }
   }
-  if ((record.state === "done" || record.state === "delivered") && !record.billed) {
+  if (
+    (record.state === "done" || record.state === "delivered") &&
+    !record.billed
+  ) {
     const id = attemptId(record.key, record.n);
-    const messages = recordedMessages(env, record.user, id, record.durationMs ?? 0, record.ref, record.hold);
+    const messages = recordedMessages(
+      env,
+      record.user,
+      id,
+      record.durationMs ?? 0,
+      record.ref,
+      record.hold,
+    );
     // Billed only once the send went through; a repeat is dropped by its id.
-    const sent = await twice(() => env.PLATFORM_LEDGER.sendBatch(messages.map((body) => ({ body }))))
+    const sent = await twice(() =>
+      env.PLATFORM_LEDGER.sendBatch(messages.map((body) => ({ body }))),
+    )
       .then(() => true)
       .catch((e) => (console.error("ledger send failed", e), false));
     if (sent) {
@@ -244,8 +298,12 @@ async function settleNow(ctx: Ctx, key: string): Promise<PieceRecord | undefined
       await save(ctx, record);
     }
   }
-  const unread = record.state === "done" && now - (record.doneAt ?? now) > UNDELIVERED_KEEP_MS;
-  const read = record.state === "delivered" && now - (record.deliveredAt ?? now) > DELIVERED_KEEP_MS;
+  const unread =
+    record.state === "done" &&
+    now - (record.doneAt ?? now) > UNDELIVERED_KEEP_MS;
+  const read =
+    record.state === "delivered" &&
+    now - (record.deliveredAt ?? now) > DELIVERED_KEEP_MS;
   // Only once billed: until then the transcript is the proof of work kept for the next send.
   if ((unread || read) && record.billed && record.soniox) {
     if (await removeAtSoniox(env, `transcriptions/${record.soniox.job}`)) {
@@ -268,6 +326,7 @@ export async function settleAll(ctx: Ctx): Promise<boolean> {
       active ||= !!settled && ACTIVE.includes(settled.state);
     } else if (now - record.at > PIECE_TTL_MS) old.push(stored);
   }
-  for (let i = 0; i < old.length; i += 128) await ctx.storage.delete(old.slice(i, i + 128));
+  for (let i = 0; i < old.length; i += 128)
+    await ctx.storage.delete(old.slice(i, i + 128));
   return active;
 }

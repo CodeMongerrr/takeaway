@@ -219,7 +219,10 @@ export interface AppApiRpc {
 
 /** Takeaway's model features. */
 export type AiFeature =
-  "meeting_summary" | "note_title" | "note_chat" | "clean_copy";
+  | "meeting_summary"
+  | "note_title"
+  | "note_chat"
+  | "clean_copy";
 
 /** The Messages API request, minus the model. Platform caps maxTokens per feature from its registry. */
 export interface Generate {
@@ -307,7 +310,9 @@ export type LedgerMessage =
       app: "takeaway";
       userId: string;
       metric:
-        "transcribe_live_seconds" | "transcribe_batch_seconds" | "ai_tokens";
+        | "transcribe_live_seconds"
+        | "transcribe_batch_seconds"
+        | "ai_tokens";
       quantity: number;
       at: string;
       ref?: string;
