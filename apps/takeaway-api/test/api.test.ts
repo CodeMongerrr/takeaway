@@ -18,6 +18,7 @@ import worker, {
   ORPHAN_AGE_MS,
   LONGEST_REQUEST_MS,
   transcribeWait,
+  JOB_CANCEL_MS,
   scoped,
   outputBudget,
 } from "../src/index";
@@ -182,6 +183,20 @@ function fakeSoniox(
         return new Response("in use", { status: 409 });
       return new Response(null, { status: 204 });
     }
+    if (method === "GET" && url.pathname === "/v1/transcriptions")
+      return Response.json({
+        transcriptions: seen.jobs
+          ? [
+              {
+                id: "job_1",
+                created_at: new Date().toISOString(),
+                client_reference_id: seen.request.client_reference_id,
+              },
+            ]
+          : [],
+      });
+    if (method === "GET" && url.pathname === "/v1/files")
+      return Response.json({ files: [] });
     if (url.pathname === "/v1/files") {
       // Parsed as Soniox would, which checks the hand-built multipart body too.
       const form = await new Response(init?.body, {
@@ -199,7 +214,11 @@ function fakeSoniox(
       fail.onPoll?.();
       await fail.until;
       if (fail.processing)
-        return Response.json({ id: "job_1", status: "processing" });
+        return Response.json({
+          id: "job_1",
+          status: "processing",
+          client_reference_id: seen.request.client_reference_id,
+        });
     }
     if (url.pathname === "/v1/transcriptions/job_1" && lostPolls-- > 0)
       throw new DOMException("The operation timed out.", "TimeoutError");
@@ -210,6 +229,7 @@ function fakeSoniox(
         id: "job_1",
         status: "completed",
         audio_duration_ms: seconds * 1000,
+        client_reference_id: seen.request.client_reference_id,
       });
     if (url.pathname === "/v1/transcriptions/job_1/transcript") seen.transcriptReads++;
     if (
@@ -1975,5 +1995,149 @@ describe("Platform v0.25", () => {
     await platform.setAdmit("usr_nr", { ok: false, reason: "no_route" });
     expect((await transcribe("usr_nr")).status).toBe(503);
     expect(soniox.jobs).toBe(0);
+  });
+});
+
+describe("background transcription (phase 2)", () => {
+  const PIECE = "chunk_rec-bg_0";
+  const start = (userId: string, body: Uint8Array = SECOND) =>
+    call("/stt/jobs?meeting_id=m-bg", {
+      method: "POST",
+      headers: { "content-type": "audio/mpeg", "x-takeaway-chunk": PIECE },
+      claims: { sub: userId },
+      body,
+    });
+  const poll = (userId: string, id = PIECE) =>
+    call(`/stt/jobs/${id}`, { claims: { sub: userId } });
+  const webhook = (secret: string) =>
+    exports.default.fetch(
+      new Request(`${ORIGIN}/soniox/webhook`, {
+        method: "POST",
+        headers: { "x-takeaway-webhook": secret, "content-type": "application/json" },
+        body: JSON.stringify({ id: "job_1", status: "completed" }),
+      }),
+    );
+  async function usage(userId: string, count: number) {
+    await ledger(userId, count);
+    await new Promise((done) => setTimeout(done, 200));
+    return (await platform.received(userId))
+      .filter((m) => m.kind === "usage")
+      .map((m) => [m.id, m.quantity]);
+  }
+
+  it("answer 202 at once, keep the job at Soniox while it runs, and bill it once it's read", async () => {
+    const job = { processing: true };
+    const soniox = fakeSoniox(60, job);
+    const res = await start("usr_bg");
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ id: PIECE });
+    expect(soniox.request).toMatchObject({
+      client_reference_id: `usr_bg/${PIECE}`,
+      webhook_url: `${ORIGIN}/soniox/webhook`,
+      webhook_auth_header_name: "x-takeaway-webhook",
+      webhook_auth_header_value: "whsec_test",
+    });
+    expect(soniox.deleted).toEqual([]);
+    expect((await poll("usr_bg")).status).toBe(202);
+    job.processing = false;
+    const done = await poll("usr_bg");
+    expect(done.status).toBe(200);
+    expect(((await done.json()) as any).results.channels[0].alternatives[0].transcript).toBe(
+      "Hello, Falcon",
+    );
+    // The audio leaves Soniox the moment the job ends; the transcript waits for the app.
+    expect(soniox.deleted).toEqual(["/v1/files/file_1"]);
+    // Read again after a lost answer: the same transcript, billed once.
+    expect((await poll("usr_bg")).status).toBe(200);
+    expect(await usage("usr_bg", 2)).toEqual([[PIECE, 60]]);
+  });
+
+  it("give user B a 404 for user A's job", async () => {
+    fakeSoniox(60);
+    expect((await start("usr_bg_a")).status).toBe(202);
+    expect((await poll("usr_bg_b")).status).toBe(404);
+    expect((await poll("usr_bg_a")).status).toBe(200);
+  });
+
+  it("bill on Soniox's callback, and refuse a callback without the secret", async () => {
+    const soniox = fakeSoniox(60);
+    expect((await start("usr_bg_hook")).status).toBe(202);
+    expect((await webhook("wrong")).status).toBe(404);
+    expect((await webhook("whsec_test")).status).toBe(204);
+    expect(await usage("usr_bg_hook", 2)).toEqual([[PIECE, 60]]);
+    await vi.waitFor(() => expect(soniox.deleted).toEqual(["/v1/files/file_1"]));
+  });
+
+  it("survive a sleep: the app sends the same piece again and gets the running job, not a second one", async () => {
+    const job = { processing: true };
+    const soniox = fakeSoniox(60, job);
+    expect((await start("usr_bg_sleep")).status).toBe(202);
+    expect((await start("usr_bg_sleep")).status).toBe(202);
+    expect(soniox.jobs).toBe(1);
+    expect(await platform.asked("usr_bg_sleep")).toHaveLength(1);
+    job.processing = false;
+    expect((await poll("usr_bg_sleep")).status).toBe(200);
+    expect(await usage("usr_bg_sleep", 2)).toEqual([[PIECE, 60]]);
+  });
+
+  it("settle a job whose callback was lost on the sweep, and delete its transcript once read", async () => {
+    const soniox = fakeSoniox(60);
+    expect((await start("usr_bg_sweep")).status).toBe(202);
+    await sweepSoniox(env);
+    expect(await usage("usr_bg_sweep", 2)).toEqual([[PIECE, 60]]);
+    expect((await poll("usr_bg_sweep")).status).toBe(200);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now + 11 * 60_000);
+    await sweepSoniox(env);
+    expect(soniox.deleted).toContain("/v1/transcriptions/job_1");
+  });
+
+  it("cancel a job Soniox hasn't finished in 2 hours, bill nothing, and run the retry under a fresh hold", async () => {
+    const job = { processing: true };
+    const soniox = fakeSoniox(60, job);
+    expect((await start("usr_bg_late")).status).toBe(202);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now + JOB_CANCEL_MS + 60_000);
+    const res = await poll("usr_bg_late");
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "provider_down" });
+    expect(soniox.deleted.sort()).toEqual(["/v1/files/file_1", "/v1/transcriptions/job_1"]);
+    vi.restoreAllMocks();
+    fakeSoniox(60);
+    expect(await (await start("usr_bg_late")).json()).toEqual({ id: `${PIECE}.r1` });
+    expect((await poll("usr_bg_late", `${PIECE}.r1`)).status).toBe(200);
+    expect(await usage("usr_bg_late", 3)).toEqual([
+      [`${PIECE}:0`, 0],
+      [`${PIECE}.r1`, 60],
+    ]);
+  });
+
+  it("bill nothing when Soniox refuses the job, and answer 502", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+      new URL(String(input)).pathname === "/v1/files" && init?.method === "POST"
+        ? Response.json({ id: "file_1" })
+        : new Response("down", { status: 503 }),
+    );
+    expect((await start("usr_bg_5xx")).status).toBe(502);
+    expect(await usage("usr_bg_5xx", 1)).toEqual([[`${PIECE}:0`, 0]]);
+  });
+
+  it("keep a finished job billed once when reading its transcript fails, and read it later", async () => {
+    fakeSoniox(60, { transcript: 1 });
+    expect((await start("usr_bg_fetch")).status).toBe(202);
+    expect((await poll("usr_bg_fetch")).status).toBe(502);
+    expect((await poll("usr_bg_fetch")).status).toBe(200);
+    expect(await usage("usr_bg_fetch", 2)).toEqual([[PIECE, 60]]);
+  });
+
+  it("want a named piece", async () => {
+    fakeSoniox(60);
+    const res = await call("/stt/jobs", {
+      method: "POST",
+      headers: { "content-type": "audio/mpeg" },
+      claims: { sub: "usr_bg_unnamed" },
+      body: SECOND,
+    });
+    expect(res.status).toBe(400);
   });
 });

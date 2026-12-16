@@ -73,6 +73,28 @@ const JWKS_REFETCH_MS = 60_000;
 const CHUNK_KEY = /^chunk_[\w.:-]{1,104}$/;
 // A try's `.rN` keeps it within Platform's 120 for any N under a million.
 
+/** The header Soniox sends back on its callback, carrying SONIOX_WEBHOOK_SECRET. */
+const WEBHOOK_HEADER = "x-takeaway-webhook";
+/** A background job Soniox hasn't finished by then is cancelled, and nothing is billed. */
+export const JOB_CANCEL_MS = 2 * 3600_000;
+/** How long a finished transcript waits at Soniox for the app to read it again. */
+const DELIVERED_KEEP_MS = 10 * 60_000;
+
+/** A piece transcribed in the background, by its try's key. Never anything a person said. */
+export interface Job {
+  /** Soniox's ids. The file goes once the job ends; the transcript once the app has read it. */
+  soniox: string;
+  file: string;
+  hold?: string;
+  ref: string;
+  at: number;
+  state: "running" | "done" | "failed";
+  /** Billed audio length, in milliseconds, once done. */
+  durationMs?: number;
+  /** When the app first read the transcript. */
+  delivered?: number;
+}
+
 /** The latest try of one piece, by its key. */
 interface Attempt {
   n: number;
@@ -140,7 +162,10 @@ export class UserState extends DurableObject<Env> {
     // A record from before revocationUntil was kept expires on its first alarm, as it always did.
     if (!until || until <= now)
       await this.ctx.storage.delete(["revocation", "revocationUntil"]);
-    const tries = await this.ctx.storage.list<Attempt>({ prefix: "chunk:" });
+    const tries = new Map([
+      ...(await this.ctx.storage.list<Attempt>({ prefix: "chunk:" })),
+      ...(await this.ctx.storage.list<Attempt>({ prefix: "job:" })),
+    ]);
     const old = [...tries].filter(([, t]) => t.at < now - ATTEMPT_TTL_MS);
     for (let i = 0; i < old.length; i += 128)
       await this.ctx.storage.delete(old.slice(i, i + 128).map(([name]) => name));
@@ -167,6 +192,34 @@ export class UserState extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(Date.now() + 86_400_000);
     }
     return n ? `${key}.r${n}` : key;
+  }
+
+  /** This user's background job for a try, if it has one. Another user's id finds nothing. */
+  async job(id: string): Promise<Job | undefined> {
+    return this.ctx.storage.get<Job>(`job:${id}`);
+  }
+
+  async putJob(id: string, job: Job) {
+    await this.ctx.storage.put(`job:${id}`, job);
+    if ((await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + 86_400_000);
+  }
+
+  /**
+   * Ends a running job once: the job as it was when this call ended it, or null when it had
+   * already ended, so a callback, a poll and the sweep racing each other bill it once.
+   */
+  async endJob(id: string, state: "done" | "failed", durationMs = 0) {
+    const job = await this.ctx.storage.get<Job>(`job:${id}`);
+    if (!job || job.state !== "running") return null;
+    await this.ctx.storage.put(`job:${id}`, { ...job, state, durationMs });
+    return job;
+  }
+
+  async jobDelivered(id: string) {
+    const job = await this.ctx.storage.get<Job>(`job:${id}`);
+    if (job && !job.delivered)
+      await this.ctx.storage.put(`job:${id}`, { ...job, delivered: Date.now() });
   }
 
   /** The try `attempt` of `key` was ended with a zero report. */
@@ -360,6 +413,34 @@ export function toWords(tokens: SonioxToken[]): Word[] {
   }));
 }
 
+/** The transcript in the file-transcript shape the apps read. */
+function transcriptResponse(tokens: SonioxToken[], seconds: number): Response {
+  const words = toWords(tokens);
+  const confidence = words.length
+    ? words.reduce((sum, word) => sum + word.confidence, 0) / words.length
+    : 0;
+  return Response.json({
+    metadata: { duration: seconds, channels: 1 },
+    results: {
+      channels: [
+        {
+          alternatives: [
+            {
+              // Soniox's own spacing, so Chinese and Japanese read without gaps.
+              transcript: tokens
+                .map((token) => token.text)
+                .join("")
+                .trim(),
+              confidence,
+              words,
+            },
+          ],
+        },
+      ],
+    },
+  });
+}
+
 /** Refuses a recording body before anything is admitted or held for it. */
 function badUpload(req: Request): Response | null {
   const size = Number(req.headers.get("content-length") ?? NaN);
@@ -459,6 +540,58 @@ async function readPiece(req: Request): Promise<Piece | Response> {
 /** How the request's usage went on the ledger: never twice, and never none for finished work. */
 interface Billing {
   reported: boolean;
+  /** A background job's Soniox ids once it's running, so the request leaves them be. */
+  started?: { job: string; file: string };
+}
+
+/** Run as a background job: Soniox calls back, and the app polls for the result. */
+interface Background {
+  /** `<userId>/<try>`, so a callback or the sweep finds whose job it is. */
+  reference: string;
+  /** Where Soniox calls when the job ends, with the secret header; absent without a secret. */
+  webhook?: { url: string; secret: string };
+}
+
+/** The usage and event messages of a recorded piece Soniox finished. */
+function recordedMessages(
+  env: Env,
+  userId: string,
+  key: string | undefined,
+  durationMs: number,
+  ref: string,
+  hold?: string,
+): LedgerMessage[] {
+  const at = new Date().toISOString();
+  return [
+    {
+      v: 1,
+      kind: "usage",
+      // The piece's fixed name, so a retry after a lost answer is dropped as a repeat.
+      id: key ?? crypto.randomUUID(),
+      app: "takeaway",
+      userId,
+      metric: "transcribe_batch_seconds",
+      // Rounded, not up, since a meeting arrives as many chunks.
+      quantity: Math.round(durationMs / 1000),
+      at,
+      ref,
+      feature: "recorded_transcript",
+      provider: "soniox",
+      model: env.SONIOX_MODEL || SONIOX_MODEL,
+      units: { audio_seconds: durationMs / 1000 },
+      ...(hold ? { hold } : {}),
+    },
+    {
+      v: 1,
+      kind: "event",
+      id: key ? `${key}:recorded` : crypto.randomUUID(),
+      app: "takeaway",
+      userId,
+      type: "meeting.recorded",
+      at,
+      subject: { type: "meeting", id: ref },
+    },
+  ];
 }
 
 /** How long to wait for Soniox on a piece of this length. */
@@ -480,6 +613,7 @@ async function transcribe(
   billing: Billing,
   /** Platform's hold for this piece, ended by the usage message that carries it back. */
   hold?: string,
+  background?: Background,
 ): Promise<Response> {
   const { size, key } = piece;
   const query = new URL(req.url).searchParams;
@@ -550,6 +684,18 @@ async function transcribe(
         enable_speaker_diarization: true,
         ...(languages.length ? { language_hints: languages } : {}),
         ...(terms.length ? { context: { terms } } : {}),
+        ...(background
+          ? {
+              client_reference_id: background.reference,
+              ...(background.webhook
+                ? {
+                    webhook_url: background.webhook.url,
+                    webhook_auth_header_name: WEBHOOK_HEADER,
+                    webhook_auth_header_value: background.webhook.secret,
+                  }
+                : {}),
+            }
+          : {}),
       }),
       signal: AbortSignal.timeout(SONIOX_CALL_MS),
     }).catch(() => null);
@@ -558,6 +704,11 @@ async function transcribe(
       return fail("soniox_failed", { step: "create", status: created?.status });
     }
     jobId = (await created.json<{ id: string }>()).id;
+    if (background) {
+      // Soniox works on without this request; the job is settled by its callback, a poll or the sweep.
+      billing.started = { job: jobId, file: fileId };
+      return Response.json({ id: key }, { status: 202 });
+    }
 
     const until = Date.now() + transcribeWait(piece.seconds);
     let job: { status: string; audio_duration_ms?: number } | undefined;
@@ -583,36 +734,14 @@ async function transcribe(
     // Rounded, not up, since a meeting arrives as many chunks.
     const seconds = Math.round((job.audio_duration_ms ?? 0) / 1000);
     const ref = meetingRef(query) ?? `mtg_${crypto.randomUUID()}`;
-    const at = new Date().toISOString();
-    const messages: LedgerMessage[] = [
-      {
-        v: 1,
-        kind: "usage",
-        // The piece's fixed name, so a retry after a lost answer is dropped as a repeat.
-        id: key ?? crypto.randomUUID(),
-        app: "takeaway",
-        userId,
-        metric: "transcribe_batch_seconds",
-        quantity: seconds,
-        at,
-        ref,
-        feature: "recorded_transcript",
-        provider: "soniox",
-        model: env.SONIOX_MODEL || SONIOX_MODEL,
-        units: { audio_seconds: (job.audio_duration_ms ?? 0) / 1000 },
-        ...(hold ? { hold } : {}),
-      },
-      {
-        v: 1,
-        kind: "event",
-        id: key ? `${key}:recorded` : crypto.randomUUID(),
-        app: "takeaway",
-        userId,
-        type: "meeting.recorded",
-        at,
-        subject: { type: "meeting", id: ref },
-      },
-    ];
+    const messages = recordedMessages(
+      env,
+      userId,
+      key,
+      job.audio_duration_ms ?? 0,
+      ref,
+      hold,
+    );
     const report = () => {
       billing.reported = true;
       ctx.waitUntil(
@@ -644,36 +773,15 @@ async function transcribe(
     const { tokens } = await transcript.json<{ tokens: SonioxToken[] }>();
     if (!key) report();
 
-    const words = toWords(tokens);
-    const confidence = words.length
-      ? words.reduce((sum, word) => sum + word.confidence, 0) / words.length
-      : 0;
-    return Response.json({
-      metadata: { duration: seconds, channels: 1 },
-      results: {
-        channels: [
-          {
-            alternatives: [
-              {
-                // Soniox's own spacing, so Chinese and Japanese read without gaps.
-                transcript: tokens
-                  .map((token) => token.text)
-                  .join("")
-                  .trim(),
-                confidence,
-                words,
-              },
-            ],
-          },
-        ],
-      },
-    });
+    return transcriptResponse(tokens, seconds);
   } finally {
     // The recording leaves Soniox before the app gets its answer, and under waitUntil if the app
     // has hung up by now. A request cut off before this line is caught by the sweep.
-    const removed = removeJobAndFile(env, jobId, fileId);
-    ctx.waitUntil(removed);
-    await removed;
+    if (!billing.started) {
+      const removed = removeJobAndFile(env, jobId, fileId);
+      ctx.waitUntil(removed);
+      await removed;
+    }
   }
 }
 
@@ -689,6 +797,113 @@ async function removeJobAndFile(env: Env, jobId: string | undefined, fileId: str
       (gone) => gone || job.then(() => removeAtSoniox(env, `files/${fileId}`)),
     ),
   ]);
+}
+
+/**
+ * Brings a background job up to date with Soniox, billing it exactly once: its real length when
+ * Soniox finished, nothing when it failed or ran past JOB_CANCEL_MS, which also cancels it. The
+ * audio leaves Soniox as soon as the job ends; the transcript stays until the app reads it.
+ */
+export async function settleJob(
+  env: Env,
+  userId: string,
+  id: string,
+  ctx?: ExecutionContext,
+): Promise<Job | undefined> {
+  const me = user(env, userId);
+  const job = await me.job(id);
+  if (!job || job.state !== "running") return job;
+  const res = await fetch(`${SONIOX}/transcriptions/${job.soniox}`, {
+    headers: { authorization: `Bearer ${env.SONIOX_API_KEY}` },
+    signal: AbortSignal.timeout(SONIOX_CALL_MS),
+  }).catch(() => null);
+  const soniox = res?.ok
+    ? await res.json<{ status: string; audio_duration_ms?: number }>()
+    : res?.status === 404
+      ? { status: "error" } // gone at Soniox, so it can never finish
+      : undefined;
+  const late = Date.now() - job.at > JOB_CANCEL_MS;
+  const waitUntil = (work: Promise<unknown>) => (ctx ? ctx.waitUntil(work) : work);
+  if (soniox?.status === "completed") {
+    const ended = await me.endJob(id, "done", soniox.audio_duration_ms ?? 0);
+    if (ended) {
+      await twice(() =>
+        env.PLATFORM_LEDGER.sendBatch(
+          recordedMessages(env, userId, id, soniox.audio_duration_ms ?? 0, ended.ref, ended.hold)
+            .map((body) => ({ body })),
+        ),
+      ).catch((e) => console.error("ledger send failed", e));
+      await waitUntil(removeAtSoniox(env, `files/${job.file}`));
+    }
+  } else if (soniox?.status === "error" || late) {
+    const ended = await me.endJob(id, "failed");
+    if (ended) {
+      if (late) await waitUntil(alert(env, "soniox_timeout", { step: "job" }));
+      // Cancelled or failed, so nothing ran to bill, and the next try needs a fresh hold.
+      if (ended.hold) {
+        const chunk = id.replace(/\.r\d+$/, "");
+        await me.attemptEnded(chunk, id).catch(() => {});
+        await zeroReport(env, userId, ended.hold, ended.ref, id);
+      }
+      await waitUntil(removeJobAndFile(env, job.soniox, job.file));
+    }
+  }
+  return me.job(id);
+}
+
+/** The app's poll for a background job: its transcript once done, 202 while it runs. */
+async function pollJob(
+  env: Env,
+  ctx: ExecutionContext,
+  userId: string,
+  id: string,
+): Promise<Response> {
+  const job = await settleJob(env, userId, id, ctx);
+  if (!job) return new Response("Not found", { status: 404 });
+  if (job.state === "running")
+    return Response.json({ id, state: "running" }, { status: 202, headers: { "Retry-After": "2" } });
+  if (job.state === "failed")
+    return Response.json({ error: "provider_down" }, { status: 502 });
+  const transcript = await fetch(`${SONIOX}/transcriptions/${job.soniox}/transcript`, {
+    headers: { authorization: `Bearer ${env.SONIOX_API_KEY}` },
+    signal: AbortSignal.timeout(SONIOX_CALL_MS),
+  }).catch(() => null);
+  if (!transcript?.ok)
+    // Already billed; reading again is free, and the sweep keeps it until it's read.
+    return new Response("transcription is unavailable, try again", { status: 502 });
+  const { tokens } = await transcript.json<{ tokens: SonioxToken[] }>();
+  await user(env, userId).jobDelivered(id);
+  return transcriptResponse(tokens, Math.round((job.durationMs ?? 0) / 1000));
+}
+
+/** Soniox's callback when a job ends. Only Soniox has the secret; the job says whose it is. */
+async function sonioxCallback(req: Request, env: Env, ctx: ExecutionContext) {
+  const secret = env.SONIOX_WEBHOOK_SECRET;
+  if (!secret || !(await sameSecret(req.headers.get(WEBHOOK_HEADER) ?? "", secret)))
+    return new Response("Not found", { status: 404 });
+  const { id } = (await req.json<{ id?: string }>().catch(() => null)) ?? {};
+  if (typeof id !== "string") return new Response(null, { status: 204 });
+  const res = await fetch(`${SONIOX}/transcriptions/${encodeURIComponent(id)}`, {
+    headers: { authorization: `Bearer ${env.SONIOX_API_KEY}` },
+    signal: AbortSignal.timeout(SONIOX_CALL_MS),
+  }).catch(() => null);
+  const owner = jobOwner(res?.ok ? (await res.json<{ client_reference_id?: string }>()).client_reference_id : undefined);
+  if (owner) ctx.waitUntil(settleJob(env, owner.userId, owner.id).catch(() => {}));
+  return new Response(null, { status: 204 });
+}
+
+/** Whose job a Soniox reference names, `<userId>/<try>`. */
+function jobOwner(reference?: string) {
+  const match = reference?.match(/^([\w-]{1,64})\/(chunk_[\w.:-]{1,120})$/);
+  return match ? { userId: match[1], id: match[2] } : undefined;
+}
+
+/** Compares secrets in constant time, by their hashes. */
+async function sameSecret(given: string, secret: string) {
+  const digest = async (text: string) =>
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  const [a, b] = await Promise.all([digest(given), digest(secret)]);
+  return a.reduce((diff, byte, i) => diff | (byte ^ b[i]), 0) === 0;
 }
 
 const meetingRef = (query: URLSearchParams) => {
@@ -751,17 +966,28 @@ function endHold(
   hold: string,
   key?: string,
 ): Promise<unknown> {
+  return zeroReport(env, userId, hold, meetingRef(new URL(req.url).searchParams), key);
+}
+
+/** A zero usage report carrying `hold`: bills nothing and ends the hold at once (v0.25). */
+function zeroReport(
+  env: Env,
+  userId: string,
+  hold: string,
+  ref?: string,
+  key?: string,
+): Promise<unknown> {
   const body: LedgerMessage = {
     v: 1,
     kind: "usage",
-    // Never the piece's own name: a retry that then works must still be billed under it.
+    // Never the try's own name: a retry that then works must still be billed under it.
     id: key ? `${key}:0` : crypto.randomUUID(),
     app: "takeaway",
     userId,
     metric: "transcribe_batch_seconds",
     quantity: 0,
     at: new Date().toISOString(),
-    ref: meetingRef(new URL(req.url).searchParams),
+    ref,
     feature: "recorded_transcript",
     provider: "soniox",
     model: env.SONIOX_MODEL || SONIOX_MODEL,
@@ -876,14 +1102,34 @@ export async function sweepSoniox(env: Env) {
       }
       const page = await res.json<
         { next_page_cursor?: string | null } & {
-          [k in typeof kind]?: { id: string; created_at: string }[];
+          [k in typeof kind]?: {
+            id: string;
+            created_at: string;
+            client_reference_id?: string;
+          }[];
         }
       >();
-      for (const item of page[kind] ?? [])
+      for (const item of page[kind] ?? []) {
+        // A background job: settled here if its callback was lost, and its transcript kept
+        // until the app has read it.
+        const owner = jobOwner(item.client_reference_id);
+        if (owner) {
+          const job = await settleJob(env, owner.userId, owner.id).catch(() => null);
+          if (job === null) continue; // couldn't tell, so keep it for the next sweep
+          const now = Date.now();
+          const spent =
+            !job ||
+            job.state === "failed" ||
+            (job.delivered !== undefined && now - job.delivered > DELIVERED_KEEP_MS) ||
+            (job.state === "done" && now - job.at > JOB_CANCEL_MS);
+          if (spent && !(await removeAtSoniox(env, `${kind}/${item.id}`))) undeleted++;
+          continue;
+        }
         if (Date.parse(item.created_at) < before) {
           leftovers[kind] = (leftovers[kind] ?? 0) + 1;
           if (!(await removeAtSoniox(env, `${kind}/${item.id}`))) undeleted++;
         }
+      }
       cursor = page.next_page_cursor;
     } while (cursor);
   }
@@ -968,6 +1214,9 @@ const ROUTES: Record<string, string> = {
   "POST /listen": "takeaway:record",
   // The path the Takeaway apps use for hosted speech.
   "POST /stt/listen": "takeaway:record",
+  // The same, as a background job the app polls, so a dropped connection or a sleep loses nothing.
+  "POST /stt/jobs": "takeaway:record",
+  "GET /stt/jobs/:id": "takeaway:record",
   "GET /allowance": "takeaway:read",
   "GET /me": "takeaway:read",
   "POST /trial": "takeaway:write",
@@ -1351,6 +1600,10 @@ const signIn = () =>
 
 export default {
   async fetch(req, env, ctx): Promise<Response> {
+    const path = new URL(req.url).pathname;
+    // Soniox's callback carries its own secret, not a person's token.
+    if (req.method === "POST" && path === "/soniox/webhook")
+      return sonioxCallback(req, env, ctx);
     let claims: AccessClaims;
     let token: string;
     try {
@@ -1364,7 +1617,8 @@ export default {
       return new Response("only the Takeaway apps can use this API", {
         status: 403,
       });
-    const route = `${req.method} ${new URL(req.url).pathname}`;
+    const jobId = path.match(/^\/stt\/jobs\/(chunk_[\w.:-]{1,120})$/)?.[1];
+    const route = `${req.method} ${jobId ? "/stt/jobs/:id" : path}`;
     const scope = ROUTES[route];
     if (!scope) return new Response("Not found", { status: 404 });
     if (!claims.scope.split(" ").includes(scope)) {
@@ -1378,7 +1632,9 @@ export default {
     const limiter =
       route === "POST /llm/messages"
         ? env.LLM_LIMITER
-        : route === "POST /listen" || route === "POST /stt/listen"
+        : route === "POST /listen" ||
+            route === "POST /stt/listen" ||
+            route === "POST /stt/jobs"
           ? env.STT_LIMITER
           : undefined;
     const tooMany = () =>
@@ -1390,7 +1646,14 @@ export default {
       return tooMany();
     const me = user(env, claims.sub);
 
-    if (route === "POST /listen" || route === "POST /stt/listen") {
+    if (route === "GET /stt/jobs/:id") {
+      if (await revokedInKv(env.PLATFORM_REVOCATIONS, claims)) return signIn();
+      return pollJob(env, ctx, claims.sub, jobId!);
+    }
+    const background = route === "POST /stt/jobs";
+    if (route === "POST /listen" || route === "POST /stt/listen" || background) {
+      if (background && !CHUNK_KEY.test(req.headers.get("x-takeaway-chunk") ?? ""))
+        return new Response("name the piece with x-takeaway-chunk", { status: 400 });
       // Before any hold, since a bad body has nothing to transcribe.
       const bad = badUpload(req);
       if (bad) return bad;
@@ -1401,6 +1664,11 @@ export default {
       // Platform's key for this try: the piece's own, or `.rN` once an earlier try was ended.
       const key = chunk && env.PLATFORM ? await me.attemptKey(chunk) : chunk;
       piece.key = key;
+      // The same try sent again, after a restart or a lost answer: its job is already under way.
+      if (background && key && (await me.job(key))) {
+        piece.body.cancel().catch(() => {});
+        return Response.json({ id: key }, { status: 202 });
+      }
       const admitted = await admitRecording(req, env, token, seconds, key);
       if (admitted && !admitted.ok) return refusedResponse(admitted);
       let release = () => {};
@@ -1421,6 +1689,23 @@ export default {
       }
       // Under waitUntil, so the usage is reported and any hold let go even when the app hangs up.
       const hold = admitted?.hold;
+      // In the background only under Platform's hold, which lasts past this request. shortcut: a
+      // copy without Platform answers the job at once, as /stt/listen does; give its Durable
+      // Object holds a job's lifetime if self-run copies need background jobs.
+      const job: Background | undefined =
+        background && hold && key
+          ? {
+              reference: `${claims.sub}/${key}`,
+              ...(env.SONIOX_WEBHOOK_SECRET
+                ? {
+                    webhook: {
+                      url: new URL("/soniox/webhook", req.url).href,
+                      secret: env.SONIOX_WEBHOOK_SECRET,
+                    },
+                  }
+                : {}),
+            }
+          : undefined;
       // Work Soniox finished is reported at its real length; anything else ends the hold at zero.
       const billing: Billing = { reported: false };
       const failed = async () => {
@@ -1428,9 +1713,21 @@ export default {
         if (chunk && key) await me.attemptEnded(chunk, key).catch(() => {});
         await endHold(req, env, claims.sub, hold, key);
       };
-      const work = transcribe(req, piece, env, ctx, claims.sub, billing, hold)
+      const work = transcribe(req, piece, env, ctx, claims.sub, billing, hold, job)
         .then(
-          async (res) => (res.ok || (await failed()), res),
+          async (res) => {
+            if (billing.started && key)
+              await me.putJob(key, {
+                soniox: billing.started.job,
+                file: billing.started.file,
+                hold,
+                ref: meetingRef(new URL(req.url).searchParams) ?? `mtg_${crypto.randomUUID()}`,
+                at: Date.now(),
+                state: "running",
+              });
+            else if (!res.ok) await failed();
+            return res;
+          },
           async (e) => {
             await failed();
             throw e;

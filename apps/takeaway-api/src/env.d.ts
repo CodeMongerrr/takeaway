@@ -14,6 +14,8 @@ declare namespace Cloudflare {
     AUDIENCE: string;
     /** The key for Soniox, which transcribes finished recordings. */
     SONIOX_API_KEY: string;
+    /** What Soniox's job callback must carry; without it, background jobs settle by poll and sweep. */
+    SONIOX_WEBHOOK_SECRET?: string;
     /** A Soniox file model other than the default. */
     SONIOX_MODEL?: string;
     LLM_API_KEY: string;
