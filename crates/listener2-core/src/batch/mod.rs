@@ -1,4 +1,5 @@
 mod accumulator;
+mod attribute;
 mod bleed;
 mod consolidate;
 mod diarize;
@@ -16,6 +17,7 @@ use crate::{BatchEvent, BatchRuntime};
 
 pub(crate) const TARGET_SAMPLE_RATE: u32 = 16_000;
 
+use attribute::attribute_mixed_channels;
 use bleed::suppress_cross_channel_bleed;
 use consolidate::consolidate_hosted_speakers;
 pub use diarize::KnownSpeaker;
@@ -274,6 +276,7 @@ async fn run_batch_inner(
     }?;
 
     let (runtime, params, listen_params) = post_process;
+    attribute_mixed_channels(&params, &listen_params, &mut output.response).await;
     suppress_cross_channel_bleed(&mut output.response);
     apply_local_diarization(runtime.clone(), &params, &listen_params, &mut output).await;
     consolidate_hosted_speakers(runtime, &params, &listen_params, &mut output).await;
