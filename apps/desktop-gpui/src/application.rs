@@ -108,8 +108,6 @@ pub struct ApplicationView {
     toasts: Entity<toasts::Toasts>,
     meeting_open: bool,
     capture_session: Option<SessionId>,
-    /// The recording sleep stopped; its clean notes are written once it finishes.
-    sleep_stopped: Option<SessionId>,
     closing: bool,
     /// Quit asked whether to stop the recording and waits for the answer.
     quit_confirming: bool,
@@ -652,7 +650,6 @@ impl ApplicationView {
             lifecycle: lifecycle::Lifecycle::new(tray_settings),
             toasts,
             capture_session: None,
-            sleep_stopped: None,
             meeting_open: false,
             closing: false,
             quit_confirming: false,
@@ -759,11 +756,16 @@ impl ApplicationView {
         let update = services.capture.take_update();
         match update.phase {
             Phase::Loading | Phase::Listening | Phase::Finalizing => {
-                if self.capture_session.is_none() && update.session.is_some() {
+                if self.capture_session.is_none()
+                    && let Some(session) = &update.session
+                {
                     crate::telemetry::track(
                         "recording_started",
                         &[("provider", serde_json::json!(update.provider.as_ref()))],
                     );
+                    // A new run in the note is the user's own, not the one sleep ended.
+                    crate::meeting::upload::Uploads::global(cx)
+                        .update(cx, |uploads, _| uploads.forget_auto_notes(session));
                 }
                 self.capture_session = update.session
             }
@@ -774,12 +776,17 @@ impl ApplicationView {
                     lock::capture_ended(&session, cx);
                     crate::meeting::automation::capture_completed(cx);
                     if !self.closing && !self.shutdown_begun() {
-                        crate::meeting::upload::Uploads::global(cx).update(cx, |uploads, cx| {
-                            uploads.capture_transcribed(session.clone(), cx)
-                        });
+                        let auto_notes = crate::meeting::upload::Uploads::global(cx).update(
+                            cx,
+                            |uploads, cx| {
+                                uploads.capture_transcribed(session.clone(), cx);
+                                uploads.wants_auto_notes(&session)
+                            },
+                        );
                         // Nobody chose to stop a recording sleep ended, so its clean notes
-                        // are not left waiting for a click.
-                        if self.sleep_stopped.take_if(|slept| *slept == session).is_some() {
+                        // are not left waiting for a click. The mark stays for a retry when
+                        // the transcript is not in yet.
+                        if auto_notes {
                             let runtime = self.runtime.clone();
                             crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
                                 jobs.claim_auto_summary(runtime, session.clone(), cx)
@@ -1878,6 +1885,14 @@ impl ApplicationView {
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUIT_STUCK_AFTER).await;
+            // A recording still finalizing is not stuck: cutting it off would leave it to
+            // recovery. The stuck toast's "Quit anyway" stays offered meanwhile.
+            while this
+                .update(cx, |this, _| this.live_phase().0 == Phase::Finalizing)
+                .unwrap_or(false)
+            {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
             if crate::platform::terminate::pending() {
                 let _ = this.update(cx, |this, cx| this.force_quit_after_drain(cx));
             }
@@ -2633,7 +2648,9 @@ mod quit_capture_tests {
             cx.spawn(async move |cx| {
                 let stopped = Err(ServiceError::Closed);
                 done.set(Some(
-                    capture_settled(stopped, || Phase::Finalizing, cx).await.is_err(),
+                    capture_settled(stopped, || Phase::Finalizing, cx)
+                        .await
+                        .is_err(),
                 ));
             })
             .detach();

@@ -110,6 +110,19 @@ pub(crate) fn start(
                     cx.update(|cx| {
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
                             super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
+                            // A sleep-ended recording whose transcript only lands now.
+                            let uploads = crate::meeting::upload::Uploads::global(cx);
+                            if uploads
+                                .update(cx, |uploads, cx| uploads.retried(&report.session, cx))
+                            {
+                                crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
+                                    jobs.claim_auto_summary(
+                                        runtime.clone(),
+                                        report.session.clone(),
+                                        cx,
+                                    )
+                                });
+                            }
                         }
                         if cx.try_global::<Waiting>() != Some(&waiting) {
                             cx.set_global(waiting);

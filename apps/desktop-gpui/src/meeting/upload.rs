@@ -1178,6 +1178,9 @@ pub struct Uploads {
     /// Summaries to generate after a transcript landed, by whether only an empty summary is
     /// replaced.
     summaries: HashMap<SessionId, bool>,
+    /// Recordings sleep ended: their clean notes are written once a transcript lands, when
+    /// capture ends or when a later retry transcribes what was waiting.
+    auto_notes: HashSet<SessionId>,
     next_run: u64,
 }
 
@@ -1242,6 +1245,28 @@ impl Uploads {
     /// Takes the session's pending summary once; `Some(true)` keeps a summary with content.
     pub fn claim_summary(&mut self, session: &SessionId) -> Option<bool> {
         self.summaries.remove(session)
+    }
+
+    pub fn mark_auto_notes(&mut self, session: SessionId) {
+        self.auto_notes.insert(session);
+    }
+
+    /// A new recording run is the user's own; it never inherits an earlier sleep's mark.
+    pub fn forget_auto_notes(&mut self, session: &SessionId) {
+        self.auto_notes.remove(session);
+    }
+
+    pub fn wants_auto_notes(&self, session: &SessionId) -> bool {
+        self.auto_notes.contains(session)
+    }
+
+    /// A waiting transcription succeeded: a marked session's summary request is queued once.
+    pub fn retried(&mut self, session: &SessionId, cx: &mut Context<Self>) -> bool {
+        let marked = self.auto_notes.remove(session);
+        if marked {
+            self.transcribed(session.clone(), true, cx);
+        }
+        marked
     }
 
     /// Requests automatic summary generation once live capture has persisted its transcript.
@@ -2708,5 +2733,26 @@ mod tests {
             cx.update(|cx| uploads.update(cx, |uploads, _| uploads.claim_summary(&session))),
             None
         );
+    }
+
+    #[gpui::test]
+    fn a_sleep_ended_recording_gets_notes_when_its_retry_lands(cx: &mut gpui::TestAppContext) {
+        let uploads = cx.update(Uploads::global);
+        let (slept, other) = (SessionId("slept".into()), SessionId("other".into()));
+        cx.update(|cx| {
+            uploads.update(cx, |uploads, cx| {
+                uploads.mark_auto_notes(slept.clone());
+                assert!(!uploads.retried(&other, cx));
+                assert!(uploads.retried(&slept, cx));
+                assert_eq!(uploads.claim_summary(&slept), Some(true));
+                // Once only.
+                assert!(!uploads.retried(&slept, cx));
+                // A later run in the same note is the user's own.
+                uploads.mark_auto_notes(slept.clone());
+                uploads.forget_auto_notes(&slept);
+                assert!(!uploads.retried(&slept, cx));
+                assert_eq!(uploads.claim_summary(&other), None);
+            });
+        });
     }
 }

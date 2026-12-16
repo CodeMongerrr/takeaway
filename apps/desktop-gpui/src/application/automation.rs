@@ -63,7 +63,8 @@ impl ApplicationView {
             // Automation stops exactly this recording for sleep.
             Observed::Sleep(true) => {
                 if let (Phase::Listening | Phase::Loading, Some(session)) = self.live_phase() {
-                    self.sleep_stopped = Some(session);
+                    crate::meeting::upload::Uploads::global(cx)
+                        .update(cx, |uploads, _| uploads.mark_auto_notes(session));
                 }
             }
             Observed::Sleep(false) => {}

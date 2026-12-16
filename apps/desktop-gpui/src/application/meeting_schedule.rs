@@ -129,6 +129,9 @@ pub(super) struct MeetingSchedule {
     phase: Option<(Phase, Option<SessionId>)>,
     /// Apps found carrying the live call besides detection's own triggers.
     triggers: Vec<String>,
+    /// Apps holding the microphone when the recording started; only these may stand in as
+    /// triggers for a recording started by hand.
+    mic_at_start: Vec<String>,
     pending: Option<Pending>,
     pending_task: Option<Task<()>>,
     prompts: Prompts,
@@ -523,7 +526,10 @@ impl ApplicationView {
         let listening = (current.0 == Phase::Listening)
             .then(|| current.1.clone())
             .flatten();
-        if let Some(ended) = was_listening.as_ref().filter(|_| was_listening != listening) {
+        if let Some(ended) = was_listening
+            .as_ref()
+            .filter(|_| was_listening != listening)
+        {
             // A countdown for a recording that already ended has nothing left to stop.
             auto_stop::withdraw(&mut self.schedule.prompts, ended, cx);
             self.schedule.scheduler.recording_ended(now_ms());
@@ -535,6 +541,8 @@ impl ApplicationView {
             // A new recording invalidates any earlier "Did your meeting end?" countdown.
             auto_stop::withdraw(&mut self.schedule.prompts, &session, cx);
             self.schedule.triggers.clear();
+            self.schedule.mic_at_start.clear();
+            self.snapshot_mic_at_start(session.clone(), cx);
             self.start_meeting_capture(session, cx);
         }
         if self.schedule.started {
@@ -721,8 +729,14 @@ impl ApplicationView {
         let (Phase::Listening, Some(session)) = self.live_phase() else {
             return;
         };
-        for id in auto_stop::adopt_quiet_meeting_apps(&self.triggers(cx), apps) {
-            self.schedule.triggers.push(id);
+        // An adopted app was never detected, so it only ever stops after asking.
+        if self.can_ask(cx) {
+            let adopted = auto_stop::adopt_quiet_meeting_apps(
+                &self.triggers(cx),
+                &self.schedule.mic_at_start,
+                apps,
+            );
+            self.schedule.triggers.extend(adopted);
         }
         if let Some(pending) = Pending::after_stop(
             session,
@@ -732,6 +746,28 @@ impl ApplicationView {
         ) {
             self.confirm_auto_stop(auto_stop::CONFIRM_DELAY, pending, cx);
         }
+    }
+
+    fn snapshot_mic_at_start(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let Some(apps) = self.meeting_apps(cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let Ok(mic) = apps.mic_apps().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, _| {
+                if this.listening(&session) {
+                    this.schedule.mic_at_start = mic.into_iter().map(|app| app.id).collect();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a "Did your meeting end?" prompt can be shown.
+    fn can_ask(&self, cx: &gpui::App) -> bool {
+        self.schedule.prompts_enabled() && crate::meeting::schedule::notices(cx).is_some()
     }
 
     fn confirm_auto_stop(&mut self, delay: Duration, pending: Pending, cx: &mut Context<Self>) {
@@ -785,11 +821,10 @@ impl ApplicationView {
                         if !current(this, cx) {
                             return;
                         }
-                        let can_ask = this.schedule.prompts_enabled()
-                            && crate::meeting::schedule::notices(cx).is_some();
+                        let can_ask = this.can_ask(cx);
                         match pending.decide(&this.triggers(cx), inspections.as_deref(), can_ask) {
                             Verdict::Recheck => this.confirm_auto_stop(
-                                auto_stop::CONFIRM_DELAY,
+                                auto_stop::next_recheck(delay, can_ask),
                                 pending.clone(),
                                 cx,
                             ),
@@ -838,12 +873,30 @@ impl ApplicationView {
             Action::Timeout => self.schedule.flag("auto_stop_meetings", true),
             _ => false,
         };
-        if stops
-            && let Some(session) = self.schedule.prompts.consume(key)
-            && self.live_phase() == (Phase::Listening, Some(session))
-        {
-            self.stop_capture(cx);
+        let Some(session) = stops.then(|| self.schedule.prompts.consume(key)).flatten() else {
+            return true;
+        };
+        if !self.listening(&session) {
+            return true;
         }
+        // The countdown ran out unwatched: a call that took the mic back keeps recording.
+        let apps = self.meeting_apps(cx);
+        let Some(apps) = apps.filter(|_| matches!(action, Action::Timeout)) else {
+            self.stop_capture(cx);
+            return true;
+        };
+        cx.spawn(async move |this, cx| {
+            let mic = apps.mic_apps().await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                if this.listening(&session)
+                    && this.schedule.flag("auto_stop_meetings", true)
+                    && !auto_stop::call_resumed(&this.triggers(cx), &mic)
+                {
+                    this.stop_capture(cx);
+                }
+            });
+        })
+        .detach();
         true
     }
 
