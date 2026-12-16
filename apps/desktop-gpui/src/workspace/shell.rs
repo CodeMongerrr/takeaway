@@ -1315,7 +1315,7 @@ impl WorkspaceView {
                 self.navigate(Navigate::Select(*slot), cx);
                 return;
             }
-            if *slot == current.slot && current.can_back() {
+            if self.navigation.overlay_back_in_history() {
                 self.navigate(Navigate::History(false), cx);
                 return;
             }

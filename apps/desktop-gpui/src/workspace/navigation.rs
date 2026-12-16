@@ -124,7 +124,8 @@ pub struct Tab {
     pub route: Route,
     pub pinned: bool,
     pub return_to: Option<(SlotId, Route)>,
-    history: VecDeque<Route>,
+    /// Each step keeps the origin it was opened from, so Back after travel uses the right one.
+    history: VecDeque<(Route, Option<(SlotId, Route)>)>,
     cursor: usize,
 }
 
@@ -135,7 +136,7 @@ impl Tab {
             return;
         }
         self.history.truncate(self.cursor + 1);
-        self.history.push_back(route);
+        self.history.push_back((route, self.return_to.clone()));
         if self.history.len() > MAX_HISTORY {
             self.history.pop_front();
         }
@@ -179,7 +180,7 @@ impl Navigation {
             }
             tab.route = route.clone();
             if let Some(current) = tab.history.get_mut(tab.cursor) {
-                *current = route;
+                *current = (route, tab.return_to.clone());
             }
             self.active = Some(tab.slot);
             return tab.slot;
@@ -239,7 +240,16 @@ impl Navigation {
         } else {
             tab.cursor.checked_sub(1)?
         };
-        tab.history.get(index).cloned()
+        tab.history.get(index).map(|(route, _)| route.clone())
+    }
+
+    /// An overlay's Back steps back through its own slot's history only when that step is the
+    /// screen it was opened from; Home is never in history, so it is reached by opening it.
+    pub fn overlay_back_in_history(&self) -> bool {
+        self.current().is_some_and(|tab| {
+            matches!(&tab.return_to, Some((slot, origin)) if *slot == tab.slot
+                && self.history_target(false).is_some_and(|route| route.same_resource(origin)))
+        })
     }
 
     pub fn travel(&mut self, forward: bool) -> bool {
@@ -257,6 +267,7 @@ impl Navigation {
             tab.cursor -= 1;
         }
         tab.route = route;
+        tab.return_to = tab.history[tab.cursor].1.clone();
         true
     }
 
@@ -342,9 +353,17 @@ impl Navigation {
                 .history
                 .iter()
                 .take(tab.cursor)
-                .filter(|route| route.same_resource(resource))
+                .filter(|(route, _)| route.same_resource(resource))
                 .count();
-            tab.history.retain(|route| !route.same_resource(resource));
+            tab.history.retain(|(route, _)| !route.same_resource(resource));
+            for (_, origin) in &mut tab.history {
+                if origin
+                    .as_ref()
+                    .is_some_and(|(_, route)| route.same_resource(resource))
+                {
+                    *origin = None;
+                }
+            }
             tab.cursor = tab
                 .cursor
                 .saturating_sub(before)
@@ -353,7 +372,9 @@ impl Navigation {
                 tab.route = if matches!(resource, Route::Session(_)) {
                     Route::Empty
                 } else {
-                    tab.history.get(tab.cursor).cloned().unwrap_or(Route::Empty)
+                    tab.history
+                        .get(tab.cursor)
+                        .map_or(Route::Empty, |(route, _)| route.clone())
                 };
                 tab.pinned = false;
             }
@@ -591,6 +612,48 @@ mod tests {
         nav.close(slot);
         nav.restore();
         assert_ne!(nav.current().unwrap().route, note("b"));
+    }
+
+    /// The same-slot path of the shell's overlay Back.
+    fn overlay_back(nav: &mut Navigation) {
+        if nav.overlay_back_in_history() {
+            nav.travel(false);
+        } else {
+            nav.open(Route::Empty, false, false);
+        }
+    }
+
+    #[test]
+    fn overlay_back_returns_to_each_origin_in_turn() {
+        let route = |nav: &Navigation| nav.current().unwrap().route.clone();
+        let mut nav = Navigation::default();
+        nav.open(note("x"), true, false);
+        nav.open(Route::Calendar, false, false);
+        nav.open(Route::Empty, false, false);
+        nav.open(Route::Folders, false, false);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Empty);
+        // Home, Settings, Templates, Back, Back.
+        nav.open(Route::settings("audio"), false, false);
+        nav.open(Route::Templates, false, false);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::settings("audio"));
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Empty);
+        // Home, Folders, a folder, Back, Back.
+        nav.open(Route::Folders, false, false);
+        nav.open(Route::Folder("f".into()), false, false);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Folders);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Empty);
+        // Calendar, Settings, Templates, Back, Back.
+        nav.open(Route::Calendar, false, false);
+        nav.open(Route::settings("audio"), false, false);
+        nav.open(Route::Templates, false, false);
+        overlay_back(&mut nav);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Calendar);
     }
 
     #[test]
