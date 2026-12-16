@@ -25,9 +25,10 @@ if (!localFiles.length && !process.argv.includes('--no-local-values')) {
 const exact = [...new Set(localFiles.flatMap((f) => accountValues(`${ROOT}${f}`)))].filter((v) => v.length >= MIN_ACCOUNT_VALUE);
 
 // 2. Secret shapes. Written so the patterns can't match their own source line.
-// Allowed email domains: the reserved example.com, example.org and example.net, .invalid,
+// Allowed email domains: the reserved example.com, example.org and example.net, the reserved
+// .example and .invalid top-level domains (RFC 2606, never deliverable),
 // the company's own, GitHub noreply, localhost.
-const ALLOWED_EMAIL = /^(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)|theconveniencestore\.ai|users\.noreply\.github\.com)$|\.invalid$|^localhost$/i;
+const ALLOWED_EMAIL = /^(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)|theconveniencestore\.ai|users\.noreply\.github\.com)$|\.(?:example|invalid)$|^localhost$/i;
 const RETINA = /^[23]x\.(?:png|jpe?g|gif|webp|avif|svg|icns|ico|pdf)$/i;
 // A licence text is someone else's wording, so it can't carry a marker, and its copyright line often has the author's email.
 // THIRD_PARTY_LICENSES.md collects other projects' copyright lines; a partial diff of it can't show its markers.
