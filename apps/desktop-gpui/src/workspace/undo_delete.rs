@@ -802,6 +802,10 @@ mod tests {
         let (_directory, runtime, workspace, cx) = workspace(cx);
         let open = block_on(runtime.create_note("Draft".into()).unwrap().receive()).unwrap();
         let session = open.summary.id.clone();
+        // Locked notes are known, none locked: a delete asks only to confirm.
+        cx.update(|_, cx| {
+            crate::application::lock::install_for_test(runtime.clone(), Default::default(), cx)
+        });
         let request = super::super::library::OpenNote::Delete(vec![session.clone()].into());
         workspace.update(cx, |workspace, cx| workspace.handle_note(&request, cx));
         cx.run_until_parked();

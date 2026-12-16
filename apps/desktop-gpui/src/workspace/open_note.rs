@@ -528,6 +528,8 @@ impl NoteView {
                         {
                             this.summary_editors.remove(document);
                         }
+                        // Clean notes may have renamed the note and moved its revision.
+                        this.refresh_session(cx);
                         cx.notify();
                     }
                 }
@@ -693,6 +695,18 @@ impl NoteView {
             || self.current.as_ref().is_some_and(|session| {
                 self.title.read(cx).buffer.text.as_str() != session.summary.title.as_ref()
             })
+    }
+
+    /// Opened, but the first details snapshot has not arrived: the body would flash empty.
+    /// A note with no content yet has nothing to wait for, and its memo editor must be there to
+    /// take focus.
+    fn details_pending(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|session| session.summary.has_content)
+            && !self.loading
+            && self.details.is_welcome.is_none()
+            && self.message.is_empty()
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
@@ -1091,6 +1105,9 @@ impl NoteView {
                             this.message = format!("Note details unavailable: {error}");
                         } else if let Some(row) = rows.first() {
                             this.apply_details(row);
+                        } else {
+                            // No row yet still ends the wait for details.
+                            this.details.is_welcome.get_or_insert(false);
                         }
                         cx.notify();
                     })
@@ -3456,7 +3473,8 @@ impl Render for NoteView {
         let colors = theme(window);
         let compact_folder = self.compact_folder;
         let entity = cx.entity().downgrade();
-        let ready = self.current.is_some() && !self.loading;
+        let pending = self.details_pending();
+        let ready = self.current.is_some() && !self.loading && !pending;
         let tabs = self.tabs();
         let current = current_tab(self.view.as_ref(), self.mode == SessionMode::Active, &tabs);
         let body = match &current {
@@ -3572,7 +3590,9 @@ impl Render for NoteView {
             .when(find_shown, |view| {
                 view.child(div().px_3().pt_1().child(self.find.clone()))
             })
-            .when(self.loading, |view| view.child(loading_skeleton(colors)))
+            .when(self.loading || pending, |view| {
+                view.child(loading_skeleton(colors))
+            })
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -3695,7 +3715,7 @@ impl Render for NoteView {
             })
             .children(ready.then(|| self.conflict_banner(colors, cx)).flatten())
             .children(note_title)
-            .when_some(body, |view, content| {
+            .when_some(body.filter(|_| !pending), |view, content| {
                 view.child(div().flex().flex_col().flex_1().min_h_0().child(content))
             })
             .when(self.menu, |view| {
@@ -4437,5 +4457,78 @@ mod tests {
         });
         drop(window);
         futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    /// Clean notes renaming the open note shows the new title, and the next rename saves.
+    #[gpui::test]
+    fn clean_notes_rename_shows_and_a_later_rename_saves(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = summary_fixture(cx, "Sync", &["summary"]);
+        let note = fixture.note.clone();
+        let session = fixture.open.summary.id.clone();
+        // What clean notes does: a new title and a new revision.
+        execute(
+            &fixture.runtime,
+            "UPDATE sessions SET title = 'Weekly sync',
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 second') WHERE id = ?",
+            vec![json!(session)],
+        );
+        cx.update(|_, cx| {
+            SummaryJobs::global(cx).update(cx, |_, cx| {
+                cx.emit(SummaryEvent::Completed {
+                    session: session.clone(),
+                    document: DocumentId("summary".into()),
+                    title: "Weekly sync".into(),
+                });
+            });
+        });
+        settle(cx, |cx| {
+            note.read_with(cx, |note, cx| {
+                note.current.as_ref().unwrap().summary.title.as_ref() == "Weekly sync"
+                    && note.title.read(cx).buffer.text.as_str() == "Weekly sync"
+            })
+        });
+        note.update(cx, |note, cx| {
+            note.title
+                .update(cx, |title, cx| title.set_text("Final".into(), cx));
+            note.rename(cx);
+        });
+        settle(cx, |cx| note.read_with(cx, |note, _| !note.busy));
+        note.read_with(cx, |note, _| assert!(note.message.is_empty(), "{}", note.message));
+        let stored = execute(
+            &fixture.runtime,
+            "SELECT title FROM sessions WHERE id = ?",
+            vec![json!(session)],
+        );
+        assert_eq!(stored[0]["title"], "Final");
+    }
+
+    /// A note keeps its skeleton until its details arrive instead of flashing an empty body; a
+    /// note with no content shows its body at once so its memo editor can take focus.
+    #[gpui::test]
+    fn an_opening_note_shows_the_skeleton_until_its_details_arrive(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fixture, cx) = summary_fixture(cx, "Sync", &["summary"]);
+        let note = fixture.note.clone();
+        let mut empty = fixture.open.clone();
+        empty.summary.has_content = false;
+        note.update(cx, |note, cx| note.show(empty, cx));
+        assert!(note.read_with(cx, |note, _| !note.details_pending()));
+        let mut open = fixture.open.clone();
+        open.summary.has_content = true;
+        note.update(cx, |note, cx| note.show(open, cx));
+        assert!(note.read_with(cx, |note, _| note.details_pending()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("summary-editor").is_none());
+        settle(cx, |cx| {
+            !note.read_with(cx, |note, _| note.details_pending())
+                && cx.debug_bounds("summary-editor").is_some()
+        });
+        // Details that find no row end the wait too.
+        let mut missing = fixture.open.clone();
+        missing.summary.id = SessionId("missing".into());
+        missing.summary.has_content = true;
+        note.update(cx, |note, cx| note.show(missing, cx));
+        settle(cx, |cx| !note.read_with(cx, |note, _| note.details_pending()));
     }
 }

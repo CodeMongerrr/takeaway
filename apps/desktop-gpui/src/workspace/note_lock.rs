@@ -47,12 +47,20 @@ pub(super) fn reveal_first(id: &SessionId, cx: &mut App) -> Option<Task<bool>> {
 }
 
 /// Note windows have no lock screen, so a locked note authenticates before one opens; showing
-/// any locked note in Finder authenticates every time. `None` lets the request through.
+/// any locked note in Finder, or deleting one, authenticates every time. `None` lets the request through.
 pub(super) fn guard(event: &OpenNote, cx: &mut App) -> Option<Task<bool>> {
     match event {
         OpenNote::Window(id) => reveal_first(id, cx),
         OpenNote::Reveal(id)
             if lock::note_locked(id, cx).is_some() || !lock::note_lock_known(cx) =>
+        {
+            Some(lock::authenticate(lock::OPEN_APP, cx))
+        }
+        // Deleting a locked note authenticates every time, even after it was revealed; until
+        // the locked notes are known every delete does. Reuses the approved Touch ID reason.
+        OpenNote::Delete(ids) | OpenNote::DeleteSelected(ids)
+            if ids.iter().any(|id| lock::note_locked(id, cx).is_some())
+                || !lock::note_lock_known(cx) =>
         {
             Some(lock::authenticate(lock::OPEN_APP, cx))
         }
@@ -142,4 +150,34 @@ pub(super) fn glyph(id: &SessionId, color: Hsla, cx: &App) -> Option<gpui::Svg> 
             .flex_shrink_0()
             .text_color(color),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[gpui::test]
+    fn deleting_a_locked_note_authenticates_first(cx: &mut gpui::TestAppContext) {
+        let open: Arc<[SessionId]> = vec![SessionId("open".into())].into();
+        let mixed: Arc<[SessionId]> =
+            vec![SessionId("open".into()), SessionId("locked".into())].into();
+        // Before the locked notes load, any delete authenticates.
+        let unknown = cx.update(|cx| {
+            guard(&OpenNote::Delete(open.clone()), cx).expect("unknown lock state prompts")
+        });
+        cx.run_until_parked();
+        // Without device authentication the prompt declines, so nothing is deleted.
+        assert!(!futures::executor::block_on(unknown));
+        let delete = cx.update(|cx| {
+            lock::note_lock_changed(SessionId("locked".into()), true, cx);
+            assert!(guard(&OpenNote::Delete(open.clone()), cx).is_none());
+            assert!(guard(&OpenNote::DeleteSelected(open), cx).is_none());
+            guard(&OpenNote::Delete(mixed.clone()), cx).expect("deleting a locked note prompts")
+        });
+        cx.run_until_parked();
+        assert!(!futures::executor::block_on(delete));
+        cx.update(|cx| assert!(guard(&OpenNote::DeleteSelected(mixed), cx).is_some()));
+    }
 }
