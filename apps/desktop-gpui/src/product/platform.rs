@@ -195,17 +195,12 @@ pub struct Allowance {
     pub trial: Option<TrialTier>,
 }
 
-/// What to say for Platform's refusals that carry no allowance (contract `admitWork`:
-/// `rate_limited`, `signed_out`), so they never read as a plan with nothing left.
+/// What to say for Platform's busy refusal, which carries no allowance (contract `admitWork`
+/// `rate_limited`), so it never reads as a plan with nothing left. `signed_out` is handled with
+/// the refused tokens in `api_with`.
 fn refusal(body: &serde_json::Value) -> Option<&'static str> {
-    if body["ok"] != false {
-        return None;
-    }
-    match body["reason"].as_str()? {
-        "rate_limited" => Some(crate::product::account::UNAVAILABLE),
-        "signed_out" => Some("Sign in again to continue."),
-        _ => None,
-    }
+    (body["ok"] == false && body["reason"] == "rate_limited")
+        .then_some(crate::product::account::UNAVAILABLE)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -724,7 +719,8 @@ impl Platform {
     ) -> Result<T> {
         let mut token = self.access_token().await?;
         let mut retried = false;
-        let response = loop {
+        let unreadable = || failure("Takeaway's server sent an answer it couldn't read.");
+        let answer = loop {
             let mut request = self
                 .client
                 .request(method.clone(), self.config.api_path(path)?)
@@ -736,7 +732,14 @@ impl Platform {
                 failure("Takeaway couldn't reach its server. Check your connection.")
             })?;
             if response.status() != StatusCode::UNAUTHORIZED {
-                break response;
+                if !response.status().is_success() {
+                    return Err(failure("Takeaway's server didn't answer. Try again."));
+                }
+                let answer: serde_json::Value = response.json().await.map_err(|_| unreadable())?;
+                // A `signed_out` refusal is a refused token too.
+                if answer["ok"] != false || answer["reason"] != "signed_out" {
+                    break answer;
+                }
             }
             // A refused token may just be stale: refresh once and retry. Only a refused refresh
             // forgets the sign-in.
@@ -746,13 +749,8 @@ impl Platform {
             retried = true;
             token = self.renewed_token(Some(&token)).await?;
         };
-        if !response.status().is_success() {
-            return Err(failure("Takeaway's server didn't answer. Try again."));
-        }
-        let unreadable = || failure("Takeaway's server sent an answer it couldn't read.");
-        let body: serde_json::Value = response.json().await.map_err(|_| unreadable())?;
-        refusal(&body).map_or_else(
-            || serde_json::from_value(body).map_err(|_| unreadable()),
+        refusal(&answer).map_or_else(
+            || serde_json::from_value(answer).map_err(|_| unreadable()),
             |refused| Err(failure(refused)),
         )
     }
@@ -1369,27 +1367,18 @@ mod tests {
             .await;
         let store = Arc::new(MemoryStore::default());
         *store.0.lock().unwrap() = Some(
-            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+            serde_json::json!({ "access_token": "a", "refresh_token": "r", "expires_at": u64::MAX / 2 })
+                .to_string(),
         );
         let platform = platform(&server, store).await;
         platform.refresh_account().await.unwrap();
         let before = platform.account();
         drop(light);
-        // As the contract fixture sends them: no allowance at all.
-        for (reason, says) in [
-            ("rate_limited", UNAVAILABLE),
-            ("signed_out", "Sign in again to continue."),
-        ] {
-            let refused = Mock::given(method("GET"))
-                .and(path("/allowance"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(serde_json::json!({ "ok": false, "reason": reason })),
-                )
-                .mount_as_scoped(&server)
-                .await;
-            let error = platform.refresh_account().await.unwrap_err();
-            assert_eq!(error.to_string(), says);
+        let refused = |reason: &str| {
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "ok": false, "reason": reason }))
+        };
+        let keeps_the_plan = |platform: &Platform| {
             // Never 0 hours or out of hours: the plan stays as it was.
             assert_eq!(platform.account(), before);
             assert!(
@@ -1397,8 +1386,53 @@ mod tests {
                     .account()
                     .has(crate::product::account::TRANSCRIPTION)
             );
-            drop(refused);
-        }
+        };
+        // As the contract fixture sends them: no allowance at all.
+        let busy = Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(refused("rate_limited"))
+            .mount_as_scoped(&server)
+            .await;
+        let error = platform.refresh_account().await.unwrap_err();
+        assert_eq!(error.to_string(), UNAVAILABLE);
+        keeps_the_plan(&platform);
+        drop(busy);
+        // Signed out for a stale token: renewed once, like a 401, and the read goes through.
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "access_token": "new", "expires_in": 600 })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .and(header("authorization", "Bearer a"))
+            .respond_with(refused("signed_out"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .and(header("authorization", "Bearer new"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(allowance("light", "active", 54_000)),
+            )
+            .mount(&server)
+            .await;
+        platform.refresh_account().await.unwrap();
+        keeps_the_plan(&platform);
+        // Still signed out after the renewal: then it says so.
+        let _out = Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(refused("signed_out"))
+            .with_priority(1)
+            .mount_as_scoped(&server)
+            .await;
+        let error = platform.refresh_account().await.unwrap_err();
+        assert_eq!(error.to_string(), "Sign in again to continue.");
+        keeps_the_plan(&platform);
     }
 
     #[tokio::test]
