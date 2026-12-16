@@ -126,6 +126,40 @@ final class NotificationManagerTests: XCTestCase {
     XCTAssertEqual(mark.size, NSSize(width: 28, height: 28))
   }
 
+  /// The reminder keeps its own copy of the palette; this fails when tokens.css moves on.
+  func testReminderPaletteMatchesTheDesignTokens() throws {
+    let css = try String(
+      contentsOf: URL(fileURLWithPath: #filePath)
+        .appendingPathComponent("../../../../../packages/design-system/src/tokens.css")
+        .standardized, encoding: .utf8)
+    let blocks = css.components(separatedBy: ".dark {")
+    func token(_ name: String, dark: Bool) -> [Double] {
+      let line = blocks[dark ? 1 : 0].components(separatedBy: "\n")
+        .first { $0.contains("--\(name):") }!
+      let hsl = line.split(separator: ":")[1].split(separator: " ")
+        .compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: "%;"))) }
+      let (h, s, l) = (hsl[0], hsl[1] / 100, hsl[2] / 100)
+      let c = (1 - abs(2 * l - 1)) * s
+      return [0.0, 8, 4].map { n in
+        let k = (n + h / 30).truncatingRemainder(dividingBy: 12)
+        return l - c / 2 * max(-1, min(k - 3, 9 - k, 1))
+      }
+    }
+    for (brand, dark) in [(Brand.paper, false), (Brand.night, true)] {
+      for (color, name) in [
+        (brand.surface, "app-floating-panel"), (brand.line, "border"), (brand.ink, "foreground"),
+        (brand.muted, "muted-foreground"), (brand.accent, "primary"),
+        (brand.accentHover, "primary-hover"), (brand.onAccent, "primary-foreground"),
+      ] {
+        let want = token(name, dark: dark)
+        let got = [color.redComponent, color.greenComponent, color.blueComponent]
+        for (a, b) in zip(got, want) {
+          XCTAssertEqual(Double(a), b, accuracy: 1.5 / 255, "\(dark ? "night" : "paper") \(name)")
+        }
+      }
+    }
+  }
+
   func testReminderButtonsAreLabelledAndAnswerTheAccessibilityPress() {
     for (label, expected) in [
       ("Dismiss", "dismiss:event-1"), ("Join and record", "accept:event-1"),
