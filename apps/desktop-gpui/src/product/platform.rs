@@ -755,8 +755,13 @@ impl Platform {
             });
             return Ok(());
         }
-        let me: Me = self.api(reqwest::Method::GET, "/me").await?;
-        let mut allowance: Allowance = self.api(reqwest::Method::GET, "/allowance").await?;
+        // Independent reads, fetched together; `/me`'s error still wins, as when they ran in turn.
+        let (me, allowance) = tokio::join!(
+            self.api::<Me>(reqwest::Method::GET, "/me"),
+            self.api::<Allowance>(reqwest::Method::GET, "/allowance"),
+        );
+        let me = me?;
+        let mut allowance = allowance?;
         // Unknown counts as available: an older service only says by starting it or not.
         if allowance.plan == NO_PLAN
             && allowance.trial_available != Some(false)
@@ -1292,6 +1297,41 @@ mod tests {
         let access = platform.provider_access().await.unwrap();
         assert!(access.speech && !access.language);
         assert_eq!(access.user_id, "usr_1");
+    }
+
+    #[tokio::test]
+    async fn the_account_and_its_allowance_load_together() {
+        let server = MockServer::start().await;
+        let slow = Duration::from_millis(200);
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "id": "usr_1" }))
+                    .set_delay(slow),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(allowance("light", "active", 0))
+                    .set_delay(slow),
+            )
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let platform = platform(&server, store).await;
+        let started = Instant::now();
+        platform.refresh_account().await.unwrap();
+        let took = started.elapsed();
+        eprintln!("account load took {took:?}");
+        assert!(took < slow * 2, "the reads ran one after another: {took:?}");
+        assert_eq!(platform.account().user.unwrap().id.as_ref(), "usr_1");
     }
 
     #[tokio::test]
