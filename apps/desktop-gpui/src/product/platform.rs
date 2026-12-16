@@ -1103,6 +1103,8 @@ pub struct SkippedInvite {
     pub reason: String,
 }
 
+const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
     loop {
         let (mut stream, _) = listener
@@ -1110,7 +1112,12 @@ async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
             .await
             .map_err(|_| failure("Sign-in wasn't finished. Try again."))?;
         let mut buffer = vec![0u8; 8192];
-        let read = stream.read(&mut buffer).await.unwrap_or(0);
+        // A connection that sends nothing must not hold up the one carrying the code.
+        let read = tokio::time::timeout(CALLBACK_READ_TIMEOUT, stream.read(&mut buffer))
+            .await
+            .ok()
+            .and_then(|read| read.ok())
+            .unwrap_or(0);
         let request = String::from_utf8_lossy(&buffer[..read]);
         let outcome = parse_callback(request.lines().next().unwrap_or_default(), state);
         let (status, page) = match &outcome {
@@ -1420,6 +1427,20 @@ mod tests {
             .await;
         platform.refresh_if_older(window).await.unwrap();
         assert!(platform.account().claims.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_does_not_hold_up_the_sign_in_callback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _silent = tokio::net::TcpStream::connect(address).await.unwrap();
+        let back = format!("http://{address}/callback?code=the-code&state=s");
+        tokio::spawn(async move { reqwest::get(back).await });
+        let code = tokio::time::timeout(Duration::from_secs(10), wait_for_code(&listener, "s"))
+            .await
+            .expect("the silent connection stalled the callback")
+            .unwrap();
+        assert_eq!(code, "the-code");
     }
 
     #[tokio::test]
