@@ -195,6 +195,19 @@ pub struct Allowance {
     pub trial: Option<TrialTier>,
 }
 
+/// What to say for Platform's refusals that carry no allowance (contract `admitWork`:
+/// `rate_limited`, `signed_out`), so they never read as a plan with nothing left.
+fn refusal(body: &serde_json::Value) -> Option<&'static str> {
+    if body["ok"] != false {
+        return None;
+    }
+    match body["reason"].as_str()? {
+        "rate_limited" => Some(crate::product::account::UNAVAILABLE),
+        "signed_out" => Some("Sign in again to continue."),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Period {
     #[serde(default)]
@@ -736,10 +749,12 @@ impl Platform {
         if !response.status().is_success() {
             return Err(failure("Takeaway's server didn't answer. Try again."));
         }
-        response
-            .json()
-            .await
-            .map_err(|_| failure("Takeaway's server sent an answer it couldn't read."))
+        let unreadable = || failure("Takeaway's server sent an answer it couldn't read.");
+        let body: serde_json::Value = response.json().await.map_err(|_| unreadable())?;
+        refusal(&body).map_or_else(
+            || serde_json::from_value(body).map_err(|_| unreadable()),
+            |refused| Err(failure(refused)),
+        )
     }
 
     /// Loads who is signed in and their plan, and starts the trial for a new account.
@@ -1332,6 +1347,58 @@ mod tests {
         eprintln!("account load took {took:?}");
         assert!(took < slow * 2, "the reads ran one after another: {took:?}");
         assert_eq!(platform.account().user.unwrap().id.as_ref(), "usr_1");
+    }
+
+    #[tokio::test]
+    async fn refusals_without_an_allowance_keep_the_plan_and_say_busy_or_sign_in() {
+        use crate::product::account::UNAVAILABLE;
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "usr_1" })),
+            )
+            .mount(&server)
+            .await;
+        let light = Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(allowance("light", "active", 54_000)),
+            )
+            .mount_as_scoped(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let platform = platform(&server, store).await;
+        platform.refresh_account().await.unwrap();
+        let before = platform.account();
+        drop(light);
+        // As the contract fixture sends them: no allowance at all.
+        for (reason, says) in [
+            ("rate_limited", UNAVAILABLE),
+            ("signed_out", "Sign in again to continue."),
+        ] {
+            let refused = Mock::given(method("GET"))
+                .and(path("/allowance"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "ok": false, "reason": reason })),
+                )
+                .mount_as_scoped(&server)
+                .await;
+            let error = platform.refresh_account().await.unwrap_err();
+            assert_eq!(error.to_string(), says);
+            // Never 0 hours or out of hours: the plan stays as it was.
+            assert_eq!(platform.account(), before);
+            assert!(
+                platform
+                    .account()
+                    .has(crate::product::account::TRANSCRIPTION)
+            );
+            drop(refused);
+        }
     }
 
     #[tokio::test]
