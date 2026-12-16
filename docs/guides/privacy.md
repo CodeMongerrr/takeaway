@@ -26,7 +26,7 @@ Both are off until you turn them on.
 2. Choose **Privacy**.
 3. Turn on **Share usage data**, **Share error reports**, or both.
 
-Usage data covers actions in the app, such as opening it or finishing a recording. Error reports are cleaned before they are sent. Email addresses, IP addresses, IDs, secrets and the path of your home folder are removed from the report. The error service still sees the internet address the report comes from, as any web service does.
+Usage data covers what you do in the app, such as opening it or finishing a recording. It also holds your account ID, your plan and trial end date, your Takeaway and macOS versions, your spoken languages and which speech and AI models you chose. It never holds meeting content. Error reports are cleaned before they are sent. Email addresses, IP addresses, IDs, secrets and the path of your home folder are removed from the report. The error service still sees the internet address the report comes from, as any web service does.
 
 You can turn either switch off again at any time.
 
@@ -57,13 +57,15 @@ That depends on how you transcribe and summarise. See [Models and keys](models.m
 - With your own provider key, Takeaway works with that provider and does not need our servers.
 - When you sign in, we run the transcripts and summaries for you. After the meeting, the recording and the names of the people in it go through our servers on Cloudflare to Soniox, which writes the transcript. Soniox deletes the recording and transcript as soon as the transcription is done. An hourly cleanup removes anything left behind. The transcript then goes through OpenRouter to Anthropic's Claude, which writes the summary.
 
+Takeaway needs a free account, even with an on-device model or your own key.
+
 Takeaway also connects to a few services whatever you choose.
 
 - It checks our website for updates.
 - It reads release notes from GitHub.
 - When you download an on-device model, it comes from Hugging Face, which sees your internet address.
 - If you connect Google Calendar, it reads your calendar from Google.
-- Usage data goes to PostHog and error reports to Sentry, only when you turn them on.
+- Usage data goes to PostHog and error reports to Sentry, only when you turn them on or choose to send a report.
 
 ## One free trial per Mac
 
@@ -72,5 +74,3 @@ When your free trial starts, Takeaway sends a one-way scrambled code made from y
 ## Deleting a meeting
 
 Deleting a meeting removes it, its recording and its transcript from Takeaway. Copies can remain in your Mac's backups, such as Time Machine, until those expire.
-
-Takeaway needs a free account. If you choose an on-device model or your own provider key in **Settings**, your audio and notes go only to that provider, not to our servers.
