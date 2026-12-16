@@ -1205,7 +1205,7 @@ fn meetings_only_hides_solo_and_holiday_events_until_turned_off() {
             (
                 "holiday",
                 "",
-                r#"[{"email":"holidays@group.example","is_organizer":true}]"#,
+                r#"[{"email":"holidays@group.example.com","is_organizer":true}]"#,
             ),
             ("call", "https://meet.example/x", "[]"),
             (
