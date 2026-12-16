@@ -646,14 +646,10 @@ fn soniqo_chunk_strategy_preserves_each_model_input_contract() {
         );
     }
 
-    for model in [
-        takeaway_transcribe_soniqo::SoniqoModel::Omnilingual,
-    ] {
-        assert_eq!(
-            soniqo_chunk_strategy(model),
-            SoniqoChunkStrategy::SpeechAware
-        );
-    }
+    assert_eq!(
+        soniqo_chunk_strategy(takeaway_transcribe_soniqo::SoniqoModel::Omnilingual),
+        SoniqoChunkStrategy::SpeechAware
+    );
 }
 
 #[test]
