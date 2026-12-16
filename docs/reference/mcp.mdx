@@ -3,7 +3,7 @@ title: "MCP reference"
 description: "Tools, resources, limits, and transport details exposed by Takeaway MCP."
 ---
 
-Run the server with `takeaway mcp`. It supports the current MCP `2026-07-28` protocol over stdio while remaining compatible with earlier MCP clients. Meeting reads are local and idempotent. Proposal tools can insert or decline staged edits; they never apply those edits. The desktop app only needs to have created the database once. Open it to review and apply pending proposals.
+Run the server with `takeaway mcp`. It supports the current MCP `2026-07-28` protocol over stdio while remaining compatible with earlier MCP clients. Meeting reads are local and idempotent. Proposal tools can insert or decline staged edits. They never apply those edits. The desktop app only needs to have created the database once. Open it to review and apply pending proposals.
 
 Locked meetings stay hidden. The server and the CLI never list, read, export or propose edits to a locked meeting, and its proposals and resources read as not found.
 
@@ -13,7 +13,7 @@ Locked meetings stay hidden. The server and the CLI never list, read, export or 
 
 | Parameter | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `query` | string | — | Case-insensitive title or meeting ID substring. An empty result list means no matches; do not invent meetings. |
+| `query` | string | — | Case-insensitive title or meeting ID substring. An empty result list means no matches. Do not invent meetings. |
 | `series_id` | string | — | Exact recurring series ID. |
 | `folder_path` | string | — | Folder path from `list_folders`, such as `Projects/Launch`. Includes meetings in its subfolders. |
 | `limit` | integer | `20` | Clamped to `1..200`. |
@@ -42,13 +42,13 @@ Accepts required string `meeting_id`. Returns meeting metadata, including `folde
 | `meeting_id` | string | required | A returned Takeaway meeting ID. |
 | `offset` | integer | `0` | Word offset. |
 | `limit` | integer | `200` | Clamped to `1..500`. |
-| `cleaned` | boolean | `false` | Removes filler sounds such as um, uh and hmm. Nothing else is rewritten; "um" stays unless the transcript reads as English. Offsets and `returned` count the full transcript's words. |
+| `cleaned` | boolean | `false` | Removes filler sounds such as um, uh and hmm. Nothing else is rewritten. "um" stays unless the transcript reads as English. Offsets and `returned` count the full transcript's words. |
 
 The result includes `meeting_id`, `text`, `words`, and a `pagination` object. Pagination contains `offset`, `limit`, `returned`, `total`, and `next_offset`. A missing `pagination.next_offset` means the page reached the end.
 
 ### `get_recurring_meeting_history`
 
-Accepts required string `meeting_id` plus optional integer `limit` and `offset`. The limit defaults to 20 and is clamped to `1..200`; the offset defaults to 0. Results are newest first. When the meeting has no recurring series, `meetings` is empty.
+Accepts required string `meeting_id` plus optional integer `limit` and `offset`. The limit defaults to 20 and is clamped to `1..200`. The offset defaults to 0. Results are newest first. When the meeting has no recurring series, `meetings` is empty.
 
 ### `export_meeting`
 
@@ -96,20 +96,20 @@ Accepts required string `proposal_id`. Marks a pending proposal declined without
 
 Create a meeting from a recording on the MCP server's computer. The desktop app must be open on the same database. This writes a meeting and may send audio to the configured transcription provider and incur charges. It uses the desktop's current speech-to-text, Intelligence and retention settings.
 
-Parameters: required `file_path`; optional `title`, `folder_path` (an existing folder) and `request_key` (1–200 bytes). Reuse a request key only to retry the same logical submission; it returns the original job, including after failure. Supported files: WAV, MP3, OGG, MP4, M4A, FLAC, WebM, AAC. SRT/VTT import is not included.
+Takes a required `file_path`, and optional `title`, `folder_path` (an existing folder) and `request_key` (1 to 200 bytes). Reuse a request key only to retry the same logical submission. It returns the original job, even after a failure. Takeaway imports WAV, MP3, OGG, MP4, M4A, FLAC, WebM and AAC files. SRT and VTT import is not included. With Takeaway's own transcription, an import uses your trial or plan hours.
 
-Returns `meeting_id`, `job_id`, `processing_status`, `summary_status` and nullable `error`. The source is copied before returning; the desktop cleans up that temporary copy after a terminal result. Nothing is transcribed until the person approves the file in the desktop app; until then the job is `awaiting_approval`, and a declined import ends as `failed`. Poll `get_recording_import` until `done` or `failed`. Preserve the returned IDs if the client disconnects. Interrupted jobs retain their meeting and any completed transcript; they are not automatically resubmitted.
+Returns `meeting_id`, `job_id`, `processing_status`, `summary_status` and nullable `error`. The source is copied before the tool returns. The desktop cleans up that temporary copy after a terminal result. Nothing is transcribed until the person approves the file in the desktop app. Until then the job is `awaiting_approval`. A declined import ends as `failed`. Poll `get_recording_import` until `done` or `failed`. Preserve the returned IDs if the client disconnects. If the desktop app closes mid-import, the job starts again from its saved copy the next time the app opens. Keep the meeting and job IDs and keep polling.
 
 ### `get_recording_import`
 
-Required parameter: `job_id`. Read the durable result without starting work. Processing states: `awaiting_approval`, `queued`, `importing`, `transcribing`, `summarizing`, `done`, `failed`. Summary states: `pending`, `done`, `skipped_no_model`, `skipped_too_short`, `failed`. A successful import can have a skipped summary. `get_meeting` also includes nullable `processing_status` and `recording_import`.
+Takes a required `job_id`. Reads the saved result without starting any work. The processing state is `awaiting_approval`, `queued`, `processing`, `done` or `failed`. The summary state is `pending`, `done`, `skipped_no_model`, `skipped_too_short` or `failed`. A successful import can have a skipped summary. `get_meeting` also includes nullable `processing_status` and `recording_import`.
 
 ## Resources
 
 | URI | MIME type | Content |
 | --- | --- | --- |
 | `takeaway://meetings/{meeting_id}` | `text/markdown` | Meeting detail without transcript text. |
-| `takeaway://meetings/{meeting_id}/transcript{?offset,limit}` | `text/plain` | A bounded transcript page. `offset` defaults to 0 and `limit` defaults to 200 (clamped to 500 words). Returns plain text only; use `get_meeting_transcript` for structured `words`. |
+| `takeaway://meetings/{meeting_id}/transcript{?offset,limit}` | `text/plain` | A bounded transcript page. `offset` defaults to 0 and `limit` defaults to 200 (clamped to 500 words). Returns plain text only. Use `get_meeting_transcript` for structured `words`. |
 | `takeaway://series/{series_id}` | `text/markdown` | Up to 100 meetings in a recurring series. |
 
 Resource listing returns recent meeting resources in pages of 20. Its cursor is a numeric result offset.

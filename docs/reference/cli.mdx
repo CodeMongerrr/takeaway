@@ -9,7 +9,7 @@ description: "Commands and global options available in the Takeaway CLI."
 takeaway [--base DIR] [--db-path FILE] [--json] <command>
 ```
 
-| Option | Environment variable | Behavior |
+| Option | Environment variable | Behaviour |
 | --- | --- | --- |
 | `--base DIR` | `TAKEAWAY_BASE` | Use `DIR/app.db`. |
 | `--db-path FILE` | `TAKEAWAY_DB_PATH` | Use an explicit SQLite file. |
@@ -23,7 +23,7 @@ The installed command is `takeaway`.
 
 | Command | Options | Result |
 | --- | --- | --- |
-| `meetings list` | `-q, --query TEXT`, `--series-id ID`, `--folder PATH`, `--limit 1..200`, `--offset NUMBER` | Meetings ordered by the application query layer. Defaults to 20 results. `--folder` includes subfolders. Each meeting includes `folder_path`, or `null` outside a folder. |
+| `meetings list` | `-q, --query TEXT`, `--series-id ID`, `--folder PATH`, `--limit 1..200`, `--offset NUMBER` | Meetings, newest first. Defaults to 20 results. `--folder` includes subfolders. Each meeting includes `folder_path`, or `null` outside a folder. |
 | `meetings folders` | `-q, --query TEXT`, `--limit 1..200`, `--offset NUMBER` | Folder paths with `path`, `name`, and `parent_path`, including empty and parent folders. Defaults to 100 results. |
 | `meetings get ID` | — | Metadata, canonical memo, summaries, participants, and action items. |
 | `meetings note ID` | `--kind note\|summary\|all` | The selected note documents. Defaults to `note`. |
@@ -31,7 +31,9 @@ The installed command is `takeaway`.
 | `meetings history ID` | `--limit 1..200`, `--offset NUMBER` | A page of meetings from the same recurring series. Defaults to 20 from offset 0. |
 | `meetings export ID` | `--format markdown\|json`, `-o, --output FILE`, `--force` | A complete meeting export, including transcripts. Defaults to Markdown on stdout. Existing files require `--force`. |
 
-Markdown exports include speaker-labeled transcript paragraphs when word-level speaker information is available. Exports without that information retain the flat transcript text. JSON exports can include a `speakers` field with the names used for rendering.
+Locked meetings are hidden. The CLI and MCP server can't list, read or export them until you unlock them in the app.
+
+Markdown exports include speaker-labelled transcript paragraphs when word-level speaker information is available. Exports without that information keep the flat transcript text. JSON exports can include a `speakers` field with the names used for rendering.
 
 ## Proposal commands
 
@@ -46,11 +48,11 @@ These commands insert or inspect staged edits. They do not apply the edit to the
 
 ## JSON response contract
 
-Successful `--json` responses contain:
+A successful `--json` response has these fields.
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | CLI JSON contract version. Currently `1`. |
+| `schema_version` | CLI JSON contract version. Currently the string `"1"`. |
 | `command` | Stable command identifier such as `meetings.list`. |
 | `data` | Command result. |
 | `pagination` | Page metadata when the command is paginated. |
@@ -73,9 +75,7 @@ takeaway mcp
 
 Starts the local MCP server over stdio. Meeting reads are idempotent. Proposal tools stage or decline pending edits without applying them to the meeting.
 
-<Warning>
-  Do not write other output to the server's stdout. Anything else written there corrupts the MCP stdio protocol stream.
-</Warning>
+Don't write anything else to the server's stdout. It breaks the MCP connection.
 
 ## Help and version
 
@@ -88,19 +88,19 @@ takeaway --version
 
 ## Managed local capture
 
-`takeaway meetings capabilities` reports managed-settings, calendar-identity, recording-attachment, capture-completion, hold-inventory (including parentless history and files without database rows), usage, and conditional-delete support without opening a database.
+`takeaway meetings capabilities` reports managed-settings, calendar-identity, recording-attachment, capture-completion, hold-inventory (including parentless history and files without database rows), usage, and conditional-delete support. It does not open a database.
 
-`takeaway meetings delete` permanently removes a completed local meeting, its document history, transcripts, recordings, meeting chat, voiceprint candidates, and derived search index. A person confirms it by typing yes at a terminal; it refuses to run when input is piped, so a script or coding agent can't delete a meeting. Locked meetings are refused. It requires `--if-export-sha256` (the SHA-256 of the complete JSON export, either as printed to stdout with its final newline or as saved with `--output`), and `--require-transcription-complete`. Close the desktop app first. A changed export, unfinished transcript, or pending proposal prevents deletion. An interrupted file removal can be resumed with the same meeting ID and hash.
+`takeaway meetings delete` permanently removes a completed local meeting, its document history, transcripts, recordings, meeting chat, voiceprint candidates, and derived search index. A person confirms it by typing yes at a terminal. It refuses to run when input is piped, so it can't be run unattended from a script. Locked meetings are refused. It requires `--if-export-sha256` and `--require-transcription-complete`. The hash is the SHA-256 of the complete JSON export, either as printed to stdout with its final newline or as saved with `--output`. Close the desktop app first. A changed export, unfinished transcript, or pending proposal prevents deletion. An interrupted file removal can be resumed with the same meeting ID and hash.
 
-A version 1 `managed_settings.json` beside the active `app.db` contains a `settings` object. Only supported capture settings are accepted, and secrets are rejected. Managed rows override user changes; malformed policy prevents database startup. `intelligence_disabled: true` disables all model connections, including local models. Transcription credentials remain in the OS credential store.
+A version 1 `managed_settings.json` beside the active `app.db` contains a `settings` object. Only supported capture settings are accepted, and secrets are rejected. Managed rows override user changes. A malformed policy prevents database startup. `intelligence_disabled: true` disables all model connections, including local models. Transcription credentials remain in the OS credential store.
 
-`meetings initialize-managed` (`takeaway --json meetings initialize-managed`) creates or migrates the local database before first desktop launch. An existing `managed_settings.json` that disables intelligence is required; the desktop must be closed. No recording or permission prompt is started.
+`meetings initialize-managed` (`takeaway --json meetings initialize-managed`) creates or migrates the local database before the first desktop launch. It needs an existing `managed_settings.json` that disables intelligence. The desktop must be closed. No recording or permission prompt is started.
 
-`meetings hold-list` (`takeaway --json meetings hold-list`) enumerates local meeting IDs retained by sessions, child/history rows, capture-recovery markers, including soft-deleted or missing parent rows and identities retained only by recording or meeting files, in ID order. Filesystem traversal stays within the recorder sessions directory, refuses links and fails rather than truncating an oversized or unreadable inventory. Use `--limit 1..200` and `--after ID` for keyset pagination; an empty `data.ids` array ends the inventory. Managed preservation agents can use `--database-only` to page database-owned identities while separately walking and preserving recording files with durable checkpoints. This mode skips filesystem discovery; its pages alone do not establish a complete hold inventory.
+`meetings hold-list` (`takeaway --json meetings hold-list`) lists local meeting IDs in ID order. It covers IDs held by sessions, child and history rows, and capture-recovery markers. That includes soft-deleted or missing parent rows, and identities held only by recording or meeting files. Filesystem traversal stays within the recorder sessions directory and refuses links. It fails rather than truncating an oversized or unreadable inventory. Use `--limit 1..200` and `--after ID` for keyset pagination. An empty `data.ids` array ends the inventory. Managed preservation agents can use `--database-only` to page database-owned identities while they walk and preserve recording files separately, with durable checkpoints. This mode skips filesystem discovery. Its pages alone do not make a complete hold inventory.
 
-`meetings hold-export` (`takeaway --json meetings hold-export MEETING_ID`) streams meeting-owned database cells and retained revisions from one read transaction as NDJSON. Each bounded cell frame carries the table, row key, column, SQLite storage type, byte offset, total length, and base64 bytes. Integer and REAL cells use round-trip text; TEXT and BLOB bytes remain exact. The header identifies the meeting and schema and lists `recording_locations` relative to the recorder sessions directory; sequences and the final SHA-256 cover every preceding line including its newline. An absent end frame means an incomplete snapshot. The archive includes tombstoned documents, live transcript deltas and per-session raw capture-recovery memos. A parent session row is not required when owned records or meeting files remain. A files-only archive has no database cell frames; its header still identifies every discovered location, including moved copies. It excludes global settings, provider credentials and unrelated meetings. Recording files are preserved separately by the managed agent. With `--database-only`, the archive skips filesystem discovery and sets `recording_files_separate: true` with an empty `recording_locations` array. The agent must complete its separate file inventory and verify each catalogued attachment before treating preservation as complete. This local preservation archive is separate from normal meeting export and must not enter knowledge intake.
+`meetings hold-export` (`takeaway --json meetings hold-export MEETING_ID`) streams meeting-owned database cells and retained revisions from one read transaction as NDJSON. Each bounded cell frame carries the table, row key, column, SQLite storage type, byte offset, total length, and base64 bytes. Integer and REAL cells use round-trip text. TEXT and BLOB bytes remain exact. The header identifies the meeting and schema and lists `recording_locations` relative to the recorder sessions directory. Sequences and the final SHA-256 cover every preceding line, including its newline. An absent end frame means an incomplete snapshot. The archive includes tombstoned documents, live transcript deltas and per-session raw capture-recovery memos. A parent session row is not required when owned records or meeting files remain. A files-only archive has no database cell frames. Its header still identifies every discovered location, including moved copies. It excludes global settings, provider credentials and unrelated meetings. The managed agent preserves recording files separately. With `--database-only`, the archive skips filesystem discovery and sets `recording_files_separate: true` with an empty `recording_locations` array. The agent must then finish its own file inventory and verify each catalogued attachment before it treats preservation as complete. This local preservation archive is separate from normal meeting export and must not enter knowledge intake.
 
-`meetings usage` requires `--json`. Supply `--from-ms` and `--until-ms` as Unix milliseconds for a half-open UTC window of at most 366 days. It reports when each recording started and stopped, with coverage counts, and no meeting identifiers, text, titles, invitees or credentials. Takeaway keeps this record only on managed installs whose administrator has disabled intelligence, and it survives deletion of meeting content. Pauses are separate intervals. Interrupted or pending recordings can leave coverage incomplete; check `unmeasured_stops`, `invalid_metadata_records`, `pending_sessions` and `sessions_without_measurement`. An empty result does not prove no meetings were recorded. Durations measure recorder use, not provider billing. Nothing is uploaded. Administrators who keep this record for staff should tell them it exists, as workplace monitoring laws often require.
+`meetings usage` requires `--json`. Supply `--from-ms` and `--until-ms` as Unix milliseconds for a half-open UTC window of at most 366 days. It reports when each recording started and stopped, with coverage counts. It has no meeting identifiers, text, titles, invitees or credentials. Takeaway keeps this record only on managed installs whose administrator has disabled intelligence, and it survives deletion of meeting content. Pauses are separate intervals. Interrupted or pending recordings can leave coverage incomplete. Check `unmeasured_stops`, `invalid_metadata_records`, `pending_sessions` and `sessions_without_measurement`. An empty result does not prove no meetings were recorded. Durations measure recorder use, not provider billing. Nothing is uploaded. Administrators who keep this record for staff should tell them it exists, as workplace monitoring laws often require.
 
 ## Import a recording
 
@@ -110,12 +110,12 @@ takeaway --json meetings import-status JOB_ID
 takeaway --json meetings get MEETING_ID
 ```
 
-The desktop app must be open on the same local database. Import creates a meeting immediately and queues the desktop's Upload audio pipeline, using its current speech-to-text and Intelligence configuration. Provider charges and audio-retention settings apply. Audio may be sent to the configured provider. Nothing is transcribed until the person approves the file in the app; a declined import ends as `failed`. This command is not a headless transcription service.
+The desktop app must be open on the same local database. Import creates a meeting straight away and queues the desktop's Upload audio pipeline, using its current speech-to-text and Intelligence settings. Provider charges and audio-retention settings apply. Audio may be sent to the configured provider. With Takeaway's own transcription, an import uses your trial or plan hours. Nothing is transcribed until the person approves the file in the app. A declined import ends as `failed`. This command is not a headless transcription service.
 
-Supported extensions: WAV, MP3, OGG, MP4, M4A, FLAC, WebM, AAC. The file must be nonempty and readable on the machine running the CLI. `--folder` must name an existing folder. `--title` defaults to the filename without extension. Subtitle/transcript files are not supported by this command.
+Takeaway imports WAV, MP3, OGG, MP4, M4A, FLAC, WebM and AAC files. The file must be nonempty and readable on the machine running the CLI. `--folder` must name an existing folder. `--title` defaults to the file name without its extension. Subtitle and transcript files are not supported by this command.
 
-The result contains `meeting_id`, `job_id`, `processing_status`, `summary_status`, and nullable `error`. Processing waits at `awaiting_approval` until the person approves the file in the desktop app, then progresses through `queued`, `importing`, `transcribing`, `summarizing`, then `done` or `failed`. A skipped summary is reported as `skipped_no_model` or `skipped_too_short`; `done` alone does not promise a generated summary. `meetings get` also exposes `processing_status` and `recording_import` (null for ordinary meetings).
+The result contains `meeting_id`, `job_id`, `processing_status`, `summary_status`, and nullable `error`. Processing waits at `awaiting_approval` until the person approves the file in the desktop app. It then moves through `queued` and `processing` to `done` or `failed`. Summary progress is reported separately in `summary_status`. A skipped summary is reported as `skipped_no_model` or `skipped_too_short`, so `done` alone does not promise a generated summary. `meetings get` also exposes `processing_status` and `recording_import` (null for ordinary meetings).
 
-`--wait` waits for a terminal result. `--timeout SECONDS` defaults to 3600 (range 1–86400). Exit status is 0 for successful submission/completion, 1 for failure, and 2 for a wait timeout. A timeout or interruption of the CLI does not cancel the desktop job. Poll `import-status` to continue observing it. JSON command identifiers are `meetings.import` and `meetings.import_status`.
+`--wait` waits for a terminal result. `--timeout SECONDS` defaults to 3600 (range 1 to 86400). Exit status is 0 for successful submission or completion, 1 for failure, and 2 for a wait timeout. A timeout or interruption of the CLI does not cancel the desktop job. Poll `import-status` to keep watching it. JSON command identifiers are `meetings.import` and `meetings.import_status`.
 
-Reuse `--request-key` only for retries of the same logical import. It returns the original job and meeting, including after failure, rather than starting another paid transcription. A new import needs a new key. The source is copied privately before submission, so moving the original afterwards is safe; the desktop removes this temporary copy after the job finishes. Interrupted running jobs are marked failed when the desktop is available again; completed transcript/meeting data is preserved. Inspect the meeting before explicitly submitting a new import.
+Reuse `--request-key` only for retries of the same logical import. It returns the original job and meeting, even after a failure, rather than starting another paid transcription. A new import needs a new key. The source is copied privately before submission, so moving the original afterwards is safe. The desktop removes this temporary copy after the job finishes. If the desktop app closes during an import, the job starts again from its saved copy the next time Takeaway opens. Keep polling `import-status`.
