@@ -36,6 +36,41 @@ use crate::{
     product::settings::{self, Snapshot},
 };
 
+/// Appends `{from, to}` to the note's `sleep_gaps`, which the note shows as a paused line.
+pub fn record_sleep_gap(
+    runtime: &RuntimeHandle,
+    session: SessionId,
+    from: chrono::DateTime<Utc>,
+    to: chrono::DateTime<Utc>,
+) -> Result<desktop_runtime::Reply<()>> {
+    let at = |time: chrono::DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (from, to) = (at(from), at(to));
+    runtime.submit(move |services| async move {
+        services
+            .executor
+            .execute(
+                "UPDATE sessions SET metadata_json = json_insert(
+                    CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
+                    '$.sleep_gaps[#]', json_object('from', ?2, 'to', ?3))
+                 WHERE id = ?1 AND deleted_at IS NULL"
+                    .into(),
+                vec![json!(session.0), json!(from), json!(to)],
+            )
+            .await
+            .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+        Ok(())
+    })
+}
+
+/// When a capture starts after a sleep stop: the sleep's start if it records into the same
+/// note. Either way the pause is over, so a later recording never marks it.
+fn resumed_after_sleep(
+    paused: &mut Option<(SessionId, chrono::DateTime<Utc>)>,
+    live: &SessionId,
+) -> Option<(SessionId, chrono::DateTime<Utc>)> {
+    paused.take().filter(|(session, _)| session == live)
+}
+
 const REMINDER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What the OS reports to the app.
@@ -120,8 +155,10 @@ pub struct MeetingAutomation {
     detection_timer: Option<Task<()>>,
     reminders: Reminders,
     prompting: bool,
-    /// The recording sleep stopped, to mention on wake.
-    stopped_for_sleep: Option<SessionId>,
+    /// The recording sleep stopped and when, to mention on wake.
+    stopped_for_sleep: Option<(SessionId, chrono::DateTime<Utc>)>,
+    /// After wake, until the next capture: a capture of the same note marks the gap in it.
+    paused_by_sleep: Option<(SessionId, chrono::DateTime<Utc>)>,
     triggers: Vec<String>,
     live: bool,
     window_active: bool,
@@ -151,7 +188,16 @@ impl MeetingAutomation {
         })];
         if let Some(live) = LiveState::global(cx) {
             subscriptions.push(cx.observe(&live, |this, live, cx| {
-                let live = live.read(cx).current().is_some_and(|live| live.live());
+                let current = live.read(cx).current().filter(|live| live.live());
+                let live = current.is_some();
+                if let Some(current) = current
+                    && !this.live
+                    && let Some((session, slept)) =
+                        resumed_after_sleep(&mut this.paused_by_sleep, &current.session)
+                    && let Err(error) = record_sleep_gap(&this.runtime, session, slept, Utc::now())
+                {
+                    tracing::warn!(%error, "sleep gap not recorded");
+                }
                 if live && !this.live {
                     // A capture that starts answers every pending prompt.
                     if let Some(platform) = &this.platform {
@@ -206,6 +252,7 @@ impl MeetingAutomation {
             reminders: Reminders::load(reminders),
             prompting: false,
             stopped_for_sleep: None,
+            paused_by_sleep: None,
             triggers: Vec::new(),
             live: false,
             window_active: window.is_window_active(),
@@ -307,12 +354,15 @@ impl MeetingAutomation {
             Signal::Sleep(asleep) => {
                 cx.emit(Observed::Sleep(asleep));
                 if asleep && self.capturing(cx) {
-                    self.stopped_for_sleep = Self::capture(cx).and_then(|(_, session)| session);
+                    self.stopped_for_sleep = Self::capture(cx)
+                        .and_then(|(_, session)| session)
+                        .map(|session| (session, Utc::now()));
                     // Rejoining the call after wake must raise the detection prompt again.
                     self.detection.forget_cooldowns();
                     cx.emit(Request::Stop);
-                } else if !asleep && let Some(session) = self.stopped_for_sleep.take() {
-                    self.post(notify::stopped_for_sleep(&session));
+                } else if !asleep && let Some(stopped) = self.stopped_for_sleep.take() {
+                    self.post(notify::stopped_for_sleep(&stopped.0));
+                    self.paused_by_sleep = Some(stopped);
                 }
             }
             Signal::Notification(key, action) => self.notification_action(key, action, cx),
@@ -957,5 +1007,26 @@ impl Platform for NativePlatform {
             .into_iter()
             .map(|app| MicApp::new(app.id, app.name))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_resuming_the_same_note_marks_the_sleep_gap() {
+        let slept = Utc::now();
+        let note = SessionId("s1".into());
+        let mut paused = Some((note.clone(), slept));
+        assert_eq!(
+            resumed_after_sleep(&mut paused, &SessionId("s2".into())),
+            None
+        );
+        // A different recording ends the pause, so resuming later marks nothing.
+        assert_eq!(resumed_after_sleep(&mut paused, &note), None);
+        let mut paused = Some((note.clone(), slept));
+        assert_eq!(resumed_after_sleep(&mut paused, &note), Some((note, slept)));
+        assert!(paused.is_none());
     }
 }

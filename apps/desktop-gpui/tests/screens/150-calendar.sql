@@ -60,6 +60,12 @@ VALUES
     1,
     'apple'
   );
+-- Meetings have other people on them; the Show only meetings switch keeps them.
+UPDATE events
+SET
+  participants_json = '[{"email":"maya@example.com","is_organizer":true},{"email":"you@example.com"}]'
+WHERE
+  id IN ('evt-crit-past', 'evt-crit-next');
 INSERT INTO
   sessions (
     id,

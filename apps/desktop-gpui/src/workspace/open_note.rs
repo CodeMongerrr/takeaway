@@ -8,6 +8,9 @@ mod summary;
 mod versions;
 
 pub use meeting_info::Clock;
+pub(crate) use meeting_info::description as event_description;
+#[cfg(test)]
+pub(crate) use meeting_info::description_links as event_description_links;
 pub(crate) use summary::{SummaryEvent, SummaryJobs};
 
 use std::{
@@ -212,6 +215,8 @@ struct Details {
     participants: usize,
     is_welcome: Option<bool>,
     lock_row: Option<(&'static str, &'static str, bool)>,
+    /// The session's `metadata_json`, read for the sleep gaps it records.
+    metadata_json: String,
 }
 
 /// The note's views, in switcher order: the three versions of the meeting (summaries, the
@@ -1053,7 +1058,7 @@ impl NoteView {
     fn watch_details(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.details_task = None;
         let reply = self.runtime.watch_query(
-            "SELECT s.folder_path, s.event_json,
+            "SELECT s.folder_path, s.event_json, s.metadata_json,
                EXISTS (SELECT 1 FROM transcripts t WHERE t.session_id = s.id AND t.deleted_at IS NULL
                  AND CASE WHEN json_valid(t.words_json) THEN json_array_length(t.words_json) ELSE 0 END > 0
                ) AS has_transcript,
@@ -1184,6 +1189,7 @@ impl NoteView {
                     chrono::DateTime::parse_from_rfc3339(event["ended_at"].as_str()?).ok()
                 })
                 .is_some_and(|ended| ended <= chrono::Utc::now()),
+            metadata_json: row["metadata_json"].as_str().unwrap_or_default().to_owned(),
             has_transcript: row["has_transcript"].as_i64().unwrap_or(0) != 0
                 || row["has_transcript"].as_bool().unwrap_or(false),
             summaries: summaries
@@ -3656,6 +3662,24 @@ impl Render for NoteView {
                             }),
                     )
                 },
+            )
+            .children(
+                self.clock
+                    .sleep_gaps(&self.details.metadata_json, crate::i18n::current_locale(cx))
+                    .into_iter()
+                    .map(|line| {
+                        div()
+                            .px_3()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(colors.muted_foreground)
+                            .child(div().w(px(16.)).h(px(1.)).bg(colors.border))
+                            .child(line)
+                            .child(div().flex_1().h(px(1.)).bg(colors.border))
+                    }),
             )
             .when(!self.message.is_empty(), |view| {
                 view.child(

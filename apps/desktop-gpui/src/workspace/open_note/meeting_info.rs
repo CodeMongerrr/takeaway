@@ -67,6 +67,39 @@ impl Clock {
     }
 }
 
+impl Clock {
+    /// One "Recording paused 6:42–6:47 PM (Mac was asleep)" per gap in the note's metadata.
+    pub(super) fn sleep_gaps(&self, metadata_json: &str, locale: &str) -> Vec<String> {
+        let metadata: Value = serde_json::from_str(metadata_json).unwrap_or_default();
+        metadata["sleep_gaps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|gap| {
+                let (from, to) = (
+                    parse_time(gap["from"].as_str()?)?,
+                    parse_time(gap["to"].as_str()?)?,
+                );
+                // A gap across midnight dates both ends, or it reads as a few hours.
+                let dated = self.day(from) != self.day(to);
+                let (from, to) = (self.format(from, dated), self.format(to, dated));
+                // "6:42–6:47 PM" when both share AM or PM.
+                let from = match (from.split_once(' '), to.split_once(' ')) {
+                    (Some((time, start)), Some((_, end))) if !dated && start == end => {
+                        time.to_owned()
+                    }
+                    _ => from,
+                };
+                Some(crate::i18n::tf_for(
+                    locale,
+                    "Recording paused {range} (Mac was asleep)",
+                    &[("range", &format!("{from}\u{2013}{to}"))],
+                ))
+            })
+            .collect()
+    }
+}
+
 fn parse_time(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .map(|date| date.with_timezone(&Utc))
@@ -1534,28 +1567,53 @@ fn round_button(id: &'static str, path: &'static str, colors: Theme) -> gpui::St
         )
 }
 
-fn description(text: &str, colors: Theme) -> impl IntoElement {
-    let parts = description_parts(text);
-    let mut runs = Vec::new();
+/// A link as one short line: no scheme, the path cut to fit 40 characters. The host always
+/// shows in full, since descriptions come from outside senders. Clicking opens the full URL.
+fn short_link(url: &str) -> String {
+    let bare = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    if bare.chars().count() <= 40 {
+        return bare.to_owned();
+    }
+    let host = bare.find(['/', '?', '#']).map_or(bare, |end| &bare[..end]);
+    let room = 39usize.saturating_sub(host.chars().count());
+    host.chars()
+        .chain(bare[host.len()..].chars().take(room.max(1)))
+        .chain(['\u{2026}'])
+        .collect()
+}
+
+/// The description as drawn, and each link's range in it with the full URL it opens.
+pub(crate) fn description_links(text: &str) -> (String, Vec<(std::ops::Range<usize>, String)>) {
     let mut links = Vec::new();
     let mut flat = String::new();
-    for (part, link) in parts {
+    for (part, link) in description_parts(text) {
         let start = flat.len();
-        flat.push_str(&part);
         if link {
-            links.push((start..flat.len(), part.clone()));
+            flat.push_str(&short_link(&part));
+            links.push((start..flat.len(), part));
+        } else {
+            flat.push_str(&part);
         }
-        runs.push((start..flat.len(), link));
     }
+    (flat, links)
+}
+
+pub(crate) fn description(text: &str, colors: Theme) -> impl IntoElement {
+    let (flat, links) = description_links(text);
+    // Links take the accent, like links everywhere else in the app.
     let highlights = links
         .iter()
         .map(|(range, _)| {
             (
                 range.clone(),
                 gpui::HighlightStyle {
+                    color: Some(colors.primary),
                     underline: Some(gpui::UnderlineStyle {
                         thickness: px(1.),
-                        color: Some(colors.muted_foreground),
+                        color: Some(colors.primary),
                         wavy: false,
                     }),
                     ..Default::default()
@@ -1753,6 +1811,61 @@ mod tests {
         );
         // An exact name match needs no `Add "…"` row.
         assert_eq!(names("mark", &[]), [("mark".into(), "Mark".into())]);
+    }
+
+    #[test]
+    fn links_show_as_one_short_line() {
+        assert_eq!(short_link("https://meet.example/x"), "meet.example/x");
+        assert_eq!(
+            short_link("https://checkin.example-air.com/manage-booking/K7Q2LM?lastName=Rivera"),
+            "checkin.example-air.com/manage-booking/\u{2026}"
+        );
+        // A long host shows in full; only the path is cut.
+        assert_eq!(
+            short_link("https://accounts.google.com.session-verify.attacker.example/x/y/z"),
+            "accounts.google.com.session-verify.attacker.example/\u{2026}"
+        );
+        assert_eq!(
+            short_link("https://a-very-long-subdomain.session-verify.attacker.example?x=1"),
+            "a-very-long-subdomain.session-verify.attacker.example?\u{2026}"
+        );
+    }
+
+    #[test]
+    fn sleep_gaps_read_in_local_time() {
+        let clock = Clock {
+            use_24_hour_time: false,
+            timezone: Some(chrono_tz::America::New_York),
+        };
+        let metadata = r#"{"speaker_context":{},"sleep_gaps":[
+            {"from":"2026-12-16T23:42:00Z","to":"2026-12-16T23:47:00Z"},
+            {"from":"2026-12-16T16:58:00Z","to":"2026-12-16T17:03:00Z"},
+            {"from":"bad","to":"2026-12-16T17:03:00Z"}]}"#;
+        assert_eq!(
+            clock.sleep_gaps(metadata, "en"),
+            [
+                "Recording paused 6:42\u{2013}6:47 PM (Mac was asleep)",
+                "Recording paused 11:58 AM\u{2013}12:03 PM (Mac was asleep)",
+            ]
+        );
+        let clock = Clock {
+            use_24_hour_time: true,
+            ..clock
+        };
+        assert_eq!(
+            clock.sleep_gaps(metadata, "en")[0],
+            "Recording paused 18:42\u{2013}18:47 (Mac was asleep)"
+        );
+        // Overnight: 9:00 AM one day to 10:00 AM the next.
+        assert_eq!(
+            clock.sleep_gaps(
+                r#"{"sleep_gaps":[{"from":"2026-12-16T14:00:00Z","to":"2026-12-17T15:00:00Z"}]}"#,
+                "en"
+            ),
+            ["Recording paused Dec 16, 2026 09:00\u{2013}Dec 17, 2026 10:00 (Mac was asleep)"]
+        );
+        assert!(clock.sleep_gaps("{}", "en").is_empty());
+        assert!(clock.sleep_gaps("not json", "en").is_empty());
     }
 
     #[test]

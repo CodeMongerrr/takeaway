@@ -27,7 +27,7 @@ use super::{
         SeriesTemplatePicker, SeriesTemplatePickerEvent, resolve_series_template,
     },
     templates::{self, Library as TemplateLibrary},
-    timeline::{SessionActivity, is_empty_past_session_fields, meetings_only},
+    timeline::{SessionActivity, is_empty_past_session_fields, is_meeting, meetings_only},
 };
 use crate::ui::a11y::Accessible;
 use crate::ui::theme::{Theme, radius, theme};
@@ -229,6 +229,8 @@ pub struct CalendarItem {
     pub series: Arc<str>,
     /// The provider's id for hiding an event; empty for notes.
     pub tracking: Arc<str>,
+    /// Has a call link or someone besides you; notes count as meetings.
+    pub meeting: bool,
 }
 
 impl CalendarItem {
@@ -361,7 +363,7 @@ const ITEM_QUERY: &str = concat!("WITH visible_events AS MATERIALIZED (
         ve.location, ve.meeting_link, ve.description,
         ve.resolved_session_id AS session_id,
         COALESCE(linked.folder_path, '') AS folder,
-        ve.series, ve.tracking_id_event AS tracking,
+        ve.series, ve.tracking_id_event AS tracking, ", is_meeting!("ve"), " AS meeting,
         1 AS has_event, 1 AS has_related_content, '' AS note_body, '' AS note_format
     FROM visible_events ve
     LEFT JOIN sessions linked ON linked.id = ve.resolved_session_id
@@ -371,7 +373,7 @@ const ITEM_QUERY: &str = concat!("WITH visible_events AS MATERIALIZED (
         CASE WHEN n.has_related_content = 0 THEN ", note_document!("n", "body"), " ELSE '' END,
         CASE WHEN n.has_related_content = 0 THEN ", note_document!("n", "body_format"), " ELSE '' END
     FROM (SELECT 1, s.id AS id, substr(s.title,1,4096), s.created_at, '', 0, '', '', '', '', s.id AS session_id,
-        s.folder_path, '', '', s.event_id <> '', ", has_related_content!("s"), " AS has_related_content
+        s.folder_path, '', '', 1, s.event_id <> '', ", has_related_content!("s"), " AS has_related_content
     FROM sessions s
     WHERE s.deleted_at IS NULL AND s.title <> '' AND s.event_json = ''
         AND s.created_at >= ?1 AND s.created_at < ?2
@@ -475,6 +477,7 @@ pub fn load_calendar(
                 folder: field(row, "folder"),
                 series: field(row, "series"),
                 tracking: field(row, "tracking"),
+                meeting: row["meeting"] == 1,
             })
             .collect();
         Ok(CalendarPage {
@@ -1884,22 +1887,23 @@ impl CalendarView {
                     )
                 })
                 .when(!item.description.trim().is_empty(), |view| {
-                    view.child(separator(colors)).child(
-                        div()
-                            .text_sm()
-                            .line_height(px(20.))
-                            .text_color(colors.muted_foreground)
-                            .child(SharedString::from(item.description.clone())),
-                    )
+                    view.child(separator(colors))
+                        .child(super::open_note::event_description(
+                            &item.description,
+                            colors,
+                        ))
                 })
-                .child(self.folder_button(item, rule.is_some(), colors, cx))
-                .when(!item.series.is_empty(), |view| {
-                    view.child(self.template_button(item, colors, cx))
+                // Travel, holidays and other solo events have no note to take.
+                .when(item.meeting || item.session.is_some(), |view| {
+                    view.child(self.folder_button(item, rule.is_some(), colors, cx))
+                        .when(!item.series.is_empty(), |view| {
+                            view.child(self.template_button(item, colors, cx))
+                        })
+                        .child(
+                            primary_button("calendar-open-note", "Open note", self.opening, colors)
+                                .on_click(open),
+                        )
                 })
-                .child(
-                    primary_button("calendar-open-note", "Open note", self.opening, colors)
-                        .on_click(open),
-                )
         };
         div()
             .id("calendar-popover")
@@ -3025,6 +3029,7 @@ mod tests {
             folder: "".into(),
             series: "".into(),
             tracking: "".into(),
+            meeting: true,
         }
     }
 
@@ -3514,6 +3519,125 @@ mod tests {
             compact_weekdays
                 .iter()
                 .all(|label| WEEKDAYS.contains(&label.as_str()))
+        );
+
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn non_meeting_popover_drops_open_note_and_folder() {
+        use gpui::Role;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("calendar_non_meeting.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let today = Clock {
+            use_24_hour_time: false,
+            timezone: Some(chrono_tz::UTC),
+        }
+        .today();
+        let at = move |time: &str| json!(format!("{today}T{time}:00Z"));
+        futures::executor::block_on(
+            runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "INSERT INTO app_settings(id,value_json) VALUES ('calendar_meetings_only','false')"
+                                .into(),
+                            vec![],
+                        )
+                        .await
+                        .map_err(failure)?;
+                    services
+                        .executor
+                        .execute(
+                            "INSERT INTO events (id,calendar_id,title,started_at,ended_at,meeting_link,participants_json,description) VALUES
+                             ('ev-call','cal','Standup',?1,?2,'https://meet.example/x','[]',''),
+                             ('ev-invite','cal','Coffee',?3,?4,'','[{\"email\":\"maya@example.com\"},{\"email\":\"me@example.com\"}]',''),
+                             ('ev-trip','cal','Flight',?5,?6,'','[{\"is_organizer\":true}]','Check in at https://air.example/k7q before you leave.')"
+                                .into(),
+                            vec![at("09:00"), at("09:30"), at("10:00"), at("10:30"), at("11:00"), at("12:00")],
+                        )
+                        .await
+                        .map_err(failure)
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+
+        let view_runtime = runtime.clone();
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(900.), px(600.)),
+            |cx| cx.set_global(crate::i18n::LocaleState::new("en")),
+            move |_, cx| {
+                let sync = cx.new(|_| super::super::calendar_accounts::CalendarSync::new());
+                let mut view = CalendarView::new(view_runtime, sync, cx);
+                view.set_clock(
+                    Clock {
+                        use_24_hour_time: false,
+                        timezone: Some(chrono_tz::UTC),
+                    },
+                    cx,
+                );
+                view.load(cx);
+                view
+            },
+        );
+        for _ in 0..400 {
+            window.platform.dispatcher.run_until_parked();
+            if window.update_view(|view, _, _| {
+                view.page.as_ref().is_some_and(|page| page.items.len() == 3)
+            }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let open_note = |id: &'static str| {
+            window.update_view(|view, window, cx| {
+                view.dismiss_popover(cx);
+                view.dismissed = None;
+                view.toggle_popover(Popover::Item(today, id.into()), window, cx);
+            });
+            window
+                .draw_tree()
+                .try_find(Role::Button, "Open note")
+                .is_some()
+        };
+        assert!(open_note("ev-call"));
+        assert!(
+            window
+                .draw_tree()
+                .try_find(Role::Button, "Add to folder")
+                .is_some()
+        );
+        assert!(open_note("ev-invite"));
+        assert!(!open_note("ev-trip"));
+        // The trip's description link is clickable and opens the full URL.
+        let description = window.update_view(|view, _, _| {
+            view.page
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .find(|item| &*item.id == "ev-trip")
+                .unwrap()
+                .description
+                .to_string()
+        });
+        let (shown, links) = super::super::open_note::event_description_links(&description);
+        assert_eq!(links.len(), 1);
+        assert_eq!(&shown[links[0].0.clone()], "air.example/k7q");
+        assert_eq!(links[0].1, "https://air.example/k7q");
+        let tree = window.draw_tree();
+        assert!(tree.try_find(Role::Button, "Add to folder").is_none());
+        assert!(
+            tree.try_find(Role::Button, "Default template Default (Auto)")
+                .is_none()
         );
 
         futures::executor::block_on(runtime.shutdown()).unwrap();

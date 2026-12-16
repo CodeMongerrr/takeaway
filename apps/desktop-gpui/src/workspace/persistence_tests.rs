@@ -1271,6 +1271,50 @@ fn meetings_only_hides_solo_and_holiday_events_until_turned_off() {
 }
 
 #[test]
+fn sleep_gaps_append_to_the_note_metadata() {
+    block_on(async {
+        let (_directory, runtime) = start().await;
+        execute(
+            &runtime,
+            r#"INSERT INTO sessions(id,title,metadata_json) VALUES ('s','Sync','{"speaker_context":{}}')"#,
+            vec![],
+        )
+        .await;
+        let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap().to_utc();
+        for (from, to) in [
+            ("2026-12-16T18:42:00Z", "2026-12-16T18:47:00Z"),
+            ("2026-12-16T19:00:00Z", "2026-12-16T19:05:00Z"),
+        ] {
+            crate::meeting::automation::record_sleep_gap(
+                &runtime,
+                SessionId("s".into()),
+                at(from),
+                at(to),
+            )
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        }
+        let rows = execute(
+            &runtime,
+            "SELECT metadata_json FROM sessions WHERE id = 's'",
+            vec![],
+        )
+        .await;
+        let metadata: Value =
+            serde_json::from_str(rows[0]["metadata_json"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            metadata,
+            json!({"speaker_context":{},"sleep_gaps":[
+                {"from":"2026-12-16T18:42:00Z","to":"2026-12-16T18:47:00Z"},
+                {"from":"2026-12-16T19:00:00Z","to":"2026-12-16T19:05:00Z"}]})
+        );
+        runtime.shutdown().await.unwrap();
+    });
+}
+
+#[test]
 fn calendar_hides_empty_past_notes_like_home() {
     block_on(async {
         let (_directory, runtime) = start().await;

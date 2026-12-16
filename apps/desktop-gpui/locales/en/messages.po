@@ -1594,6 +1594,9 @@ msgstr "Restore"
 msgid "Resume"
 msgstr "Resume"
 
+msgid "Resume recording"
+msgstr "Resume recording"
+
 msgid "Retry"
 msgstr "Retry"
 
@@ -1909,8 +1912,23 @@ msgstr "You're out of hours"
 msgid "Your account works. Use on-device or your own key, or pick a plan."
 msgstr "Your account works. Use on-device or your own key, or pick a plan."
 
-msgid "Your computer went to sleep, so the recording stopped. What was recorded is saved."
-msgstr "Your computer went to sleep, so the recording stopped. What was recorded is saved."
+msgid "Recording paused {range} (Mac was asleep)"
+msgstr "Recording paused {range} (Mac was asleep)"
+
+msgid "Open note"
+msgstr "Open note"
+
+msgid "Could not change this setting. Try again."
+msgstr "Could not change this setting. Try again."
+
+msgid "Show only meetings"
+msgstr "Show only meetings"
+
+msgid "Hide events without a call link or other people, like travel and holidays."
+msgstr "Hide events without a call link or other people, like travel and holidays."
+
+msgid "Your Mac went to sleep. What was recorded is saved."
+msgstr "Your Mac went to sleep. What was recorded is saved."
 
 msgid "Your account is ready."
 msgstr "Your account is ready."

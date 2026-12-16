@@ -25,6 +25,7 @@ use super::{
 };
 use crate::product::local::calendar::CalendarSyncIssue;
 use crate::product::platform::{GoogleCalendar, OutlookCalendar};
+use crate::product::settings::{self, Setting};
 use crate::ui::a11y::Accessible;
 use crate::ui::theme::{Theme, radius, theme};
 
@@ -301,8 +302,12 @@ pub struct CalendarSidebar {
     sync: Entity<CalendarSync>,
     watch_cancel: CancellationToken,
     message: String,
+    /// The stored `calendar_meetings_only`, the base its switch saves against.
+    meetings_only: Option<Setting>,
     _sync: Subscription,
 }
+
+const MEETINGS_ONLY: &str = "calendar_meetings_only";
 
 impl EventEmitter<CalendarSidebarEvent> for CalendarSidebar {}
 
@@ -323,6 +328,7 @@ impl CalendarSidebar {
             sync,
             watch_cancel: CancellationToken::new(),
             message: String::new(),
+            meetings_only: None,
             _sync: subscription,
         }
     }
@@ -339,6 +345,7 @@ impl CalendarSidebar {
         self.watch_cancel.cancel();
         self.watch_cancel = CancellationToken::new();
         let cancel = self.watch_cancel.clone();
+        self.load_meetings_only(cancel.clone(), cx);
         let reply = self.runtime.watch_query(CALENDAR_QUERY.into(), vec![]);
         cx.spawn(async move |this, cx| {
             let mut watch = match async { reply?.receive().await }.await {
@@ -533,6 +540,120 @@ impl CalendarSidebar {
             });
         })
         .detach();
+    }
+
+    /// Follows the stored setting while the panel is open, so the switch never saves against a
+    /// stale base.
+    fn load_meetings_only(&mut self, cancel: CancellationToken, cx: &mut Context<Self>) {
+        let reply = settings::watch(&self.runtime);
+        cx.spawn(async move |this, cx| {
+            let Ok(mut watch) = async { reply?.receive().await }.await else {
+                return;
+            };
+            while !cancel.is_cancelled() && watch.terminal_error().is_none() {
+                let setting = settings::decode(&watch.snapshots.borrow_and_update().rows)
+                    .ok()
+                    .and_then(|mut snapshot| snapshot.remove(MEETINGS_ONLY));
+                let updated = this.update(cx, |this, cx| {
+                    this.meetings_only = setting;
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+                match select(
+                    watch.snapshots.changed().boxed(),
+                    cancel.cancelled().boxed(),
+                )
+                .await
+                {
+                    Either::Left((Ok(()), _)) => {}
+                    _ => break,
+                }
+            }
+            let _ = watch.unsubscribe().await;
+        })
+        .detach();
+    }
+
+    /// The calendar's item watch reads this setting, so it reloads on its own.
+    fn toggle_meetings_only(&mut self, cx: &mut Context<Self>) {
+        let Some(base) = self.meetings_only.clone() else {
+            return;
+        };
+        let on = base.value.as_bool() != Some(false);
+        let reply = settings::save(&self.runtime, MEETINGS_ONLY.into(), base, json!(!on));
+        cx.spawn(async move |this, cx| {
+            let result = async { reply?.receive().await }.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(saved) => {
+                    this.meetings_only = Some(saved);
+                    this.message.clear();
+                    cx.notify();
+                }
+                // The watch puts the switch back to what is stored.
+                Err(error) => {
+                    tracing::warn!(%error, "meetings-only setting not saved");
+                    this.message =
+                        crate::i18n::t("Could not change this setting. Try again.", cx).into();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn meetings_only_row(&self, colors: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let title = crate::i18n::t_resolved("Show only meetings", cx);
+        let on = self
+            .meetings_only
+            .as_ref()
+            .is_none_or(|setting| setting.value.as_bool() != Some(false));
+        let writable = self
+            .meetings_only
+            .as_ref()
+            .is_some_and(|setting| setting.source != "Managed");
+        div()
+            .mt_4()
+            .pt_3()
+            .border_t_1()
+            .border_color(colors.border)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(crate::ui::theme::MEDIUM)
+                            .child(title.text),
+                    )
+                    .child(
+                        crate::product::controls::switch(
+                            "calendar-meetings-only",
+                            on,
+                            writable,
+                            &colors,
+                            cx.listener(|this, _, _, cx| this.toggle_meetings_only(cx)),
+                        )
+                        .aria_label(title.text),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .line_height(px(16.))
+                    .text_color(colors.muted_foreground)
+                    .child(crate::i18n::t(
+                        "Hide events without a call link or other people, like travel and holidays.",
+                        cx,
+                    )),
+            )
     }
 
     fn refresh_calendars(&mut self, cx: &mut Context<Self>) {
@@ -1247,7 +1368,8 @@ impl Render for CalendarSidebar {
                                 .text_color(colors.muted_foreground)
                                 .child(self.message.clone()),
                         )
-                    }),
+                    })
+                    .child(self.meetings_only_row(colors, cx)),
             )
             .children(menu)
             .when(self.permission_dialog, |view| {
@@ -1312,5 +1434,105 @@ mod tests {
         assert_eq!(alone.len(), 1);
         assert_eq!(&*alone[0].source, "Apple Calendar");
         assert_eq!(alone[0].issue, Some(CalendarSyncIssue::SyncFailed));
+    }
+
+    #[test]
+    fn show_only_meetings_switch_saves_the_setting() {
+        use gpui::Role;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("calendar_meetings_only.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let view_runtime = runtime.clone();
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(300.), px(600.)),
+            |cx| cx.set_global(crate::i18n::LocaleState::new("en")),
+            move |_, cx| {
+                let sync = cx.new(|_| CalendarSync::new());
+                let mut view = CalendarSidebar::new(view_runtime, sync, cx);
+                view.load_meetings_only(CancellationToken::new(), cx);
+                view
+            },
+        );
+        let settle = |on: bool| {
+            for _ in 0..400 {
+                window.platform.dispatcher.run_until_parked();
+                if window.update_view(|view, _, _| {
+                    view.meetings_only
+                        .as_ref()
+                        .is_some_and(|setting| setting.value == json!(on))
+                }) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the switch did not settle on {on}");
+        };
+        let stored = || {
+            let runtime = runtime.clone();
+            futures::executor::block_on(
+                runtime
+                    .submit(|services| async move {
+                        services
+                            .executor
+                            .execute(
+                                "SELECT value_json FROM app_settings WHERE id = 'calendar_meetings_only'"
+                                    .into(),
+                                vec![],
+                            )
+                            .await
+                            .map_err(|error| desktop_runtime::ServiceError::Failed(error.to_string().into()))
+                    })
+                    .unwrap()
+                    .receive(),
+            )
+            .unwrap()
+            .first()
+            .and_then(|row| row["value_json"].as_str().map(str::to_owned))
+        };
+
+        // On by default, with nothing stored.
+        settle(true);
+        assert_eq!(stored(), None);
+        let switch = window
+            .draw_tree()
+            .find(Role::Switch, "Show only meetings")
+            .id;
+        window.press(switch);
+        settle(false);
+        assert_eq!(stored().as_deref(), Some("false"));
+        let switch = window
+            .draw_tree()
+            .find(Role::Switch, "Show only meetings")
+            .id;
+        window.press(switch);
+        settle(true);
+        assert_eq!(stored().as_deref(), Some("true"));
+
+        // A change made elsewhere reaches the open switch.
+        let changed = runtime.clone();
+        futures::executor::block_on(
+            changed
+                .submit(|services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "UPDATE app_settings SET value_json = 'false' WHERE id = 'calendar_meetings_only'"
+                                .into(),
+                            vec![],
+                        )
+                        .await
+                        .map_err(|error| desktop_runtime::ServiceError::Failed(error.to_string().into()))
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        settle(false);
+
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }
