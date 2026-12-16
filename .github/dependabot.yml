@@ -13,7 +13,10 @@ updates:
         patterns:
           - "*"
   - package-ecosystem: cargo
-    directory: /
+    # The root workspace and the Mac app's own workspace, whose lockfile is what ships.
+    directories:
+      - /
+      - /apps/desktop-gpui
     schedule:
       interval: weekly
     cooldown:
