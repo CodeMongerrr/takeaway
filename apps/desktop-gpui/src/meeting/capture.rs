@@ -656,10 +656,22 @@ impl Lifecycle {
     }
 }
 
+/// Bumped on every change the app shows; each bump wakes the native tick, which otherwise
+/// sleeps while the app is idle.
+#[derive(Clone, Copy, Default)]
+struct Revision(u64);
+
+impl std::ops::AddAssign<u64> for Revision {
+    fn add_assign(&mut self, by: u64) {
+        self.0 += by;
+        crate::platform::wake::wake();
+    }
+}
+
 #[derive(Default)]
 struct State {
     lifecycle: Lifecycle,
-    revision: u64,
+    revision: Revision,
     persistence_group: Option<PersistenceGroup>,
     pending_prepared_cleanups: Vec<PendingPreparedCleanup>,
     prepared_cleanup_task_running: bool,
@@ -1084,7 +1096,7 @@ mod callback_tests {
         }
         Arc::new(Mutex::new(State {
             lifecycle: Lifecycle::Listening(active),
-            revision,
+            revision: Revision(revision),
             ..State::default()
         }))
     }
@@ -4789,7 +4801,7 @@ impl CaptureService {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let phase = state.lifecycle.phase();
-        let revision = state.revision;
+        let revision = state.revision.0;
         match &state.lifecycle {
             Lifecycle::Idle(IdleState::Ready { error }) => CaptureUpdate {
                 session: None,

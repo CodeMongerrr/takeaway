@@ -16,6 +16,7 @@ pub mod system_settings;
 pub mod terminate;
 pub mod tray;
 pub mod updater;
+pub mod wake;
 pub mod window_level;
 pub mod windows;
 
