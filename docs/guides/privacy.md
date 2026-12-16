@@ -53,6 +53,8 @@ When it goes through, you see **Sent. Thank you.** If your version can't send re
 
 That depends on how you transcribe and summarise. See [Models and keys](models.md) for how to choose.
 
+Takeaway's own chat can't see a locked note, not even its title or folder, until you unlock it.
+
 - With an on-device model, audio stays on your Mac.
 - With your own provider key, Takeaway works with that provider and does not need our servers.
 - When you sign in, we run the transcripts and summaries for you. After the meeting, the recording and the names of the people in it go through our servers on Cloudflare to Soniox, which writes the transcript. Soniox deletes the recording and transcript as soon as the transcription is done, usually within minutes. A regular cleanup removes anything left behind, so nothing stays there longer than about two and a half hours. The transcript then goes through OpenRouter to Anthropic's Claude, which writes the summary.
