@@ -4,6 +4,8 @@
 
 /** The most of a body read before admission: enough for an ID3 tag with a small cover. */
 export const MAX_PREFIX_BYTES = 1 << 20;
+/** The first length of a body probed: enough for 16 frames of any bitrate the apps send. */
+export const PROBE_BYTES = 64 * 1024;
 /** Frames read before admission: the first one's VBR header, and whether the bitrate changes. */
 const PROBE_FRAMES = 16;
 /** The longest a piece may be, as the Worker refuses anything longer. */

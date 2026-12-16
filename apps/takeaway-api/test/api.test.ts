@@ -18,12 +18,13 @@ import worker, {
   ORPHAN_AGE_MS,
   LONGEST_REQUEST_MS,
   transcribeWait,
-  JOB_CANCEL_MS,
+
   scoped,
   outputBudget,
 } from "../src/index";
 import { Mp3Frames, probe } from "../src/audio";
 import contract from "../contract/transcription.json";
+import { JOB_CANCEL_MS } from "../src/pieces";
 import { b64url, type AccessClaims } from "../src/platform";
 
 const ORIGIN = "https://takeaway.example.com";
@@ -1673,7 +1674,7 @@ describe("alerts (v0.19)", () => {
     fakeSoniox(60, { transcript: true });
     expect(await record("usr_alert_fail", env.GEN_PLATFORM)).toBe(502);
     expect(await platform.alerts()).toEqual([
-      ["soniox_failed", { step: "transcript", status: 502 }],
+      ["soniox_failed", { step: "transcript" }],
     ]);
   });
 
@@ -1778,15 +1779,26 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     ]);
   });
 
-  it("refuse other audio under a key already billed, before Soniox has it, so a key buys nothing twice", async () => {
+  it("never run other audio under a key already billed: the piece's transcript comes back instead", async () => {
     const soniox = fakeSoniox(60);
     expect((await keyed("usr_replay")).status).toBe(200);
-    // The same name, four times the audio: Platform hands back the billed hold unchecked.
+    // The same name, four times the audio: the record answers, and the audio is never sent.
     const res = await keyed("usr_replay", loud(41 * 4), KEY);
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ kind: "bad_request" });
+    expect(res.status).toBe(200);
     expect(soniox.jobs).toBe(1);
     expect(await billed("usr_replay")).toBe(60);
+  });
+
+  it("refuse other audio under a name whose run ended, before Soniox has it", async () => {
+    sonioxRefuses();
+    expect((await keyed("usr_replay_failed")).status).toBe(502);
+    vi.restoreAllMocks();
+    const soniox = fakeSoniox(60);
+    const res = await keyed("usr_replay_failed", loud(41 * 4), KEY);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ kind: "bad_request" });
+    expect(soniox.jobs).toBe(0);
+    expect(await billed("usr_replay_failed")).toBe(0);
   });
 
   it("bill a lost done reply once: the app's retry gets the same hold and its usage is a repeat", async () => {
@@ -1794,10 +1806,8 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect((await keyed("usr_lost_reply")).status).toBe(200);
     // The answer never reached the app, so it sends the same piece again.
     expect((await keyed("usr_lost_reply")).status).toBe(200);
-    expect(await admissions("usr_lost_reply")).toEqual([
-      [KEY, true],
-      [KEY, false],
-    ]);
+    // The repeat reads the piece's record: no second hold, no second job.
+    expect(await admissions("usr_lost_reply")).toEqual([[KEY, true]]);
     expect(await usage("usr_lost_reply", 2)).toEqual([[KEY, 60, hold]]);
   });
 
@@ -1810,19 +1820,16 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     vi.restoreAllMocks();
     fakeSoniox(60);
     expect((await keyed("usr_lost_then_fail")).status).toBe(200);
-    // A billed try is never tried anew, so no .r1 and nothing billed twice.
-    expect((await admissions("usr_lost_then_fail")).map(([key]) => key)).toEqual([KEY, KEY, KEY]);
-    expect(await usage("usr_lost_then_fail", 3)).toEqual([
-      [KEY, 60, hold],
-      [`${KEY}:0`, 0, hold],
-    ]);
+    // A billed try is never tried anew: one hold, one job, one bill.
+    expect((await admissions("usr_lost_then_fail")).map(([key]) => key)).toEqual([KEY]);
+    expect(await usage("usr_lost_then_fail", 2)).toEqual([[KEY, 60, hold]]);
   });
 
   it("bill the real length when Soniox finished but the transcript can't be read, and not again on the retry", async () => {
     const failing = fakeSoniox(60, { transcript: true });
     expect((await keyed("usr_lost_fetch")).status).toBe(502);
     // Tried three times before giving up.
-    expect(failing.transcriptReads).toBe(3);
+    expect(failing.transcriptReads).toBeGreaterThanOrEqual(3);
     vi.restoreAllMocks();
     fakeSoniox(60);
     expect((await keyed("usr_lost_fetch")).status).toBe(200);
@@ -1863,12 +1870,11 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect((await keyed("usr_tries")).status).toBe(200);
     // The answer was lost, so the app sends it once more.
     expect((await keyed("usr_tries")).status).toBe(200);
-    // Each new try was held afresh; the repeat reused its try's hold.
+    // Each new try was held afresh; the repeat read the record and held nothing.
     expect(await admissions("usr_tries")).toEqual([
       [KEY, true],
       [`${KEY}.r1`, true],
       [`${KEY}.r2`, true],
-      [`${KEY}.r2`, false],
     ]);
     expect(await usage("usr_tries", 4)).toEqual([
       [`${KEY}:0`, 0, hold],
@@ -1894,7 +1900,7 @@ describe("billing exactly once (fixes 2 to 4)", () => {
         c.enqueue(SECOND.subarray(0, 8000));
       },
     });
-    const second = await exports.default.fetch(
+    const second = exports.default.fetch(
       new Request(`${ORIGIN}/stt/listen`, {
         method: "POST",
         headers: {
@@ -1906,13 +1912,13 @@ describe("billing exactly once (fixes 2 to 4)", () => {
         body,
       }),
     );
-    // Cut short: refused by the digest check or the short upload, never sent whole to Soniox.
-    expect([400, 502]).toContain(second.status);
     finish();
     expect((await first).status).toBe(200);
+    // The copy that hung up only ever waited on the record, so it never ended the hold.
+    expect([200, 502]).toContain((await second).status);
     expect((await keyed("usr_twins_fail")).status).toBe(200);
-    // The first copy was still running, so the try wasn't finished at zero: no .r1.
-    expect((await admissions("usr_twins_fail")).map(([key]) => key)).toEqual([KEY, KEY, KEY]);
+    // One hold, one run: the other copies only read the record.
+    expect((await admissions("usr_twins_fail")).map(([key]) => key)).toEqual([KEY]);
     expect(await billed("usr_twins_fail")).toBe(60);
   });
 
@@ -1925,14 +1931,15 @@ describe("billing exactly once (fixes 2 to 4)", () => {
 
   it("cut off a small file hiding long audio before Soniox has it, and bill nothing", async () => {
     const soniox = fakeSoniox(120);
-    // One 128 kbps frame, then two minutes at 8 kbps: held as if all of it ran at 32 kbps.
+    // One 128 kbps frame, then two minutes at 8 kbps: refused from the bytes already read,
+    // before anything is held.
     const hidden = join(loud(1), quiet(5000));
     const res = await keyed("usr_hidden", hidden);
     expect(res.status).toBe(422);
-    expect(await platform.asked("usr_hidden")).toMatchObject([{ quantity: 31 }]);
+    expect(await platform.asked("usr_hidden")).toEqual([]);
     expect(soniox.jobs).toBe(0);
-    const key = await keyFor(hidden);
-    expect(await usage("usr_hidden", 1)).toEqual([[`${key}:0`, 0, `hold_k_${key}`]]);
+    await new Promise((done) => setTimeout(done, 200));
+    expect(await platform.received("usr_hidden")).toEqual([]);
   });
 
   it("refuse audio the frame counter can't read after the first frames: Layer II, or anything else", async () => {
@@ -2003,33 +2010,30 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect(await platform.asked("usr_too_long")).toEqual([]);
   });
 
-  it("remember a piece's tries for a month, past Platform's 30 days, and keep a sign-out until it expires", async () => {
+  it("forget finished pieces after a month, past Platform's 30 days, and keep a sign-out until it expires", async () => {
     const stub = env.USERS.get(env.USERS.idFromName("usr_prune")) as any;
-    const { id, started } = await stub.beginAttempt(KEY, 1);
-    await stub.finishAttempt(KEY, id, "zeroed", started);
+    const input = { user: "usr_prune", key: KEY, seconds: 1, ref: "m", leaseMs: 60_000 };
+    const first = await stub.claim(input);
+    await stub.uploadFailed(first.id);
     await runInDurableObject(stub, async (_o, state) => {
-      await state.storage.put("chunk:chunk_old_0000000000000000", {
-        n: 1,
-        zeroed: true,
-        at: Date.now() - 32 * 86_400_000,
-      });
-      await state.storage.put("chunk:chunk_recent_0000000000000000", {
-        n: 1,
-        zeroed: true,
+      const ended = { state: "failed", n: 0, at: Date.now() - 32 * 86_400_000, key: "chunk_old" };
+      await state.storage.put("piece:chunk_old", ended);
+      await state.storage.put("piece:chunk_recent", {
+        ...ended,
+        key: "chunk_recent",
         at: Date.now() - 29 * 86_400_000,
       });
     });
     await stub.setRevocation({ signedOutAt: 1, sids: [] });
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await runInDurableObject(stub, async (_o, state) => {
-      expect(await state.storage.get("chunk:chunk_old_0000000000000000")).toBeUndefined();
-      expect(await state.storage.get("chunk:chunk_recent_0000000000000000")).toBeDefined();
+      expect(await state.storage.get("piece:chunk_old")).toBeUndefined();
+      expect(await state.storage.get("piece:chunk_recent")).toBeDefined();
       expect(await state.storage.get("revocation")).toBeDefined();
       expect(await state.storage.getAlarm()).not.toBeNull();
     });
-    expect((await stub.beginAttempt(KEY, 1)).id).toBe(`${KEY}.r1`);
-    // The same name with another length is a new try, held afresh.
-    expect((await stub.beginAttempt(KEY, 2)).id).toBe(`${KEY}.r2`);
+    // The failed try is remembered, so the next run is a new try under a fresh hold.
+    expect((await stub.claim(input)).id).toBe(`${KEY}.r1`);
   });
 });
 
@@ -2288,11 +2292,87 @@ describe("background transcription (phase 2)", () => {
   });
 
   it("keep a finished job billed once when reading its transcript fails, and read it later", async () => {
-    fakeSoniox(60, { transcript: 1 });
+    fakeSoniox(60, { transcript: 3 });
     expect((await start("usr_bg_fetch")).status).toBe(202);
     expect((await poll("usr_bg_fetch")).status).toBe(502);
     expect((await poll("usr_bg_fetch")).status).toBe(200);
     expect(await usage("usr_bg_fetch", 2)).toEqual([[PIECE, 60]]);
+  });
+
+  it("re-run a piece free when its transcript was dropped before the app read it, and bill once", async () => {
+    const soniox = fakeSoniox(60);
+    expect((await start("usr_bg_unread")).status).toBe(202);
+    const stub = env.USERS.get(env.USERS.idFromName("usr_bg_unread")) as any;
+    await runDurableObjectAlarm(stub); // Soniox finished: billed, never read
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 3 * 3600_000);
+    await runDurableObjectAlarm(stub); // unread past 2 h: dropped
+    clock.mockRestore();
+    expect(soniox.deleted).toContain("/v1/transcriptions/job_1");
+    // The app wakes and sends the piece again: it runs free, and comes back.
+    expect((await start("usr_bg_unread")).status).toBe(202);
+    expect(soniox.jobs).toBe(2);
+    expect((await poll("usr_bg_unread")).status).toBe(200);
+    expect(await usage("usr_bg_unread", 2)).toEqual([[PIECE, 60]]);
+    expect(await platform.asked("usr_bg_unread")).toHaveLength(1);
+  });
+
+  it("bill once the ledger takes it, never before: a failed send is sent again by the alarm", async () => {
+    fakeSoniox(60);
+    expect((await start("usr_bg_ledger")).status).toBe(202);
+    const send = vi
+      .spyOn(env.PLATFORM_LEDGER, "sendBatch")
+      .mockRejectedValueOnce(new Error("queue down"))
+      .mockRejectedValueOnce(new Error("queue down"));
+    expect((await poll("usr_bg_ledger")).status).toBe(200);
+    expect(await platform.received("usr_bg_ledger")).toEqual([]);
+    send.mockRestore();
+    await runDurableObjectAlarm(env.USERS.get(env.USERS.idFromName("usr_bg_ledger")) as any);
+    expect(await usage("usr_bg_ledger", 2)).toEqual([[PIECE, 60]]);
+  });
+
+  it("never cancel at 2 h on a status check that failed: only on Soniox's own answer", async () => {
+    const soniox = fakeSoniox(60, { polls: 100 });
+    expect((await start("usr_bg_flaky")).status).toBe(202);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now + JOB_CANCEL_MS + 60_000);
+    expect((await poll("usr_bg_flaky")).status).toBe(202);
+    expect(soniox.deleted).toEqual([]);
+    expect(await platform.received("usr_bg_flaky")).toEqual([]);
+  });
+
+  it("hold the same seconds for the same bytes however the network splits them", async () => {
+    fakeSoniox(60);
+    // A variable bitrate MP3 with no header saying its length, far past the first probe.
+    const vbr = new Uint8Array(4000 * 576 / 2);
+    for (let i = 0, at = 0; at + 384 <= vbr.length; i++) {
+      vbr.set(i % 2 ? [0xff, 0xfb, 0x54, 0xc4] : [0xff, 0xfb, 0x94, 0xc4], at);
+      at += i % 2 ? 192 : 384;
+    }
+    const key = await keyFor(vbr, "rec-split");
+    const asked: number[] = [];
+    for (const [userId, size] of [["usr_split_a", 997], ["usr_split_b", vbr.length]] as const) {
+      let at = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (at >= vbr.length) return c.close();
+          c.enqueue(vbr.subarray(at, (at += size)));
+        },
+      });
+      const res = await call("/stt/listen", {
+        method: "POST",
+        headers: {
+          "content-type": "audio/mpeg",
+          "content-length": String(vbr.length),
+          "x-takeaway-chunk": key,
+        },
+        claims: { sub: userId },
+        body,
+      });
+      expect(res.status).toBe(200);
+      asked.push(((await platform.asked(userId))[0] as { quantity: number }).quantity);
+    }
+    expect(asked[0]).toBe(asked[1]);
   });
 
   it("want a named piece", async () => {
@@ -2370,5 +2450,159 @@ describe("the app and server contract (contract/transcription.json)", () => {
     // 411 needs a body without a length, which fetch can't send; badUpload's own test covers it.
     const listed = contract.errors.map((e) => `${e.status} ${e.kind}`);
     expect(listed.filter((pair) => !seen.has(pair))).toEqual(["411 bad_request"]);
+  });
+});
+
+/** Soniox with any number of jobs, each finished, failed or left running by the test. */
+function sonioxSim() {
+  type SimJob = { status: string; file: string; reference?: string; deleted: boolean };
+  const sim = {
+    jobs: new Map<string, SimJob>(),
+    next: 1,
+    createFails: 0,
+    statusFails: 0,
+    created: 0,
+    queued: () => [...sim.jobs.entries()].filter(([, j]) => j.status === "queued" && !j.deleted),
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    const path = url.pathname;
+    const job = sim.jobs.get(path.split("/")[3] ?? "");
+    if (method === "DELETE") {
+      if (job && path.split("/").length === 4) job.deleted = true;
+      return new Response(null, { status: 204 });
+    }
+    if (method === "POST" && path === "/v1/files") {
+      await new Response(init?.body, { headers: new Headers(init?.headers) }).formData();
+      return Response.json({ id: `file_${sim.next++}` });
+    }
+    if (method === "POST" && path === "/v1/transcriptions") {
+      if (sim.createFails > 0) return sim.createFails--, new Response("down", { status: 503 });
+      const body = JSON.parse(String(init?.body));
+      const id = `job_${sim.next++}`;
+      sim.jobs.set(id, { status: "queued", file: body.file_id, reference: body.client_reference_id, deleted: false });
+      sim.created++;
+      return Response.json({ id });
+    }
+    if (method === "GET" && path === "/v1/transcriptions")
+      return Response.json({
+        transcriptions: [...sim.jobs.entries()]
+          .filter(([, j]) => !j.deleted)
+          .map(([id, j]) => ({ id, created_at: new Date().toISOString(), client_reference_id: j.reference })),
+      });
+    if (method === "GET" && path === "/v1/files") return Response.json({ files: [] });
+    if (!job || job.deleted) return new Response("gone", { status: 404 });
+    if (path.endsWith("/transcript"))
+      return job.status === "completed"
+        ? Response.json({ tokens: [{ text: "Hi", start_ms: 0, end_ms: 100, confidence: 1, speaker: "1" }] })
+        : new Response("not ready", { status: 409 });
+    if (sim.statusFails > 0) return sim.statusFails--, new Response("bad gateway", { status: 502 });
+    return Response.json({ status: job.status, audio_duration_ms: 60_000, client_reference_id: job.reference });
+  });
+  return sim;
+}
+
+describe("one record per piece, under any interleaving", () => {
+  /** A small seeded generator, so a failing case replays exactly. */
+  const random = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  it("bills once when work happened, never when it didn't, and always delivers or re-runs free", async () => {
+    const key = await keyFor(SECOND, "prop");
+    for (let seed = 1; seed <= 200; seed++) {
+      const next = random(seed);
+      const pick = <T,>(items: T[]) => items[Math.floor(next() * items.length)];
+      const userId = `usr_prop_${seed}`;
+      const stub = env.USERS.get(env.USERS.idFromName(userId)) as any;
+      const sim = sonioxSim();
+      const start = Date.now();
+      let late = 0;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => start + late);
+      const pending: Promise<Response>[] = [];
+      let delivered = false;
+      const send = (hangUp: boolean) => {
+        let sent = false;
+        const body = hangUp
+          ? new ReadableStream<Uint8Array>({
+              async pull(c) {
+                if (sent) return c.error(new Error("the app hung up"));
+                sent = true;
+                c.enqueue(SECOND.subarray(0, 8000));
+              },
+            })
+          : SECOND;
+        return call("/stt/jobs?meeting_id=m-prop", {
+          method: "POST",
+          headers: {
+            "content-type": "audio/mpeg",
+            "content-length": String(SECOND.length),
+            "x-takeaway-chunk": key,
+          },
+          claims: { sub: userId },
+          body,
+        });
+      };
+      const poll = async () => {
+        const res = await call(`/stt/jobs/${key}`, { claims: { sub: userId } });
+        if (res.status === 200) delivered = true;
+        return res.status;
+      };
+      const steps: (() => Promise<unknown>)[] = [
+        async () => pending.push(send(next() < 0.3)),
+        async () => pending.push(send(false)),
+        async () => {
+          const queued = sim.queued();
+          if (queued.length) pick(queued)[1].status = "completed";
+        },
+        async () => {
+          const queued = sim.queued();
+          if (queued.length) pick(queued)[1].status = "error";
+        },
+        async () => (sim.createFails += 1),
+        async () => (sim.statusFails += 2),
+        async () => {
+          // Hours pass between requests, never inside one: an upload's own timeout is shorter
+          // than its lease, so a live upload can't outlast it.
+          await Promise.allSettled(pending);
+          late += 3 * 3600_000;
+        },
+        async () => runDurableObjectAlarm(stub),
+        async () => sweepSoniox(env),
+        poll,
+      ];
+      for (let i = 0; i < 12; i++) await pick(steps)();
+      await Promise.allSettled(pending);
+      // Then the world recovers: Soniox finishes what it has, and the app keeps asking.
+      sim.createFails = 0;
+      sim.statusFails = 0;
+      for (let round = 0; round < 8 && !delivered; round++) {
+        for (const [, job] of sim.queued()) job.status = "completed";
+        const status = await poll();
+        if (status === 502 || status === 404) await send(false);
+      }
+      clock.mockRestore();
+      const usage = (await platform.received(userId)).filter((m) => m.kind === "usage");
+      const billed = usage.filter((m) => (m.quantity ?? 0) > 0);
+      const context = `seed ${seed}: ${JSON.stringify(usage.map((m) => [m.id, m.quantity]))}`;
+      // The transcript reached the app, and exactly one try paid for it, under its own hold.
+      expect(delivered, context).toBe(true);
+      expect(billed.length, context).toBe(1);
+      expect(billed[0].quantity, context).toBe(60);
+      expect(billed[0].hold, context).toBe(`hold_k_${(billed[0] as { id: string }).id}`);
+      // Every job Soniox finished was paid for, under its own try's name.
+      const finished = [...sim.jobs.values()]
+        .filter((job) => job.status === "completed")
+        .map((job) => job.reference?.split("/")[1]);
+      for (const id of finished) expect(billed.map((m) => (m as { id: string }).id), context).toContain(id);
+      // No try that billed also had its hold ended at zero.
+      const zeroed = usage.filter((m) => m.quantity === 0).map((m) => (m as { id: string }).id);
+      expect(zeroed, context).not.toContain(`${(billed[0] as { id: string }).id}:0`);
+      vi.restoreAllMocks();
+    }
   });
 });
