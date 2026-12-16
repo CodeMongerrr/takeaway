@@ -1563,6 +1563,42 @@ mod tests {
         assert!(matches!(invalid, Err(Error::Invalid(_))));
     }
 
+    #[tokio::test]
+    async fn folders_holding_only_locked_meetings_are_hidden() {
+        let db = test_db().await;
+        sqlx::query(
+            "INSERT INTO sessions (id, title, started_at, folder_path, locked)
+             VALUES
+             ('secret', 'Secret', '2026-07-03', 'Private/Lawyer', 1),
+             ('mixed-locked', 'Locked', '2026-07-02', 'Clients/ACME', 1),
+             ('mixed-open', 'Open', '2026-07-01', 'Clients/ACME', 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        // The desktop adds catalog rows for a folder and its ancestors when a user creates one.
+        sqlx::query(
+            "INSERT INTO folders (id, path) VALUES
+             ('p', 'Private'), ('l', 'Private/Lawyer'), ('s', 'Private/Lawyer/Sub'),
+             ('c', 'Clients'), ('a', 'Clients/ACME')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let folders = list_folders(db.pool(), ListFoldersInput::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            folders
+                .folders
+                .iter()
+                .map(|folder| folder.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Clients", "Clients/ACME"]
+        );
+    }
+
     #[test]
     fn meeting_records_without_folder_path_deserialize() {
         let meeting: Meeting = serde_json::from_value(serde_json::json!({

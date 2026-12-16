@@ -115,13 +115,25 @@ pub async fn list_sessions(
         .await
 }
 
+/// Folder paths for agents. A lock hides a note from agents, so locked meetings add no path,
+/// and a catalog folder on the same branch as a locked meeting is left out too: its name, or a
+/// subfolder's, would otherwise reveal the folder that holds the locked note.
 pub async fn list_folder_paths(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT folder_path FROM sessions WHERE deleted_at IS NULL AND folder_path != ''
+        "SELECT folder_path FROM sessions
+           WHERE deleted_at IS NULL AND folder_path != '' AND locked = 0
          UNION
          SELECT folder_path FROM folder_attachments WHERE deleted_at IS NULL AND folder_path != ''
          UNION
-         SELECT path FROM folders WHERE deleted_at IS NULL AND path != ''
+         SELECT path FROM folders AS folder
+           WHERE deleted_at IS NULL AND path != ''
+             AND NOT EXISTS (
+               SELECT 1 FROM sessions AS locked_session
+               WHERE locked_session.deleted_at IS NULL AND locked_session.locked = 1
+                 AND locked_session.folder_path != ''
+                 AND (locked_session.folder_path = folder.path
+                      OR substr(locked_session.folder_path, 1, length(folder.path) + 1) = folder.path || '/'
+                      OR substr(folder.path, 1, length(locked_session.folder_path) + 1) = locked_session.folder_path || '/'))
          ORDER BY 1",
     )
     .fetch_all(pool)
