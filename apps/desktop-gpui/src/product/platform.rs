@@ -198,6 +198,9 @@ pub struct Allowance {
     pub trial: Option<TrialTier>,
 }
 
+/// When checkout opened and the plan and status then.
+type PendingCheckout = Option<(std::time::Instant, Option<(String, String)>)>;
+
 fn plan_of(account: &Account) -> Option<(String, String)> {
     let claims = account.claims.as_ref()?;
     Some((claims.plan.clone(), claims.status.clone()))
@@ -334,7 +337,7 @@ pub struct Platform {
     grow_pending: std::sync::atomic::AtomicBool,
     /// Set when checkout opens, with the plan and status then: returns read the plan until it
     /// changes or [`CHECKOUT_WINDOW`] ends.
-    checkout: std::sync::Mutex<Option<(std::time::Instant, Option<(String, String)>)>>,
+    checkout: std::sync::Mutex<PendingCheckout>,
     /// Reads the machine's own ID for the trial key. Swapped in tests.
     machine_uid: fn() -> Option<String>,
     /// The refresh token last read from or written to the store, to tell a session another
@@ -866,9 +869,7 @@ impl Platform {
         *self.checkout_pending() = Some((std::time::Instant::now(), before));
     }
 
-    fn checkout_pending(
-        &self,
-    ) -> std::sync::MutexGuard<'_, Option<(std::time::Instant, Option<(String, String)>)>> {
+    fn checkout_pending(&self) -> std::sync::MutexGuard<'_, PendingCheckout> {
         let mut checkout = self
             .checkout
             .lock()
@@ -1661,7 +1662,10 @@ mod tests {
         platform.refresh_account().await.unwrap();
         let before = reads().await;
         platform.refresh_if_older(within).await.unwrap();
-        assert!(reads().await > before, "a return after the watch still reads");
+        assert!(
+            reads().await > before,
+            "a return after the watch still reads"
+        );
         drop(trial);
         Mock::given(method("GET"))
             .and(path("/allowance"))
@@ -1674,7 +1678,11 @@ mod tests {
         assert_eq!(platform.account().claims.unwrap().plan, "light");
         let paid = reads().await;
         platform.refresh_if_older(within).await.unwrap();
-        assert_eq!(reads().await, paid, "once the plan changed, a fresh plan isn't read");
+        assert_eq!(
+            reads().await,
+            paid,
+            "once the plan changed, a fresh plan isn't read"
+        );
     }
 
     #[tokio::test]
