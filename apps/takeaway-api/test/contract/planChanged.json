@@ -1,0 +1,69 @@
+{
+  "contract": "v0.27",
+  "call": "planChanged",
+  "how": "Platform calls the app's PlatformHooks.planChanged(userId, change) within seconds of a plan change, and once more if the first call fails. An app outside our account gets it as a signed webhook with hook: planChanged. A team plan's change reaches every member, with teamId set. request names the Dodo event that caused it.",
+  "cases": [
+    {
+      "name": "first payment",
+      "says": "The person paid. The app hears it within seconds, once.",
+      "request": {
+        "dodo": "subscription.active",
+        "plan": "light"
+      },
+      "response": {
+        "userId": "<user id>",
+        "change": {
+          "plan": "light",
+          "status": "active",
+          "periodEnd": "<iso>"
+        }
+      }
+    },
+    {
+      "name": "plan changed",
+      "says": "An upgrade or downgrade took effect. The app hears the new plan.",
+      "request": {
+        "dodo": "subscription.plan_changed",
+        "plan": "light to medium"
+      },
+      "response": {
+        "userId": "<user id>",
+        "change": {
+          "plan": "medium",
+          "status": "active",
+          "periodEnd": "<iso>"
+        }
+      }
+    },
+    {
+      "name": "payment failed",
+      "says": "Dodo could not take a renewal. status is past_due: keep the plan working while Dodo retries, and say so.",
+      "request": {
+        "dodo": "subscription.on_hold"
+      },
+      "response": {
+        "userId": "<user id>",
+        "change": {
+          "plan": "light",
+          "status": "past_due",
+          "periodEnd": "<iso>"
+        }
+      }
+    },
+    {
+      "name": "cancelled",
+      "says": "The plan ended. plan still names the old plan; status canceled means the person has no paid plan now. Read status, never plan alone.",
+      "request": {
+        "dodo": "subscription.cancelled"
+      },
+      "response": {
+        "userId": "<user id>",
+        "change": {
+          "plan": "light",
+          "status": "canceled",
+          "periodEnd": "<iso>"
+        }
+      }
+    }
+  ]
+}

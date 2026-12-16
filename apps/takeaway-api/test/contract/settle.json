@@ -1,0 +1,34 @@
+{
+  "contract": "v0.27",
+  "call": "settle",
+  "how": "The app queues one usage message per finished piece on its ledger queue (env.LEDGER.send(message)), naming the hold admitWork gave. request is the message; response is what the ledger then shows.",
+  "cases": [
+    {
+      "name": "a report settles its hold",
+      "says": "The usage message the app queues when a piece finishes, naming its hold. The hold is swapped for the real cost: 30 s used, not the 60 s held. Sending the same message id again changes nothing.",
+      "request": {
+        "v": 1,
+        "kind": "usage",
+        "id": "use_rec1_0",
+        "app": "takeaway",
+        "userId": "<user id>",
+        "metric": "transcribe_batch_seconds",
+        "quantity": 30,
+        "at": "<iso>",
+        "feature": "recorded_transcript",
+        "provider": "soniox",
+        "model": "stt-async-v6",
+        "units": {
+          "audio_seconds": 30
+        },
+        "hold": "hold_k_chunk_rec1_0"
+      },
+      "response": {
+        "delivered": 1,
+        "used": {
+          "transcribe_seconds": 30
+        }
+      }
+    }
+  ]
+}

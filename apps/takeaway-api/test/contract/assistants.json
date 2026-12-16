@@ -1,0 +1,83 @@
+{
+  "contract": "v0.27",
+  "call": "assistants",
+  "how": "env.PLATFORM.assistants(accessToken) and env.PLATFORM.disconnectAssistant(accessToken, clientId), or POST <issuer>/tenant/v1/assistants and /tenant/v1/disconnectAssistant with the app key. request.call names which. Contract section 20.",
+  "cases": [
+    {
+      "name": "none connected",
+      "says": "No outside assistant holds a Takeaway grant. An empty list, never an error.",
+      "request": {
+        "call": "assistants",
+        "accessToken": "<access token>"
+      },
+      "response": []
+    },
+    {
+      "name": "one connected, never used",
+      "says": "Approved but has not called yet. lastUsedAt null means it has truly never called. name is the assistant’s own words: escape it.",
+      "request": {
+        "call": "assistants",
+        "accessToken": "<access token>"
+      },
+      "response": [
+        {
+          "clientId": "<client_id>",
+          "name": "Claude",
+          "approvedAt": "<iso>",
+          "lastUsedAt": null
+        }
+      ]
+    },
+    {
+      "name": "one connected, used",
+      "says": "lastUsedAt is its last call to the remote MCP or the relay, accurate to 5 minutes.",
+      "request": {
+        "call": "assistants",
+        "accessToken": "<access token>"
+      },
+      "response": [
+        {
+          "clientId": "<client_id>",
+          "name": "Claude",
+          "approvedAt": "<iso>",
+          "lastUsedAt": "<iso>"
+        }
+      ]
+    },
+    {
+      "name": "disconnect",
+      "says": "Revokes every grant that assistant holds for Takeaway. Its next call gets a 401. It also forgets remembered Allows, so reconnecting shows the consent page.",
+      "request": {
+        "call": "disconnectAssistant",
+        "accessToken": "<access token>",
+        "clientId": "<client_id>"
+      },
+      "response": {
+        "disconnected": 1
+      }
+    },
+    {
+      "name": "disconnect again",
+      "says": "Pressing it twice is safe. A client id that is not a connected assistant, the app’s own included, also answers 0.",
+      "request": {
+        "call": "disconnectAssistant",
+        "accessToken": "<access token>",
+        "clientId": "<client_id>"
+      },
+      "response": {
+        "disconnected": 0
+      }
+    },
+    {
+      "name": "an assistant’s own token is refused",
+      "says": "Both calls need the app’s own client token, as signOutEverywhere does. Over env.PLATFORM the call throws. Over HTTPS it answers 400 { \"error\": \"refused\" }.",
+      "request": {
+        "call": "assistants",
+        "accessToken": "<an assistant’s access token>"
+      },
+      "response": {
+        "refused": true
+      }
+    }
+  ]
+}
