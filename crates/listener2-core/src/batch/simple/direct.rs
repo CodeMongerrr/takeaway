@@ -14,7 +14,7 @@ use speech_client::{
 use speech_interface::batch::{Alternatives, Channel, Response, Results};
 use tracing::Instrument;
 
-use super::super::upload::{audio_duration, segment_plan, split_batch_upload};
+use super::super::upload::{audio_channels, audio_duration, segment_plan, split_batch_upload};
 use super::super::{
     BatchParams, BatchRunMode, BatchRunOutput, format_user_friendly_error, log_batch_failure,
     session_span,
@@ -128,11 +128,12 @@ pub(super) async fn run_direct_batch<A: BatchSttAdapter>(
     let timeout = direct_batch_timeout_for_audio(audio_duration);
 
     // The hosted API takes only MP3 and WAV, so anything else goes as re-encoded mono MP3 pieces.
+    // So does stereo: the server answers every word on one channel anyway, and mono at 64 kbps
+    // is half the upload of the recorder's 128 kbps stereo. Soniox bills by the second, not the byte.
     let plan = segment_plan(&params.file_path, audio_duration, limit).or_else(|| {
-        (speech_client::is_takeaway_proxy(&params.base_url)
-            && !hosted_takes_as_is(&params.file_path))
-        .then(|| limit.map(|limit| limit.max_duration))
-        .flatten()
+        (speech_client::is_takeaway_proxy(&params.base_url) && hosted_reencodes(&params.file_path))
+            .then(|| limit.map(|limit| limit.max_duration))
+            .flatten()
     });
     match plan {
         Some(segment_duration) => {
@@ -555,6 +556,12 @@ pub(super) fn hosted_takes_as_is(file_path: &str) -> bool {
         .is_some_and(|extension| {
             extension.eq_ignore_ascii_case("mp3") || extension.eq_ignore_ascii_case("wav")
         })
+}
+
+/// Whether a piece goes to the hosted API as re-encoded mono MP3: anything but MP3 or WAV, and
+/// anything with more than one channel.
+pub(super) fn hosted_reencodes(file_path: &str) -> bool {
+    !hosted_takes_as_is(file_path) || audio_channels(file_path).is_some_and(|channels| channels > 1)
 }
 
 /// The hosted API's fixed name for one upload, `chunk_<recording>_<n>` with `n` a hash of its

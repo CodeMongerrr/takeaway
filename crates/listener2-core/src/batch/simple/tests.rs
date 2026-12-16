@@ -262,6 +262,30 @@ fn only_mp3_and_wav_go_to_the_hosted_api_as_they_are() {
 }
 
 #[test]
+fn stereo_goes_to_the_hosted_api_as_mono_and_mono_mp3_or_wav_as_it_is() {
+    use super::direct::hosted_reencodes;
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, channels: u16| {
+        let path = dir.path().join(name);
+        let spec = hound::WavSpec {
+            channels,
+            sample_rate: TARGET_SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for _ in 0..TARGET_SAMPLE_RATE * u32::from(channels) {
+            writer.write_sample(0i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    assert!(hosted_reencodes(&write("stereo.wav", 2)));
+    assert!(!hosted_reencodes(&write("mono.wav", 1)));
+    assert!(hosted_reencodes("/rec/audio.ogg"));
+}
+
+#[test]
 fn segments_only_when_a_provider_limit_is_exceeded() {
     let source = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
     write_test_wav_samples(source.path(), TARGET_SAMPLE_RATE as usize);
@@ -685,9 +709,7 @@ fn soniqo_chunk_strategy_preserves_each_model_input_contract() {
         );
     }
 
-    for model in [
-        takeaway_transcribe_soniqo::SoniqoModel::Omnilingual,
-    ] {
+    for model in [takeaway_transcribe_soniqo::SoniqoModel::Omnilingual] {
         assert_eq!(
             soniqo_chunk_strategy(model),
             SoniqoChunkStrategy::SpeechAware
