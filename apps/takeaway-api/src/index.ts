@@ -441,21 +441,42 @@ function transcriptResponse(tokens: SonioxToken[], seconds: number): Response {
   });
 }
 
+/**
+ * What went wrong with a recording, as contract/transcription.json lists it. The apps decide what
+ * to do from this and the status, never from the words in `message`.
+ */
+export type TranscriptionErrorKind =
+  | "bad_request"
+  | "signed_out"
+  | "out_of_hours"
+  | "paused"
+  | "rejected_format"
+  | "too_long"
+  | "rate_limited"
+  | "provider_down"
+  | "no_route";
+
+/** A transcription error: `kind` for the app, `message` for a person, any extra fields kept. */
+export const transcriptionError = (
+  kind: TranscriptionErrorKind,
+  status: number,
+  message: string,
+  init: { headers?: HeadersInit; extra?: Record<string, unknown> } = {},
+) =>
+  Response.json({ ...init.extra, kind, message }, { status, headers: init.headers });
+
 /** Refuses a recording body before anything is admitted or held for it. */
 function badUpload(req: Request): Response | null {
   const size = Number(req.headers.get("content-length") ?? NaN);
   if (!req.body || size === 0)
-    return new Response("send the recording as the request body", {
-      status: 400,
-    });
+    return transcriptionError("bad_request", 400, "send the recording as the request body");
   if (!Number.isSafeInteger(size) || size < 0)
-    return new Response("send the recording with a Content-Length", {
-      status: 411,
-    });
+    return transcriptionError("bad_request", 411, "send the recording with a Content-Length");
   if (size > MAX_UPLOAD_BYTES)
-    return new Response(
+    return transcriptionError(
+      "too_long",
+      413,
       `the recording is over ${MAX_UPLOAD_BYTES / 1024 / 1024} MB, too large to transcribe`,
-      { status: 413 },
     );
   return null;
 }
@@ -497,14 +518,16 @@ async function readPiece(req: Request): Promise<Piece | Response> {
   }
   if (!probed || probed === "more") {
     reader.cancel().catch(() => {});
-    return new Response("send the recording as MP3 or WAV audio", { status: 415 });
+    return transcriptionError("rejected_format", 415, "send the recording as MP3 or WAV audio");
   }
   const seconds = Math.ceil(probed.seconds);
   if (seconds > MAX_HOLD_SECONDS) {
     reader.cancel().catch(() => {});
-    return new Response("the recording is over four hours, split it to transcribe", {
-      status: 413,
-    });
+    return transcriptionError(
+      "too_long",
+      413,
+      "the recording is over four hours, split it to transcribe",
+    );
   }
   const frames: Mp3Frames | undefined =
     probed.format === "mp3" ? probed.frames : undefined;
@@ -619,7 +642,7 @@ async function transcribe(
   const query = new URL(req.url).searchParams;
   const auth = { authorization: `Bearer ${env.SONIOX_API_KEY}` };
   const unavailable = () =>
-    new Response("transcription is unavailable, try again", { status: 502 });
+    transcriptionError("provider_down", 502, "transcription is unavailable, try again");
   const fail = (kind: AlertKind, detail?: Record<string, unknown>) => {
     ctx.waitUntil(alert(env, kind, detail));
     return unavailable();
@@ -657,7 +680,7 @@ async function transcribe(
     signal: AbortSignal.timeout(uploadTimeout(size)),
   }).catch(() => null); // the app hung up, sent less than its Content-Length, or more audio than held
   if (piece.overran())
-    return new Response("the recording plays longer than its file says", { status: 422 });
+    return transcriptionError("too_long", 422, "the recording plays longer than its file says");
   if (!uploaded) return unavailable();
   if (!uploaded.ok) {
     console.error("soniox upload failed", uploaded.status);
@@ -863,14 +886,14 @@ async function pollJob(
   if (job.state === "running")
     return Response.json({ id, state: "running" }, { status: 202, headers: { "Retry-After": "2" } });
   if (job.state === "failed")
-    return Response.json({ error: "provider_down" }, { status: 502 });
+    return transcriptionError("provider_down", 502, "transcription failed, send the piece again");
   const transcript = await fetch(`${SONIOX}/transcriptions/${job.soniox}/transcript`, {
     headers: { authorization: `Bearer ${env.SONIOX_API_KEY}` },
     signal: AbortSignal.timeout(SONIOX_CALL_MS),
   }).catch(() => null);
   if (!transcript?.ok)
     // Already billed; reading again is free, and the sweep keeps it until it's read.
-    return new Response("transcription is unavailable, try again", { status: 502 });
+    return transcriptionError("provider_down", 502, "transcription is unavailable, try again");
   const { tokens } = await transcript.json<{ tokens: SonioxToken[] }>();
   await user(env, userId).jobDelivered(id);
   return transcriptResponse(tokens, Math.round((job.durationMs ?? 0) / 1000));
@@ -1024,34 +1047,47 @@ function refusedResponse(
           ranOut: refused.ranOut ?? pool,
           resetsAt: refused.resetsAt,
           ...(refused.checkoutUrl ? { checkoutUrl: refused.checkoutUrl } : {}),
+          ...(ai ? {} : { kind: "out_of_hours" }),
         },
         { status: 402 },
       );
-    case "paused":
-      return new Response(
-        `hosted ${ai ? "AI" : "transcription"} is paused until tomorrow, or use your own key`,
-        { status: 503, headers: untilMidnight },
-      );
+    case "paused": {
+      const message = `hosted ${ai ? "AI" : "transcription"} is paused until tomorrow, or use your own key`;
+      return ai
+        ? new Response(message, { status: 503, headers: untilMidnight })
+        : transcriptionError("paused", 503, message, { headers: untilMidnight });
+    }
     case "app_paused":
     case "trial_paused":
       // Everyone's, not this person's: the apps say so, with the time it ends.
       return Response.json(
-        { error: refused.reason, resetsAt: new Date(midnight).toISOString() },
+        {
+          error: refused.reason,
+          resetsAt: new Date(midnight).toISOString(),
+          ...(ai ? {} : { kind: "paused" }),
+        },
         { status: 503, headers: untilMidnight },
       );
-    case "rate_limited":
-      return new Response("too many requests, wait a minute and try again", {
-        status: 429,
-        headers: { "Retry-After": "60" },
-      });
-    default: // unavailable, no_route, and busy once the retries are spent: the same 503 the apps retry
-      return new Response(
-        `${ai ? "the model" : "transcription"} is unavailable, try again`,
-        {
-          status: 503,
-          headers: { "Retry-After": "60" },
-        },
-      );
+    case "rate_limited": {
+      const message = "too many requests, wait a minute and try again";
+      const headers = { "Retry-After": "60" };
+      return ai
+        ? new Response(message, { status: 429, headers })
+        : transcriptionError("rate_limited", 429, message, { headers });
+    }
+    default: {
+      // unavailable, no_route, and busy once the retries are spent: the same 503 the apps retry
+      const message = `${ai ? "the model" : "transcription"} is unavailable, try again`;
+      const headers = { "Retry-After": "60" };
+      return ai
+        ? new Response(message, { status: 503, headers })
+        : transcriptionError(
+            refused.reason === "no_route" ? "no_route" : "provider_down",
+            503,
+            message,
+            { headers },
+          );
+    }
   }
 }
 
@@ -1638,8 +1674,7 @@ export default {
           ? env.STT_LIMITER
           : undefined;
     const tooMany = () =>
-      new Response("too many requests, wait a minute and try again", {
-        status: 429,
+      transcriptionError("rate_limited", 429, "too many requests, wait a minute and try again", {
         headers: { "Retry-After": "60" },
       });
     if (limiter && !(await limiter.limit({ key: claims.sub })).success)
@@ -1653,7 +1688,7 @@ export default {
     const background = route === "POST /stt/jobs";
     if (route === "POST /listen" || route === "POST /stt/listen" || background) {
       if (background && !CHUNK_KEY.test(req.headers.get("x-takeaway-chunk") ?? ""))
-        return new Response("name the piece with x-takeaway-chunk", { status: 400 });
+        return transcriptionError("bad_request", 400, "name the piece with x-takeaway-chunk");
       // Before any hold, since a bad body has nothing to transcribe.
       const bad = badUpload(req);
       if (bad) return bad;

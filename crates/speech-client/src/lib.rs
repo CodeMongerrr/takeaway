@@ -6,6 +6,7 @@ mod http_client;
 mod live;
 pub(crate) mod polling;
 mod providers;
+mod transcription_error;
 
 #[cfg(test)]
 pub(crate) mod test_utils;
@@ -36,6 +37,7 @@ pub use adapter::{StreamingBatchEvent, StreamingBatchStream};
 
 pub use batch::{BatchClient, BatchClientBuilder};
 pub use error::Error;
+pub use transcription_error::TranscriptionErrorKind;
 pub use live::{
     DualHandle, FinalizeHandle, ListenClient, ListenClientBuilder, ListenClientDual,
     ListenClientDualInput, ListenClientInput,

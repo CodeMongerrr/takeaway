@@ -23,6 +23,7 @@ import worker, {
   outputBudget,
 } from "../src/index";
 import { Mp3Frames, probe } from "../src/audio";
+import contract from "../contract/transcription.json";
 import { b64url, type AccessClaims } from "../src/platform";
 
 const ORIGIN = "https://takeaway.example.com";
@@ -309,7 +310,8 @@ afterEach(() => {
 function expectAppPaused(res: Response, body: unknown, error = "app_paused") {
   const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
   expect(res.status).toBe(503);
-  expect(body).toEqual({
+  // A recording's answer also says `kind: "paused"`, which the contract test checks.
+  expect(body).toMatchObject({
     error,
     resetsAt: new Date(midnight).toISOString(),
   });
@@ -560,7 +562,7 @@ describe("routes", () => {
     const soniox = fakeSoniox(60, { transcript: true });
     const res = await transcribe("usr_no_transcript");
     expect(res.status).toBe(502);
-    expect(await res.text()).toBe("transcription is unavailable, try again");
+    expect(await res.json()).toMatchObject({ kind: "provider_down" });
     await vi.waitFor(() =>
       expect(soniox.deleted).toEqual([
         "/v1/transcriptions/job_1",
@@ -1180,6 +1182,7 @@ describe("admitWork", () => {
           ranOut: "transcribe_seconds",
           ...(reason === "no_plan" ? {} : { resetsAt }),
           checkoutUrl,
+          kind: "out_of_hours",
         });
       if (status === 503)
         expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
@@ -1387,7 +1390,10 @@ describe("admitWork holds (v0.18)", () => {
     await platform.setAdmit("usr_still_busy", [busy]);
     const res = await transcribe("usr_still_busy");
     expect(res.status).toBe(503);
-    expect(await res.text()).toBe("transcription is unavailable, try again");
+    expect(await res.json()).toMatchObject({
+      kind: "provider_down",
+      message: "transcription is unavailable, try again",
+    });
     expect(waits).toEqual([1000, 2000, 4000, 8000]);
     expect(await platform.asked("usr_still_busy")).toHaveLength(5);
     expect(soniox.jobs).toBe(0);
@@ -2100,7 +2106,7 @@ describe("background transcription (phase 2)", () => {
     vi.spyOn(Date, "now").mockImplementation(() => now + JOB_CANCEL_MS + 60_000);
     const res = await poll("usr_bg_late");
     expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({ error: "provider_down" });
+    expect(await res.json()).toMatchObject({ kind: "provider_down" });
     expect(soniox.deleted.sort()).toEqual(["/v1/files/file_1", "/v1/transcriptions/job_1"]);
     vi.restoreAllMocks();
     fakeSoniox(60);
@@ -2139,5 +2145,70 @@ describe("background transcription (phase 2)", () => {
       body: SECOND,
     });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("the app and server contract (contract/transcription.json)", () => {
+  /** The kind the apps read: the body's, or the one the contract gives the status alone. */
+  async function kindOf(res: Response) {
+    const body = await res.json<{ kind?: string }>().catch(() => ({}) as { kind?: string });
+    return body.kind ?? contract.errors.find((e) => e.status === res.status)?.kind;
+  }
+
+  it("share the upload limit, the longest piece and the piece name with the server", () => {
+    expect(MAX_UPLOAD_BYTES).toBe(contract.maxUploadBytes);
+    expect(contract.maxSeconds).toBe(4 * 3600);
+    const named = new RegExp(contract.chunkPattern);
+    for (const key of ["chunk_rec-1_00ff", "chunk_a.b:c-d_1.r2", `chunk_${"x".repeat(104)}`])
+      expect(named.test(key), key).toBe(true);
+    for (const key of ["chunk_", "chunk_a b", "key_1", `chunk_${"x".repeat(105)}`])
+      expect(named.test(key), key).toBe(false);
+  });
+
+  it("answer every error the contract lists with its status and kind, and no other", async () => {
+    const seen = new Set<string>();
+    const check = async (res: Response, expected: string) => {
+      const pair = `${res.status} ${await kindOf(res)}`;
+      expect(pair).toBe(expected);
+      expect(contract.errors.map((e) => `${e.status} ${e.kind}`)).toContain(pair);
+      seen.add(pair);
+    };
+    fakeSoniox(60);
+    await check(
+      await call("/stt/jobs", { method: "POST", claims: { sub: "usr_c1" }, body: SECOND }),
+      "400 bad_request",
+    );
+    const signedOutAt = Math.floor(Date.now() / 1000) + 60;
+    await exports.PlatformHooks.revoke("usr_c2", { signedOutAt, sids: [] });
+    await check(await transcribe("usr_c2"), "401 signed_out");
+    await platform.setLimit("usr_c3", 0);
+    await check(await transcribe("usr_c3"), "402 out_of_hours");
+    await check(
+      await call("/stt/listen", {
+        method: "POST",
+        claims: { sub: "usr_c4" },
+        headers: { "content-length": String(MAX_UPLOAD_BYTES + 1) },
+        body: "x",
+      }),
+      "413 too_long",
+    );
+    await check(await transcribe("usr_c5", "", {}, {}, enc.encode("not audio at all")), "415 rejected_format");
+    await check(await transcribe("usr_c6", "", {}, {}, join(loud(1), quiet(5000))), "422 too_long");
+    for (const [reason, pair] of [
+      ["rate_limited", "429 rate_limited"],
+      ["unavailable", "503 provider_down"],
+      ["paused", "503 paused"],
+      ["app_paused", "503 paused"],
+      ["no_route", "503 no_route"],
+    ]) {
+      await platform.setAdmit(`usr_c_${reason}`, { ok: false, reason });
+      await check(await transcribe(`usr_c_${reason}`), pair);
+    }
+    vi.restoreAllMocks();
+    fakeSoniox(60, { transcript: true });
+    await check(await transcribe("usr_c7"), "502 provider_down");
+    // 411 needs a body without a length, which fetch can't send; badUpload's own test covers it.
+    const listed = contract.errors.map((e) => `${e.status} ${e.kind}`);
+    expect(listed.filter((pair) => !seen.has(pair))).toEqual(["411 bad_request"]);
   });
 });
