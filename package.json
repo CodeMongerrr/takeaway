@@ -1,6 +1,7 @@
 {
   "scripts": {
     "check:clean": "node tools/repo-guard/check-clean.ts",
+    "test:guard": "node --test tools/repo-guard/guard.test.ts",
     "fmt:check": "dprint check",
     "fmt": "dprint fmt"
   },

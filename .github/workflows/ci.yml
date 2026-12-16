@@ -72,6 +72,7 @@ jobs:
       - uses: ./.github/actions/pnpm_install
       # CI has no *.local.json files, so account values can't be looked for there.
       - run: pnpm check:clean --no-local-values
+      - run: pnpm test:guard
       - run: swift test --package-path tools/meeting-capture
       - run: python3 -m unittest test_bundle
         working-directory: apps/desktop-gpui/packaging
