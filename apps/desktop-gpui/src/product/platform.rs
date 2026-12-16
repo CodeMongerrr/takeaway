@@ -1049,7 +1049,8 @@ impl Platform {
         // A spent one may have been bought since, on the website or after the checkout poll.
         let loaded = self.account();
         if loaded.claims.is_none() {
-            let _ = self.refresh_account().await;
+            // A failed load says so; it must not read as a plan with nothing left.
+            self.refresh_account().await?;
         } else if !loaded.has(TRANSCRIPTION) || !loaded.has(LANGUAGE) {
             let _ = self.refresh_if_older(Duration::from_secs(60)).await;
         }
@@ -1356,6 +1357,28 @@ mod tests {
         let access = platform.provider_access().await.unwrap();
         assert!(access.speech && !access.language);
         assert_eq!(access.user_id, "usr_1");
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_never_loaded_fails_instead_of_reading_as_spent() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let platform = platform(&server, store).await;
+        assert!(platform.provider_access().await.is_err());
+        assert!(platform.account().claims.is_none());
     }
 
     #[tokio::test]
