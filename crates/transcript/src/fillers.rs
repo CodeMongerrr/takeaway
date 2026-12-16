@@ -5,9 +5,9 @@
 //! fillers already gone; request them for meetings only (dictation shares the adapters) when the
 //! full transcript has to be verbatim.
 
-const TERMINATORS: [char; 6] = ['.', '?', '!', '。', '？', '！'];
-const PUNCTUATION: [char; 15] = [
-    ',', '.', '?', '!', ';', ':', '…', '-', '–', '—', '。', '，', '？', '！', '、',
+const TERMINATORS: [char; 8] = ['.', '?', '!', '。', '？', '！', '।', '॥'];
+const PUNCTUATION: [char; 17] = [
+    ',', '.', '?', '!', ';', ':', '…', '-', '–', '—', '。', '，', '？', '！', '、', '।', '॥',
 ];
 const ENGLISH: [&str; 16] = [
     "the", "and", "you", "that", "this", "with", "have", "what", "they", "there", "would", "about",
@@ -94,11 +94,12 @@ pub fn remove_filler_text(text: &str, english: bool) -> String {
         .join("\n")
 }
 
-/// A false start: "wa-" right before "want".
+/// A false start: "wa-" right before "want". Only a plain hyphen; "no— nobody" is an
+/// interruption after a whole word.
 fn is_cut_off(token: &str, core: &str, next: Option<&&str>) -> bool {
     let next = next.map_or("", |next| next.trim().trim_matches(PUNCTUATION));
     !core.is_empty()
-        && token.ends_with(['-', '–', '—'])
+        && token.ends_with('-')
         && core.chars().count() < next.chars().count()
         && next.to_lowercase().starts_with(&core.to_lowercase())
 }
@@ -109,8 +110,10 @@ fn is_filler(core: &str, english: bool) -> bool {
         return false;
     }
     // Hindi sounds; never plain "हम", which means "we".
-    if matches!(core, "उह" | "उम" | "अं" | "ऊं" | "हम्म" | "हम्मम")
-    {
+    if matches!(
+        core,
+        "उह" | "उम" | "उम्म" | "अम्म" | "अं" | "ऊं" | "हम्म" | "हम्मम"
+    ) {
         return true;
     }
     // Stretched sounds ("ummm", "hmm") compare with repeated letters collapsed.
@@ -183,6 +186,8 @@ mod tests {
     fn removes_hindi_filler_sounds() {
         assert_eq!(remove_filler_text("उह, मैं कल आऊंगा", false), "मैं कल आऊंगा");
         assert_eq!(remove_filler_text("हम्म, ठीक है", false), "ठीक है");
+        assert_eq!(remove_filler_text("ठीक है हम्म।", false), "ठीक है।");
+        assert_eq!(remove_filler_text("उम्म मैं आऊंगा", false), "मैं आऊंगा");
         let we = "हम कल मिलेंगे";
         assert_eq!(remove_filler_text(we, false), we);
     }
@@ -198,6 +203,8 @@ mod tests {
             "Mm-hmm, Wi-Fi",
             "a well- known x-ray",
             "Pre- and post-launch",
+            "He said no— nobody came",
+            "so – sorry",
         ] {
             assert_eq!(remove_filler_text(kept, true), kept);
         }
