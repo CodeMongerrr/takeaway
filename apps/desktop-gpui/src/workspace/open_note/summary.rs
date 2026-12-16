@@ -714,7 +714,6 @@ impl SummaryJobs {
         cx.notify();
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn claim_auto_summary(
         &mut self,
         runtime: RuntimeHandle,

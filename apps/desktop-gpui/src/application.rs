@@ -756,11 +756,16 @@ impl ApplicationView {
         let update = services.capture.take_update();
         match update.phase {
             Phase::Loading | Phase::Listening | Phase::Finalizing => {
-                if self.capture_session.is_none() && update.session.is_some() {
+                if self.capture_session.is_none()
+                    && let Some(session) = &update.session
+                {
                     crate::telemetry::track(
                         "recording_started",
                         &[("provider", serde_json::json!(update.provider.as_ref()))],
                     );
+                    // A new run in the note is the user's own, not the one sleep ended.
+                    crate::meeting::upload::Uploads::global(cx)
+                        .update(cx, |uploads, _| uploads.forget_auto_notes(session));
                 }
                 self.capture_session = update.session
             }
@@ -771,9 +776,22 @@ impl ApplicationView {
                     lock::capture_ended(&session, cx);
                     crate::meeting::automation::capture_completed(cx);
                     if !self.closing && !self.shutdown_begun() {
-                        crate::meeting::upload::Uploads::global(cx).update(cx, |uploads, cx| {
-                            uploads.capture_transcribed(session.clone(), cx)
-                        });
+                        let auto_notes = crate::meeting::upload::Uploads::global(cx).update(
+                            cx,
+                            |uploads, cx| {
+                                uploads.capture_transcribed(session.clone(), cx);
+                                uploads.wants_auto_notes(&session)
+                            },
+                        );
+                        // Nobody chose to stop a recording sleep ended, so its clean notes
+                        // are not left waiting for a click. The mark stays for a retry when
+                        // the transcript is not in yet.
+                        if auto_notes {
+                            let runtime = self.runtime.clone();
+                            crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
+                                jobs.claim_auto_summary(runtime, session.clone(), cx)
+                            });
+                        }
                     }
                     crate::product::local::webhooks::dispatch(
                         &self.runtime,
@@ -1867,6 +1885,14 @@ impl ApplicationView {
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUIT_STUCK_AFTER).await;
+            // A recording still finalizing is not stuck: cutting it off would leave it to
+            // recovery. The stuck toast's "Quit anyway" stays offered meanwhile.
+            while this
+                .update(cx, |this, _| this.live_phase().0 == Phase::Finalizing)
+                .unwrap_or(false)
+            {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
             if crate::platform::terminate::pending() {
                 let _ = this.update(cx, |this, cx| this.force_quit_after_drain(cx));
             }
@@ -2526,9 +2552,9 @@ fn interrupted_recovery_toast(
 /// A quit drain this slow offers "Quit anyway" while it keeps going.
 const QUIT_STUCK_AFTER: Duration = Duration::from_secs(15);
 
-/// Stops a real recording before quit, waiting a bounded time for it to finalize. A start that
-/// has not claimed the recorder yet has no audio, and a Stop would queue behind it, so quit
-/// skips it; a capture that failed keeps its audio for recovery and does not hold quit either.
+/// Stops a real recording before quit and waits for it to finalize. A start that has not
+/// claimed the recorder yet has no audio, and a Stop would queue behind it, so quit skips it; a
+/// capture that failed keeps its audio for recovery and does not hold quit either.
 async fn stop_capture_for_quit(
     capture: &CaptureService,
     cx: &gpui::AsyncApp,
@@ -2536,22 +2562,22 @@ async fn stop_capture_for_quit(
     if !capture.holds_recording() {
         return Ok(());
     }
-    let finalizing =
-        || ServiceError::Failed("Capture is still finalizing; retry after it completes.".into());
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let stop = capture.stop()?;
-    let timeout = cx.background_executor().timer(Duration::from_secs(30));
-    let stopped = match futures::future::select(stop, timeout).await {
-        futures::future::Either::Left((stopped, _)) => stopped.unwrap_or(Err(ServiceError::Closed)),
-        futures::future::Either::Right(_) => Err(finalizing()),
-    };
+    let stopped = capture.stop()?.await.unwrap_or(Err(ServiceError::Closed));
+    capture_settled(stopped, || capture.take_update().phase, cx).await
+}
+
+/// Waits until capture is idle or failed. No deadline: a long recording can finalize for
+/// minutes, and failing the quit then reopened the app after the user chose Quit. The drain's
+/// stuck toast offers "Quit anyway" meanwhile, and the app quits once finalizing ends.
+async fn capture_settled(
+    stopped: desktop_runtime::Result<()>,
+    phase: impl Fn() -> Phase,
+    cx: &gpui::AsyncApp,
+) -> desktop_runtime::Result<()> {
     loop {
-        match capture.take_update().phase {
+        match phase() {
             Phase::Idle | Phase::Failed => return Ok(()),
             _ => stopped.clone()?,
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(finalizing());
         }
         cx.background_executor()
             .timer(Duration::from_millis(50))
@@ -2577,6 +2603,60 @@ fn quit_drained(cx: &mut gpui::App) {
     crate::platform::terminate::drained();
     if !crate::platform::terminate::reply(true) {
         cx.quit();
+    }
+}
+
+#[cfg(test)]
+mod quit_capture_tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use super::*;
+
+    #[gpui::test]
+    fn quit_waits_through_a_slow_finalize_then_exits(cx: &mut gpui::TestAppContext) {
+        // Finalizing for 45 s, longer than the old 30 s limit that reopened the app.
+        let polls = Rc::new(Cell::new(0_u32));
+        let settled = Rc::new(Cell::new(None));
+        let (counted, done) = (polls.clone(), settled.clone());
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                let phase = || {
+                    counted.set(counted.get() + 1);
+                    if counted.get() < 900 {
+                        Phase::Finalizing
+                    } else {
+                        Phase::Idle
+                    }
+                };
+                done.set(Some(capture_settled(Ok(()), phase, cx).await.is_ok()));
+            })
+            .detach();
+        });
+        for _ in 0..1000 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        assert_eq!(settled.get(), Some(true));
+        assert_eq!(polls.get(), 900);
+    }
+
+    #[gpui::test]
+    fn a_failed_stop_still_ends_the_wait(cx: &mut gpui::TestAppContext) {
+        let settled = Rc::new(Cell::new(None));
+        let done = settled.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                let stopped = Err(ServiceError::Closed);
+                done.set(Some(
+                    capture_settled(stopped, || Phase::Finalizing, cx)
+                        .await
+                        .is_err(),
+                ));
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(settled.get(), Some(true));
     }
 }
 

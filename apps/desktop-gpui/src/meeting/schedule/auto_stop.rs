@@ -13,6 +13,24 @@ use super::apps::{Inspection, MeetingPlatform, MicApp, is_browser, is_meeting_ca
 
 pub const CONFIRM_DELAY: Duration = Duration::from_secs(5);
 pub const ACCESSIBILITY_TIMEOUT: Duration = Duration::from_secs(10);
+/// With nobody to ask, rechecks back off to this so an unclear browser window isn't walked
+/// every few seconds for hours.
+const RECHECK_MAX: Duration = Duration::from_secs(120);
+
+/// The wait before the next recheck: steady while a prompt can be shown, doubling otherwise.
+pub fn next_recheck(delay: Duration, can_ask: bool) -> Duration {
+    if can_ask {
+        CONFIRM_DELAY
+    } else {
+        (delay * 2).min(RECHECK_MAX)
+    }
+}
+
+/// Whether a trigger holds the microphone again. Detection is cooling down or off at this
+/// point, so its event never arrives; the countdown checks before it stops.
+pub fn call_resumed(triggers: &[String], mic: &[MicApp]) -> bool {
+    mic.iter().any(|app| triggers.contains(&app.id))
+}
 pub const PROMPT_SECONDS: u64 = 30;
 pub const PROMPT_PREFIX: &str = "auto-stop-ended:";
 const PROMPT_SEPARATOR: &str = ":prompt:";
@@ -35,6 +53,24 @@ pub fn candidates(triggers: &[String], stopped: &[MicApp]) -> Vec<String> {
         .into_iter()
         .filter(|id| !UNRELIABLE_APP_IDS.contains(&id.as_str()))
         .cloned()
+        .collect()
+}
+
+/// A recording started by hand has no triggers; a meeting app that held the microphone when
+/// it started and just went quiet stands in, so a call joined before pressing Record still
+/// ends the recording. A call taken later during an in-person recording never does.
+pub fn adopt_quiet_meeting_apps(
+    triggers: &[String],
+    held_at_start: &[String],
+    stopped: &[MicApp],
+) -> Vec<String> {
+    if !triggers.is_empty() {
+        return Vec::new();
+    }
+    stopped
+        .iter()
+        .filter(|app| is_meeting_capable(app) && held_at_start.contains(&app.id))
+        .map(|app| app.id.clone())
         .collect()
 }
 
@@ -185,7 +221,7 @@ impl Pending {
 
     /// After the accessibility inspection (`None` when it failed or timed out). `can_ask` is
     /// false when recording prompts are off; then an unclear native-app window stops anyway,
-    /// since an unshown prompt would leave the room recording.
+    /// since an unshown prompt would leave the room recording, and anything else rechecks.
     pub fn decide(
         &self,
         triggers: &[String],
@@ -206,6 +242,12 @@ impl Pending {
             {
                 Verdict::Stop
             }
+            // With nobody to ask, a browser call stops only on a window that clearly shows it
+            // ended; otherwise keep checking, since an unshown prompt would record forever.
+            Some(inspections) if !can_ask && shows_ended_meeting(inspections, &self.candidates) => {
+                Verdict::Stop
+            }
+            _ if !can_ask => Verdict::Recheck,
             _ => Verdict::Prompt,
         }
     }
@@ -250,8 +292,9 @@ impl Prompts {
         key
     }
 
-    pub fn cancel(&mut self, session: &SessionId) -> bool {
-        self.active.remove(session).is_some()
+    /// Forgets the session's prompt and returns its key, so the banner can be taken down.
+    pub fn cancel(&mut self, session: &SessionId) -> Option<String> {
+        self.active.remove(session)
     }
 
     pub fn is_active(&self, key: &str) -> bool {
@@ -266,6 +309,16 @@ impl Prompts {
         }
         self.active.remove(&session);
         Some(session)
+    }
+}
+
+/// Cancels the session's prompt and takes its banner down, so a countdown never runs on
+/// after the call came back or the recording moved on.
+pub fn withdraw(prompts: &mut Prompts, session: &SessionId, cx: &mut gpui::App) {
+    if let Some(key) = prompts.cancel(session)
+        && let Some(notices) = super::notices(cx)
+    {
+        notices.dismiss(&key, cx);
     }
 }
 
@@ -389,7 +442,16 @@ mod tests {
             MicCheck::StillActive
         );
         assert_eq!(pending.decide(&triggers, Some(&[]), true), Verdict::Prompt);
-        assert_eq!(pending.decide(&triggers, Some(&[]), false), Verdict::Prompt);
+        // With prompts off an unclear browser window keeps checking, never asks into the void.
+        assert_eq!(
+            pending.decide(&triggers, Some(&[]), false),
+            Verdict::Recheck
+        );
+        assert_eq!(pending.decide(&triggers, None, false), Verdict::Recheck);
+        assert_eq!(
+            pending.decide(&triggers, Some(&[inspection(&chrome(), false)]), false),
+            Verdict::Stop
+        );
         let weaker = Pending::after_stop(
             session(),
             &triggers,
@@ -408,8 +470,80 @@ mod tests {
         assert_eq!(prompts.consume(&key), Some(session()));
         assert_eq!(prompts.consume(&key), None);
         let stale = prompts.key(&session());
-        prompts.cancel(&session());
+        assert_eq!(prompts.cancel(&session()), Some(stale.clone()));
+        assert_eq!(prompts.cancel(&session()), None);
         assert!(!prompts.is_active(&stale));
         assert_eq!(parse("meeting-detected:1"), None);
+    }
+
+    #[test]
+    fn a_manual_recording_arms_auto_stop_from_a_quiet_browser() {
+        // Joined Meet in Chrome, then pressed Record: nothing ever became a trigger.
+        let adopted = adopt_quiet_meeting_apps(&[], &[chrome().id], &[chrome()]);
+        assert_eq!(adopted, vec![chrome().id]);
+        assert_eq!(Pending::after_stop(session(), &[], &[chrome()], None), None);
+        let pending = Pending::after_stop(session(), &adopted, &[chrome()], None).unwrap();
+        assert_eq!(pending.check_mic(&adopted, Ok(&[])), MicCheck::Inspect);
+        assert_eq!(pending.decide(&adopted, Some(&[]), true), Verdict::Prompt);
+        // Real triggers are never replaced.
+        assert!(adopt_quiet_meeting_apps(&[zoom().id], &[chrome().id], &[chrome()]).is_empty());
+    }
+
+    #[test]
+    fn a_side_call_during_an_in_person_recording_is_not_adopted() {
+        // Only Takeaway held the mic when Record was pressed; Zoom and Chrome came later.
+        let at_start = vec!["com.takeaway.app".to_owned()];
+        assert!(adopt_quiet_meeting_apps(&[], &at_start, &[zoom(), chrome()]).is_empty());
+    }
+
+    #[test]
+    fn the_countdown_spares_a_call_that_took_the_mic_back() {
+        let triggers = vec![zoom().id];
+        assert!(call_resumed(&triggers, &[zoom()]));
+        assert!(!call_resumed(&triggers, &[chrome()]));
+        assert!(!call_resumed(&triggers, &[]));
+    }
+
+    #[test]
+    fn unasked_rechecks_back_off() {
+        assert_eq!(next_recheck(CONFIRM_DELAY, true), CONFIRM_DELAY);
+        assert_eq!(next_recheck(CONFIRM_DELAY, false), CONFIRM_DELAY * 2);
+        assert_eq!(next_recheck(Duration::from_secs(100), false), RECHECK_MAX);
+    }
+
+    #[test]
+    fn a_quiet_non_meeting_app_never_becomes_a_trigger() {
+        let memos = MicApp::new("com.apple.VoiceMemos", "Voice Memos");
+        assert!(adopt_quiet_meeting_apps(&[], &[memos.id.clone()], &[memos]).is_empty());
+    }
+
+    #[gpui::test]
+    fn withdrawing_a_prompt_takes_its_banner_down(cx: &mut gpui::TestAppContext) {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<String>>);
+        impl super::super::Notices for Recorder {
+            fn trigger_apps(&self, _: &gpui::App) -> Vec<String> {
+                Vec::new()
+            }
+            fn show(&self, _: Notification, _: &mut gpui::App) -> desktop_runtime::Result<bool> {
+                Ok(true)
+            }
+            fn dismiss(&self, key: &str, _: &mut gpui::App) {
+                self.0.lock().unwrap().push(key.to_owned());
+            }
+        }
+
+        let recorder = Arc::new(Recorder::default());
+        cx.update(|cx| {
+            cx.set_global(super::super::InstalledNotices(recorder.clone()));
+            let mut prompts = Prompts::default();
+            let key = prompts.key(&session());
+            withdraw(&mut prompts, &session(), cx);
+            // A second withdraw has no banner left to dismiss.
+            withdraw(&mut prompts, &session(), cx);
+            assert_eq!(*recorder.0.lock().unwrap(), vec![key]);
+        });
     }
 }

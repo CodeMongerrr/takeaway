@@ -13,22 +13,52 @@ use crate::meeting::{
     recovery::{self, Backoff},
 };
 
-/// Notes whose recording waits to be transcribed, and whether signing in would let it go on.
+/// Notes whose recording waits to be transcribed, whether signing in would let it go on, and
+/// whether the last try could not reach the network.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Waiting {
     pub sessions: HashSet<SessionId>,
     pub sign_in: bool,
+    /// Held for the note's wording, which waits on approval.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub offline: bool,
 }
 
 impl Global for Waiting {}
 
 impl Waiting {
+    fn after(sessions: HashSet<SessionId>, error: Option<&desktop_runtime::ServiceError>) -> Self {
+        let text = error.map(|error| error.to_string()).unwrap_or_default();
+        Self {
+            sessions,
+            sign_in: text.starts_with("Sign in"),
+            offline: offline(&text),
+        }
+    }
+
     /// `Some(sign_in)` while `session` waits to be transcribed.
     pub(crate) fn of(session: &SessionId, cx: &App) -> Option<bool> {
         cx.try_global::<Self>()
             .filter(|waiting| waiting.sessions.contains(session))
             .map(|waiting| waiting.sign_in)
     }
+}
+
+/// Whether a failed pass could not reach the network at all.
+/// shortcut: reads the error text, as `sign_in` does; carry a typed transport error through
+/// recovery if a wording ever goes missing here.
+fn offline(error: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "error sending request",
+        "dns error",
+        "failed to lookup address",
+        "connection refused",
+        "network is unreachable",
+        "timed out",
+        "not connected to the internet",
+    ];
+    let error = error.to_lowercase();
+    MARKERS.iter().any(|marker| error.contains(marker))
 }
 
 struct Retry(mpsc::UnboundedSender<()>);
@@ -75,16 +105,24 @@ pub(crate) fn start(
                         .cloned();
                     let mut sessions = pass.waiting;
                     sessions.retain(|session| !services.capture.is_active(session));
-                    let waiting = Waiting {
-                        sign_in: error
-                            .as_ref()
-                            .is_some_and(|error| error.to_string().starts_with("Sign in")),
-                        sessions,
-                    };
+                    let waiting = Waiting::after(sessions, error.as_ref());
                     let idle = waiting.sessions.is_empty();
                     cx.update(|cx| {
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
                             super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
+                            // A sleep-ended recording whose transcript only lands now.
+                            let uploads = crate::meeting::upload::Uploads::global(cx);
+                            if uploads
+                                .update(cx, |uploads, cx| uploads.retried(&report.session, cx))
+                            {
+                                crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
+                                    jobs.claim_auto_summary(
+                                        runtime.clone(),
+                                        report.session.clone(),
+                                        cx,
+                                    )
+                                });
+                            }
                         }
                         if cx.try_global::<Waiting>() != Some(&waiting) {
                             cx.set_global(waiting);
@@ -118,4 +156,28 @@ pub(crate) fn start(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use desktop_runtime::ServiceError;
+
+    use super::*;
+
+    #[test]
+    fn a_connect_error_marks_waiting_offline() {
+        let error = ServiceError::Failed(
+            "error sending request for url (https://api.example.com/v1/transcriptions)".into(),
+        );
+        let waiting = Waiting::after(HashSet::new(), Some(&error));
+        assert!(waiting.offline && !waiting.sign_in);
+    }
+
+    #[test]
+    fn a_sign_in_error_is_not_offline() {
+        let error = ServiceError::Failed("Sign in to transcribe this recording.".into());
+        let waiting = Waiting::after(HashSet::new(), Some(&error));
+        assert!(waiting.sign_in && !waiting.offline);
+        assert!(!Waiting::after(HashSet::new(), None).offline);
+    }
 }

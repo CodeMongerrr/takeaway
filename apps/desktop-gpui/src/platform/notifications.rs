@@ -103,6 +103,16 @@ impl NativeNotifications {
     }
 }
 
+/// Closes one shown notification by key.
+/// shortcut: macOS only; Linux and Windows banners run out on their own timeout, add a
+/// per-key dismiss to native_notifications if a stale one shows up there.
+pub fn dismiss(key: &str) {
+    #[cfg(target_os = "macos")]
+    takeaway_notification_macos::dismiss(key);
+    #[cfg(not(target_os = "macos"))]
+    let _ = key;
+}
+
 /// Closes every shown notification.
 pub fn dismiss_all() {
     #[cfg(target_os = "macos")]
