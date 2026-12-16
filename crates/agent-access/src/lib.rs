@@ -1586,6 +1586,14 @@ mod tests {
         .execute(db.pool())
         .await
         .unwrap();
+        // A file in the locked folder must not name it; a folder with only files still shows.
+        sqlx::query(
+            "INSERT INTO folder_attachments (id, folder_path) VALUES
+             ('pdf', 'Private/Lawyer'), ('deck', 'Shared/Decks')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
 
         let folders = list_folders(db.pool(), ListFoldersInput::default())
             .await
@@ -1596,7 +1604,7 @@ mod tests {
                 .iter()
                 .map(|folder| folder.path.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Clients", "Clients/ACME"]
+            vec!["Clients", "Clients/ACME", "Shared", "Shared/Decks"]
         );
     }
 
