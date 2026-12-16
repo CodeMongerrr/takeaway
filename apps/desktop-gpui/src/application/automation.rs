@@ -3,7 +3,10 @@ use gpui::{Context, Window};
 use super::ApplicationView;
 use crate::{
     contracts::{MeetingIntent, ProductRoute},
-    meeting::automation::{Observed, Request},
+    meeting::{
+        automation::{Observed, Request},
+        capture::Phase,
+    },
     workspace::navigation::Route,
 };
 
@@ -57,7 +60,13 @@ impl ApplicationView {
             Observed::Notification { key, action, .. } => {
                 self.schedule_notification_action(key, *action, cx);
             }
-            Observed::Sleep(_) => {}
+            // Automation stops exactly this recording for sleep.
+            Observed::Sleep(true) => {
+                if let (Phase::Listening | Phase::Loading, Some(session)) = self.live_phase() {
+                    self.sleep_stopped = Some(session);
+                }
+            }
+            Observed::Sleep(false) => {}
         }
     }
 }

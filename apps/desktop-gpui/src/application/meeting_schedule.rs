@@ -172,7 +172,7 @@ impl MeetingSchedule {
 }
 
 impl ApplicationView {
-    fn live_phase(&self) -> (Phase, Option<SessionId>) {
+    pub(super) fn live_phase(&self) -> (Phase, Option<SessionId>) {
         self.services
             .as_ref()
             .map_or((Phase::Idle, None), |services| {
@@ -492,7 +492,7 @@ impl ApplicationView {
             self.schedule.pending = None;
             self.schedule.pending_task = None;
             if let (_, Some(session)) = self.live_phase() {
-                self.schedule.prompts.cancel(&session);
+                auto_stop::withdraw(&mut self.schedule.prompts, &session, cx);
             }
         }
         if self.schedule.started {
@@ -523,7 +523,9 @@ impl ApplicationView {
         let listening = (current.0 == Phase::Listening)
             .then(|| current.1.clone())
             .flatten();
-        if was_listening.is_some() && was_listening != listening {
+        if let Some(ended) = was_listening.as_ref().filter(|_| was_listening != listening) {
+            // A countdown for a recording that already ended has nothing left to stop.
+            auto_stop::withdraw(&mut self.schedule.prompts, ended, cx);
             self.schedule.scheduler.recording_ended(now_ms());
             self.schedule.capture = None;
             self.schedule.pending = None;
@@ -531,7 +533,7 @@ impl ApplicationView {
         }
         if let Some(session) = listening.filter(|session| was_listening.as_ref() != Some(session)) {
             // A new recording invalidates any earlier "Did your meeting end?" countdown.
-            self.schedule.prompts.cancel(&session);
+            auto_stop::withdraw(&mut self.schedule.prompts, &session, cx);
             self.schedule.triggers.clear();
             self.start_meeting_capture(session, cx);
         }
@@ -693,8 +695,10 @@ impl ApplicationView {
         if apps.iter().any(|app| self.triggers(cx).contains(&app.id)) {
             self.schedule.pending = None;
             self.schedule.pending_task = None;
+            // The call came back: take the countdown banner down so it can't look like a
+            // stop that never happened.
             if let Some(session) = &session {
-                self.schedule.prompts.cancel(session);
+                auto_stop::withdraw(&mut self.schedule.prompts, session, cx);
             }
         }
         for app in apps {
@@ -717,6 +721,9 @@ impl ApplicationView {
         let (Phase::Listening, Some(session)) = self.live_phase() else {
             return;
         };
+        for id in auto_stop::adopt_quiet_meeting_apps(&self.triggers(cx), apps) {
+            self.schedule.triggers.push(id);
+        }
         if let Some(pending) = Pending::after_stop(
             session,
             &self.triggers(cx),
@@ -760,7 +767,7 @@ impl ApplicationView {
                 None | Some(MicCheck::StillActive | MicCheck::Unconfirmed) => {}
                 Some(MicCheck::OnCall(on_call)) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.schedule.prompts.cancel(&pending.session);
+                        auto_stop::withdraw(&mut this.schedule.prompts, &pending.session, cx);
                         this.meeting_mic_started(&on_call, cx);
                         this.schedule.pending = None;
                     });

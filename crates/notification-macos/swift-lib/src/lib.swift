@@ -17,6 +17,18 @@ public func _showNotification(jsonPayload: SRString) -> Bool {
   return true
 }
 
+@_cdecl("_dismiss_notification")
+public func _dismissNotification(key: SRString) -> Bool {
+  let key = key.toString()
+  let dismiss = { NotificationManager.shared.dismissExistingNotification(forKey: key) }
+  if Thread.isMainThread {
+    dismiss()
+  } else {
+    DispatchQueue.main.sync(execute: dismiss)
+  }
+  return true
+}
+
 @_cdecl("_dismiss_all_notifications")
 public func _dismissAllNotifications() -> Bool {
   NotificationManager.shared.dismissAll()

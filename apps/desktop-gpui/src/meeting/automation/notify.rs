@@ -177,11 +177,24 @@ pub fn summary_ready_for_locale(
         .build()
 }
 
+/// The wake banner's button that resumes recording into the same note. Held until its
+/// wording is approved; while `None` the banner keeps "Open Takeaway" and only opens the note.
+const RESUME_LABEL: Option<&'static str> = None;
+const RESUME_PREFIX: &str = "resume-after-sleep:";
+
 /// Sleep ended a recording; on wake this says so, and that what was recorded is kept.
 pub fn stopped_for_sleep(session: &SessionId) -> Notification {
+    stopped_for_sleep_with(session, RESUME_LABEL)
+}
+
+fn stopped_for_sleep_with(session: &SessionId, resume: Option<&'static str>) -> Notification {
     let locale = crate::i18n::active_locale();
+    let key = match resume {
+        Some(_) => format!("{RESUME_PREFIX}{}", session.0),
+        None => format!("stopped-for-sleep:{}", session.0),
+    };
     Notification::builder()
-        .key(format!("stopped-for-sleep:{}", session.0))
+        .key(key)
         .title(crate::i18n::t_static(locale, "Recording stopped"))
         .message(crate::i18n::t_static(
             locale,
@@ -191,7 +204,10 @@ pub fn stopped_for_sleep(session: &SessionId) -> Notification {
         .source(NotificationSource::Session {
             session_id: session.0.to_string(),
         })
-        .action_label(crate::i18n::t_static(locale, "Open Takeaway"))
+        .action_label(crate::i18n::t_static(
+            locale,
+            resume.unwrap_or("Open Takeaway"),
+        ))
         .build()
 }
 
@@ -337,6 +353,8 @@ impl Reminders {
 pub enum Step {
     Nothing,
     OpenSession(SessionId),
+    /// Opens the note and records into it again.
+    Resume(SessionId),
     /// The event's note (or a new note), listening when `listen` holds or, unless set, once
     /// the event has started.
     Listen {
@@ -364,6 +382,14 @@ pub fn respond(action: Action, context: &NotificationContext) -> (bool, Step) {
         Some(NotificationSource::MicDetected { app_ids, .. }) => app_ids.clone(),
         _ => Vec::new(),
     };
+    // The resume button records again; clicking the banner itself only opens the note.
+    if matches!(action, Action::Accept)
+        && context.action.is_none()
+        && context.key.starts_with(RESUME_PREFIX)
+        && let Some(NotificationSource::Session { session_id }) = source
+    {
+        return (true, Step::Resume(SessionId(session_id.as_str().into())));
+    }
     match (action, context.action) {
         (Action::Accept | Action::Option(_), Some(chosen)) => {
             let step = match source {
@@ -633,5 +659,31 @@ mod tests {
     fn notifications_format_placeholders_and_localize_actions() {
         let summary = summary_ready_for_locale(&SessionId("s1".into()), "Weekly Sync", "n1", "en");
         assert_eq!(summary.message, "\"Weekly Sync\" is ready to read.");
+    }
+
+    #[test]
+    fn resume_after_sleep_opens_the_note_listening() {
+        let session = SessionId("s1".into());
+        let context = |notification: &Notification| NotificationContext {
+            key: notification.key.clone().unwrap(),
+            source: notification.source.clone(),
+            action: None,
+        };
+        let resume = stopped_for_sleep_with(&session, Some("Open Takeaway"));
+        assert_eq!(
+            respond(Action::Accept, &context(&resume)),
+            (true, Step::Resume(session.clone()))
+        );
+        // Clicking the banner itself only opens the note.
+        assert_eq!(
+            respond(Action::Confirm, &context(&resume)),
+            (true, Step::OpenSession(session.clone()))
+        );
+        // Until the button's wording is approved, the shipped banner never starts recording.
+        let shipped = stopped_for_sleep(&session);
+        assert_eq!(
+            respond(Action::Accept, &context(&shipped)),
+            (true, Step::OpenSession(session))
+        );
     }
 }

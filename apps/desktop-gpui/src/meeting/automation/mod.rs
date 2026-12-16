@@ -53,6 +53,7 @@ pub trait Platform: Send + Sync {
     /// Starts microphone, sleep and notification-button callbacks; called once.
     fn start(&self, sink: Sink);
     fn show(&self, notification: &Notification) -> Result<()>;
+    fn dismiss(&self, key: &str);
     fn clear(&self);
     fn do_not_disturb(&self) -> bool;
     fn play(&self, sound: &'static str);
@@ -267,6 +268,12 @@ impl MeetingAutomation {
         Ok(shown)
     }
 
+    pub fn dismiss(&self, key: &str) {
+        if let Some(platform) = &self.platform {
+            platform.dismiss(key);
+        }
+    }
+
     pub fn clear_notifications(&self) {
         if let Some(platform) = &self.platform {
             platform.clear();
@@ -301,6 +308,8 @@ impl MeetingAutomation {
                 cx.emit(Observed::Sleep(asleep));
                 if asleep && self.capturing(cx) {
                     self.stopped_for_sleep = Self::capture(cx).and_then(|(_, session)| session);
+                    // Rejoining the call after wake must raise the detection prompt again.
+                    self.detection.forget_cooldowns();
                     cx.emit(Request::Stop);
                 } else if !asleep && let Some(session) = self.stopped_for_sleep.take() {
                     self.post(notify::stopped_for_sleep(&session));
@@ -536,6 +545,11 @@ impl MeetingAutomation {
             Step::OpenSession(session) => cx.emit(Request::OpenSession {
                 session,
                 listen: false,
+            }),
+            // Recording into the same note appends to its audio and transcript.
+            Step::Resume(session) => cx.emit(Request::OpenSession {
+                session,
+                listen: true,
             }),
             Step::Ignore(ids) => self.ignore_apps(ids, cx),
             Step::OpenMeeting(event) => self.open_meeting(event, cx),
@@ -872,6 +886,12 @@ impl crate::meeting::schedule::Notices for AutomationNotices {
             .ok_or_else(|| ServiceError::Unsupported("Notifications are not installed".into()))?
             .update(cx, |automation, _| automation.show(notification))
     }
+
+    fn dismiss(&self, key: &str, cx: &mut App) {
+        if let Some(automation) = MeetingAutomation::global(cx) {
+            automation.read(cx).dismiss(key);
+        }
+    }
 }
 
 impl Platform for NativePlatform {
@@ -906,6 +926,10 @@ impl Platform for NativePlatform {
 
     fn show(&self, notification: &Notification) -> Result<()> {
         crate::platform::notifications::NativeNotifications.show(notification)
+    }
+
+    fn dismiss(&self, key: &str) {
+        crate::platform::notifications::dismiss(key);
     }
 
     fn clear(&self) {
