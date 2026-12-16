@@ -60,12 +60,9 @@ If you see **The update download failed**, press **Retry** on that message.
 
 1. Open the **Help** menu and choose **Report a problem**. The **Privacy** page of Settings opens.
 2. Under **Report a problem**, describe what went wrong.
-3. Read the box below your words. It shows everything the report holds.
-4. Press **Send**. Nothing is sent until you do.
+3. Press **Email support**.
 
-When the report goes through you see **Sent. Thank you.** If your version can't send reports, you see **Email support** in place of **Send**. It opens an email to us with your words and your Takeaway and macOS versions.
-
-If the app closes by itself, the next launch says **Takeaway quit unexpectedly.** Choose **Send** to share a report of the crash, **Don't send** to skip it, or **Always send** to share these reports every time. The report has no meeting content. You can change this later with **Share error reports** on the **Privacy** page. See [Privacy](privacy.md) for what leaves your Mac.
+An email to us opens in your mail app with your words and your Takeaway and macOS versions. Send it from there. See [Privacy](privacy.md) for what leaves your Mac.
 
 ## Get help
 

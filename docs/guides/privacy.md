@@ -18,36 +18,13 @@ Provider keys you add and your sign-in are kept in the keychain of your Mac.
 
 You choose how long recordings stay. Open **Settings**, then **Meetings**, and set **Audio file retention**. The choices are **Don't save**, **1 day**, **3 days**, **1 week**, **1 month** and **Forever**.
 
-## Usage data and error reports
-
-Both are off until you turn them on.
-
-1. Open **Settings**.
-2. Choose **Privacy**.
-3. Turn on **Share usage data**, **Share error reports**, or both.
-
-Usage data covers what you do in the app, such as opening it or finishing a recording. It also holds your account ID, your plan and trial end date, your Takeaway and macOS versions, your spoken languages and which speech and AI models you chose. It never holds meeting content. Error reports are cleaned before they are sent. Email addresses, IP addresses, IDs, secrets and the path of your home folder are removed from the report. The error service still sees the internet address the report comes from, as any web service does.
-
-You can turn either switch off again at any time.
-
-## After a crash
-
-If Takeaway quits unexpectedly while **Share error reports** is off, nothing is sent. The next time you open Takeaway, it asks you once what to do with the cleaned report. The report has no meeting content.
-
-- **Send** sends that one report.
-- **Don't send** discards it.
-- **Always send** sends it and turns on **Share error reports**.
-
 ## Report a problem
-
-You can send a report yourself, whatever the switches say.
 
 1. Open the **Help** menu and choose **Report a problem**. **Settings** opens on **Privacy**.
 2. Type what went wrong.
-3. Read the preview under your text. It shows everything the report holds. That is your words, the Takeaway version and build, your macOS version, your processor type and the recent app log with personal details removed.
-4. Press **Send**.
+3. Press **Email support**.
 
-When it goes through, you see **Sent. Thank you.** If your version can't send reports, you see **Email support** in place of **Send** and no preview. It opens an email to [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) with your words and your Takeaway and macOS versions. The app log stays on your Mac.
+An email to [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) opens in your mail app. It holds your words and your Takeaway and macOS versions. Send it from there.
 
 ## What leaves your Mac
 
@@ -67,7 +44,6 @@ Takeaway also connects to a few services whatever you choose.
 - It reads release notes from GitHub.
 - When you download an on-device model, it comes from Hugging Face, which sees your internet address.
 - If you connect Google Calendar, it reads your calendar from Google.
-- Usage data goes to PostHog and error reports to Sentry, only when you turn them on or choose to send a report.
 
 ## One free trial per Mac
 
