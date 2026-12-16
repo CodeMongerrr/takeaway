@@ -2605,3 +2605,21 @@ msgstr "Free trial until {endsOn}, {days} days left"
 
 msgid "Powered by The Convenience Store"
 msgstr "Powered by The Convenience Store"
+
+msgid "Opening plans…"
+msgstr "Opening plans…"
+
+msgid "{left} of {total} free"
+msgstr "{left} of {total} free"
+
+msgid "Trial ends {endsOn}"
+msgstr "Trial ends {endsOn}"
+
+msgid "Trial ends today"
+msgstr "Trial ends today"
+
+msgid "Free hours used up"
+msgstr "Free hours used up"
+
+msgid "Free trial"
+msgstr "Free trial"

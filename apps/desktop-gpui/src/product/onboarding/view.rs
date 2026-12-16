@@ -487,19 +487,7 @@ impl OnboardingView {
         if !self.live {
             return;
         }
-        if let Some(account) = cx
-            .try_global::<crate::application_services::PlatformAccount>()
-            .cloned()
-        {
-            let open = account.billing(true);
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(error) = open.await {
-                        tracing::warn!(%error, "checkout did not open");
-                    }
-                })
-                .detach();
-        }
+        crate::product::account::open_checkout(cx);
         self.advance(cx);
     }
 

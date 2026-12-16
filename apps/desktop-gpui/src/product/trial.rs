@@ -143,6 +143,18 @@ pub fn next(account: &Account, now: i64, seen: &BTreeSet<String>) -> Option<(Dia
     None
 }
 
+/// Whether an open dialog no longer fits the plan: a trial dialog once the trial is over, e.g.
+/// after buying, and a used-up or no-trial dialog once a plan, a team seat or fresh hours arrive.
+fn outlived(open: &Dialog, claims: Option<&account::Claims>, now: i64) -> bool {
+    let in_trial = claims.is_some_and(|claims| claims.trial_days_left(now).is_some());
+    match open {
+        Dialog::Started { .. } | Dialog::Small | Dialog::Reminder { .. } => !in_trial,
+        Dialog::Ended | Dialog::NoTrial(_) => claims.is_some_and(|claims| {
+            claims.paid() || claims.team_id.is_some() || claims.has(account::TRANSCRIPTION)
+        }),
+    }
+}
+
 pub struct TrialDialogs {
     runtime: RuntimeHandle,
     seen: Option<BTreeSet<String>>,
@@ -184,21 +196,12 @@ impl TrialDialogs {
             return;
         };
         if let Some(open) = &self.open {
-            // A trial dialog closes once the account leaves its trial, e.g. after buying.
-            let account = account::current(cx);
-            let in_trial = account
-                .claims
-                .as_ref()
-                .is_some_and(|claims| claims.trial_days_left(account::now()).is_some());
-            if matches!(
-                open,
-                Dialog::Started { .. } | Dialog::Small | Dialog::Reminder { .. }
-            ) && !in_trial
-            {
-                self.open = None;
-                cx.notify();
+            if !outlived(open, account::current(cx).claims.as_ref(), account::now()) {
+                return;
             }
-            return;
+            // The next dialog, if any, takes its place.
+            self.open = None;
+            cx.notify();
         }
         let Some((dialog, key)) = next(&account::current(cx), account::now(), seen) else {
             return;
@@ -548,6 +551,27 @@ pub fn until_line(days: i64, cx: &gpui::App) -> String {
     until_line_for(crate::i18n::current_locale(cx), end, now)
 }
 
+/// "Trial ends Dec 28", or that it ends today. Billing and the sidebar give this once, under
+/// the hours left, instead of counting days.
+pub fn ends_line_for(locale: &str, end: i64, now: i64) -> String {
+    use chrono::TimeZone;
+    let day = |at: i64| chrono::Local.timestamp_opt(at, 0).single();
+    match (day(end), day(now)) {
+        (Some(end), Some(now)) if end.date_naive() == now.date_naive() => {
+            crate::i18n::t_for(locale, "Trial ends today").into_owned()
+        }
+        (end, _) => crate::i18n::tf_for(
+            locale,
+            "Trial ends {endsOn}",
+            &[(
+                "endsOn",
+                &end.map(|at| at.format("%b %-d").to_string())
+                    .unwrap_or_default(),
+            )],
+        ),
+    }
+}
+
 fn until_line_for(locale: &str, end: i64, now: i64) -> String {
     use chrono::TimeZone;
     let date = |at: i64| {
@@ -809,6 +833,40 @@ mod tests {
     }
 
     #[test]
+    fn a_used_up_dialog_closes_once_there_are_hours_again() {
+        let now = 1_000_000;
+        let hours = [(account::TRANSCRIPTION.to_owned(), 3_600.)].into();
+        let used_up = Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            period_end: Some(now + 86_400),
+            ..Claims::default()
+        };
+        let trial = Claims {
+            remaining: hours,
+            ..used_up.clone()
+        };
+        let paid = Claims {
+            plan: "light".into(),
+            status: "active".into(),
+            ..Claims::default()
+        };
+        assert!(!outlived(&Dialog::Ended, Some(&used_up), now));
+        assert!(outlived(&Dialog::Ended, Some(&trial), now));
+        assert!(outlived(&Dialog::Ended, Some(&paid), now));
+        let seat = Claims {
+            plan: "teams".into(),
+            status: "active".into(),
+            team_id: Some("team".into()),
+            ..Claims::default()
+        };
+        assert!(outlived(&Dialog::NoTrial(NoTrial::Used), Some(&seat), now));
+        assert!(!outlived(&Dialog::Ended, None, now));
+        assert!(!outlived(&Dialog::Small, Some(&trial), now));
+        assert!(outlived(&Dialog::Small, Some(&paid), now));
+    }
+
+    #[test]
     fn until_line_counts_down_to_today() {
         use chrono::TimeZone;
         let noon = chrono::Local
@@ -828,5 +886,10 @@ mod tests {
             until_line_for("en", noon + 3600, noon),
             "Free trial ends today"
         );
+        assert_eq!(
+            ends_line_for("en", noon + 15 * day, noon),
+            "Trial ends Dec 28"
+        );
+        assert_eq!(ends_line_for("en", noon + 3600, noon), "Trial ends today");
     }
 }

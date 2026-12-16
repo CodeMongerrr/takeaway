@@ -2703,12 +2703,30 @@ impl Render for TranscriptView {
                                     button(
                                         "transcript-checkout",
                                         colors,
-                                        crate::i18n::t("Choose a plan", cx),
+                                        crate::i18n::t(
+                                            crate::product::account::choose_plan_label(cx),
+                                            cx,
+                                        ),
                                         None,
                                         true,
                                     )
-                                    .on_click(|_, _, cx| {
-                                        crate::product::account::open_checkout(cx)
+                                    .map(|button| {
+                                        if crate::product::account::opening_plans(cx) {
+                                            // Reversed so the spinner leads the label.
+                                            button
+                                                .flex_row_reverse()
+                                                .opacity(0.85)
+                                                .cursor_default()
+                                                .child(crate::chat::spinner(
+                                                    "transcript-checkout-spinner",
+                                                    12.,
+                                                    colors.primary_foreground,
+                                                ))
+                                        } else {
+                                            button.on_click(|_, _, cx| {
+                                                crate::product::account::open_checkout(cx)
+                                            })
+                                        }
                                     }),
                                 )
                             })

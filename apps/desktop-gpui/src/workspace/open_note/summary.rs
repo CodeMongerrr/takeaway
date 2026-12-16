@@ -1047,8 +1047,9 @@ impl NoteView {
     fn enhance_error(&self, error: String, colors: Theme, cx: &mut Context<Self>) -> AnyElement {
         let failed = crate::i18n::t_resolved("Couldn't write your notes", cx);
         let retry = crate::i18n::t_resolved("Retry", cx);
+        let opening = crate::product::account::opening_plans(cx);
         let plan = (error == crate::product::account::PLAN_LIMIT)
-            .then(|| crate::i18n::t_resolved("Choose a plan", cx));
+            .then(|| crate::i18n::t_resolved(crate::product::account::choose_plan_label(cx), cx));
         centered()
             // 400px plus the scroll box's padding.
             .min_h(px(504.))
@@ -1097,7 +1098,24 @@ impl NoteView {
                         button("summary-checkout", plan.text, true, false, colors)
                             .a11y_language(plan.locale)
                             .shadow_none()
-                            .on_click(|_, _, cx| crate::product::account::open_checkout(cx)),
+                            .map(|button| {
+                                if opening {
+                                    // Reversed so the spinner leads the label.
+                                    button
+                                        .flex_row_reverse()
+                                        .opacity(0.85)
+                                        .cursor_default()
+                                        .child(crate::chat::spinner(
+                                            "summary-checkout-spinner",
+                                            16.,
+                                            colors.primary_foreground,
+                                        ))
+                                } else {
+                                    button.on_click(|_, _, cx| {
+                                        crate::product::account::open_checkout(cx)
+                                    })
+                                }
+                            }),
                     ),
                 )
             })
