@@ -715,12 +715,10 @@ fn soniqo_chunk_strategy_preserves_each_model_input_contract() {
         );
     }
 
-    for model in [takeaway_transcribe_soniqo::SoniqoModel::Omnilingual] {
-        assert_eq!(
-            soniqo_chunk_strategy(model),
-            SoniqoChunkStrategy::SpeechAware
-        );
-    }
+    assert_eq!(
+        soniqo_chunk_strategy(takeaway_transcribe_soniqo::SoniqoModel::Omnilingual),
+        SoniqoChunkStrategy::SpeechAware
+    );
 }
 
 #[test]
@@ -1532,7 +1530,7 @@ fn only_the_takeaway_adapter_is_hosted_by_its_type() {
     std::fs::write(&stereo, b"not read").unwrap();
     let limit = speech_client::AdapterKind::Takeaway.batch_upload_limit(None);
     let path = stereo.to_str().unwrap();
-    assert!(TakeawayAdapter::HOSTED && !DeepgramAdapter::HOSTED);
+    const _: () = assert!(TakeawayAdapter::HOSTED && !DeepgramAdapter::HOSTED);
     assert!(super::hosted::segments::<TakeawayAdapter>(path, limit).is_some());
     assert!(super::hosted::segments::<DeepgramAdapter>(path, limit).is_none());
 }
