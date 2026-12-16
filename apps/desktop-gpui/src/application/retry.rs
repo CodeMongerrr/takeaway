@@ -62,11 +62,24 @@ fn offline(error: &str) -> bool {
         "failed to lookup address",
         "connection refused",
         "network is unreachable",
-        "timed out",
         "not connected to the internet",
     ];
     let error = error.to_lowercase();
     MARKERS.iter().any(|marker| error.contains(marker))
+}
+
+/// Offline passes fail at once, so polling this often clears the offline note soon after the
+/// network returns. shortcut: polls instead of a reachability signal; listen to one if the app
+/// ever gains it.
+const OFFLINE_POLL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The wait before the next pass: the backoff's, but never longer than a poll while offline.
+fn next_wait(backoff: std::time::Duration, offline: bool) -> std::time::Duration {
+    if offline {
+        backoff.min(OFFLINE_POLL)
+    } else {
+        backoff
+    }
 }
 
 struct Retry(mpsc::UnboundedSender<()>);
@@ -115,6 +128,7 @@ pub(crate) fn start(
                     sessions.retain(|session| !services.capture.is_active(session));
                     let waiting = Waiting::after(sessions, error.as_ref());
                     let idle = waiting.sessions.is_empty();
+                    let offline = waiting.offline;
                     cx.update(|cx| {
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
                             super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
@@ -137,7 +151,7 @@ pub(crate) fn start(
                             cx.refresh_windows();
                         }
                     });
-                    (!idle).then(|| backoff.after(error.as_ref()))
+                    (!idle).then(|| next_wait(backoff.after(error.as_ref()), offline))
                 }
                 Err(desktop_runtime::ServiceError::Closed) => break,
                 Err(error) => {
@@ -183,6 +197,17 @@ mod tests {
             waiting.note(),
             "Waiting to transcribe. You're offline, so it starts when you're back online."
         );
+    }
+
+    #[test]
+    fn a_timeout_is_not_offline_and_offline_polls_soon() {
+        let error = ServiceError::Failed("operation timed out".into());
+        assert!(!Waiting::after(HashSet::new(), Some(&error)).offline);
+        let long = std::time::Duration::from_secs(600);
+        assert_eq!(next_wait(long, true), OFFLINE_POLL);
+        assert_eq!(next_wait(long, false), long);
+        let short = std::time::Duration::from_secs(5);
+        assert_eq!(next_wait(short, true), short);
     }
 
     #[test]

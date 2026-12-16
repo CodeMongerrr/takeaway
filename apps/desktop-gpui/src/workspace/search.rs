@@ -244,13 +244,20 @@ pub fn empty_text(content_pending: bool) -> &'static str {
     }
 }
 
-/// Byte ranges in `text` where any word of `query` appears, ignoring case, sorted and merged.
+/// Byte ranges in `text` where a word starts with any word of `query`, ignoring case, sorted
+/// and merged.
 /// Matches compare whole characters, so ranges always fall on character boundaries.
 pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     for word in query.split_whitespace() {
         let word: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
-        for (start, _) in text.char_indices() {
+        let mut before = None;
+        for (start, ch) in text.char_indices() {
+            let inside_word = before.is_some_and(char::is_alphanumeric);
+            before = Some(ch);
+            if inside_word {
+                continue;
+            }
             if let Some(end) = match_at(text, start, &word) {
                 ranges.push(start..end);
             }
@@ -460,12 +467,6 @@ mod tests {
     }
 
     #[test]
-    fn says_searching_until_content_search_answers() {
-        assert_eq!(empty_text(true), "Searching…");
-        assert_eq!(empty_text(false), "No results found.");
-    }
-
-    #[test]
     fn match_ranges_ignore_case_and_stay_on_character_boundaries() {
         assert_eq!(
             match_ranges("Two Blockers, one blocker", "blocker"),
@@ -473,7 +474,9 @@ mod tests {
         );
         // Every word of the query, merged where they overlap.
         assert_eq!(match_ranges("ship the release", "the ship"), [0..4, 5..8]);
-        assert_eq!(match_ranges("roadmap", "road map roadm"), vec![0..7]);
+        assert_eq!(match_ranges("roadmap", "road roadm"), vec![0..5]);
+        // Only where a word starts: "the" never lights up inside "other".
+        assert_eq!(match_ranges("other theme, the", "the"), [6..9, 13..16]);
         // Multi-byte text: byte offsets, never inside a character.
         let text = "Café Zoë ÜBER über";
         let ranges = match_ranges(text, "über");

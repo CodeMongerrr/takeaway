@@ -87,7 +87,9 @@ impl WorkspaceView {
 fn delete_title(locale: &str, count: usize, title: Option<&str>) -> (String, &'static str) {
     match title.map(str::trim).filter(|title| !title.is_empty()) {
         Some(title) if count == 1 => {
-            crate::i18n::tf_resolved_for(locale, "Delete “{title}”?", &[("title", title)])
+            // Long imported meeting titles would push the buttons down the fixed-width dialog.
+            let title = super::open_note::brief::truncate(title, 60, "…");
+            crate::i18n::tf_resolved_for(locale, "Delete “{title}”?", &[("title", &title)])
         }
         _ if count == 1 => {
             let resolved = crate::i18n::t_resolved_for(locale, "Delete this note?");
@@ -366,5 +368,7 @@ mod tests {
         // A title with braces is shown as typed.
         assert_eq!(title(1, Some("Plan {q1}")), "Delete “Plan {q1}”?");
         assert_eq!(title(3, Some("ignored")), "Delete 3 notes?");
+        let long = title(1, Some(&"Quarterly planning ".repeat(10)));
+        assert!(long.ends_with("…”?") && long.chars().count() < 75, "{long}");
     }
 }

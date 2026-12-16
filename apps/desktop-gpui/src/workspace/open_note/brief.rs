@@ -598,7 +598,7 @@ fn plain_text(value: &str) -> String {
 }
 
 /// Word truncation, counted in UTF-16 units.
-fn truncate(text: &str, max: usize, ellipsis: &str) -> String {
+pub(crate) fn truncate(text: &str, max: usize, ellipsis: &str) -> String {
     let units: Vec<u16> = text.encode_utf16().collect();
     if units.len() <= max {
         return text.to_owned();
