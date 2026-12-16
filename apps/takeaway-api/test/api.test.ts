@@ -2968,3 +2968,36 @@ describe("connected assistants (Platform v0.27, section 20)", () => {
     expect((await disconnect("usr_assist_bad", big)).status).toBe(413);
   });
 });
+
+describe("retryOf comes from the record, never the request", () => {
+  it("ignore a client's claim to retry another billed key after the trial ended", async () => {
+    const sim = sonioxSim();
+    const billed = await keyFor(SECOND, "retry-claim");
+    expect(
+      (
+        await call("/stt/jobs", {
+          method: "POST",
+          headers: { "content-type": "audio/mpeg", "x-takeaway-chunk": billed },
+          claims: { sub: "usr_retry_claim" },
+          body: SECOND,
+        })
+      ).status,
+    ).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    await platform.setLimit("usr_retry_claim", 0);
+    // A new piece that says it retries the billed one: refused as the new work it is.
+    const res = await call("/stt/jobs", {
+      method: "POST",
+      headers: {
+        "content-type": "audio/mpeg",
+        "x-takeaway-retry-of": billed,
+        "x-takeaway-retryof": billed,
+      },
+      claims: { sub: "usr_retry_claim" },
+      body: loud(42),
+    });
+    expect(res.status).toBe(402);
+    const asked = await platform.asked("usr_retry_claim");
+    expect(asked.at(-1)).not.toHaveProperty("retryOf");
+  });
+});
