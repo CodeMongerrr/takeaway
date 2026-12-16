@@ -111,7 +111,8 @@ pub fn summarize(
     let mut intervals: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
     let mut starts: HashMap<&str, DateTime<Tz>> = HashMap::new();
     for record in records {
-        if record.started_at > now_ms {
+        // The onboarding welcome demo isn't the user's conversation; badges skip it too.
+        if record.is_demo || record.started_at > now_ms {
             continue;
         }
         let Some(date) = zone.timestamp_millis_opt(record.started_at).single() else {
@@ -1231,5 +1232,26 @@ mod tests {
         let week = summarize(&records, now, Tz::UTC, true, Range::Days7);
         assert_eq!((week.conversations, week.active_days), (1, 1));
         assert_eq!(week.weekdays[0], (1, 1));
+    }
+
+    /// Recording in the onboarding welcome note showed two conversations after one meeting.
+    #[test]
+    fn activity_leaves_out_the_welcome_demo_like_badges() {
+        let now = Utc.timestamp_millis_opt(at("2026-11-17", 12)).unwrap();
+        let record = |id: &str, is_demo| Record {
+            session_id: id.into(),
+            started_at: at("2026-11-17", 9),
+            duration_ms: 60_000,
+            is_demo,
+        };
+        let stats = summarize(
+            &[record("welcome", true), record("meeting", false)],
+            now,
+            Tz::UTC,
+            false,
+            Range::All,
+        );
+        assert_eq!((stats.conversations, stats.active_days), (1, 1));
+        assert_eq!(stats.median_minutes, Some(1.));
     }
 }

@@ -243,6 +243,8 @@ pub struct CalendarSync {
     /// When each visible range last synced, and the one waiting for the running sync.
     ranges: HashMap<Days, Instant>,
     queued: Option<Days>,
+    /// A full sync asked for while another sync ran.
+    full_queued: bool,
 }
 
 impl CalendarSync {
@@ -253,6 +255,7 @@ impl CalendarSync {
             debounce: None,
             ranges: HashMap::new(),
             queued: None,
+            full_queued: false,
         }
     }
 
@@ -330,6 +333,7 @@ impl CalendarSync {
             return;
         };
         if self.syncing {
+            self.full_queued |= range.is_none();
             return;
         }
         self.syncing = true;
@@ -340,7 +344,9 @@ impl CalendarSync {
             let _ = this.update(cx, |this, cx| {
                 this.syncing = false;
                 cx.notify();
-                if let Some((from, to)) = this.queued.take() {
+                if std::mem::take(&mut this.full_queued) {
+                    this.schedule(cx);
+                } else if let Some((from, to)) = this.queued.take() {
                     this.sync_range(from, to, cx);
                 }
             });
@@ -422,5 +428,23 @@ mod tests {
         assert_eq!(ranges.len(), 1);
         let (from, to) = ranges[0].unwrap();
         assert!(from.date_naive() < january(1) && to.date_naive() > january(31));
+    }
+
+    /// The minute's full sync arriving while a month synced was dropped, so the first
+    /// four-month sync could wait for the next tick.
+    #[gpui::test]
+    fn full_sync_asked_during_a_range_sync_runs_after_it(cx: &mut gpui::TestAppContext) {
+        let ranges = Ranges::default();
+        let sync = cx.new(|_| CalendarSync::new());
+        let january = |day| NaiveDate::from_ymd_opt(2027, 1, day).unwrap();
+        sync.update(cx, |sync, cx| {
+            sync.set_services(Some(Arc::new(Recording(ranges.clone()))), cx);
+            sync.sync_range(january(1), january(31), cx);
+            sync.schedule(cx);
+        });
+        cx.run_until_parked();
+        let ranges = ranges.lock().unwrap();
+        assert_eq!(ranges.len(), 2);
+        assert!(ranges[0].is_some() && ranges[1].is_none());
     }
 }

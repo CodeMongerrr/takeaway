@@ -677,7 +677,7 @@ impl ApplicationView {
         match event {
             NativeEvent::NewNote => {
                 self.show_main(window, cx);
-                self.workspace.update(cx, |view, cx| view.create(false, cx));
+                self.new_note(cx);
             }
             NativeEvent::About => self.show_about(cx),
             NativeEvent::ReportProblem => {
@@ -1793,6 +1793,16 @@ impl ApplicationView {
             });
         })
         .detach();
+    }
+
+    /// A new note in the main window, leaving any product page so it is seen.
+    fn new_note(&mut self, cx: &mut Context<Self>) {
+        if self.product.is_some() {
+            self.leave_product(Route::Empty, cx);
+        }
+        if self.product.is_none() {
+            self.workspace.update(cx, |view, cx| view.create(false, cx));
+        }
     }
 
     fn leave_product(&mut self, route: Route, cx: &mut Context<Self>) {

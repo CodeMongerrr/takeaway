@@ -358,9 +358,11 @@ const ITEM_QUERY: &str = concat!("WITH visible_events AS MATERIALIZED (
     LEFT JOIN sessions linked ON linked.id = ve.resolved_session_id
     WHERE ve.resolved_session_id IS NOT NULL OR ", meetings_only!("ve"), "
     UNION ALL
-    SELECT 1, s.id, substr(s.title,1,4096), s.created_at, '', 0, '', '', '', '', s.id, s.folder_path, '', '',
-        s.event_id <> '', ", has_related_content!("s"), ",
-        ", note_document!("s", "body"), ", ", note_document!("s", "body_format"), "
+    SELECT n.*,
+        CASE WHEN n.has_related_content = 0 THEN ", note_document!("n", "body"), " ELSE '' END,
+        CASE WHEN n.has_related_content = 0 THEN ", note_document!("n", "body_format"), " ELSE '' END
+    FROM (SELECT 1, s.id AS id, substr(s.title,1,4096), s.created_at, '', 0, '', '', '', '', s.id AS session_id,
+        s.folder_path, '', '', s.event_id <> '', ", has_related_content!("s"), " AS has_related_content
     FROM sessions s
     WHERE s.deleted_at IS NULL AND s.title <> '' AND s.event_json = ''
         AND s.created_at >= ?1 AND s.created_at < ?2
@@ -390,7 +392,7 @@ const ITEM_QUERY: &str = concat!("WITH visible_events AS MATERIALIZED (
                         )
                     )
             )
-        )
+        )) n
     ORDER BY start, id LIMIT 1001");
 
 /// Stored timestamps are UTC, so the query is padded by a day on each side and the

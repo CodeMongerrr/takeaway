@@ -34,7 +34,7 @@ macro_rules! event_filter {
         concat!("e.deleted_at IS NULL
         AND ", meetings_only!("e"), "
         AND COALESCE(CASE WHEN json_valid(e.attendance_json) THEN json_extract(e.attendance_json,'$.self_status') END,'')
-            <> 'declined'
+            NOT IN ('pending','tentative','declined')
         AND NOT EXISTS(
             SELECT 1 FROM app_settings a,
                 json_each(CASE WHEN json_valid(a.value_json) AND json_type(a.value_json) = 'array' THEN a.value_json ELSE '[]' END) ignored

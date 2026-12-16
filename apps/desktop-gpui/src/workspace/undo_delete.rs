@@ -849,12 +849,22 @@ mod tests {
             })
             .unwrap();
         block_on(seed.receive()).unwrap();
-        workspace.update(cx, |workspace, cx| workspace.create(true, cx));
-        settle(cx, |cx| {
-            workspace.read_with(cx, |workspace, cx| {
-                workspace.note.read(cx).session_id().is_some()
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let starts = starts.clone();
+            cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+                if matches!(event, WorkspaceEvent::Meeting(MeetingIntent::Start { .. })) {
+                    starts.set(starts.get() + 1);
+                }
             })
         });
+        workspace.update(cx, |workspace, cx| workspace.create(true, cx));
+        settle(cx, |_| starts.get() == 1);
+        // Record again with the meeting's note already showing: it starts once more, at once,
+        // and leaves nothing armed to start on the next open.
+        workspace.update(cx, |workspace, cx| workspace.create(true, cx));
+        settle(cx, |_| starts.get() == 2);
+        workspace.read_with(cx, |workspace, _| assert!(workspace.auto_start.is_none()));
         let reply = runtime
             .submit(|services| async move {
                 let rows = services

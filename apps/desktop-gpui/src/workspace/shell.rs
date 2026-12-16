@@ -81,7 +81,7 @@ pub struct WorkspaceView {
     pub(super) dirty: HashSet<SessionId>,
     pub(super) recording: HashSet<SessionId>,
     viewer: Option<Arc<str>>,
-    auto_start: Option<SessionId>,
+    pub(super) auto_start: Option<SessionId>,
     /// The Invite window while it is open.
     pub(super) invite: Option<(Entity<super::invite::InviteDialog>, Subscription)>,
     pub(super) route_content: Option<(Route, AnyView)>,
@@ -431,6 +431,17 @@ impl WorkspaceView {
                     .update(cx, |library, cx| library.set_opening(None, cx));
                 match result {
                     Ok(id) => {
+                        // The note already showing never fires `Opened`, so start it here.
+                        let showing = this
+                            .navigation
+                            .current()
+                            .is_some_and(|tab| tab.route == Route::Session(id.clone()));
+                        if listen && showing {
+                            cx.emit(WorkspaceEvent::Meeting(MeetingIntent::Start {
+                                session_id: id,
+                            }));
+                            return;
+                        }
                         if listen {
                             this.auto_start = Some(id.clone());
                         }

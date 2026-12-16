@@ -135,7 +135,7 @@ async fn start() -> (tempfile::TempDir, RuntimeHandle) {
 }
 
 #[test]
-fn timeline_events_skip_ignored_and_declined_but_keep_noted_and_unanswered_events() {
+fn timeline_events_skip_ignored_declined_and_unanswered_but_keep_noted_events() {
     block_on(async {
         let (_directory, runtime) = start().await;
         execute(
@@ -195,7 +195,7 @@ fn timeline_events_skip_ignored_and_declined_but_keep_noted_and_unanswered_event
             .collect::<Vec<_>>();
         ids.sort();
         // A meeting that already has a note stays in Coming up; opening it opens the note.
-        assert_eq!(ids, ["noted", "unanswered", "upcoming"]);
+        assert_eq!(ids, ["noted", "upcoming"]);
         assert!(
             window.later,
             "next week's event leaves more for the calendar"
