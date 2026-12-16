@@ -268,6 +268,10 @@ impl CalendarSync {
         self.services = services;
         self.ranges.clear();
         cx.notify();
+        // The calendar can ask for its month before the host hands over the services.
+        if let Some((from, to)) = self.queued.take() {
+            self.sync_range(from, to, cx);
+        }
     }
 
     pub fn status(&self) -> SyncStatus {
@@ -298,15 +302,14 @@ impl CalendarSync {
     /// from the providers, at most once a minute per range, after any running sync.
     pub fn sync_range(&mut self, from: NaiveDate, to: NaiveDate, cx: &mut Context<Self>) {
         let days = (from, to);
-        if self.services.is_none()
-            || self
-                .ranges
-                .get(&days)
-                .is_some_and(|synced| synced.elapsed() < RANGE_STALE)
+        if self
+            .ranges
+            .get(&days)
+            .is_some_and(|synced| synced.elapsed() < RANGE_STALE)
         {
             return;
         }
-        if self.syncing {
+        if self.syncing || self.services.is_none() {
             self.queued = Some(days);
             return;
         }
@@ -367,5 +370,57 @@ impl CalendarSync {
 impl Default for CalendarSync {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use gpui::AppContext as _;
+
+    use super::*;
+
+    type Ranges = Arc<Mutex<Vec<Option<(DateTime<Utc>, DateTime<Utc>)>>>>;
+
+    struct Recording(Ranges);
+
+    impl CalendarAccounts for Recording {
+        fn apple_access(&self) -> AppleAccess {
+            AppleAccess::Authorized
+        }
+        fn request_apple(&self) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn open_apple_settings(&self) -> Result<()> {
+            Ok(())
+        }
+        fn disconnect_apple(&self) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn sync(
+            &self,
+            range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        ) -> BoxFuture<'static, Result<()>> {
+            self.0.lock().unwrap().push(range);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// A month opened before the host set the services stayed empty until navigating away.
+    #[gpui::test]
+    fn range_asked_before_services_syncs_once_they_arrive(cx: &mut gpui::TestAppContext) {
+        let ranges = Ranges::default();
+        let sync = cx.new(|_| CalendarSync::new());
+        let january = |day| NaiveDate::from_ymd_opt(2027, 1, day).unwrap();
+        sync.update(cx, |sync, cx| sync.sync_range(january(1), january(31), cx));
+        sync.update(cx, |sync, cx| {
+            sync.set_services(Some(Arc::new(Recording(ranges.clone()))), cx)
+        });
+        cx.run_until_parked();
+        let ranges = ranges.lock().unwrap();
+        assert_eq!(ranges.len(), 1);
+        let (from, to) = ranges[0].unwrap();
+        assert!(from.date_naive() < january(1) && to.date_naive() > january(31));
     }
 }

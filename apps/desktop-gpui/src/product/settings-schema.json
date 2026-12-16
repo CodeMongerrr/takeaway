@@ -223,5 +223,9 @@
   "todo_github_repository": {
     "type": "string",
     "default": ""
+  },
+  "calendar_meetings_only": {
+    "type": "boolean",
+    "default": true
   }
 }

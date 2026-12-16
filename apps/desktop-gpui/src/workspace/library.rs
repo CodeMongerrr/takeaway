@@ -295,7 +295,7 @@ impl LibraryView {
     }
 
     /// The meeting the collapsed sidebar badge points at, unless it is the open note.
-    /// Events without a note yet, with the clock settings to show them in.
+    /// Upcoming events, with the clock settings to show them in.
     pub fn upcoming_events(&self) -> (Arc<[super::timeline::TimelineEvent]>, bool, Option<Tz>) {
         (
             self.events.events.clone(),
@@ -310,7 +310,7 @@ impl LibraryView {
     }
 
     fn rebuild(&mut self, remeasure: bool, cx: &mut Context<Self>) {
-        // Coming up lists the meetings without a note yet, so the list keeps to notes.
+        // Coming up lists the meetings, so the list keeps to notes.
         let events = EventWindow {
             events: Arc::from([]),
             later: self.events.later,

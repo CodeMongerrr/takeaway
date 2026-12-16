@@ -26,8 +26,44 @@ use crate::ui::{
     theme::{radius, system_font, theme},
 };
 
+/// 1 when the session `$s` has anything besides its memo: a lock, other documents, a
+/// transcript, attachments, invited people, tags or a capture still finishing.
+macro_rules! has_related_content {
+    ($s:literal) => {
+        concat!("CASE WHEN ", $s, ".locked <> 0
+            OR EXISTS(SELECT 1 FROM session_documents d WHERE d.session_id = ", $s, ".id
+                AND d.kind <> 'note' AND d.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = ", $s, ".id
+                AND t.deleted_at IS NULL
+                AND (trim(t.memo) <> '' OR (trim(t.words_json) <> '' AND trim(t.words_json) <> '[]')))
+            OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = ", $s, ".id
+                AND a.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = ", $s, ".id
+                AND p.source NOT IN ('auto', 'excluded')
+                AND p.human_id <> ", $s, ".owner_user_id AND p.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM session_tags st WHERE st.session_id = ", $s, ".id
+                AND st.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM app_settings ap
+                WHERE ap.id = 'capture_lifecycle_pending:' || ", $s, ".id)
+        THEN 1 ELSE 0 END")
+    };
+}
+pub(super) use has_related_content;
+
+/// A column of the session `$s`'s memo document, or ''.
+macro_rules! note_document {
+    ($s:literal, $column:literal) => {
+        concat!("COALESCE(
+            (SELECT d.", $column, " FROM session_documents d
+                WHERE d.session_id = ", $s, ".id AND d.kind = 'note' AND d.deleted_at IS NULL
+                ORDER BY CASE WHEN d.id = d.session_id THEN 0 ELSE 1 END, d.created_at, d.id LIMIT 1), '')")
+    };
+}
+pub(super) use note_document;
+
 /// Local notes newest first (ties keep `created_at DESC, id`).
-pub(super) const NOTES_QUERY: &str = "WITH base AS (
+pub(super) const NOTES_QUERY: &str = concat!(
+    "WITH base AS (
     SELECT id, substr(title,1,4096) AS title, created_at, event_id, owner_user_id, locked,
         CASE WHEN json_valid(event_json) THEN event_json END AS saved,
         CASE WHEN event_id <> '' OR event_json <> '' THEN 1 ELSE 0 END AS has_event
@@ -47,37 +83,23 @@ pub(super) const NOTES_QUERY: &str = "WITH base AS (
             ELSE (SELECT started_at FROM events WHERE id = live) END AS TEXT), '') AS event_start,
         COALESCE(CAST(CASE WHEN live IS NULL THEN json_extract(saved, '$.ended_at')
             ELSE (SELECT ended_at FROM events WHERE id = live) END AS TEXT), '') AS event_end,
-        CASE WHEN linked.locked <> 0
-            OR EXISTS(SELECT 1 FROM session_documents d WHERE d.session_id = linked.id
-                AND d.kind <> 'note' AND d.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = linked.id
-                AND t.deleted_at IS NULL
-                AND (trim(t.memo) <> '' OR (trim(t.words_json) <> '' AND trim(t.words_json) <> '[]')))
-            OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = linked.id
-                AND a.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = linked.id
-                AND p.source NOT IN ('auto', 'excluded')
-                AND p.human_id <> linked.owner_user_id AND p.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM session_tags st WHERE st.session_id = linked.id
-                AND st.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM app_settings ap
-                WHERE ap.id = 'capture_lifecycle_pending:' || linked.id)
-        THEN 1 ELSE 0 END AS has_related_content
+        ",
+    has_related_content!("linked"),
+    " AS has_related_content
     FROM linked
 )
 SELECT s.id, s.title, s.created_at, s.event_start, s.event_end, s.has_event, s.has_related_content,
-        CASE WHEN s.has_related_content = 0 THEN COALESCE(
-            (SELECT d.body FROM session_documents d
-                WHERE d.session_id = s.id AND d.kind = 'note' AND d.deleted_at IS NULL
-                ORDER BY CASE WHEN d.id = d.session_id THEN 0 ELSE 1 END, d.created_at, d.id LIMIT 1), '')
+        CASE WHEN s.has_related_content = 0 THEN ",
+    note_document!("s", "body"),
+    "
         ELSE '' END AS note_body,
-        CASE WHEN s.has_related_content = 0 THEN COALESCE(
-            (SELECT d.body_format FROM session_documents d
-                WHERE d.session_id = s.id AND d.kind = 'note' AND d.deleted_at IS NULL
-                ORDER BY CASE WHEN d.id = d.session_id THEN 0 ELSE 1 END, d.created_at, d.id LIMIT 1), '')
+        CASE WHEN s.has_related_content = 0 THEN ",
+    note_document!("s", "body_format"),
+    "
         ELSE '' END AS note_format
     FROM local_sessions s
-ORDER BY julianday(s.created_at) DESC, s.created_at DESC, s.id";
+ORDER BY julianday(s.created_at) DESC, s.created_at DESC, s.id"
+);
 
 /// The key the recently opened notes are stored under.
 const RECENT_KEY: &str = "gpui_recent_sessions";

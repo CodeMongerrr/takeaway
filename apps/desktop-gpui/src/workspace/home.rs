@@ -530,6 +530,36 @@ mod tests {
     }
 
     #[test]
+    fn coming_up_puts_tomorrow_on_the_india_day_not_the_utc_day() {
+        let at = |text: &str| DateTime::parse_from_rfc3339(text).unwrap().to_utc();
+        // 15 Dec 23:00 IST; 00:30 IST on the 16th is still the 15th in UTC.
+        let now = at("2026-12-15T17:30:00Z");
+        let events = [
+            event("late-tonight", at("2026-12-15T18:00:00Z"), 30),
+            event("past-midnight", at("2026-12-15T19:00:00Z"), 30),
+            event("tomorrow-morning", at("2026-12-16T04:30:00Z"), 30),
+        ];
+        let days = coming_up(&events, now, Some(chrono_tz::Asia::Kolkata));
+        let days: Vec<(NaiveDate, Vec<&str>)> = days
+            .iter()
+            .map(|day| {
+                (
+                    day.date,
+                    day.events.iter().map(|event| &*event.id).collect(),
+                )
+            })
+            .collect();
+        let date = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        assert_eq!(
+            days,
+            [
+                (date(15), vec!["late-tonight"]),
+                (date(16), vec!["past-midnight", "tomorrow-morning"]),
+            ]
+        );
+    }
+
+    #[test]
     fn start_now_shows_shortly_before_and_during_a_meeting_only() {
         let now = DateTime::parse_from_rfc3339("2026-12-10T10:00:00Z")
             .unwrap()
