@@ -2911,3 +2911,60 @@ describe("the billing rules, one by one (review 3)", () => {
     expect(sim.created).toBe(0);
   });
 });
+
+describe("connected assistants (Platform v0.27, section 20)", () => {
+  const assistants = platform as unknown as {
+    setAssistants(userId: string, list: unknown): Promise<void>;
+  };
+  const claude = {
+    clientId: "client_claude",
+    name: "Claude",
+    approvedAt: "2026-12-16T10:00:00Z",
+    lastUsedAt: null,
+  };
+  const disconnect = (userId: string, body: string) =>
+    call("/assistants/disconnect", {
+      method: "POST",
+      claims: { sub: userId },
+      headers: { "content-length": String(body.length) },
+      body,
+    });
+
+  it("refuse a call without a token", async () => {
+    const res = await exports.default.fetch(new Request(`${ORIGIN}/assistants`));
+    expect(res.status).toBe(401);
+  });
+
+  it("list what the person connected, through Platform, with their own token", async () => {
+    await assistants.setAssistants("usr_assist", [claude]);
+    const res = await call("/assistants", { claims: { sub: "usr_assist" } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([claude]);
+  });
+
+  it("disconnect one, and answer 0 when it's already gone", async () => {
+    await assistants.setAssistants("usr_assist_off", [claude]);
+    const body = JSON.stringify({ clientId: "client_claude" });
+    expect(await (await disconnect("usr_assist_off", body)).json()).toEqual({ disconnected: 1 });
+    expect(await (await disconnect("usr_assist_off", body)).json()).toEqual({ disconnected: 0 });
+    expect(await (await call("/assistants", { claims: { sub: "usr_assist_off" } })).json()).toEqual(
+      [],
+    );
+  });
+
+  it("pass Platform's refusal on as an error, never as an empty list", async () => {
+    await assistants.setAssistants("usr_assist_down", { ok: false, reason: "unavailable" });
+    const res = await call("/assistants", { claims: { sub: "usr_assist_down" } });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "unavailable" });
+    await assistants.setAssistants("usr_assist_out", { ok: false, reason: "signed_out" });
+    expect((await call("/assistants", { claims: { sub: "usr_assist_out" } })).status).toBe(401);
+  });
+
+  it("refuse a body that isn't { clientId }, or is too large", async () => {
+    expect((await disconnect("usr_assist_bad", "{}")).status).toBe(400);
+    expect((await disconnect("usr_assist_bad", JSON.stringify({ clientId: "x".repeat(201) }))).status).toBe(400);
+    const big = JSON.stringify({ clientId: "c", pad: "x".repeat(2000) });
+    expect((await disconnect("usr_assist_bad", big)).status).toBe(413);
+  });
+});

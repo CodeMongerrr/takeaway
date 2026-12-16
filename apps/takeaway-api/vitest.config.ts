@@ -26,6 +26,7 @@ const seen = new Set();
 // Every message the queue got, repeats included, so a duplicate can't hide behind Platform's dedupe.
 const sentAll = [];
 const holds = new Map();
+const assistantsOf = new Map();
 const admits = new Map();
 const asked = [];
 const keys = new Set();
@@ -113,6 +114,22 @@ export class AppApi extends OldAppApi {
     return { ok: true, allowance: allowance(userId), ...(work.key ? { hold: 'hold_k_' + work.key } : {}) };
   }
   async setAdmit(userId, answer) { admits.set(userId, answer); }
+  // v0.27 §20: what each person connected, or a refusal a test sets.
+  async setAssistants(userId, list) { assistantsOf.set(userId, list); }
+  async assistants(token) {
+    proof(token);
+    const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+    return assistantsOf.get(userId) ?? [];
+  }
+  async disconnectAssistant(token, clientId) {
+    proof(token);
+    const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+    const list = assistantsOf.get(userId);
+    if (!Array.isArray(list)) return list ?? { disconnected: 0 };
+    const kept = list.filter((a) => a.clientId !== clientId);
+    assistantsOf.set(userId, kept);
+    return { disconnected: list.length - kept.length };
+  }
   async asked(userId) { return asked.filter((a) => a.userId === userId).map((a) => a.work); }
   async admissions(userId) { return asked.filter((a) => a.userId === userId).map((a) => [a.work.key, a.fresh]); }
   async setGenerate(userId, answer) { generates.set(userId, answer); }

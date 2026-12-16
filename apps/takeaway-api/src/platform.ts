@@ -175,6 +175,13 @@ export interface AppApiRpc {
   signOutEverywhere(accessToken: string): Promise<void>;
   /** The user's referral link and what it has earned so far. */
   referral(userId: string): Promise<Referral>;
+  /** v0.27 §20: the AI assistants this person connected, by their own access token. */
+  assistants(accessToken: string): Promise<ConnectedAssistant[] | Refused>;
+  /** v0.27 §20: cuts one off. Idempotent: a second call answers { disconnected: 0 }. */
+  disconnectAssistant(
+    accessToken: string,
+    clientId: string,
+  ): Promise<{ disconnected: number } | Refused>;
   /** Emails the referral link to each address the platform hasn't already invited. */
   invite(
     userId: string,
@@ -296,6 +303,13 @@ export interface Refused {
   resetsAt?: string;
   /** With `no_plan`, `limit` and `daily_limit`, the plan page, absent when no plan gives more. */
   checkoutUrl?: string;
+}
+
+export interface ConnectedAssistant {
+  clientId: string;
+  name: string;
+  approvedAt: string;
+  lastUsedAt: string | null;
 }
 
 export interface Referral {

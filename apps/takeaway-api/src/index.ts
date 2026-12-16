@@ -16,12 +16,15 @@ import {
   revokedInKv,
   TokenError,
   verifyAccessToken,
+  type Refused,
 } from "./platform";
 import { recordRoute, viewPiece } from "./recordings";
 import { sonioxCallback, sweepSoniox } from "./soniox";
 import { user } from "./user-state";
 
 const MAX_INVITES_BODY_BYTES = 16 * 1024;
+/** {"clientId": "..."} with an id of at most 200 characters. */
+const MAX_DISCONNECT_BODY_BYTES = 1024;
 /** How often an unknown signing key may send us to the issuer for its keys. */
 const JWKS_REFETCH_MS = 60_000;
 
@@ -63,6 +66,9 @@ const ROUTES: Record<string, string> = {
   "DELETE /account": "takeaway:write",
   // Referral link, counts and invite emails.
   "GET /referrals": "takeaway:read",
+  // The AI assistants the person connected, and cutting one off (Platform v0.27, section 20).
+  "GET /assistants": "takeaway:read",
+  "POST /assistants/disconnect": "takeaway:write",
   "POST /invites": "takeaway:write",
   // Hosted summaries and chat. The apps send a Messages API body; Platform's generate answers it.
   "POST /llm/messages": "takeaway:write",
@@ -123,6 +129,35 @@ export function inviteEmails(body: unknown): string[] | null {
   return emails.every((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
     ? emails
     : null;
+}
+
+/**
+ * Platform's answer about connected assistants, as is; a refusal or a failure is an error the app
+ * can tell apart, never an empty list that would read as "nothing connected".
+ */
+async function assistantsAnswer(
+  ask: () => Promise<unknown>,
+): Promise<Response> {
+  let answer: unknown;
+  try {
+    answer = await ask();
+  } catch {
+    // Who or which assistant isn't logged: only that Platform failed.
+    console.error("assistants call failed");
+    return Response.json(
+      { error: "unavailable" },
+      { status: 503, headers: { "Retry-After": "60" } },
+    );
+  }
+  const refused = answer as Partial<Refused> | null;
+  if (refused && typeof refused === "object" && refused.ok === false)
+    return refused.reason === "signed_out"
+      ? signIn()
+      : Response.json(
+          { error: refused.reason ?? "unavailable" },
+          { status: 503 },
+        );
+  return Response.json(answer);
 }
 
 /** Keys fetched from the issuer after a rotation, added to the configured ones. */
@@ -249,6 +284,21 @@ export default {
       return Response.json(await platform(env).user(claims.sub));
     if (route === "GET /referrals")
       return Response.json(await platform(env).referral(claims.sub));
+    if (route === "GET /assistants")
+      return assistantsAnswer(() => platform(env).assistants(token));
+    if (route === "POST /assistants/disconnect") {
+      const refused = unboundedBody(req, MAX_DISCONNECT_BODY_BYTES);
+      if (refused) return refused;
+      const { clientId } =
+        ((await req.json().catch(() => null)) as {
+          clientId?: unknown;
+        } | null) ?? {};
+      if (typeof clientId !== "string" || !clientId || clientId.length > 200)
+        return new Response("expected { clientId }", { status: 400 });
+      return assistantsAnswer(() =>
+        platform(env).disconnectAssistant(token, clientId),
+      );
+    }
     if (route === "POST /invites") {
       const refused = unboundedBody(req, MAX_INVITES_BODY_BYTES);
       if (refused) return refused;
