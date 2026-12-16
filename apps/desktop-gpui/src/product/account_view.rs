@@ -51,9 +51,14 @@ pub fn trial_hours_line(claims: &account::Claims, locale: &str) -> Option<String
 }
 
 /// Billing's buttons as (Choose a plan, Manage billing). A team seat is bought by the team, and
-/// only a subscription has a portal to manage.
-fn billing_buttons(claims: &account::Claims) -> (bool, bool) {
-    (claims.team_id.is_none(), claims.paid())
+/// only a subscription has a portal to manage. A canceled plan still running is renewed in the
+/// portal, since a fresh checkout would start a second subscription.
+fn billing_buttons(claims: &account::Claims, now: i64) -> (bool, bool) {
+    let running_out = matches!(
+        claims.standing(now),
+        Some(account::Standing::Ending(_) | account::Standing::Canceled)
+    );
+    (claims.team_id.is_none() && !running_out, claims.paid())
 }
 
 /// Whether Billing shows the Usage box. A trial's hours already lead its plan card.
@@ -732,7 +737,7 @@ impl ProductPane {
     fn plan_card(&mut self, account: &Account, colors: &Theme, cx: &mut Context<Self>) -> Div {
         let claims = account.claims.clone().unwrap_or_default();
         let busy = self.account_ui.busy;
-        let (checkout, manage) = billing_buttons(&claims);
+        let (checkout, manage) = billing_buttons(&claims, account::now());
         // Nothing to offer until the plan has loaded.
         let checkout = checkout && account.claims.is_some();
         let label = account
@@ -1073,7 +1078,7 @@ mod tests {
             trial_hours_line(&trial, "en").as_deref(),
             Some("4 h 56 min of 5 h free")
         );
-        assert_eq!(billing_buttons(&trial), (true, false));
+        assert_eq!(billing_buttons(&trial, 0), (true, false));
         assert!(!super::show_usage(Some(&trial)));
         // The limit is unknown until the service reports it.
         let unknown = Claims {
@@ -1087,13 +1092,27 @@ mod tests {
             ..hours(32_400., 54_000.)
         };
         assert_eq!(trial_hours_line(&paid, "en"), None);
-        assert_eq!(billing_buttons(&paid), (true, true));
+        assert_eq!(billing_buttons(&paid, 0), (true, true));
+        // A canceled plan still running renews in the portal, never through a second checkout.
+        let ending = Claims {
+            status: "canceled".into(),
+            period_end: Some(100),
+            ..paid.clone()
+        };
+        assert_eq!(billing_buttons(&ending, 0), (false, true));
+        let canceled = Claims {
+            period_end: None,
+            ..ending.clone()
+        };
+        assert_eq!(billing_buttons(&canceled, 0), (false, true));
+        // Once it has ended, a new plan is the way back.
+        assert_eq!(billing_buttons(&ending, 100), (true, true));
         assert!(super::show_usage(Some(&paid)));
         let free = Claims {
             plan: super::account::NO_PLAN.into(),
             ..Claims::default()
         };
-        assert_eq!(billing_buttons(&free), (true, false));
+        assert_eq!(billing_buttons(&free, 0), (true, false));
         assert!(super::show_usage(Some(&free)));
         let seat = Claims {
             plan: "teams".into(),
@@ -1101,6 +1120,6 @@ mod tests {
             team_id: Some("team".into()),
             ..Claims::default()
         };
-        assert_eq!(billing_buttons(&seat), (false, false));
+        assert_eq!(billing_buttons(&seat, 0), (false, false));
     }
 }
