@@ -18,7 +18,9 @@ export type AlertKind =
   /** The sweep found recordings or jobs a request never deleted. */
   | "soniox_leftovers"
   /** The sweep couldn't list or delete them. */
-  | "soniox_cleanup_failed";
+  | "soniox_cleanup_failed"
+  /** A piece was re-run free more than any real use would: possible abuse, never shown to the person. */
+  | "rerun_cap";
 
 /**
  * Tells the operator through Platform (v0.19). Never a secret, a person's words or who they are.
@@ -54,8 +56,8 @@ export function recordedMessages(
       app: "takeaway",
       userId,
       metric: "transcribe_batch_seconds",
-      // Rounded, not up, since a meeting arrives as many chunks.
-      quantity: Math.round(durationMs / 1000),
+      // Up, and at least a second for any work Soniox did: never a free piece by rounding.
+      quantity: durationMs > 0 ? Math.max(1, Math.ceil(durationMs / 1000)) : 0,
       at,
       ref,
       feature: "recorded_transcript",
@@ -159,7 +161,7 @@ export function zeroReport(
   hold: string,
   ref?: string,
   key?: string,
-): Promise<unknown> {
+): Promise<boolean> {
   const body: LedgerMessage = {
     v: 1,
     kind: "usage",
@@ -177,8 +179,9 @@ export function zeroReport(
     units: { audio_seconds: 0 },
     hold,
   };
-  return twice(() => env.PLATFORM_LEDGER.send(body)).catch((e) =>
-    console.error("ledger send failed", e),
+  return twice(() => env.PLATFORM_LEDGER.send(body)).then(
+    () => true,
+    (e) => (console.error("ledger send failed", e), false),
   );
 }
 

@@ -7,6 +7,8 @@ import {
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import contract from "../contract/transcription.json";
+import { Mp3Frames, probe } from "../src/audio";
 import worker, {
   MAX_UPLOAD_BYTES,
   sweepSoniox,
@@ -18,19 +20,16 @@ import worker, {
   ORPHAN_AGE_MS,
   LONGEST_REQUEST_MS,
   transcribeWait,
-
   scoped,
   outputBudget,
 } from "../src/index";
-import { Mp3Frames, probe } from "../src/audio";
-import contract from "../contract/transcription.json";
-import admitFixture from "./contract/admitWork.json";
-import assistantsFixture from "./contract/assistants.json";
-import planFixture from "./contract/planChanged.json";
-import settleFixture from "./contract/settle.json";
-import { normalise } from "./contract/normalise";
 import { JOB_CANCEL_MS } from "../src/pieces";
 import { b64url, type AccessClaims } from "../src/platform";
+import admitFixture from "./contract/admitWork.json";
+import assistantsFixture from "./contract/assistants.json";
+import { normalise } from "./contract/normalise";
+import planFixture from "./contract/planChanged.json";
+import settleFixture from "./contract/settle.json";
 
 const ORIGIN = "https://takeaway.example.com";
 const enc = new TextEncoder();
@@ -90,11 +89,16 @@ const platform = env.PLATFORM as unknown as {
   trials(userId: string): Promise<({ device?: string } | undefined)[]>;
   asked(userId: string): Promise<object[]>;
   setGenerate(userId: string, answer: object): Promise<void>;
-  setPlan(userId: string, head: { plan: string; status: string }): Promise<void>;
+  setPlan(
+    userId: string,
+    head: { plan: string; status: string },
+  ): Promise<void>;
   generated(userId: string): Promise<Record<string, unknown>[]>;
   /** Every alert since the last read, from any test. */
   alerts(): Promise<[string, Record<string, unknown>?][]>;
-  sent(userId: string): Promise<{ id?: string; kind: string; quantity?: number; hold?: string }[]>;
+  sent(
+    userId: string,
+  ): Promise<{ id?: string; kind: string; quantity?: number; hold?: string }[]>;
   received(userId: string): Promise<
     {
       id?: string;
@@ -173,6 +177,42 @@ async function call(
       body: init.body,
     }),
   );
+}
+
+/**
+ * call() on a copy without the per-person request cap, whose minute runs on the real clock:
+ * a seed sends more than ten pieces in what the mocked clock calls hours.
+ */
+async function uncapped(
+  path: string,
+  init: {
+    method?: string;
+    headers?: Record<string, string>;
+    claims?: Partial<AccessClaims>;
+    body?: BodyInit;
+  } = {},
+  overrides: Partial<Env> = {},
+) {
+  const piece =
+    /^\/(stt\/)?(listen|jobs)\b/.test(path) && init.body instanceof Uint8Array;
+  const ctx = createExecutionContext();
+  const res = await worker.fetch(
+    new Request(ORIGIN + path, {
+      method: init.method,
+      headers: {
+        Authorization: `Bearer ${await token(init.claims)}`,
+        ...(piece && init.headers?.["x-takeaway-chunk"] === undefined
+          ? { "x-takeaway-chunk": await keyFor(init.body as Uint8Array) }
+          : {}),
+        ...init.headers,
+      },
+      body: init.body,
+    }),
+    { ...env, STT_LIMITER: undefined, ...overrides } as unknown as Env,
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  return res;
 }
 
 /** Plays Soniox: takes the upload, finishes the job and remembers what the Worker asked and deleted. */
@@ -282,7 +322,8 @@ function fakeSoniox(
         audio_duration_ms: seconds * 1000,
         client_reference_id: seen.request.client_reference_id,
       });
-    if (url.pathname === "/v1/transcriptions/job_1/transcript") seen.transcriptReads++;
+    if (url.pathname === "/v1/transcriptions/job_1/transcript")
+      seen.transcriptReads++;
     if (
       url.pathname === "/v1/transcriptions/job_1/transcript" &&
       transcriptFails-- > 0
@@ -622,7 +663,9 @@ describe("routes", () => {
     expect(res.status).toBe(502);
     expect(await res.json()).toMatchObject({ kind: "provider_down" });
     // The audio is gone; the transcript waits at Soniox for the app to ask again.
-    await vi.waitFor(() => expect(soniox.deleted).toEqual(["/v1/files/file_1"]));
+    await vi.waitFor(() =>
+      expect(soniox.deleted).toEqual(["/v1/files/file_1"]),
+    );
   });
 
   it("refuse a recording over the upload limit before reading it", async () => {
@@ -674,7 +717,9 @@ describe("routes", () => {
     let answered = 0;
     // Five different pieces at once.
     const pending = Array.from({ length: 5 }, (_, i) =>
-      transcribe("usr_par", "", {}, {}, loud(41 + i)).then((res) => (answered++, res)),
+      transcribe("usr_par", "", {}, {}, loud(41 + i)).then(
+        (res) => (answered++, res),
+      ),
     );
     // The refused ones answer while the admitted one is still at Soniox.
     await vi.waitFor(() => expect(answered).toBe(4));
@@ -1071,13 +1116,13 @@ describe("audit fixes", () => {
     ]);
   });
 
-  it("bill each chunk to the nearest second, not always up", async () => {
+  it("bill each piece up to the whole second, and at least one second of real work", async () => {
     fakeSoniox(60.4);
     expect((await transcribe("usr_round")).status).toBe(200);
     expect((await ledger("usr_round", 2))[0]).toEqual([
       "usage",
       "transcribe_batch_seconds",
-      60,
+      61,
     ]);
   });
 });
@@ -1256,7 +1301,7 @@ describe("admitWork", () => {
     await ledger("usr_units", 2);
     expect((await platform.received("usr_units"))[0]).toMatchObject({
       metric: "transcribe_batch_seconds",
-      quantity: 60,
+      quantity: 61,
       feature: "recorded_transcript",
       provider: "soniox",
       model: "stt-async-v6",
@@ -1635,9 +1680,15 @@ describe("generate", () => {
     await platform.setGenerate("usr_gen_threw", { throw: "network lost" });
     expect((await ask("usr_gen_threw")).res.status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(1);
-    await platform.setGenerate("usr_gen_no_route", { ok: false, reason: "no_route" });
+    await platform.setGenerate("usr_gen_no_route", {
+      ok: false,
+      reason: "no_route",
+    });
     expect((await ask("usr_gen_no_route")).res.status).toBe(503);
-    await platform.setGenerate("usr_gen_rl", { ok: false, reason: "rate_limited" });
+    await platform.setGenerate("usr_gen_rl", {
+      ok: false,
+      reason: "rate_limited",
+    });
     expect((await ask("usr_gen_rl")).res.status).toBe(429);
     expect(upstream).toHaveBeenCalledTimes(1);
   });
@@ -1741,8 +1792,10 @@ describe("alerts (v0.19)", () => {
 /** The app's name for a piece: its recording, then the first 16 hex of its bytes' SHA-256. */
 async function keyFor(body: Uint8Array, recording = "rec-1") {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
-  const hex = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `chunk_${recording}_${hex.slice(0, 16)}`;
+  const hex = [...digest]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  return `chunk_${recording}_${hex.slice(0, 32)}`;
 }
 
 describe("billing exactly once (fixes 2 to 4)", () => {
@@ -1753,8 +1806,18 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     hold = `hold_k_${KEY}`;
   });
   /** A piece sent with the app's name for it, made from its own bytes unless given. */
-  const keyed = async (userId: string, body: Uint8Array = SECOND, key?: string) =>
-    transcribe(userId, "", {}, { "x-takeaway-chunk": key ?? (await keyFor(body)) }, body);
+  const keyed = async (
+    userId: string,
+    body: Uint8Array = SECOND,
+    key?: string,
+  ) =>
+    transcribe(
+      userId,
+      "",
+      {},
+      { "x-takeaway-chunk": key ?? (await keyFor(body)) },
+      body,
+    );
   /** Usage on the ledger as [id, quantity, hold], once it has `count` messages in all. */
   async function usage(userId: string, count: number) {
     await ledger(userId, count);
@@ -1770,16 +1833,21 @@ describe("billing exactly once (fixes 2 to 4)", () => {
       .filter((m) => m.kind === "usage")
       .reduce((sum, m) => sum + (m.quantity ?? 0), 0);
   const admissions = (userId: string) =>
-    (platform as unknown as { admissions(u: string): Promise<[string, boolean][]> }).admissions(
-      userId,
-    );
+    (
+      platform as unknown as {
+        admissions(u: string): Promise<[string, boolean][]>;
+      }
+    ).admissions(userId);
   /** Soniox refuses the job, so nothing ran and the try ends at zero. */
   const sonioxRefuses = () =>
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
-      new URL(String(input)).pathname === "/v1/files" && init?.method === "POST"
-        ? Response.json({ id: "file_1" })
-        : new Response("down", { status: 500 }),
-    );
+    vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) =>
+        new URL(String(input)).pathname === "/v1/files" &&
+        init?.method === "POST"
+          ? Response.json({ id: "file_1" })
+          : new Response("down", { status: 500 }),
+      );
 
   it("pass the piece's key to admitWork and bill under it", async () => {
     fakeSoniox(60);
@@ -1840,7 +1908,9 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     fakeSoniox(60);
     expect((await keyed("usr_lost_then_fail")).status).toBe(200);
     // A billed try is never tried anew: one hold, one job, one bill.
-    expect((await admissions("usr_lost_then_fail")).map(([key]) => key)).toEqual([KEY]);
+    expect(
+      (await admissions("usr_lost_then_fail")).map(([key]) => key),
+    ).toEqual([KEY]);
     expect(await usage("usr_lost_then_fail", 2)).toEqual([[KEY, 60, hold]]);
   });
 
@@ -1906,7 +1976,9 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     let finish!: () => void;
     fakeSoniox(60, { until: new Promise<void>((done) => (finish = done)) });
     const first = keyed("usr_twins_fail");
-    await vi.waitFor(async () => expect(await platform.asked("usr_twins_fail")).toHaveLength(1));
+    await vi.waitFor(async () =>
+      expect(await platform.asked("usr_twins_fail")).toHaveLength(1),
+    );
     // The second copy hangs up mid-upload and ends its hold at zero.
     let sent = false;
     const body = new ReadableStream<Uint8Array>({
@@ -1937,7 +2009,9 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect([200, 502]).toContain((await second).status);
     expect((await keyed("usr_twins_fail")).status).toBe(200);
     // One hold, one run: the other copies only read the record.
-    expect((await admissions("usr_twins_fail")).map(([key]) => key)).toEqual([KEY]);
+    expect((await admissions("usr_twins_fail")).map(([key]) => key)).toEqual([
+      KEY,
+    ]);
     expect(await billed("usr_twins_fail")).toBe(60);
   });
 
@@ -1984,7 +2058,7 @@ describe("billing exactly once (fixes 2 to 4)", () => {
   it("hold a variable bitrate MP3 for its real length: its Xing header's, or the lowest rate's", async () => {
     fakeSoniox(60);
     // 2,500 frames of 24 ms, alternating 128 and 64 kbps: one minute.
-    const half = 64 * 1000 * 0.024 / 8;
+    const half = (64 * 1000 * 0.024) / 8;
     const vbr = new Uint8Array(1250 * (384 + half));
     for (let i = 0, at = 0; i < 2500; i++) {
       vbr.set(i % 2 ? [0xff, 0xfb, 0x54, 0xc4] : [0xff, 0xfb, 0x94, 0xc4], at);
@@ -1993,7 +2067,9 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     const xing = vbr.slice();
     xing.set([...enc.encode("Xing"), 0, 0, 0, 1, 0, 0, 0x09, 0xc4], 21);
     expect((await keyed("usr_vbr_xing", xing)).status).toBe(200);
-    expect(await platform.asked("usr_vbr_xing")).toMatchObject([{ quantity: 60 }]);
+    expect(await platform.asked("usr_vbr_xing")).toMatchObject([
+      { quantity: 60 },
+    ]);
     // Without the header it holds as if all of it ran at 64 kbps: never short, so never a 422.
     expect((await keyed("usr_vbr", vbr)).status).toBe(200);
     expect(await platform.asked("usr_vbr")).toMatchObject([{ quantity: 90 }]);
@@ -2002,13 +2078,22 @@ describe("billing exactly once (fixes 2 to 4)", () => {
   it("refuse a WAV with two formats, an extensible one that isn't PCM, and an ID3 size that isn't syncsafe", async () => {
     const soniox = fakeSoniox(60);
     const wav = wavFile(1);
-    const twoFormats = join(wav.subarray(0, 36), wav.subarray(12, 36), wav.subarray(36));
+    const twoFormats = join(
+      wav.subarray(0, 36),
+      wav.subarray(12, 36),
+      wav.subarray(36),
+    );
     const extensible = wavFile(1, 0xfffe, 0x55);
-    const id3 = join(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0x80, 0]), loud(41));
+    const id3 = join(
+      new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0x80, 0]),
+      loud(41),
+    );
     for (const body of [twoFormats, extensible, id3])
       expect((await keyed("usr_bad_wav", body)).status).toBe(415);
     expect(soniox.uploaded).toBe(0);
-    expect((await keyed("usr_float_wav", wavFile(1, 0xfffe, 3))).status).toBe(200);
+    expect((await keyed("usr_float_wav", wavFile(1, 0xfffe, 3))).status).toBe(
+      200,
+    );
   });
 
   it("refuse anything but MP3 or WAV before asking Platform or holding anything", async () => {
@@ -2031,16 +2116,27 @@ describe("billing exactly once (fixes 2 to 4)", () => {
 
   it("forget finished pieces after a month, past Platform's 30 days, and keep a sign-out until it expires", async () => {
     const stub = env.USERS.get(env.USERS.idFromName("usr_prune")) as any;
-    const input = { user: "usr_prune", key: KEY, seconds: 1, ref: "m", leaseMs: 60_000 };
+    const input = {
+      user: "usr_prune",
+      key: KEY,
+      seconds: 1,
+      ref: "m",
+      leaseMs: 60_000,
+    };
     const first = await stub.claim(input);
     await stub.uploadFailed(first.id);
     await runInDurableObject(stub, async (_o, state) => {
-      const ended = { state: "failed", n: 0, at: Date.now() - 32 * 86_400_000, key: "chunk_old" };
+      const ended = {
+        state: "failed",
+        n: 0,
+        at: Date.now() - 46 * 86_400_000,
+        key: "chunk_old",
+      };
       await state.storage.put("piece:chunk_old", ended);
       await state.storage.put("piece:chunk_recent", {
         ...ended,
         key: "chunk_recent",
-        at: Date.now() - 29 * 86_400_000,
+        at: Date.now() - 44 * 86_400_000,
       });
     });
     await stub.setRevocation({ signedOutAt: 1, sids: [] });
@@ -2064,7 +2160,8 @@ describe("audio probe", () => {
     const whole = new Mp3Frames();
     whole.feed(file);
     const bytewise = new Mp3Frames();
-    for (let i = 0; i < file.length; i += 7) bytewise.feed(file.subarray(i, i + 7));
+    for (let i = 0; i < file.length; i += 7)
+      bytewise.feed(file.subarray(i, i + 7));
     expect(whole.frames).toBe(60);
     expect(bytewise.frames).toBe(60);
     expect(bytewise.seconds).toBeCloseTo(60 * 0.024, 6);
@@ -2155,7 +2252,9 @@ describe("model budgets and caching", () => {
       messages: [{ role: "user", content: [{ type: "text", text: "Next" }] }],
     };
     scoped(chat);
-    expect(chat.messages[0].content[0].cache_control).toEqual({ type: "ephemeral" });
+    expect(chat.messages[0].content[0].cache_control).toEqual({
+      type: "ephemeral",
+    });
   });
 
   it("leave an app's own cache marks as they are", () => {
@@ -2164,7 +2263,11 @@ describe("model budgets and caching", () => {
         {
           role: "user",
           content: [
-            { type: "text", text: "Transcript", cache_control: { type: "ephemeral" } },
+            {
+              type: "text",
+              text: "Transcript",
+              cache_control: { type: "ephemeral" },
+            },
             { type: "text", text: "Question" },
           ],
         },
@@ -2179,16 +2282,30 @@ describe("model budgets and caching", () => {
 describe("Platform v0.25", () => {
   it("drop the cached plan when Billing says it changed", async () => {
     const stub = env.USERS.get(env.USERS.idFromName("usr_plan")) as any;
-    const claims = { sub: "usr_plan", iat: Math.floor(Date.now() / 1000), sid: "s" };
+    const claims = {
+      sub: "usr_plan",
+      iat: Math.floor(Date.now() / 1000),
+      sid: "s",
+    };
     await platform.setLimit("usr_plan", 100);
-    expect((await stub.allowanceFor(claims)).remaining.transcribe_seconds).toBe(100);
+    expect((await stub.allowanceFor(claims)).remaining.transcribe_seconds).toBe(
+      100,
+    );
     await platform.setLimit("usr_plan", 500);
-    expect((await stub.allowanceFor(claims)).remaining.transcribe_seconds).toBe(100);
-    const change = { plan: "medium", status: "active", periodEnd: "2027-01-01T00:00:00Z" };
+    expect((await stub.allowanceFor(claims)).remaining.transcribe_seconds).toBe(
+      100,
+    );
+    const change = {
+      plan: "medium",
+      status: "active",
+      periodEnd: "2027-01-01T00:00:00Z",
+    };
     await exports.PlatformHooks.planChanged("usr_plan", change);
     // Twice is the same as once.
     await exports.PlatformHooks.planChanged("usr_plan", change);
-    expect((await stub.allowanceFor(claims)).remaining.transcribe_seconds).toBe(500);
+    expect((await stub.allowanceFor(claims)).remaining.transcribe_seconds).toBe(
+      500,
+    );
   });
 
   it("answer rate_limited with a 429 and no_route with a 503, without reaching Soniox", async () => {
@@ -2221,7 +2338,10 @@ describe("background transcription (phase 2)", () => {
     exports.default.fetch(
       new Request(`${ORIGIN}/soniox/webhook`, {
         method: "POST",
-        headers: { "x-takeaway-webhook": secret, "content-type": "application/json" },
+        headers: {
+          "x-takeaway-webhook": secret,
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ id: "job_1", status: "completed" }),
       }),
     );
@@ -2250,9 +2370,10 @@ describe("background transcription (phase 2)", () => {
     job.processing = false;
     const done = await poll("usr_bg");
     expect(done.status).toBe(200);
-    expect(((await done.json()) as any).results.channels[0].alternatives[0].transcript).toBe(
-      "Hello, Falcon",
-    );
+    expect(
+      ((await done.json()) as any).results.channels[0].alternatives[0]
+        .transcript,
+    ).toBe("Hello, Falcon");
     // The audio leaves Soniox the moment the job ends; the transcript waits for the app.
     expect(soniox.deleted).toEqual(["/v1/files/file_1"]);
     // Read again after a lost answer: the same transcript, billed once.
@@ -2273,7 +2394,9 @@ describe("background transcription (phase 2)", () => {
     expect((await webhook("wrong")).status).toBe(404);
     expect((await webhook("whsec_test")).status).toBe(204);
     expect(await usage("usr_bg_hook", 2)).toEqual([[PIECE, 60]]);
-    await vi.waitFor(() => expect(soniox.deleted).toEqual(["/v1/files/file_1"]));
+    await vi.waitFor(() =>
+      expect(soniox.deleted).toEqual(["/v1/files/file_1"]),
+    );
   });
 
   it("survive a sleep: the app sends the same piece again and gets the running job, not a second one", async () => {
@@ -2305,14 +2428,21 @@ describe("background transcription (phase 2)", () => {
     const soniox = fakeSoniox(60, job);
     expect((await start("usr_bg_late")).status).toBe(202);
     const now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now + JOB_CANCEL_MS + 60_000);
+    vi.spyOn(Date, "now").mockImplementation(
+      () => now + JOB_CANCEL_MS + 60_000,
+    );
     const res = await poll("usr_bg_late");
     expect(res.status).toBe(502);
     expect(await res.json()).toMatchObject({ kind: "provider_down" });
-    expect(soniox.deleted.sort()).toEqual(["/v1/files/file_1", "/v1/transcriptions/job_1"]);
+    expect(soniox.deleted.sort()).toEqual([
+      "/v1/files/file_1",
+      "/v1/transcriptions/job_1",
+    ]);
     vi.restoreAllMocks();
     fakeSoniox(60);
-    expect(await (await start("usr_bg_late")).json()).toEqual({ id: `${PIECE}.r1` });
+    expect(await (await start("usr_bg_late")).json()).toEqual({
+      id: `${PIECE}.r1`,
+    });
     expect((await poll("usr_bg_late", `${PIECE}.r1`)).status).toBe(200);
     expect(await usage("usr_bg_late", 3)).toEqual([
       [`${PIECE}:0`, 0],
@@ -2344,7 +2474,9 @@ describe("background transcription (phase 2)", () => {
     const stub = env.USERS.get(env.USERS.idFromName("usr_bg_unread")) as any;
     await runDurableObjectAlarm(stub); // Soniox finished: billed, never read
     const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 3 * 3600_000);
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => now + 3 * 3600_000);
     await runDurableObjectAlarm(stub); // unread past 2 h: dropped
     clock.mockRestore();
     expect(soniox.deleted).toContain("/v1/transcriptions/job_1");
@@ -2370,7 +2502,9 @@ describe("background transcription (phase 2)", () => {
     expect((await poll("usr_bg_ledger")).status).toBe(200);
     expect(await platform.received("usr_bg_ledger")).toEqual([]);
     send.mockRestore();
-    await runDurableObjectAlarm(env.USERS.get(env.USERS.idFromName("usr_bg_ledger")) as any);
+    await runDurableObjectAlarm(
+      env.USERS.get(env.USERS.idFromName("usr_bg_ledger")) as any,
+    );
     expect(await usage("usr_bg_ledger", 2)).toEqual([[PIECE, 60]]);
   });
 
@@ -2378,7 +2512,9 @@ describe("background transcription (phase 2)", () => {
     const soniox = fakeSoniox(60, { polls: 100 });
     expect((await start("usr_bg_flaky")).status).toBe(202);
     const now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now + JOB_CANCEL_MS + 60_000);
+    vi.spyOn(Date, "now").mockImplementation(
+      () => now + JOB_CANCEL_MS + 60_000,
+    );
     expect((await poll("usr_bg_flaky")).status).toBe(202);
     expect(soniox.deleted).toEqual([]);
     expect(await platform.received("usr_bg_flaky")).toEqual([]);
@@ -2387,14 +2523,17 @@ describe("background transcription (phase 2)", () => {
   it("hold the same seconds for the same bytes however the network splits them", async () => {
     fakeSoniox(60);
     // A variable bitrate MP3 with no header saying its length, far past the first probe.
-    const vbr = new Uint8Array(4000 * 576 / 2);
+    const vbr = new Uint8Array((4000 * 576) / 2);
     for (let i = 0, at = 0; at + 384 <= vbr.length; i++) {
       vbr.set(i % 2 ? [0xff, 0xfb, 0x54, 0xc4] : [0xff, 0xfb, 0x94, 0xc4], at);
       at += i % 2 ? 192 : 384;
     }
     const key = await keyFor(vbr, "rec-split");
     const asked: number[] = [];
-    for (const [userId, size] of [["usr_split_a", 997], ["usr_split_b", vbr.length]] as const) {
+    for (const [userId, size] of [
+      ["usr_split_a", 997],
+      ["usr_split_b", vbr.length],
+    ] as const) {
       let at = 0;
       const body = new ReadableStream<Uint8Array>({
         pull(c) {
@@ -2413,7 +2552,9 @@ describe("background transcription (phase 2)", () => {
         body,
       });
       expect(res.status).toBe(200);
-      asked.push(((await platform.asked(userId))[0] as { quantity: number }).quantity);
+      asked.push(
+        ((await platform.asked(userId))[0] as { quantity: number }).quantity,
+      );
     }
     expect(asked[0]).toBe(asked[1]);
   });
@@ -2433,18 +2574,32 @@ describe("background transcription (phase 2)", () => {
 describe("the app and server contract (contract/transcription.json)", () => {
   /** The kind the apps read: the body's, or the one the contract gives the status alone. */
   async function kindOf(res: Response) {
-    const body = await res.json<{ kind?: string }>().catch(() => ({}) as { kind?: string });
-    return body.kind ?? contract.errors.find((e) => e.status === res.status)?.kind;
+    const body = await res
+      .json<{ kind?: string }>()
+      .catch(() => ({}) as { kind?: string });
+    return (
+      body.kind ?? contract.errors.find((e) => e.status === res.status)?.kind
+    );
   }
 
   it("share the upload limit, the longest piece and the piece name with the server", () => {
     expect(MAX_UPLOAD_BYTES).toBe(contract.maxUploadBytes);
     expect(contract.maxSeconds).toBe(4 * 3600);
     const named = new RegExp(contract.chunkPattern);
-    const digest = "0123456789abcdef";
-    for (const key of [`chunk_rec-1_${digest}`, `chunk_a.b:c-d_${digest}`, `chunk_${"x".repeat(79)}_${digest}`])
+    const digest = "0123456789abcdef".repeat(2);
+    for (const key of [
+      `chunk_rec-1_${digest}`,
+      `chunk_a.b:c-d_${digest}`,
+      `chunk_${"x".repeat(63)}_${digest}`,
+    ])
       expect(named.test(key), key).toBe(true);
-    for (const key of ["chunk_rec-1_00ff", `chunk_a b_${digest}`, `key_1_${digest}`, `chunk_${"x".repeat(80)}_${digest}`])
+    for (const key of [
+      "chunk_rec-1_00ff",
+      `chunk_a b_${digest}`,
+      `key_1_${digest}`,
+      `chunk_${"x".repeat(64)}_${digest}`,
+      `chunk_rec_0123456789abcdef`,
+    ])
       expect(named.test(key), key).toBe(false);
   });
 
@@ -2453,7 +2608,9 @@ describe("the app and server contract (contract/transcription.json)", () => {
     const check = async (res: Response, expected: string) => {
       const pair = `${res.status} ${await kindOf(res)}`;
       expect(pair).toBe(expected);
-      expect(contract.errors.map((e) => `${e.status} ${e.kind}`)).toContain(pair);
+      expect(contract.errors.map((e) => `${e.status} ${e.kind}`)).toContain(
+        pair,
+      );
       seen.add(pair);
     };
     fakeSoniox(60);
@@ -2480,8 +2637,14 @@ describe("the app and server contract (contract/transcription.json)", () => {
       }),
       "413 too_long",
     );
-    await check(await transcribe("usr_c5", "", {}, {}, enc.encode("not audio at all")), "415 rejected_format");
-    await check(await transcribe("usr_c6", "", {}, {}, join(loud(1), quiet(5000))), "422 too_long");
+    await check(
+      await transcribe("usr_c5", "", {}, {}, enc.encode("not audio at all")),
+      "415 rejected_format",
+    );
+    await check(
+      await transcribe("usr_c6", "", {}, {}, join(loud(1), quiet(5000))),
+      "422 too_long",
+    );
     for (const [reason, pair] of [
       ["rate_limited", "429 rate_limited"],
       ["unavailable", "503 provider_down"],
@@ -2507,14 +2670,22 @@ describe("the app and server contract (contract/transcription.json)", () => {
 
 /** Soniox with any number of jobs, each finished, failed or left running by the test. */
 function sonioxSim() {
-  type SimJob = { status: string; file: string; reference?: string; deleted: boolean };
+  type SimJob = {
+    status: string;
+    file: string;
+    reference?: string;
+    deleted: boolean;
+  };
   const sim = {
     jobs: new Map<string, SimJob>(),
     next: 1,
     createFails: 0,
     statusFails: 0,
     created: 0,
-    queued: () => [...sim.jobs.entries()].filter(([, j]) => j.status === "queued" && !j.deleted),
+    queued: () =>
+      [...sim.jobs.entries()].filter(
+        ([, j]) => j.status === "queued" && !j.deleted,
+      ),
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(String(input));
@@ -2526,14 +2697,22 @@ function sonioxSim() {
       return new Response(null, { status: 204 });
     }
     if (method === "POST" && path === "/v1/files") {
-      await new Response(init?.body, { headers: new Headers(init?.headers) }).formData();
+      await new Response(init?.body, {
+        headers: new Headers(init?.headers),
+      }).formData();
       return Response.json({ id: `file_${sim.next++}` });
     }
     if (method === "POST" && path === "/v1/transcriptions") {
-      if (sim.createFails > 0) return sim.createFails--, new Response("down", { status: 503 });
+      if (sim.createFails > 0)
+        return (sim.createFails--, new Response("down", { status: 503 }));
       const body = JSON.parse(String(init?.body));
       const id = `job_${sim.next++}`;
-      sim.jobs.set(id, { status: "queued", file: body.file_id, reference: body.client_reference_id, deleted: false });
+      sim.jobs.set(id, {
+        status: "queued",
+        file: body.file_id,
+        reference: body.client_reference_id,
+        deleted: false,
+      });
       sim.created++;
       return Response.json({ id });
     }
@@ -2541,50 +2720,41 @@ function sonioxSim() {
       return Response.json({
         transcriptions: [...sim.jobs.entries()]
           .filter(([, j]) => !j.deleted)
-          .map(([id, j]) => ({ id, created_at: new Date().toISOString(), client_reference_id: j.reference })),
+          .map(([id, j]) => ({
+            id,
+            created_at: new Date().toISOString(),
+            client_reference_id: j.reference,
+          })),
       });
-    if (method === "GET" && path === "/v1/files") return Response.json({ files: [] });
+    if (method === "GET" && path === "/v1/files")
+      return Response.json({ files: [] });
     if (!job || job.deleted) return new Response("gone", { status: 404 });
     if (path.endsWith("/transcript"))
       return job.status === "completed"
-        ? Response.json({ tokens: [{ text: "Hi", start_ms: 0, end_ms: 100, confidence: 1, speaker: "1" }] })
+        ? Response.json({
+            tokens: [
+              {
+                text: "Hi",
+                start_ms: 0,
+                end_ms: 100,
+                confidence: 1,
+                speaker: "1",
+              },
+            ],
+          })
         : new Response("not ready", { status: 409 });
-    if (sim.statusFails > 0) return sim.statusFails--, new Response("bad gateway", { status: 502 });
-    return Response.json({ status: job.status, audio_duration_ms: 60_000, client_reference_id: job.reference });
+    if (sim.statusFails > 0)
+      return (sim.statusFails--, new Response("bad gateway", { status: 502 }));
+    return Response.json({
+      status: job.status,
+      audio_duration_ms: 60_000,
+      client_reference_id: job.reference,
+    });
   });
   return sim;
 }
 
 describe("one record per piece, under any interleaving", () => {
-  /**
-   * call() on a copy without the per-person request cap, whose minute runs on the real clock:
-   * a seed sends more than ten pieces in what the mocked clock calls hours.
-   */
-  async function uncapped(
-    path: string,
-    init: { method?: string; headers?: Record<string, string>; claims?: Partial<AccessClaims>; body?: BodyInit } = {},
-  ) {
-    const piece = /^\/(stt\/)?(listen|jobs)\b/.test(path) && init.body instanceof Uint8Array;
-    const ctx = createExecutionContext();
-    const res = await worker.fetch(
-      new Request(ORIGIN + path, {
-        method: init.method,
-        headers: {
-          Authorization: `Bearer ${await token(init.claims)}`,
-          ...(piece && init.headers?.["x-takeaway-chunk"] === undefined
-            ? { "x-takeaway-chunk": await keyFor(init.body as Uint8Array) }
-            : {}),
-          ...init.headers,
-        },
-        body: init.body,
-      }),
-      { ...env, STT_LIMITER: undefined } as unknown as Env,
-      ctx,
-    );
-    await waitOnExecutionContext(ctx);
-    return res;
-  }
-
   /** A small seeded generator, so a failing case replays exactly. */
   const random = (seed: number) => () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -2598,7 +2768,7 @@ describe("one record per piece, under any interleaving", () => {
     const signedOutAt = Math.floor(Date.now() / 1000) - 100;
     for (let seed = 1; seed <= 200; seed++) {
       const next = random(seed);
-      const pick = <T,>(items: T[]) => items[Math.floor(next() * items.length)];
+      const pick = <T>(items: T[]) => items[Math.floor(next() * items.length)];
       const userId = `usr_prop_${seed}`;
       const stub = env.USERS.get(env.USERS.idFromName(userId)) as any;
       // Tokens issued before this were signed out; the person's current ones are fine.
@@ -2606,7 +2776,9 @@ describe("one record per piece, under any interleaving", () => {
       const sim = sonioxSim();
       const start = Date.now();
       let late = 0;
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => start + late);
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockImplementation(() => start + late);
       const pending: Promise<Response>[] = [];
       let delivered = false;
       let retranscribes = 0;
@@ -2614,7 +2786,13 @@ describe("one record per piece, under any interleaving", () => {
       /** A Retranscribe after the trial ended: new work, rightly refused without a plan. */
       let planRefused = false;
       let outage: { mockRestore(): void } | undefined;
-      const send = (opts: { hangUp?: boolean; retranscribe?: boolean; stale?: boolean } = {}) => {
+      const send = (
+        opts: {
+          hangUp?: boolean;
+          retranscribe?: boolean;
+          stale?: boolean;
+        } = {},
+      ) => {
         let sent = false;
         const body = opts.hangUp
           ? new ReadableStream<Uint8Array>({
@@ -2633,11 +2811,15 @@ describe("one record per piece, under any interleaving", () => {
             "x-takeaway-chunk": key,
             ...(opts.retranscribe ? { "x-takeaway-retranscribe": "1" } : {}),
           },
-          claims: { sub: userId, ...(opts.stale ? { iat: signedOutAt - 100 } : {}) },
+          claims: {
+            sub: userId,
+            ...(opts.stale ? { iat: signedOutAt - 100 } : {}),
+          },
           body,
         });
         return res.then((r) => {
-          if (opts.stale) expect(r.status, `seed ${seed}: a signed-out token`).toBe(401);
+          if (opts.stale)
+            expect(r.status, `seed ${seed}: a signed-out token`).toBe(401);
           if (opts.retranscribe && r.status === 202) retranscribes++;
           return r;
         });
@@ -2645,7 +2827,9 @@ describe("one record per piece, under any interleaving", () => {
       /** Soniox jobs and Retranscribes when the app first had the transcript. */
       let atDelivery: { jobs: number; retranscribes: number } | undefined;
       const poll = async () => {
-        const res = await uncapped(`/stt/jobs/${key}`, { claims: { sub: userId } });
+        const res = await uncapped(`/stt/jobs/${key}`, {
+          claims: { sub: userId },
+        });
         if (res.status === 200) {
           delivered = true;
           atDelivery ??= { jobs: sim.created, retranscribes };
@@ -2669,7 +2853,11 @@ describe("one record per piece, under any interleaving", () => {
         async () => (sim.createFails += 1),
         async () => (sim.statusFails += 2),
         // Platform's admit throws once, as an RPC that breaks after it held.
-        async () => platform.setAdmit(userId, [{ throw: "rpc lost", held: true }, { pass: true }]),
+        async () =>
+          platform.setAdmit(userId, [
+            { throw: "rpc lost", held: true },
+            { pass: true },
+          ]),
         // The ledger queue fails a couple of sends.
         async () => {
           outage = vi
@@ -2686,9 +2874,25 @@ describe("one record per piece, under any interleaving", () => {
         async () => runDurableObjectAlarm(stub),
         async () => sweepSoniox(env),
         poll,
+        // Other audio under the piece's name: never run free, never billed.
+        async () =>
+          pending.push(
+            uncapped("/stt/jobs?meeting_id=m-prop", {
+              method: "POST",
+              headers: {
+                "content-type": "audio/mpeg",
+                "content-length": String(loud(40).length),
+                "x-takeaway-chunk": key,
+              },
+              claims: { sub: userId },
+              body: loud(40),
+            }),
+          ),
         // The trial ends once Platform has let the recording in: its retries still run.
         async () => {
-          const known = await (platform as unknown as { known(u: string): Promise<string[]> }).known(userId);
+          const known = await (
+            platform as unknown as { known(u: string): Promise<string[]> }
+          ).known(userId);
           if (known.length) {
             await platform.setLimit(userId, 0);
             trialEnded = true;
@@ -2747,14 +2951,29 @@ describe("one record per piece, under any interleaving", () => {
       // A new paid try only ever comes from the person asking for one.
       expect(ids.length, context).toBeLessThanOrEqual(1 + retranscribes);
       // Once the app had its transcript, Soniox ran again only for a Retranscribe.
-      if (atDelivery) expect(sim.created - atDelivery.jobs, context).toBeLessThanOrEqual(
-        retranscribes - atDelivery.retranscribes,
-      );
+      if (atDelivery)
+        expect(sim.created - atDelivery.jobs, context).toBeLessThanOrEqual(
+          retranscribes - atDelivery.retranscribes,
+        );
+      // Soniox ran each paid try once, plus only the free re-runs Platform covered.
+      const asked = await platform.asked(userId);
+      const freeRuns = asked.filter(
+        (w) => (w as { rerun?: boolean }).rerun,
+      ).length;
+      const completed = [...sim.jobs.values()].filter(
+        (job) => job.status === "completed",
+      ).length;
+      expect(completed, context).toBeLessThanOrEqual(ids.length + freeRuns);
       // Every Soniox job was let in by Platform first, free re-runs included.
-      expect((await platform.asked(userId)).length, context).toBeGreaterThanOrEqual(sim.created);
+      expect(
+        (await platform.asked(userId)).length,
+        context,
+      ).toBeGreaterThanOrEqual(sim.created);
       // Nothing is left held once the piece is settled.
       expect(
-        await (platform as unknown as { openHolds(u: string): Promise<string[]> }).openHolds(userId),
+        await (
+          platform as unknown as { openHolds(u: string): Promise<string[]> }
+        ).openHolds(userId),
         context,
       ).toEqual([]);
       vi.restoreAllMocks();
@@ -2767,15 +2986,25 @@ describe("the billing rules, one by one (review 3)", () => {
   beforeAll(async () => {
     key = await keyFor(SECOND, "rules");
   });
-  const send = (userId: string, headers: Record<string, string> = {}, claims = {}) =>
+  const send = (
+    userId: string,
+    headers: Record<string, string> = {},
+    claims = {},
+  ) =>
     call("/stt/jobs?meeting_id=m-rules", {
       method: "POST",
-      headers: { "content-type": "audio/mpeg", "x-takeaway-chunk": key, ...headers },
+      headers: {
+        "content-type": "audio/mpeg",
+        "x-takeaway-chunk": key,
+        ...headers,
+      },
       claims: { sub: userId, ...claims },
       body: SECOND,
     });
-  const poll = (userId: string) => call(`/stt/jobs/${key}`, { claims: { sub: userId } });
-  const stubOf = (userId: string) => env.USERS.get(env.USERS.idFromName(userId)) as any;
+  const poll = (userId: string) =>
+    call(`/stt/jobs/${key}`, { claims: { sub: userId } });
+  const stubOf = (userId: string) =>
+    env.USERS.get(env.USERS.idFromName(userId)) as any;
   /** Every usage message sent, repeats included, once the queue has delivered them. */
   async function sent(userId: string) {
     let all: Awaited<ReturnType<typeof platform.sent>> = [];
@@ -2793,7 +3022,9 @@ describe("the billing rules, one by one (review 3)", () => {
     for (const [, job] of sim.queued()) job.status = "completed";
     await runDurableObjectAlarm(stubOf(userId));
     const start = Date.now();
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => start + 3 * 3600_000);
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => start + 3 * 3600_000);
     await runDurableObjectAlarm(stubOf(userId));
     clock.mockRestore();
     return sim;
@@ -2814,19 +3045,29 @@ describe("the billing rules, one by one (review 3)", () => {
     ]);
   });
 
-  it("never re-run a delivered piece free: a plain resend after the keep is refused, Retranscribe is billed", async () => {
+  it("re-run a read piece free on a plain resend once its transcript is gone; only Retranscribe is billed", async () => {
     const sim = sonioxSim();
     expect((await send("usr_rule_spent")).status).toBe(202);
     for (const [, job] of sim.queued()) job.status = "completed";
     expect((await poll("usr_rule_spent")).status).toBe(200);
     const start = Date.now();
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => start + 11 * 60_000);
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => start + 11 * 60_000);
     await runDurableObjectAlarm(stubOf("usr_rule_spent"));
     clock.mockRestore();
-    const resend = await send("usr_rule_spent");
-    expect(resend.status).toBe(410);
-    expect(sim.created).toBe(1);
-    expect((await send("usr_rule_spent", { "x-takeaway-retranscribe": "1" })).status).toBe(202);
+    // The app may never have saved it: owed, run free, never a paid Retranscribe forced on it.
+    expect((await send("usr_rule_spent")).status).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    expect((await poll("usr_rule_spent")).status).toBe(200);
+    expect(await sent("usr_rule_spent")).toEqual([[key, 60]]);
+    expect((await platform.asked("usr_rule_spent")).at(-1)).toMatchObject({
+      key,
+      rerun: true,
+    });
+    expect(
+      (await send("usr_rule_spent", { "x-takeaway-retranscribe": "1" })).status,
+    ).toBe(202);
     for (const [, job] of sim.queued()) job.status = "completed";
     expect((await poll("usr_rule_spent")).status).toBe(200);
     expect(await sent("usr_rule_spent")).toEqual([
@@ -2853,13 +3094,16 @@ describe("the billing rules, one by one (review 3)", () => {
 
   it("end the hold by its name when Platform's admit throws after holding", async () => {
     sonioxSim();
-    await platform.setAdmit("usr_rule_throw", [{ throw: "rpc lost", held: true }, { pass: true }]);
+    await platform.setAdmit("usr_rule_throw", [
+      { throw: "rpc lost", held: true },
+      { pass: true },
+    ]);
     expect((await send("usr_rule_throw")).status).toBe(503);
     await sent("usr_rule_throw");
     expect(
-      await (platform as unknown as { openHolds(u: string): Promise<string[]> }).openHolds(
-        "usr_rule_throw",
-      ),
+      await (
+        platform as unknown as { openHolds(u: string): Promise<string[]> }
+      ).openHolds("usr_rule_throw"),
     ).toEqual([]);
   });
 
@@ -2876,7 +3120,9 @@ describe("the billing rules, one by one (review 3)", () => {
     });
     expect(res.status).toBe(422);
     // Held for what the size said, then cut off before Soniox had it all.
-    expect(await platform.asked("usr_rule_hidden")).toMatchObject([{ quantity: 372 }]);
+    expect(await platform.asked("usr_rule_hidden")).toMatchObject([
+      { quantity: 372 },
+    ]);
     expect(soniox.jobs).toBe(0);
     expect(await sent("usr_rule_hidden")).toEqual([[`${named}:0`, 0]]);
   });
@@ -2908,10 +3154,137 @@ describe("the billing rules, one by one (review 3)", () => {
     ]);
   });
 
+  it("never cap a heavy real day: 8 hours of 60 s pieces, each lost and re-run twice", async () => {
+    const stub = stubOf("usr_rule_heavy");
+    const lostPiece = (i: number) => ({
+      v: 1,
+      user: "usr_rule_heavy",
+      key: `chunk_day_${i}`,
+      n: 0,
+      seconds: 60,
+      size: 480_000,
+      ref: "m",
+      state: "lost",
+      billed: true,
+      leaseMs: 60_000,
+      at: Date.now(),
+    });
+    await runInDurableObject(stub, async (_o, state) => {
+      for (let i = 0; i < 480; i++)
+        await state.storage.put(`piece:chunk_day_${i}`, lostPiece(i));
+    });
+    for (let round = 0; round < 2; round++)
+      for (let i = 0; i < 480; i++) {
+        const claim = await stub.claim({
+          user: "usr_rule_heavy",
+          key: `chunk_day_${i}`,
+          seconds: 60,
+          size: 480_000,
+          ref: "m",
+          leaseMs: 60_000,
+        });
+        expect(claim.act, `piece ${i}`).toBe("run");
+        await stub.uploadFailed(claim.id); // lost again: the next round re-runs it
+      }
+  });
+
+  it("guard against a re-run loop: busy, try again shortly, never a limit, and the operator hears", async () => {
+    const sim = await lose("usr_rule_loop");
+    // Past the per-person request cap, which has its own test: only the re-run guard is tried here.
+    const sendUncapped = () =>
+      uncapped(
+        "/stt/jobs?meeting_id=m-rules",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "audio/mpeg",
+            "content-length": String(SECOND.length),
+            "x-takeaway-chunk": key,
+          },
+          claims: { sub: "usr_rule_loop" },
+          body: SECOND,
+        },
+        { PLATFORM: env.GEN_PLATFORM } as Partial<Env>,
+      );
+    sim.createFails = 1000;
+    await platform.alerts();
+    const statuses: number[] = [];
+    for (let i = 0; i < 25; i++) statuses.push((await sendUncapped()).status);
+    // 24 free runs in a day, each failing at Soniox, then the guard.
+    expect(
+      statuses.slice(0, 24).every((s) => s === 502),
+      String(statuses),
+    ).toBe(true);
+    const capped = await sendUncapped();
+    expect(capped.status).toBe(429);
+    expect(await capped.json()).toMatchObject({ kind: "rate_limited" });
+    expect((await platform.alerts()).map(([kind]) => kind)).toContain(
+      "rerun_cap",
+    );
+    expect(await sent("usr_rule_loop")).toEqual([[key, 60]]);
+  });
+
+  it("refuse a free re-run whose audio isn't the billed piece's", async () => {
+    await lose("usr_rule_bytes");
+    const res = await call("/stt/jobs", {
+      method: "POST",
+      headers: { "content-type": "audio/mpeg", "x-takeaway-chunk": key },
+      claims: { sub: "usr_rule_bytes" },
+      body: loud(40),
+    });
+    expect(res.status).toBe(400);
+    expect(
+      (await platform.asked("usr_rule_bytes")).filter(
+        (w) => (w as { rerun?: boolean }).rerun,
+      ),
+    ).toEqual([]);
+  });
+
+  it("never start a Retranscribe past a try whose bill isn't out", async () => {
+    const sim = sonioxSim();
+    expect((await send("usr_rule_unsent")).status).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    const outage = vi
+      .spyOn(env.PLATFORM_LEDGER, "sendBatch")
+      .mockRejectedValue(new Error("queue down"));
+    expect((await poll("usr_rule_unsent")).status).toBe(200);
+    const waiting = await send("usr_rule_unsent", {
+      "x-takeaway-retranscribe": "1",
+    });
+    expect(waiting.status).toBe(429);
+    outage.mockRestore();
+    expect(
+      (await send("usr_rule_unsent", { "x-takeaway-retranscribe": "1" }))
+        .status,
+    ).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    expect((await poll("usr_rule_unsent")).status).toBe(200);
+    expect(await sent("usr_rule_unsent")).toEqual([
+      [key, 60],
+      [`${key}.r1`, 60],
+    ]);
+  });
+
+  it("send a failed try's zero report again until it goes through", async () => {
+    const sim = sonioxSim();
+    sim.createFails = 1;
+    const zero = vi
+      .spyOn(env.PLATFORM_LEDGER, "send")
+      .mockRejectedValue(new Error("queue down"));
+    expect((await send("usr_rule_zero")).status).toBe(502);
+    expect(await sent("usr_rule_zero")).toEqual([]);
+    zero.mockRestore();
+    await runDurableObjectAlarm(stubOf("usr_rule_zero"));
+    expect(await sent("usr_rule_zero")).toEqual([[`${key}:0`, 0]]);
+  });
+
   it("refuse a signed-out token on the piece routes before anything is read or held", async () => {
     const sim = sonioxSim();
     const signedOutAt = Math.floor(Date.now() / 1000) + 60;
-    await exports.PlatformHooks.revoke("usr_rule_out", { signedOutAt, sids: [] });
+    await exports.PlatformHooks.revoke("usr_rule_out", {
+      signedOutAt,
+      sids: [],
+    });
     expect((await send("usr_rule_out")).status).toBe(401);
     expect(await platform.asked("usr_rule_out")).toEqual([]);
     expect(sim.created).toBe(0);
@@ -2937,7 +3310,9 @@ describe("connected assistants (Platform v0.27, section 20)", () => {
     });
 
   it("refuse a call without a token", async () => {
-    const res = await exports.default.fetch(new Request(`${ORIGIN}/assistants`));
+    const res = await exports.default.fetch(
+      new Request(`${ORIGIN}/assistants`),
+    );
     expect(res.status).toBe(401);
   });
 
@@ -2951,25 +3326,48 @@ describe("connected assistants (Platform v0.27, section 20)", () => {
   it("disconnect one, and answer 0 when it's already gone", async () => {
     await assistants.setAssistants("usr_assist_off", [claude]);
     const body = JSON.stringify({ clientId: "client_claude" });
-    expect(await (await disconnect("usr_assist_off", body)).json()).toEqual({ disconnected: 1 });
-    expect(await (await disconnect("usr_assist_off", body)).json()).toEqual({ disconnected: 0 });
-    expect(await (await call("/assistants", { claims: { sub: "usr_assist_off" } })).json()).toEqual(
-      [],
-    );
+    expect(await (await disconnect("usr_assist_off", body)).json()).toEqual({
+      disconnected: 1,
+    });
+    expect(await (await disconnect("usr_assist_off", body)).json()).toEqual({
+      disconnected: 0,
+    });
+    expect(
+      await (
+        await call("/assistants", { claims: { sub: "usr_assist_off" } })
+      ).json(),
+    ).toEqual([]);
   });
 
   it("pass Platform's refusal on as an error, never as an empty list", async () => {
-    await assistants.setAssistants("usr_assist_down", { ok: false, reason: "unavailable" });
-    const res = await call("/assistants", { claims: { sub: "usr_assist_down" } });
+    await assistants.setAssistants("usr_assist_down", {
+      ok: false,
+      reason: "unavailable",
+    });
+    const res = await call("/assistants", {
+      claims: { sub: "usr_assist_down" },
+    });
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: "unavailable" });
-    await assistants.setAssistants("usr_assist_out", { ok: false, reason: "signed_out" });
-    expect((await call("/assistants", { claims: { sub: "usr_assist_out" } })).status).toBe(401);
+    await assistants.setAssistants("usr_assist_out", {
+      ok: false,
+      reason: "signed_out",
+    });
+    expect(
+      (await call("/assistants", { claims: { sub: "usr_assist_out" } })).status,
+    ).toBe(401);
   });
 
   it("refuse a body that isn't { clientId }, or is too large", async () => {
     expect((await disconnect("usr_assist_bad", "{}")).status).toBe(400);
-    expect((await disconnect("usr_assist_bad", JSON.stringify({ clientId: "x".repeat(201) }))).status).toBe(400);
+    expect(
+      (
+        await disconnect(
+          "usr_assist_bad",
+          JSON.stringify({ clientId: "x".repeat(201) }),
+        )
+      ).status,
+    ).toBe(400);
     const big = JSON.stringify({ clientId: "c", pad: "x".repeat(2000) });
     expect((await disconnect("usr_assist_bad", big)).status).toBe(413);
   });
@@ -3041,22 +3439,37 @@ describe("Platform's own answers (contract fixtures v0.27, Platform 8874bf3)", (
 
   it("send admitWork what Platform expects, and answer each of its replies as the app's own kind", async () => {
     fakeSoniox(60);
-    expect(admitFixture.cases.map((c) => c.name).sort()).toEqual(Object.keys(expected).sort());
+    expect(admitFixture.cases.map((c) => c.name).sort()).toEqual(
+      Object.keys(expected).sort(),
+    );
     for (const [i, c] of admitFixture.cases.entries()) {
       const userId = `usr_fixture_admit_${i}`;
       const res = await sendAs(userId, c.response);
       const [status, kind] = expected[c.name];
       expect(res.status, c.name).toBe(status);
-      if (kind) expect(((await res.json()) as { kind?: string }).kind, c.name).toBe(kind);
+      if (kind)
+        expect(((await res.json()) as { kind?: string }).kind, c.name).toBe(
+          kind,
+        );
       // A refusal with no allowance (rate_limited, signed_out) is never read as 0 hours.
       if (c.name === "too many calls" || c.name === "signed out")
         expect(status, c.name).not.toBe(402);
       // What the Worker asked for has the fields Platform's own request has.
-      const asked = (await platform.asked(userId))[0] as Record<string, unknown>;
+      const asked = (await platform.asked(userId))[0] as Record<
+        string,
+        unknown
+      >;
       const wanted = (c.request as { work: Record<string, unknown> }).work;
       // Platform's no-route case names a model that doesn't exist to get that refusal.
-      const fields = ["feature", "waiting", "limit", "provider", ...(c.name.startsWith("no route") ? [] : ["model"])];
-      for (const field of fields) expect(asked[field], `${c.name}: ${field}`).toEqual(wanted[field]);
+      const fields = [
+        "feature",
+        "waiting",
+        "limit",
+        "provider",
+        ...(c.name.startsWith("no route") ? [] : ["model"]),
+      ];
+      for (const field of fields)
+        expect(asked[field], `${c.name}: ${field}`).toEqual(wanted[field]);
       expect(typeof asked.quantity, c.name).toBe("number");
       expect(String(asked.key), c.name).toMatch(/^chunk_/);
     }
@@ -3075,15 +3488,31 @@ describe("Platform's own answers (contract fixtures v0.27, Platform 8874bf3)", (
       ).status,
     ).toBe(202);
     for (const [, job] of sim.queued()) job.status = "completed";
-    await runDurableObjectAlarm(env.USERS.get(env.USERS.idFromName("usr_fixture_settle")) as any);
-    await vi.waitFor(async () =>
-      expect((await platform.sent("usr_fixture_settle")).some((m) => m.kind === "usage")).toBe(true),
+    await runDurableObjectAlarm(
+      env.USERS.get(env.USERS.idFromName("usr_fixture_settle")) as any,
     );
-    const ours = (await platform.sent("usr_fixture_settle")).find((m) => m.kind === "usage") as Record<string, unknown>;
+    await vi.waitFor(async () =>
+      expect(
+        (await platform.sent("usr_fixture_settle")).some(
+          (m) => m.kind === "usage",
+        ),
+      ).toBe(true),
+    );
+    const ours = (await platform.sent("usr_fixture_settle")).find(
+      (m) => m.kind === "usage",
+    ) as Record<string, unknown>;
     const theirs = settleFixture.cases[0].request as Record<string, unknown>;
     // Every field Platform reads is there, of the same kind; ours adds only the meeting's ref.
     expect(Object.keys(ours).filter((k) => !(k in theirs))).toEqual(["ref"]);
-    for (const field of ["v", "kind", "app", "metric", "feature", "provider", "model"])
+    for (const field of [
+      "v",
+      "kind",
+      "app",
+      "metric",
+      "feature",
+      "provider",
+      "model",
+    ])
       expect(ours[field], field).toEqual(theirs[field]);
     expect(String(ours.hold)).toBe(`hold_k_${ours.id}`);
     expect(normalise(ours.at)).toBe("<iso>");
@@ -3092,16 +3521,30 @@ describe("Platform's own answers (contract fixtures v0.27, Platform 8874bf3)", (
   it("drop the cached plan on every change Billing reports, and pass its status on", async () => {
     for (const [i, c] of planFixture.cases.entries()) {
       const userId = `usr_fixture_plan_${i}`;
-      const { change } = (c.response as { change: { plan: string; status: string } });
+      const { change } = c.response as {
+        change: { plan: string; status: string };
+      };
       const stub = env.USERS.get(env.USERS.idFromName(userId)) as any;
-      const claims = { sub: userId, iat: Math.floor(Date.now() / 1000), sid: "s" };
+      const claims = {
+        sub: userId,
+        iat: Math.floor(Date.now() / 1000),
+        sid: "s",
+      };
       await stub.allowanceFor(claims); // cached as it was
-      await platform.setPlan(userId, { plan: change.plan, status: change.status });
+      await platform.setPlan(userId, {
+        plan: change.plan,
+        status: change.status,
+      });
       await exports.PlatformHooks.planChanged(userId, fill(change));
       const now = await stub.allowanceFor(claims);
       // The status rides along: a cancellation keeps the plan's name, so "light" alone isn't Light.
-      expect([now.plan, now.status], c.name).toEqual([change.plan, change.status]);
-      const seen = await (await call("/allowance", { claims: { sub: userId } })).json();
+      expect([now.plan, now.status], c.name).toEqual([
+        change.plan,
+        change.status,
+      ]);
+      const seen = await (
+        await call("/allowance", { claims: { sub: userId } })
+      ).json();
       expect((seen as { status: string }).status, c.name).toBe(change.status);
     }
   });
@@ -3109,11 +3552,15 @@ describe("Platform's own answers (contract fixtures v0.27, Platform 8874bf3)", (
   it("a cancelled plan is never treated as Light being active", async () => {
     const userId = "usr_fixture_cancelled";
     const cancelled = planFixture.cases.find((c) => c.name === "cancelled")!;
-    const { change } = cancelled.response as { change: { plan: string; status: string } };
+    const { change } = cancelled.response as {
+      change: { plan: string; status: string };
+    };
     expect([change.plan, change.status]).toEqual(["light", "canceled"]);
     await platform.setPlan(userId, { plan: "light", status: "canceled" });
     await exports.PlatformHooks.planChanged(userId, fill(change));
-    const seen = (await (await call("/allowance", { claims: { sub: userId } })).json()) as {
+    const seen = (await (
+      await call("/allowance", { claims: { sub: userId } })
+    ).json()) as {
       plan: string;
       status: string;
     };
@@ -3123,29 +3570,37 @@ describe("Platform's own answers (contract fixtures v0.27, Platform 8874bf3)", (
 
   it("answer every connected-assistants reply as Platform gave it, and an assistant's token as refused", async () => {
     const swapped = (answer: unknown) =>
-      JSON.parse(JSON.stringify(fill(answer)).replaceAll("<client_id>", "client_claude"));
+      JSON.parse(
+        JSON.stringify(fill(answer)).replaceAll("<client_id>", "client_claude"),
+      );
     for (const [i, c] of assistantsFixture.cases.entries()) {
       const userId = `usr_fixture_assist_${i}`;
       const request = c.request as { call: string; clientId?: string };
       if (request.call === "assistants") {
-        await (platform as unknown as { setAssistants(u: string, l: unknown): Promise<void> }).setAssistants(
-          userId,
-          swapped(c.response),
-        );
+        await (
+          platform as unknown as {
+            setAssistants(u: string, l: unknown): Promise<void>;
+          }
+        ).setAssistants(userId, swapped(c.response));
         const res = await call("/assistants", { claims: { sub: userId } });
         if ((c.response as { refused?: boolean }).refused) {
           expect(res.status, c.name).toBe(403);
           expect(await res.json()).toEqual({ error: "refused" });
         } else
-          expect(normalise(await res.json(), { client_claude: "<client_id>" }), c.name).toEqual(
-            c.response,
-          );
+          expect(
+            normalise(await res.json(), { client_claude: "<client_id>" }),
+            c.name,
+          ).toEqual(c.response);
       } else {
-        const connected = c.name === "disconnect" ? [{ clientId: "client_claude", name: "Claude" }] : [];
-        await (platform as unknown as { setAssistants(u: string, l: unknown): Promise<void> }).setAssistants(
-          userId,
-          connected,
-        );
+        const connected =
+          c.name === "disconnect"
+            ? [{ clientId: "client_claude", name: "Claude" }]
+            : [];
+        await (
+          platform as unknown as {
+            setAssistants(u: string, l: unknown): Promise<void>;
+          }
+        ).setAssistants(userId, connected);
         const body = JSON.stringify({ clientId: "client_claude" });
         const res = await call("/assistants/disconnect", {
           method: "POST",

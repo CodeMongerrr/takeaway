@@ -42,10 +42,10 @@ const LENGTH_SLACK = 1.02;
 const LENGTH_SLACK_SECONDS = 2;
 /**
  * The app's fixed name for one piece of one recording, `chunk_<recording>_<digest>`, where the
- * digest is the first 16 hex of the body's SHA-256, checked here as the body streams. It is
+ * digest is the first 32 hex (128 bits) of the body's SHA-256, checked here as the body streams. It is
  * Platform's key for the hold and the usage id, so a retried piece is held and billed once (v0.24).
  */
-export const CHUNK_KEY = /^chunk_[\w.:-]{1,79}_[0-9a-f]{16}$/;
+export const CHUNK_KEY = /^chunk_[\w.:-]{1,63}_[0-9a-f]{32}$/;
 
 /**
  * What went wrong with a recording, as contract/transcription.json lists it. The apps decide what
@@ -184,7 +184,7 @@ export async function readPiece(req: Request): Promise<Piece | Response> {
   }
   const named = req.headers.get("x-takeaway-chunk") ?? "";
   const key = CHUNK_KEY.test(named) ? named : undefined;
-  // The name ends in the first 16 hex of the body's SHA-256: the server checks it, so a name billed
+  // The name ends in the first 32 hex (128 bits) of the body's SHA-256: the server checks it, so a name billed
   // once can never carry other audio.
   const digest = key ? new crypto.DigestStream("SHA-256") : undefined;
   const hashing = digest?.getWriter();
@@ -215,7 +215,7 @@ export async function readPiece(req: Request): Promise<Piece | Response> {
             const hex = [...new Uint8Array(await digest.digest)]
               .map((byte) => byte.toString(16).padStart(2, "0"))
               .join("");
-            if (!key!.endsWith(`_${hex.slice(0, 16)}`))
+            if (!key!.endsWith(`_${hex.slice(0, 32)}`))
               return refuse(
                 transcriptionError(
                   "bad_request",
@@ -395,31 +395,37 @@ export async function runPiece(
   let failed: Response | undefined;
   for (;;) {
     if (audio) {
+      const retranscribe = req.headers.get("x-takeaway-retranscribe") === "1";
+      // A Retranscribe never starts past a try whose bill isn't out: send that first.
+      if (retranscribe) await me.settle(key);
       const claim = await me.claim({
         user: userId,
         key,
         seconds: audio.seconds,
+        size: audio.size,
         ref,
         leaseMs: uploadTimeout(audio.size) + 60_000,
-        retranscribe: req.headers.get("x-takeaway-retranscribe") === "1",
+        retranscribe,
       });
       id = claim.id;
       if (claim.act === "refuse") {
         audio.body.cancel().catch(() => {});
-        return claim.why === "busy"
-          ? transcriptionError(
-              "rate_limited",
-              429,
-              "this piece was just run, try again shortly",
-              {
-                headers: { "Retry-After": "1200" },
-              },
-            )
-          : transcriptionError(
-              "bad_request",
-              410,
-              "this piece was already transcribed and delivered; retranscribe to run it again",
-            );
+        if (claim.why === "mismatch")
+          return transcriptionError(
+            "bad_request",
+            400,
+            "this isn't the audio the piece was named for",
+          );
+        // The abuse guard on free re-runs: the operator hears of it; the app just tries again.
+        if (claim.why === "capped") await alert(env, "rerun_cap");
+        return transcriptionError(
+          "rate_limited",
+          429,
+          "busy, try again shortly",
+          {
+            headers: { "Retry-After": claim.why === "capped" ? "1800" : "5" },
+          },
+        );
       }
       if (claim.act === "run") {
         const run = audio;

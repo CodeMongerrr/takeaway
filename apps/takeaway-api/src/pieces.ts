@@ -41,7 +41,11 @@ export interface PieceRecord {
    * the earlier key's standing, without a plan (a meeting at a trial's end still transcribes).
    */
   retryOf?: string;
-  /** When each free re-run started, for the rate limit. */
+  /** The piece's size in bytes, fixed when first seen: a free re-run must send the same audio. */
+  size?: number;
+  /** A zero report this try still owes Platform: sent again by settle() until it goes through. */
+  zeroPending?: boolean;
+  /** When each free re-run started, for the abuse guard. */
   reruns?: number[];
   soniox?: { job: string; file: string };
   /** While uploading: when the uploading request started, and how long it may take. */
@@ -62,7 +66,12 @@ export type Claim =
   | { act: "run"; id: string; free: boolean; retryOf?: string }
   | { act: "wait"; id: string }
   /** expired: read and dropped, so only Retranscribe runs it again. busy: re-run rate limit. */
-  | { act: "refuse"; id: string; why: "expired" | "busy" };
+  /**
+   * busy: the last try's bill isn't out yet, so a Retranscribe waits. capped: the abuse guard on
+   * free re-runs (never a limit a person sees; the app just tries again later). mismatch: a free
+   * re-run whose audio isn't the piece's.
+   */
+  | { act: "refuse"; id: string; why: "busy" | "capped" | "mismatch" };
 
 /** A job Soniox hasn't finished by then is cancelled, and nothing is billed. */
 export const JOB_CANCEL_MS = 2 * 3600_000;
@@ -71,9 +80,11 @@ export const UNDELIVERED_KEEP_MS = 2 * 3600_000;
 /** A read transcript stays this long, for an answer lost on the way. */
 export const DELIVERED_KEEP_MS = 10 * 60_000;
 /** Free re-runs of one lost piece an hour: unlimited over time, never a loop. */
-export const RERUNS_AN_HOUR = 3;
+export const RERUNS_PER_PIECE_A_DAY = 24;
+/** And across all of a person's pieces: far above 8 hours of meetings on flaky Wi-Fi. */
+export const RERUNS_PER_USER_A_DAY = 2000;
 /** Past Platform's 30-day memory of keys, so a forgotten try is never re-admitted unheld. */
-export const PIECE_TTL_MS = 31 * 86_400_000;
+export const PIECE_TTL_MS = 45 * 86_400_000;
 /** How often the alarm settles pieces still under way. */
 export const SETTLE_EVERY_MS = 5 * 60_000;
 
@@ -99,6 +110,9 @@ export interface Ctx {
 }
 
 const name = (key: string) => `piece:${key}`;
+/** Still something to settle: a run under way, a transcript waiting, or a zero report owed. */
+const busy = (record: PieceRecord) =>
+  ACTIVE.includes(record.state) || !!record.zeroPending;
 
 /**
  * Writes the record over the stored one, bumping the version. Storage calls only, so nothing
@@ -108,7 +122,7 @@ async function save(ctx: Ctx, record: Omit<PieceRecord, "v"> & { v?: number }) {
   const stored = await ctx.storage.get<PieceRecord>(name(record.key));
   const next = { ...record, v: (stored?.v ?? 0) + 1 } as PieceRecord;
   await ctx.storage.put(name(record.key), next);
-  if (ACTIVE.includes(next.state) && (await ctx.storage.getAlarm()) === null)
+  if (busy(next) && (await ctx.storage.getAlarm()) === null)
     await ctx.storage.setAlarm(Date.now() + SETTLE_EVERY_MS);
   return next;
 }
@@ -133,8 +147,8 @@ async function current(ctx: Ctx, id: string) {
   return record && attemptId(record.key, record.n) === id ? record : undefined;
 }
 
-const recent = (times: number[] | undefined, now: number) =>
-  (times ?? []).filter((t) => now - t < 3600_000);
+const today = (times: number[] | undefined, now: number) =>
+  (times ?? []).filter((t) => now - t < 86_400_000);
 
 /**
  * A request with a piece's audio asks to run it. It runs when nothing for the piece is under way
@@ -148,6 +162,7 @@ export async function claim(
     user: string;
     key: string;
     seconds: number;
+    size?: number;
     ref: string;
     leaseMs: number;
     retranscribe?: boolean;
@@ -162,10 +177,11 @@ export async function claim(
       key: input.key,
       n,
       seconds: last?.seconds ?? input.seconds,
+      size: last?.size ?? input.size,
       ref: last?.ref ?? input.ref,
       state: "uploading",
       free,
-      reruns: free ? [...recent(last?.reruns, now), now] : last?.reruns,
+      reruns: free ? [...today(last?.reruns, now), now] : last?.reruns,
       lease: now,
       leaseMs: input.leaseMs,
       billed: free,
@@ -187,23 +203,38 @@ export async function claim(
         await save(ctx, { ...last, lease: now, leaseMs: input.leaseMs }),
       );
     case "running":
-    case "done":
       return { act: "wait", id };
+    case "done":
     case "delivered":
-      return input.retranscribe
+      if (!input.retranscribe) return { act: "wait", id };
+      // Never past a try whose bill isn't out: settle() sends it, then the Retranscribe runs.
+      return last.billed
         ? run(await begin(last.n + 1, false))
-        : { act: "wait", id };
-    case "spent":
-      return input.retranscribe
-        ? run(await begin(last.n + 1, false))
-        : { act: "refuse", id, why: "expired" };
+        : { act: "refuse", id, why: "busy" };
     case "failed":
-      return run(await begin(last.n + 1, false, last.retryOf ?? id));
+      if (!last.free)
+        return run(await begin(last.n + 1, false, last.retryOf ?? id));
+    // A free re-run that failed is still owed: as for lost.
+    // falls through
     case "lost":
-      // Owed a transcript already paid for: free, as often as it takes, a few times an hour.
-      return recent(last.reruns, now).length >= RERUNS_AN_HOUR
-        ? { act: "refuse", id, why: "busy" }
-        : run(await begin(last.n, true));
+    case "spent": {
+      if (input.retranscribe) return run(await begin(last.n + 1, false));
+      // Owed: its transcript is gone, read or not, and the person never asked for new work. Free,
+      // for the same audio only, under an abuse guard no real use comes near.
+      if (
+        (last.size !== undefined && input.size !== last.size) ||
+        input.seconds !== last.seconds
+      )
+        return { act: "refuse", id, why: "mismatch" };
+      const everyone = today(await ctx.storage.get<number[]>("reruns"), now);
+      if (
+        today(last.reruns, now).length >= RERUNS_PER_PIECE_A_DAY ||
+        everyone.length >= RERUNS_PER_USER_A_DAY
+      )
+        return { act: "refuse", id, why: "capped" };
+      await ctx.storage.put("reruns", [...everyone, now]);
+      return run(await begin(last.n, true));
+    }
   }
 }
 
@@ -281,16 +312,34 @@ export async function lost(ctx: Ctx, id: string) {
  */
 async function fail(ctx: Ctx, record: PieceRecord) {
   const id = attemptId(record.key, record.n);
+  const owesZero = !!record.hold && !record.billed && !record.free;
+  // A free re-run that failed goes back to where it came from, still owed.
+  const back = record.free ? (record.deliveredAt ? "spent" : "lost") : "failed";
   await save(ctx, {
     ...record,
-    state: record.free ? "lost" : "failed",
+    state: back,
     free: undefined,
     soniox: undefined,
     lease: undefined,
+    zeroPending: owesZero,
   });
-  // Best effort, after the record moved: a hold whose zero report is lost runs out by itself.
-  if (record.hold && !record.billed && !record.free)
-    await zeroReport(ctx.env, record.user, record.hold, record.ref, id);
+  if (owesZero) await sendZero(ctx, record.key, id);
+}
+
+/** Sends a failed try's zero report; only once it went through does the try stop owing it. */
+async function sendZero(ctx: Ctx, key: string, id: string) {
+  const record = await ctx.storage.get<PieceRecord>(name(key));
+  if (!record?.zeroPending || !record.hold) return;
+  const sent = await zeroReport(
+    ctx.env,
+    record.user,
+    record.hold,
+    record.ref,
+    id,
+  );
+  const now = await ctx.storage.get<PieceRecord>(name(key));
+  if (sent && now && now.n === record.n && now.zeroPending)
+    await save(ctx, { ...now, zeroPending: undefined });
 }
 
 const sonioxGet = (env: Env, path: string) =>
@@ -326,6 +375,10 @@ async function settleNow(
   let record = await read();
   if (!record) return undefined;
   const now = Date.now();
+  if (record.zeroPending) {
+    await sendZero(ctx, key, attemptId(record.key, record.n));
+    record = (await read()) ?? record;
+  }
   if (
     record.state === "uploading" &&
     now - (record.lease ?? 0) >= record.leaseMs
@@ -420,9 +473,9 @@ export async function settleAll(ctx: Ctx): Promise<boolean> {
   let active = false;
   const old: string[] = [];
   for (const [stored, record] of pieces) {
-    if (ACTIVE.includes(record.state)) {
+    if (busy(record)) {
       const settled = await settle(ctx, record.key).catch(() => record);
-      active ||= !!settled && ACTIVE.includes(settled.state);
+      active ||= !!settled && busy(settled);
     } else if (now - record.at > PIECE_TTL_MS) old.push(stored);
   }
   for (let i = 0; i < old.length; i += 128)

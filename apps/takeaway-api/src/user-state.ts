@@ -64,6 +64,7 @@ export class UserState extends DurableObject<Env> {
     user: string;
     key: string;
     seconds: number;
+    size?: number;
     ref: string;
     leaseMs: number;
     retranscribe?: boolean;
