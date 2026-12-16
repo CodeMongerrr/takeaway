@@ -36,6 +36,11 @@ export interface PieceRecord {
   hold?: string;
   /** This run re-runs a lost piece already billed: Platform covers it, and it bills nothing. */
   free?: boolean;
+  /**
+   * This try retries an earlier one that failed: the same recording, so Platform lets it in on
+   * the earlier key's standing, without a plan (a meeting at a trial's end still transcribes).
+   */
+  retryOf?: string;
   /** When each free re-run started, for the rate limit. */
   reruns?: number[];
   soniox?: { job: string; file: string };
@@ -53,7 +58,8 @@ export interface PieceRecord {
 }
 
 export type Claim =
-  | { act: "run"; id: string; free: boolean }
+  /** retryOf: the earlier try of the same recording this one retries, which Platform knows. */
+  | { act: "run"; id: string; free: boolean; retryOf?: string }
   | { act: "wait"; id: string }
   /** expired: read and dropped, so only Retranscribe runs it again. busy: re-run rate limit. */
   | { act: "refuse"; id: string; why: "expired" | "busy" };
@@ -149,8 +155,9 @@ export async function claim(
 ): Promise<Claim> {
   const now = Date.now();
   const last = await ctx.storage.get<PieceRecord>(name(input.key));
-  const begin = (n: number, free: boolean) =>
+  const begin = (n: number, free: boolean, retryOf?: string) =>
     save(ctx, {
+      retryOf,
       user: input.user,
       key: input.key,
       n,
@@ -168,6 +175,7 @@ export async function claim(
     act: "run",
     id: attemptId(record.key, record.n),
     free: !!record.free,
+    ...(record.retryOf ? { retryOf: record.retryOf } : {}),
   });
   if (!last) return run(await begin(0, false));
   const id = attemptId(last.key, last.n);
@@ -190,7 +198,7 @@ export async function claim(
         ? run(await begin(last.n + 1, false))
         : { act: "refuse", id, why: "expired" };
     case "failed":
-      return run(await begin(last.n + 1, false));
+      return run(await begin(last.n + 1, false, last.retryOf ?? id));
     case "lost":
       // Owed a transcript already paid for: free, as often as it takes, a few times an hour.
       return recent(last.reruns, now).length >= RERUNS_AN_HOUR

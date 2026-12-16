@@ -473,7 +473,7 @@ async function runTry(
   ctx: ExecutionContext,
   userId: string,
   token: string,
-  claim: { id: string; free: boolean },
+  claim: { id: string; free: boolean; retryOf?: string },
 ): Promise<Response | undefined> {
   const me = user(env, userId);
   // A throw may come after Platform held the try: end it by the hold's name, and the run, and
@@ -487,6 +487,7 @@ async function runTry(
       piece.seconds,
       claim.id,
       claim.free,
+      claim.retryOf,
     );
   } catch (e) {
     console.error("admit failed", e);

@@ -57,6 +57,7 @@ export class OldAppApi extends WorkerEntrypoint {
   async deleteAccount(token) { proof(token); return { status: 'deleting' }; }
   async setLimit(userId, seconds) { limits.set(userId, seconds); }
   async received(userId) { return received.filter((m) => m.userId === userId); }
+  async known(userId) { return [...keys].filter((k) => k.startsWith(userId + ' ')).map((k) => k.slice(userId.length + 1)); }
   async openHolds(userId) { return [...holds.entries()].filter(([, h]) => h.userId === userId && h.open).map(([id]) => id); }
   async sent(userId) { return sentAll.filter((m) => m.userId === userId); }
 }
@@ -92,6 +93,12 @@ export class AppApi extends OldAppApi {
     if (set) return set;
     if (work.key && keys.has(userId + ' ' + work.key))
       return { ok: true, allowance: allowance(userId), hold: 'hold_k_' + work.key };
+    // A new try of a recording already let in: held afresh, with no plan or room needed.
+    if (work.key && work.retryOf && keys.has(userId + ' ' + work.retryOf)) {
+      keys.add(userId + ' ' + work.key);
+      holds.set('hold_k_' + work.key, { userId, quantity: work.quantity, open: true });
+      return { ok: true, allowance: allowance(userId), hold: 'hold_k_' + work.key };
+    }
     // A new piece is held against what's left, less what's already held, two at once at most.
     const open = [...holds.values()].filter((h) => h.userId === userId && h.open);
     if (work.quantity !== undefined && work.key) {

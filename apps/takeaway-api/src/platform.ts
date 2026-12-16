@@ -206,6 +206,11 @@ export interface AppApiRpc {
        * is refused `not_covered`. Send no usage for it.
        */
       rerun?: boolean;
+      /**
+       * A new try (`key`) of the recording an earlier key already admitted: held afresh, but let
+       * in as a retry of that key, needing a signed-in, unpaused person and no plan.
+       */
+      retryOf?: string;
     },
   ): Promise<
     | { ok: true; allowance: Allowance; hold?: string; covered?: boolean }

@@ -2550,6 +2550,35 @@ function sonioxSim() {
 }
 
 describe("one record per piece, under any interleaving", () => {
+  /**
+   * call() on a copy without the per-person request cap, whose minute runs on the real clock:
+   * a seed sends more than ten pieces in what the mocked clock calls hours.
+   */
+  async function uncapped(
+    path: string,
+    init: { method?: string; headers?: Record<string, string>; claims?: Partial<AccessClaims>; body?: BodyInit } = {},
+  ) {
+    const piece = /^\/(stt\/)?(listen|jobs)\b/.test(path) && init.body instanceof Uint8Array;
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(
+      new Request(ORIGIN + path, {
+        method: init.method,
+        headers: {
+          Authorization: `Bearer ${await token(init.claims)}`,
+          ...(piece && init.headers?.["x-takeaway-chunk"] === undefined
+            ? { "x-takeaway-chunk": await keyFor(init.body as Uint8Array) }
+            : {}),
+          ...init.headers,
+        },
+        body: init.body,
+      }),
+      { ...env, STT_LIMITER: undefined } as unknown as Env,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    return res;
+  }
+
   /** A small seeded generator, so a failing case replays exactly. */
   const random = (seed: number) => () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -2575,6 +2604,9 @@ describe("one record per piece, under any interleaving", () => {
       const pending: Promise<Response>[] = [];
       let delivered = false;
       let retranscribes = 0;
+      let trialEnded = false;
+      /** A Retranscribe after the trial ended: new work, rightly refused without a plan. */
+      let planRefused = false;
       let outage: { mockRestore(): void } | undefined;
       const send = (opts: { hangUp?: boolean; retranscribe?: boolean; stale?: boolean } = {}) => {
         let sent = false;
@@ -2587,7 +2619,7 @@ describe("one record per piece, under any interleaving", () => {
               },
             })
           : SECOND;
-        const res = call("/stt/jobs?meeting_id=m-prop", {
+        const res = uncapped("/stt/jobs?meeting_id=m-prop", {
           method: "POST",
           headers: {
             "content-type": "audio/mpeg",
@@ -2607,7 +2639,7 @@ describe("one record per piece, under any interleaving", () => {
       /** Soniox jobs and Retranscribes when the app first had the transcript. */
       let atDelivery: { jobs: number; retranscribes: number } | undefined;
       const poll = async () => {
-        const res = await call(`/stt/jobs/${key}`, { claims: { sub: userId } });
+        const res = await uncapped(`/stt/jobs/${key}`, { claims: { sub: userId } });
         if (res.status === 200) {
           delivered = true;
           atDelivery ??= { jobs: sim.created, retranscribes };
@@ -2648,6 +2680,14 @@ describe("one record per piece, under any interleaving", () => {
         async () => runDurableObjectAlarm(stub),
         async () => sweepSoniox(env),
         poll,
+        // The trial ends once Platform has let the recording in: its retries still run.
+        async () => {
+          const known = await (platform as unknown as { known(u: string): Promise<string[]> }).known(userId);
+          if (known.length) {
+            await platform.setLimit(userId, 0);
+            trialEnded = true;
+          }
+        },
       ];
       for (let i = 0; i < 14; i++) await pick(steps)();
       await Promise.allSettled(pending);
@@ -2662,7 +2702,13 @@ describe("one record per piece, under any interleaving", () => {
         if (status === 202) continue;
         const res = await send();
         // Read and dropped: only the person's Retranscribe runs it again.
-        if (res.status === 410) await send({ retranscribe: true });
+        if (res.status === 410) {
+          const again = await send({ retranscribe: true });
+          if (again.status === 402 && trialEnded) {
+            planRefused = true;
+            break;
+          }
+        }
         if (res.status === 429) late += 3600_000;
       }
       // The alarm settles whatever is left, such as a send the ledger refused, on its next runs.
@@ -2678,7 +2724,7 @@ describe("one record per piece, under any interleaving", () => {
       const paid = sent.filter((m) => (m.quantity ?? 0) > 0);
       const ids = paid.map((m) => m.id!);
       const context = `seed ${seed}: ${JSON.stringify(sent.map((m) => [m.id, m.quantity]))}`;
-      expect(delivered, context).toBe(true);
+      expect(delivered || planRefused, context).toBe(true);
       // Each paid try sent its usage once, under its own hold, and none was also zeroed.
       expect(new Set(ids).size, context).toBe(ids.length);
       for (const m of paid) {
@@ -2695,8 +2741,8 @@ describe("one record per piece, under any interleaving", () => {
       // A new paid try only ever comes from the person asking for one.
       expect(ids.length, context).toBeLessThanOrEqual(1 + retranscribes);
       // Once the app had its transcript, Soniox ran again only for a Retranscribe.
-      expect(sim.created - atDelivery!.jobs, context).toBeLessThanOrEqual(
-        retranscribes - atDelivery!.retranscribes,
+      if (atDelivery) expect(sim.created - atDelivery.jobs, context).toBeLessThanOrEqual(
+        retranscribes - atDelivery.retranscribes,
       );
       // Every Soniox job was let in by Platform first, free re-runs included.
       expect((await platform.asked(userId)).length, context).toBeGreaterThanOrEqual(sim.created);
@@ -2827,6 +2873,33 @@ describe("the billing rules, one by one (review 3)", () => {
     expect(await platform.asked("usr_rule_hidden")).toMatchObject([{ quantity: 372 }]);
     expect(soniox.jobs).toBe(0);
     expect(await sent("usr_rule_hidden")).toEqual([[`${named}:0`, 0]]);
+  });
+
+  it("still transcribe a meeting recorded at a trial's end after the trial ends, never a new one", async () => {
+    const sim = sonioxSim();
+    sim.createFails = 1;
+    expect((await send("usr_rule_trial")).status).toBe(502);
+    // The trial ends: nothing left, so a new piece is refused.
+    await platform.setLimit("usr_rule_trial", 0);
+    const other = await call("/stt/jobs", {
+      method: "POST",
+      headers: { "content-type": "audio/mpeg" },
+      claims: { sub: "usr_rule_trial" },
+      body: loud(42),
+    });
+    expect(other.status).toBe(402);
+    // The retry is a new try of a recording Platform already let in: no plan needed.
+    expect((await send("usr_rule_trial")).status).toBe(202);
+    expect((await platform.asked("usr_rule_trial")).at(-1)).toMatchObject({
+      key: `${key}.r1`,
+      retryOf: key,
+    });
+    for (const [, job] of sim.queued()) job.status = "completed";
+    expect((await poll("usr_rule_trial")).status).toBe(200);
+    expect(await sent("usr_rule_trial")).toEqual([
+      [`${key}:0`, 0],
+      [`${key}.r1`, 60],
+    ]);
   });
 
   it("refuse a signed-out token on the piece routes before anything is read or held", async () => {

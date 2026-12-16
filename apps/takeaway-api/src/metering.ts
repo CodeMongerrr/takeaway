@@ -101,6 +101,8 @@ export async function admitRecording(
   key?: string,
   /** A free re-run of a piece Platform already billed: checked, covered, held nothing (v0.26). */
   rerun = false,
+  /** A new try of a recording Platform already admitted under this key: no plan needed (v0.26). */
+  retryOf?: string,
 ): Promise<{ ok: true; hold?: string; covered?: boolean } | Refused | null> {
   if (!env.PLATFORM) return null;
   const admit = () =>
@@ -115,6 +117,7 @@ export async function admitRecording(
       model: env.SONIOX_MODEL || SONIOX_MODEL,
       ...(key ? { key } : {}),
       ...(rerun ? { rerun: true } : {}),
+      ...(retryOf ? { retryOf } : {}),
     });
   try {
     // busy: two of this person's pieces are already held. One finishes soon, so wait here.
