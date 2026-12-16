@@ -367,3 +367,40 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod background {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    // The only test that calls configure(): CONFIG is process-wide.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prefetch_downloads_in_the_background_and_wait_returns_it() {
+        let body = b"speaker model".as_slice();
+        let sha: String = Sha256::digest(body)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&server)
+            .await;
+        let cache = tempfile::tempdir().unwrap();
+        configure(cache.path().to_path_buf(), format!("{}/", server.uri()));
+        let asset: &'static Asset = Box::leak(Box::new(Asset {
+            file: "bg.onnx",
+            sha256: Box::leak(sha.into_boxed_str()),
+            bundled: None,
+        }));
+
+        let path = tokio::task::spawn_blocking(move || wait(asset, Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(path, cache.path().join("bg.onnx"));
+        assert_eq!(std::fs::read(path).unwrap(), body);
+    }
+}
