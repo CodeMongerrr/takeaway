@@ -258,14 +258,29 @@ impl PlatformAccount {
         Box::pin(async move { work.await.map(|_| ()) })
     }
 
-    /// Opens checkout or the billing portal in the browser.
+    /// Opens checkout or the billing portal in the browser. Straight to the browser, not on the
+    /// runtime's service lane, where a sign-in can hold a slot for minutes.
     pub fn billing(&self, checkout: bool) -> BoxFuture<'static, Result<()>> {
-        let work = self.perform(if checkout {
-            Action::Checkout
+        let path = if checkout {
+            "/billing/checkout?app=takeaway"
         } else {
-            Action::BillingPortal
-        });
-        Box::pin(async move { work.await.map(|_| ()) })
+            "/billing/portal?app=takeaway"
+        };
+        let url = self
+            .platform
+            .config
+            .issuer
+            .join(path)
+            .map_err(|_| failure("Invalid billing address"));
+        let (platform, host) = (self.platform.clone(), self.host.clone());
+        Box::pin(async move {
+            host.open_url(url?).await?;
+            if checkout {
+                // Coming back to the app reads the plan again, even inside the recheck window.
+                platform.recheck_on_return();
+            }
+            Ok(())
+        })
     }
 
     fn perform(&self, action: Action) -> BoxFuture<'static, Result<Outcome>> {
@@ -278,6 +293,13 @@ impl PlatformAccount {
         provider: Option<&'static str>,
     ) -> BoxFuture<'static, Result<Outcome>> {
         let this = self.clone();
+        if matches!(action, Action::Checkout | Action::BillingPortal) {
+            let open = self.billing(action == Action::Checkout);
+            return Box::pin(async move {
+                open.await?;
+                Ok(Outcome::IdentityChanged(this.scope()))
+            });
+        }
         Box::pin(async move {
             let platform = this.platform.clone();
             let host = this.host.clone();
@@ -292,38 +314,6 @@ impl PlatformAccount {
                     }
                     Action::SignOut => platform.sign_out().await,
                     Action::RefreshAccount => platform.refresh_account().await,
-                    Action::Checkout | Action::BillingPortal => {
-                        let path = if action == Action::Checkout {
-                            "/billing/checkout?app=takeaway"
-                        } else {
-                            "/billing/portal?app=takeaway"
-                        };
-                        let url = platform
-                            .config
-                            .issuer
-                            .join(path)
-                            .map_err(|_| failure("Invalid billing address"))?;
-                        host.open_url(url).await?;
-                        if action == Action::Checkout {
-                            // Payment lands through a webhook and checkout can take a while, so
-                            // watch the plan for about 15 minutes.
-                            let plan = |account: crate::product::account::Account| {
-                                account.claims.map(|claims| (claims.plan, claims.status))
-                            };
-                            let before = plan(platform.account());
-                            tokio::spawn(async move {
-                                for _ in 0..30 {
-                                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                                    if platform.refresh_account().await.is_ok()
-                                        && plan(platform.account()) != before
-                                    {
-                                        break;
-                                    }
-                                }
-                            });
-                        }
-                        Ok(())
-                    }
                     _ => Err(failure("This isn't available yet.")),
                 }
             })?;
@@ -569,5 +559,68 @@ impl NativeServices {
             account: platform_account,
             providers,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use desktop_runtime::{Profile, Result, RuntimeHandle};
+    use futures::future::BoxFuture;
+    use zeroize::Zeroizing;
+
+    use crate::product::{host::NativeHost, platform, secure_store::SecureStore};
+
+    struct NoStore;
+
+    impl SecureStore for NoStore {
+        fn read(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn write(&self, _: String, _: Zeroizing<String>) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn remove(&self, _: String) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[gpui::test]
+    fn checkout_opens_while_the_service_lane_is_full(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("workspace.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        // A sign-in waiting on the browser and stuck cleanup hold every slot and the queue.
+        let mut held = Vec::new();
+        while let Ok(reply) = runtime.service(|_| futures::future::pending::<Result<()>>()) {
+            held.push(reply);
+        }
+        assert!(!held.is_empty());
+        let config = platform::Config {
+            issuer: "https://signin.example.com".parse().unwrap(),
+            api: "https://api.example.com".parse().unwrap(),
+            audience: String::new(),
+            client_id: "test",
+            session_lock: None,
+        };
+        let platform =
+            futures::executor::block_on(platform::Platform::new(config, Arc::new(NoStore)));
+        let host = cx.update(NativeHost::install);
+        let account = super::PlatformAccount {
+            platform,
+            runtime,
+            host,
+        };
+        let open = cx.background_executor.spawn(account.billing(true));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://signin.example.com/billing/checkout?app=takeaway")
+        );
+        futures::executor::block_on(open).unwrap();
     }
 }

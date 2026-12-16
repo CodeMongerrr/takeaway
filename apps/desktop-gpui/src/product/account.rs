@@ -75,8 +75,70 @@ pub fn open_checkout_then(cx: &mut App, on_error: impl FnOnce(String, &mut App) 
         .try_global::<crate::application_services::PlatformAccount>()
         .cloned()
     {
-        track_opening(account.billing(true), cx, on_error);
+        let open = account.billing(true);
+        let executor = cx.background_executor().clone();
+        track_opening(
+            async move {
+                open.await?;
+                executor
+                    .spawn(watch_checkout(account, executor.clone()))
+                    .detach();
+                Ok::<_, desktop_runtime::ServiceError>(())
+            },
+            cx,
+            on_error,
+        );
     }
+}
+
+/// How often, and for how long, the plan is read again once checkout opens. Coming back to
+/// the app reads it too, so a slower payment still shows.
+const PLAN_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+const PLAN_WATCH: std::time::Duration = std::time::Duration::from_secs(120);
+
+async fn watch_checkout(
+    account: crate::application_services::PlatformAccount,
+    executor: gpui::BackgroundExecutor,
+) {
+    let plan = |account: &crate::application_services::PlatformAccount| {
+        account
+            .platform
+            .account()
+            .claims
+            .map(|claims| (claims.plan, claims.status))
+    };
+    let before = plan(&account);
+    watch_plan(
+        before,
+        || executor.timer(PLAN_POLL),
+        || {
+            let refresh = account.refresh();
+            let account = account.clone();
+            async move { refresh.await.ok().map(|()| plan(&account)) }
+        },
+    )
+    .await;
+}
+
+/// Refreshes every [`PLAN_POLL`] until the plan differs from `before` or [`PLAN_WATCH`] ends.
+/// `refresh` yields the plan after a good refresh. Returns how many refreshes ran.
+async fn watch_plan<
+    P: PartialEq,
+    W: std::future::Future,
+    R: std::future::Future<Output = Option<P>>,
+>(
+    before: P,
+    mut wait: impl FnMut() -> W,
+    mut refresh: impl FnMut() -> R,
+) -> u32 {
+    let polls = (PLAN_WATCH.as_secs() / PLAN_POLL.as_secs()) as u32;
+    for poll in 1..=polls {
+        wait().await;
+        if refresh().await.is_some_and(|plan| plan != before) {
+            return poll;
+        }
+    }
+    polls
 }
 
 /// Set by an upgrade click until the browser opens, the open fails, or it times out.
@@ -408,6 +470,30 @@ pub fn set(account: Account, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_checkout_watch_stops_once_the_plan_changes_or_time_runs_out() {
+        use futures::{executor::block_on, future::ready};
+        let watch = |changes_at: u32| {
+            let mut refreshes = 0;
+            block_on(super::watch_plan(
+                "none",
+                || ready(()),
+                || {
+                    refreshes += 1;
+                    // A failed refresh in the middle keeps watching.
+                    ready(match refreshes {
+                        2 => None,
+                        n if n >= changes_at => Some("light"),
+                        _ => Some("none"),
+                    })
+                },
+            ))
+        };
+        assert_eq!(watch(3), 3);
+        // 3 s apart for 2 minutes, then it stops.
+        assert_eq!(watch(u32::MAX), 40);
+    }
+
     #[test]
     fn a_limit_refusal_reads_as_a_sentence() {
         use super::{PLAN_LIMIT, limit_message};
