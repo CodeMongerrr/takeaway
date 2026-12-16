@@ -235,6 +235,9 @@ pub enum Standing {
     PastDue,
     /// Canceled: it works until this time, the period end.
     Ending(i64),
+    /// Canceled and past its period end, or with none reported. Platform keeps naming the old
+    /// plan after a cancel, so this never reads as that plan being active.
+    Ended,
 }
 
 /// The plan as the account service reports it. The name is for display only: what the
@@ -344,10 +347,13 @@ impl Claims {
             && matches!(self.status.as_str(), "active" | "past_due" | "canceled")
     }
 
-    pub fn standing(&self) -> Option<Standing> {
+    pub fn standing(&self, now: i64) -> Option<Standing> {
         match self.status.as_str() {
             "past_due" => Some(Standing::PastDue),
-            "canceled" => self.period_end.map(Standing::Ending),
+            "canceled" => Some(match self.period_end {
+                Some(end) if end > now => Standing::Ending(end),
+                _ => Standing::Ended,
+            }),
             _ => None,
         }
     }
@@ -705,10 +711,20 @@ mod tests {
             period_end: Some(NOW),
             ..Claims::default()
         };
-        assert_eq!(status("past_due").standing(), Some(Standing::PastDue));
-        assert_eq!(status("canceled").standing(), Some(Standing::Ending(NOW)));
+        assert_eq!(status("past_due").standing(NOW), Some(Standing::PastDue));
+        assert_eq!(
+            status("canceled").standing(NOW - 1),
+            Some(Standing::Ending(NOW))
+        );
+        // Past its period end, or with none, a canceled plan has ended.
+        assert_eq!(status("canceled").standing(NOW), Some(Standing::Ended));
+        let no_end = Claims {
+            period_end: None,
+            ..status("canceled")
+        };
+        assert_eq!(no_end.standing(NOW), Some(Standing::Ended));
         for quiet in ["active", "trialing", "none"] {
-            assert_eq!(status(quiet).standing(), None);
+            assert_eq!(status(quiet).standing(NOW), None);
         }
     }
 

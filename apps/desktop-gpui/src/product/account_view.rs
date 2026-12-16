@@ -94,7 +94,7 @@ fn usage_label(key: &str, cx: &gpui::App) -> String {
         .unwrap_or_default()
 }
 
-fn date(seconds: i64) -> String {
+pub(crate) fn date(seconds: i64) -> String {
     Local
         .timestamp_opt(seconds, 0)
         .single()
@@ -739,18 +739,21 @@ impl ProductPane {
             .claims
             .as_ref()
             .map(|claims| plan_label(&claims.plan, cx));
-        let standing = claims.standing().map(|standing| match standing {
-            account::Standing::PastDue => crate::i18n::t(
-                "Your payment didn't go through. Update your card to keep your plan.",
-                cx,
-            )
-            .to_owned(),
-            account::Standing::Ending(end) => crate::i18n::tf(
-                "Your plan ends {formattedPeriodEnd}.",
-                &[("formattedPeriodEnd", &date(end))],
-                cx,
-            ),
-        });
+        let standing = claims
+            .standing(account::now())
+            .map(|standing| match standing {
+                account::Standing::PastDue => crate::i18n::t(
+                    "Your payment didn't go through. Update your card to keep your plan.",
+                    cx,
+                )
+                .to_owned(),
+                account::Standing::Ending(end) => crate::i18n::tf(
+                    "Your plan ends {formattedPeriodEnd}.",
+                    &[("formattedPeriodEnd", &date(end))],
+                    cx,
+                ),
+                account::Standing::Ended => crate::i18n::t("Your plan has ended.", cx).to_owned(),
+            });
         let now = account::now();
         let locale = crate::i18n::current_locale(cx);
         let trial_end = claims

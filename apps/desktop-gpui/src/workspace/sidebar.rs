@@ -220,6 +220,22 @@ fn upgrade_message(
         };
         return Some((line, "Upgrade"));
     }
+    // A canceled plan still names the old plan, so it says it's ending or ended instead.
+    match claims.standing(now) {
+        Some(crate::product::account::Standing::Ending(end)) => {
+            let date = crate::product::account_view::date(end);
+            let line = crate::i18n::tf_for(
+                locale,
+                "Your plan ends {formattedPeriodEnd}.",
+                &[("formattedPeriodEnd", &date)],
+            );
+            return Some((line, "Choose a plan"));
+        }
+        Some(crate::product::account::Standing::Ended) => {
+            return Some((t("Your plan has ended."), "Choose a plan"));
+        }
+        _ => {}
+    }
     // A trial refused at start never ended.
     (claims.plan == crate::product::account::NO_PLAN
         && claims.trial_available == Some(false)
@@ -725,6 +741,24 @@ mod upgrade_tests {
             ..Default::default()
         };
         assert_eq!(super::upgrade_message(&paid, now, "en"), None);
+        // Platform's cancel names the old plan with status canceled: never an active Light.
+        let canceled = Claims {
+            plan: "light".into(),
+            status: "canceled".into(),
+            period_end: Some(now + 86_400),
+            ..Default::default()
+        };
+        let (ending, action) = super::upgrade_message(&canceled, now, "en").unwrap();
+        assert!(ending.starts_with("Your plan ends "), "{ending}");
+        assert_eq!(action, "Choose a plan");
+        let over = Claims {
+            period_end: Some(now - 1),
+            ..canceled
+        };
+        assert_eq!(
+            super::upgrade_message(&over, now, "en"),
+            Some(("Your plan has ended.".into(), "Choose a plan"))
+        );
     }
 }
 
