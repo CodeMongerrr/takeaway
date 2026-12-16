@@ -586,8 +586,9 @@ impl CalendarSidebar {
         cx.spawn(async move |this, cx| {
             let result = async { reply?.receive().await }.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(saved) => {
-                    this.meetings_only = Some(saved);
+                // The watch alone sets the switch: written here too, a quick change elsewhere back
+                // to the watch's last value would never reach it.
+                Ok(_) => {
                     this.message.clear();
                     cx.notify();
                 }
