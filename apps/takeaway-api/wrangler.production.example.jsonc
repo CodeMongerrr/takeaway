@@ -32,6 +32,8 @@
     { "name": "LLM_LIMITER", "namespace_id": "3002", "simple": { "limit": 60, "period": 60 } },
   ],
   // Every ten minutes: delete Soniox files and jobs a cut-off request left behind.
+  // Runs next to Platform's D1 and Durable Objects, which each hosted admit calls 4 to 6 times in a row.
+  "placement": { "mode": "smart" },
   "triggers": { "crons": ["*/10 * * * *"] },
   "observability": { "enabled": true, "redact_query_string": true },
 }
