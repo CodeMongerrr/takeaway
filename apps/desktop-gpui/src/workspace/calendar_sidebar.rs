@@ -61,12 +61,20 @@ impl Provider {
         }
     }
 
-    pub fn visible() -> &'static [Self] {
-        if cfg!(target_os = "macos") {
+    pub fn visible() -> Vec<Self> {
+        Self::listed(crate::product::local::calendar::OUTLOOK_CALENDAR)
+    }
+
+    fn listed(outlook: bool) -> Vec<Self> {
+        let all: &[Self] = if cfg!(target_os = "macos") {
             &[Self::Google, Self::Outlook, Self::Apple]
         } else {
             &[Self::Google, Self::Outlook]
-        }
+        };
+        all.iter()
+            .copied()
+            .filter(|provider| outlook || *provider != Self::Outlook)
+            .collect()
     }
 }
 
@@ -317,7 +325,7 @@ impl CalendarSidebar {
         Self {
             runtime,
             calendars: Arc::from([]),
-            open: Provider::visible().iter().copied().collect(),
+            open: Provider::visible().into_iter().collect(),
             pending: HashMap::new(),
             apple_access: AppleAccess::NotDetermined,
             apple_pending: false,
@@ -1382,6 +1390,14 @@ impl Render for CalendarSidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outlook_is_listed_only_while_its_flag_is_on() {
+        assert!(!Provider::visible().contains(&Provider::Outlook));
+        assert!(!Provider::listed(false).contains(&Provider::Outlook));
+        assert!(Provider::listed(true).contains(&Provider::Outlook));
+        assert!(Provider::listed(false).contains(&Provider::Google));
+    }
 
     fn row(id: &str, provider: &str, source: &str, connection: &str) -> CalendarRow {
         CalendarRow {

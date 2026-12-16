@@ -57,6 +57,10 @@ pub struct CalendarService {
 pub const GOOGLE_CONNECTION: &str = "google";
 /// The one Outlook connection, the same way.
 pub const OUTLOOK_CONNECTION: &str = "outlook";
+/// Outlook is dormant (owner 12-10, hidden 12-17); set true to bring it back.
+/// While false, Outlook reads as unavailable: no sidebar row, no onboarding button, no sync.
+/// A connection made earlier is left alone on the account and its cached events stay put.
+pub const OUTLOOK_CALENDAR: bool = false;
 
 impl CalendarService {
     pub fn connection_key(provider: CalendarProviderType, connection: &str) -> String {
@@ -317,6 +321,9 @@ impl CalendarService {
 
     /// Whether an Outlook calendar is connected to the signed-in account.
     pub async fn outlook_calendar(&self) -> Result<crate::product::platform::OutlookCalendar> {
+        if !OUTLOOK_CALENDAR {
+            return Ok(crate::product::platform::OutlookCalendar::Unavailable);
+        }
         match &self.google {
             Some(platform) => platform.outlook_calendar().await,
             None => Ok(crate::product::platform::OutlookCalendar::SignIn),
@@ -875,6 +882,22 @@ fn default_window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings › Calendar lists exactly these providers, and Outlook isn't one.
+    #[test]
+    fn settings_calendar_offers_no_outlook() {
+        assert!(!takeaway_calendar::available_providers().contains(&CalendarProviderType::Outlook));
+    }
+
+    /// While the flag is off, Outlook reads as unavailable, so it is neither offered nor synced.
+    #[tokio::test]
+    async fn outlook_reads_unavailable_only_while_dormant() {
+        let outlook = CalendarService::new().outlook_calendar().await.unwrap();
+        assert_eq!(
+            outlook == crate::product::platform::OutlookCalendar::Unavailable,
+            !OUTLOOK_CALENDAR
+        );
+    }
 
     /// Synced on 14 Dec, the old month-ahead window left January empty after the 13th.
     #[test]

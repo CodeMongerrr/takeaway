@@ -205,6 +205,9 @@ impl PlatformAccount {
 
     /// Whether an Outlook calendar is connected, or offered at all.
     pub fn outlook(&self) -> BoxFuture<'static, Result<crate::product::platform::OutlookCalendar>> {
+        if !crate::product::local::calendar::OUTLOOK_CALENDAR {
+            return Box::pin(async { Ok(crate::product::platform::OutlookCalendar::Unavailable) });
+        }
         let platform = self.platform.clone();
         let runtime = self.runtime.clone();
         Box::pin(async move {
