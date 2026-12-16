@@ -18,6 +18,7 @@ pub static ASSET: takeaway_asset_download::Asset = takeaway_asset_download::Asse
         "c188d50846bff5f0",
         "1e9f7bbf1591ea25"
     ),
+    size: 5986908,
     bundled: Some(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/data/segmentation.onnx"

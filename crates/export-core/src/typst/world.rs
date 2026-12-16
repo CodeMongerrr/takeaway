@@ -33,6 +33,7 @@ pub static PRETENDARD: [Asset; 4] = [
             "ee2a738932033722",
             "cf0388c06aed1c93"
         ),
+        size: 1574352,
         bundled: Some(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/fonts/Pretendard-Regular.otf"
@@ -52,6 +53,7 @@ pub static PRETENDARD: [Asset; 4] = [
             "54745bd824446af0",
             "1e1f616b89fface0"
         ),
+        size: 1584068,
         bundled: Some(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/fonts/Pretendard-Medium.otf"
@@ -71,6 +73,7 @@ pub static PRETENDARD: [Asset; 4] = [
             "ec09302b2fc1f814",
             "7fd5b57cfc376118"
         ),
+        size: 1583704,
         bundled: Some(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/fonts/Pretendard-SemiBold.otf"
@@ -90,6 +93,7 @@ pub static PRETENDARD: [Asset; 4] = [
             "b54c6fe3c066ac61",
             "dff0bc44fca71cc7"
         ),
+        size: 1576660,
         bundled: Some(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/fonts/Pretendard-Bold.otf"
@@ -137,14 +141,29 @@ fn has_hangul(text: &str) -> bool {
     })
 }
 
-/// Pretendard when it is here or arrives in time. Without it a PDF still exports in the
-/// built-in fonts, except one with Korean text, which those can't draw.
+/// Pretendard once it is here. Until then only a PDF with Korean text, which the built-in fonts
+/// can't draw, waits for it (and fails fast when it can't arrive); any other PDF exports at once
+/// in the built-in fonts while Pretendard downloads in the background.
 fn fonts_for(content: &str) -> Result<&'static Fonts, crate::Error> {
-    match with_pretendard() {
-        Ok(fonts) => Ok(fonts),
-        Err(error) if has_hangul(content) => Err(crate::Error::Fonts(error.to_string())),
-        Err(_) => Ok(BUILT_IN.get_or_init(|| book(built_in()))),
+    if let Some(fonts) = WITH_PRETENDARD.get() {
+        return Ok(fonts);
     }
+    let here = PRETENDARD
+        .iter()
+        .all(|asset| takeaway_asset_download::locate(asset).is_some());
+    if here || has_hangul(content) {
+        match with_pretendard() {
+            Ok(fonts) => return Ok(fonts),
+            Err(error) if has_hangul(content) => {
+                return Err(crate::Error::Fonts(error.to_string()));
+            }
+            Err(_) => {}
+        }
+    }
+    for asset in &PRETENDARD {
+        takeaway_asset_download::prefetch(asset);
+    }
+    Ok(BUILT_IN.get_or_init(|| book(built_in())))
 }
 
 pub struct TypstWorld {

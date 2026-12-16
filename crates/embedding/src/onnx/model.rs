@@ -15,6 +15,7 @@ pub static ASSET: Asset = Asset {
         "cfd4486b30bdd5cb",
         "3f99fef8d1c29205"
     ),
+    size: 26543975,
     bundled: Some(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/onnx/embedding.onnx"

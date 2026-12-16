@@ -53,6 +53,7 @@ mod tests {
                 .collect();
             // upload-models.sh publishes the repository file under this name.
             assert_eq!(sha, asset.sha256, "{}", asset.file);
+            assert_eq!(bytes.len() as u64, asset.size, "{}", asset.file);
             let extension = asset.bundled.unwrap().rsplit('.').next().unwrap();
             assert_eq!(asset.file, format!("{sha}.{extension}"));
         }
