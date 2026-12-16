@@ -361,6 +361,7 @@ export async function viewPiece(
       );
     }
     if (tokens === null) await me.lost(current);
+    else await alert(env, "soniox_failed", { step: "transcript" });
   }
   return transcriptionError(
     "provider_down",
@@ -400,8 +401,26 @@ export async function runPiece(
         seconds: audio.seconds,
         ref,
         leaseMs: uploadTimeout(audio.size) + 60_000,
+        retranscribe: req.headers.get("x-takeaway-retranscribe") === "1",
       });
       id = claim.id;
+      if (claim.act === "refuse") {
+        audio.body.cancel().catch(() => {});
+        return claim.why === "busy"
+          ? transcriptionError(
+              "rate_limited",
+              429,
+              "this piece was just run, try again shortly",
+              {
+                headers: { "Retry-After": "1200" },
+              },
+            )
+          : transcriptionError(
+              "bad_request",
+              410,
+              "this piece was already transcribed and delivered; retranscribe to run it again",
+            );
+      }
       if (claim.act === "run") {
         const run = audio;
         audio = undefined;
@@ -442,9 +461,10 @@ export async function runPiece(
 }
 
 /**
- * Runs the try this request claimed: holds it, unless it re-runs work already paid for, then
- * streams it to Soniox. Undefined once Soniox has the job; else the answer for the app, with the
- * try ended in its record.
+ * Runs the try this request claimed. Platform admits every run: a paid try is held, and a free
+ * re-run of a lost piece is checked (signed in, a plan, not paused) and covered, holding nothing.
+ * Then the audio streams to Soniox. Undefined once Soniox has the job; else the answer for the
+ * app, with the run ended in its record.
  */
 async function runTry(
   req: Request,
@@ -453,25 +473,41 @@ async function runTry(
   ctx: ExecutionContext,
   userId: string,
   token: string,
-  claim: { id: string; free: boolean; hold?: string },
+  claim: { id: string; free: boolean },
 ): Promise<Response | undefined> {
   const me = user(env, userId);
-  if (!claim.free && !claim.hold) {
-    const admitted = await admitRecording(
+  // A throw may come after Platform held the try: end it by the hold's name, and the run, and
+  // tell the app to try again.
+  let admitted: Awaited<ReturnType<typeof admitRecording>>;
+  try {
+    admitted = await admitRecording(
       req,
       env,
       token,
       piece.seconds,
       claim.id,
-    ).catch(async (e) => {
-      await me.uploadFailed(claim.id);
-      throw e;
-    });
-    if (admitted && !admitted.ok) {
-      await me.uploadFailed(claim.id);
-      return refusedResponse(admitted);
-    }
-    if (!(await me.admitted(claim.id, admitted?.hold))) return undefined;
+      claim.free,
+    );
+  } catch (e) {
+    console.error("admit failed", e);
+    await me.abandon(claim.id);
+    piece.body.cancel().catch(() => {});
+    return refusedResponse({ ok: false, reason: "unavailable" });
+  }
+  if (admitted && !admitted.ok) {
+    await me.uploadFailed(claim.id);
+    return refusedResponse(admitted);
+  }
+  if (claim.free && admitted && !admitted.covered) {
+    // Platform doesn't count it as paid for: never run it free.
+    await me.uploadFailed(claim.id);
+    return refusedResponse({ ok: false, reason: "unavailable" });
+  }
+  if (!(await me.admitted(claim.id, admitted?.hold))) {
+    // The run ended while Platform held it: let go of that hold.
+    if (admitted?.hold) await me.abandon(claim.id, admitted.hold);
+    piece.body.cancel().catch(() => {});
+    return undefined;
   }
   const started = await startAtSoniox(req, piece, env, ctx, {
     reference: `${userId}/${claim.id}`,
@@ -504,15 +540,21 @@ export async function recordRoute(
   background: boolean,
 ): Promise<Response> {
   const me = user(env, claims.sub);
-  if (background && !CHUNK_KEY.test(req.headers.get("x-takeaway-chunk") ?? ""))
+  // Signed out or deleted: refused before anything is read, held or run.
+  if (!(await me.signedIn(claims))) return signIn();
+  // Before any hold, since a bad body has nothing to transcribe.
+  const bad = badUpload(req);
+  if (bad) return bad;
+  // Hosted pieces are named, so each is run and billed once whatever happens to the request.
+  if (
+    (background || env.PLATFORM) &&
+    !CHUNK_KEY.test(req.headers.get("x-takeaway-chunk") ?? "")
+  )
     return transcriptionError(
       "bad_request",
       400,
       "name the piece with x-takeaway-chunk",
     );
-  // Before any hold, since a bad body has nothing to transcribe.
-  const bad = badUpload(req);
-  if (bad) return bad;
   const piece = await readPiece(req);
   if (piece instanceof Response) return piece;
   // A named piece under Platform goes through its record: one run per piece, whoever asks.

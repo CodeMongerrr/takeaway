@@ -104,7 +104,7 @@ const blocks = (content: unknown): Block[] =>
  * turn, so the provider then reads it from cache at about a tenth of the price. An app that marks
  * its own request is left as it is.
  */
-export function scoped(body: Body) {
+export function scoped(body: Body, feature: AiFeature = "note_chat") {
   // The apps send their own instructions; this part is the one a caller cannot remove.
   const system: Block[] =
     typeof body.system === "string" && body.system
@@ -121,7 +121,8 @@ export function scoped(body: Body) {
     (list) => list.some((b) => "cache_control" in b),
   );
   body.system = system;
-  if (marked) return;
+  // Only chat sends the same transcript again; a one-shot call would pay the cache write for nothing.
+  if (marked || feature !== "note_chat") return;
   const mark = { type: "ephemeral" };
   system[system.length - 1] = {
     ...system[system.length - 1],
@@ -289,7 +290,7 @@ export async function llmRoute(
   const body = await req.json<Body>().catch(() => null);
   if (!body || typeof body !== "object" || !Array.isArray(body.messages))
     return new Response("expected a Messages API body", { status: 400 });
-  scoped(body);
+  scoped(body, featureOf(req));
   const routed = await generate(req, env, token, body);
   if (routed) return routed;
   // On this deployment's own key: held and reported here, as Platform doesn't see it.

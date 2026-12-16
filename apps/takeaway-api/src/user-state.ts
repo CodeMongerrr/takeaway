@@ -66,6 +66,7 @@ export class UserState extends DurableObject<Env> {
     seconds: number;
     ref: string;
     leaseMs: number;
+    retranscribe?: boolean;
   }) {
     return pieces.claim(this.pieces, input);
   }
@@ -77,6 +78,13 @@ export class UserState extends DurableObject<Env> {
   }
   uploadFailed(id: string) {
     return pieces.uploadFailed(this.pieces, id);
+  }
+  abandon(id: string, hold?: string) {
+    return pieces.abandon(this.pieces, id, hold);
+  }
+  /** False once this token was signed out or the account deleted. */
+  async signedIn(claims: AccessClaims) {
+    return !(await this.revoked(claims));
   }
   delivered(id: string) {
     return pieces.delivered(this.pieces, id);

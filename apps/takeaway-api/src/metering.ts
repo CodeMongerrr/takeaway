@@ -99,7 +99,9 @@ export async function admitRecording(
   quantity: number,
   /** The piece's fixed name: the same one always gets the same hold back (v0.24). */
   key?: string,
-): Promise<{ ok: true; hold?: string } | Refused | null> {
+  /** A free re-run of a piece Platform already billed: checked, covered, held nothing (v0.26). */
+  rerun = false,
+): Promise<{ ok: true; hold?: string; covered?: boolean } | Refused | null> {
   if (!env.PLATFORM) return null;
   const admit = () =>
     platform(env).admitWork(token, {
@@ -112,6 +114,7 @@ export async function admitRecording(
       provider: "soniox",
       model: env.SONIOX_MODEL || SONIOX_MODEL,
       ...(key ? { key } : {}),
+      ...(rerun ? { rerun: true } : {}),
     });
   try {
     // busy: two of this person's pieces are already held. One finishes soon, so wait here.

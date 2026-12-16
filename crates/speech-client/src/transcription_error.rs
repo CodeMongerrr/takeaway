@@ -31,7 +31,7 @@ impl TranscriptionErrorKind {
             return kind;
         }
         match status {
-            400 | 411 => Self::BadRequest,
+            400 | 410 | 411 => Self::BadRequest,
             401 | 403 => Self::SignedOut,
             402 => Self::OutOfHours,
             413 | 422 => Self::TooLong,

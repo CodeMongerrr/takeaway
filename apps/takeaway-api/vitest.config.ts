@@ -23,6 +23,9 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 const limits = new Map();
 const received = [];
 const seen = new Set();
+// Every message the queue got, repeats included, so a duplicate can't hide behind Platform's dedupe.
+const sentAll = [];
+const holds = new Map();
 const admits = new Map();
 const asked = [];
 const keys = new Set();
@@ -54,6 +57,8 @@ export class OldAppApi extends WorkerEntrypoint {
   async deleteAccount(token) { proof(token); return { status: 'deleting' }; }
   async setLimit(userId, seconds) { limits.set(userId, seconds); }
   async received(userId) { return received.filter((m) => m.userId === userId); }
+  async openHolds(userId) { return [...holds.entries()].filter(([, h]) => h.userId === userId && h.open).map(([id]) => id); }
+  async sent(userId) { return sentAll.filter((m) => m.userId === userId); }
 }
 export class AppApi extends OldAppApi {
   async admitWork(token, work) {
@@ -65,9 +70,40 @@ export class AppApi extends OldAppApi {
     const fresh = !work.key || !keys.has(userId + ' ' + work.key);
     asked.push({ userId, work, fresh });
     // A list is answered in turn, its last answer from then on.
-    if (Array.isArray(set)) return set.length > 1 ? set.shift() : set[0];
+    if (Array.isArray(set)) {
+      const next = set.length > 1 ? set.shift() : set[0];
+      if (next?.throw) {
+        // As an RPC that breaks after Platform held the piece.
+        if (next.held && work.key && !work.rerun && !keys.has(userId + ' ' + work.key)) {
+          keys.add(userId + ' ' + work.key);
+          holds.set('hold_k_' + work.key, { userId, quantity: work.quantity, open: true });
+        }
+        throw new Error(next.throw);
+      }
+      if (next?.pass) { if (!set.length || set[0] === next) admits.delete(userId); }
+      else return next;
+    }
+    // Like v0.26: a re-run is covered only under a key it already knows, and holds nothing new.
+    if (work.rerun)
+      return keys.has(userId + ' ' + work.key)
+        ? { ok: true, allowance: allowance(userId), hold: 'hold_k_' + work.key, covered: true }
+        : { ok: false, reason: 'not_covered' };
+    if (set?.throw) throw new Error(set.throw);
+    if (set) return set;
+    if (work.key && keys.has(userId + ' ' + work.key))
+      return { ok: true, allowance: allowance(userId), hold: 'hold_k_' + work.key };
+    // A new piece is held against what's left, less what's already held, two at once at most.
+    const open = [...holds.values()].filter((h) => h.userId === userId && h.open);
+    if (work.quantity !== undefined && work.key) {
+      const left = allowance(userId).remaining.transcribe_seconds - open.reduce((a, h) => a + h.quantity, 0);
+      if (work.quantity > left)
+        return { ok: false, reason: 'limit', allowance: allowance(userId), ranOut: 'transcribe_seconds',
+          resetsAt: '2027-01-01T00:00:00Z', checkoutUrl: 'http://localhost:8790/billing/checkout?app=takeaway' };
+      if (open.length >= 2) return { ok: false, reason: 'busy' };
+      holds.set('hold_k_' + work.key, { userId, quantity: work.quantity, open: true });
+    }
     if (work.key) keys.add(userId + ' ' + work.key);
-    return set ?? { ok: true, allowance: allowance(userId), ...(work.key ? { hold: 'hold_k_' + work.key } : {}) };
+    return { ok: true, allowance: allowance(userId), ...(work.key ? { hold: 'hold_k_' + work.key } : {}) };
   }
   async setAdmit(userId, answer) { admits.set(userId, answer); }
   async asked(userId) { return asked.filter((a) => a.userId === userId).map((a) => a.work); }
@@ -90,7 +126,7 @@ export class GenAppApi extends AppApi {
 export default {
   fetch() { return new Response('ok'); },
   // Like Platform's ledger: a message id it has seen is dropped as a repeat.
-  async queue(batch) { for (const m of batch.messages) { const id = m.body.userId + ' ' + m.body.id; if (!seen.has(id)) { seen.add(id); received.push(m.body); } } },
+  async queue(batch) { for (const m of batch.messages) { sentAll.push(m.body); const h = holds.get(m.body.hold); if (h && m.body.kind === 'usage') h.open = false; } for (const m of batch.messages) { const id = m.body.userId + ' ' + m.body.id; if (!seen.has(id)) { seen.add(id); received.push(m.body); } } },
 };`;
 
 export default defineConfig({

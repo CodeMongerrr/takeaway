@@ -200,8 +200,17 @@ export interface AppApiRpc {
        * `hold_k_<key>`, held, reported or expired, so a retry is never held or charged again.
        */
       key?: string;
+      /**
+       * v0.26: a free re-run of a piece Platform already billed under `key`. It runs every check but
+       * the allowance, holds and charges nothing, and answers `covered: true`; a key never billed
+       * is refused `not_covered`. Send no usage for it.
+       */
+      rerun?: boolean;
     },
-  ): Promise<{ ok: true; allowance: Allowance; hold?: string } | Refused>;
+  ): Promise<
+    | { ok: true; allowance: Allowance; hold?: string; covered?: boolean }
+    | Refused
+  >;
   /**
    * A model reply in Messages API format. Platform picks the model, holds the limits and writes
    * the ledger, so the app reports no usage for it. A refusal is an answer, never a throw.
@@ -273,7 +282,8 @@ export interface Refused {
     | "unavailable"
     | "busy"
     | "rate_limited"
-    | "no_route";
+    | "no_route"
+    | "not_covered";
   allowance?: Allowance;
   /** With `limit` and `daily_limit`, the limit that ran out. */
   ranOut?: string;
