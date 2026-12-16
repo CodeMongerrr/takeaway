@@ -3177,6 +3177,7 @@ dependencies = [
 name = "export-core"
 version = "0.1.0"
 dependencies = [
+ "asset-download",
  "chrono",
  "pulldown-cmark",
  "serde",

@@ -41,10 +41,11 @@ mod tests {
     #[test]
     fn pinned_hashes_match_the_repository_models() {
         use sha2::Digest;
-        for asset in [
+        let models = [
             &takeaway_embedding::ASSET,
             &takeaway_pyannote_local::segmentation::ASSET,
-        ] {
+        ];
+        for asset in models.into_iter().chain(&takeaway_export_core::PRETENDARD) {
             let bytes = std::fs::read(asset.bundled.unwrap()).unwrap();
             let sha: String = sha2::Sha256::digest(&bytes)
                 .iter()
@@ -52,7 +53,8 @@ mod tests {
                 .collect();
             // upload-models.sh publishes the repository file under this name.
             assert_eq!(sha, asset.sha256, "{}", asset.file);
-            assert_eq!(asset.file, format!("{sha}.onnx"));
+            let extension = asset.bundled.unwrap().rsplit('.').next().unwrap();
+            assert_eq!(asset.file, format!("{sha}.{extension}"));
         }
     }
 
