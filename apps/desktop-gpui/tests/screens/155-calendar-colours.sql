@@ -1,7 +1,8 @@
 -- More calendars, so the month grid shows each provider colour softened for the theme:
 -- all-day holiday pills and timed bars from a second calendar. All in the past, so Home's
--- Coming up and the chips the calendar captures click by position stay as they were. Each
--- has a link, since the calendar shows only meetings by default.
+-- Coming up and the chips the calendar captures click by position stay as they were. The
+-- holidays have no call link or other people, so Show only meetings (on by default) hides
+-- them; the timed ones have a link and stay.
 INSERT INTO
   calendars (id, name, enabled, provider, source, color)
 VALUES
@@ -40,7 +41,7 @@ VALUES
     date('now', 'localtime', '-5 days'),
     date('now', 'localtime', '-4 days'),
     1,
-    'https://example.com/holiday',
+    '',
     'apple'
   ),
   (
@@ -50,13 +51,13 @@ VALUES
     date('now', 'localtime', '-3 days'),
     date('now', 'localtime', '-2 days'),
     1,
-    'https://example.com/holiday',
+    '',
     'apple'
   ),
   (
     'evt-dentist',
     'cal-personal',
-    'Dentist',
+    'Coffee with Maya',
     strftime(
       '%Y-%m-%dT%H:%M:%SZ',
       'now',

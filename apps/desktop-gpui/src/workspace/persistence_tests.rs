@@ -1271,6 +1271,46 @@ fn meetings_only_hides_solo_and_holiday_events_until_turned_off() {
 }
 
 #[test]
+fn screens_fixture_holidays_hide_under_show_only_meetings() {
+    block_on(async {
+        let (_directory, runtime) = start().await;
+        runtime
+            .submit(|services| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(include_str!(
+                    "../../tests/screens/155-calendar-colours.sql"
+                )))
+                .execute(services.db.pool())
+                .await
+                .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+                Ok(())
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let mut titles = load_calendar(
+            &runtime,
+            today - chrono::Days::new(7),
+            today,
+            CancellationToken::new(),
+            crate::i18n::SOURCE_LOCALE,
+        )
+        .unwrap()
+        .receive()
+        .await
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| item.title.to_string())
+        .collect::<Vec<_>>();
+        titles.sort();
+        assert_eq!(titles, ["Coffee with Maya", "Quarter planning"]);
+        runtime.shutdown().await.unwrap();
+    });
+}
+
+#[test]
 fn sleep_gaps_append_to_the_note_metadata() {
     block_on(async {
         let (_directory, runtime) = start().await;
