@@ -164,8 +164,39 @@ pub fn render(meeting: &CanonicalMeeting) -> Result<Vec<takeaway_export_core::Tr
             ),
         });
     }
+    let has_event = meeting.session["event_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty());
     let speaker_context =
-        crate::meeting::speaker::parse_speaker_context(meeting.session["metadata_json"].as_str());
+        crate::meeting::speaker::parse_speaker_context(meeting.session["metadata_json"].as_str())
+            .or_else(|| {
+                // Same fallback as the in-app view, so exports name a one-on-one's guest too.
+                let mut invitees: Vec<RenderTranscriptHuman> = Vec::new();
+                for participant in &meeting.participants {
+                    let Some(id) = participant["human_id"].as_str().filter(|id| !id.is_empty())
+                    else {
+                        continue;
+                    };
+                    if participant["source"] == "excluded"
+                        || invitees.iter().any(|human| human.human_id == id)
+                    {
+                        continue;
+                    }
+                    let name = humans
+                        .iter()
+                        .find(|human| human.human_id == id && !human.name.is_empty())
+                        .map(|human| human.name.clone())
+                        .or_else(|| participant["display_name"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    invitees.push(RenderTranscriptHuman {
+                        human_id: id.into(),
+                        name,
+                    });
+                }
+                has_event
+                    .then(|| takeaway_transcript::SpeakerContext::calendar_call(invitees))
+                    .flatten()
+            });
     let participant_human_ids = meeting
         .participants
         .iter()
@@ -189,4 +220,48 @@ pub fn render(meeting: &CanonicalMeeting) -> Result<Vec<takeaway_export_core::Tr
         text: segment.text,
     })
     .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn export_names_a_calendar_one_on_one_guest_without_stored_context() {
+        let words = json!([
+            {"id": "w1", "text": "Hello", "start_ms": 0, "end_ms": 100, "channel": 0},
+            {"id": "w2", "text": "Hi back", "start_ms": 200, "end_ms": 300, "channel": 1},
+        ]);
+        let meeting = |event_id: &str| CanonicalMeeting {
+            version: 1,
+            session: json!({"event_id": event_id, "metadata_json": null}),
+            documents: vec![],
+            transcripts: vec![json!({
+                "words_json": words.to_string(),
+                "speaker_hints_json": "[]",
+                "started_at_ms": 1_765_000_000_000_i64,
+                "source": "batch_transcription",
+            })],
+            participants: vec![
+                json!({"human_id": "h-me", "display_name": "Jane", "source": "calendar"}),
+                json!({"human_id": "h-guest", "display_name": "Priya", "source": "calendar"}),
+            ],
+            humans: vec![
+                json!({"id": "h-me", "name": "Jane"}),
+                json!({"id": "h-guest", "name": "Priya"}),
+            ],
+            self_human_id: Some("h-me".into()),
+        };
+        let labels = |meeting: &CanonicalMeeting| {
+            render(meeting)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.speaker.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&meeting("evt-1")), ["Jane", "Priya"]);
+        assert_ne!(labels(&meeting(""))[1], "Priya");
+    }
 }

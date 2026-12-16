@@ -7,8 +7,7 @@ use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use takeaway_transcript::{
     ChannelProfile, ProvisionalSpeakerLabel, RenderTranscriptHuman, RenderTranscriptInput,
-    RenderTranscriptRequest, RenderedTranscriptSegment, SpeakerContext, SpeakerContextInterval,
-    SpeakerResolutionReason,
+    RenderTranscriptRequest, RenderedTranscriptSegment, SpeakerContext, SpeakerResolutionReason,
 };
 
 use super::model::failure;
@@ -258,26 +257,7 @@ pub async fn load_session_speaker_context(
         .into_iter()
         .map(|row| serde_json::from_value::<RenderTranscriptHuman>(row).map_err(failure))
         .collect::<Result<Vec<_>>>()?;
-    Ok(calendar_call_context(participants))
-}
-
-/// A calendar meeting recorded without capture evidence (hosted transcripts) is still a call
-/// with its invitees, so a one-on-one can name the guest.
-fn calendar_call_context(participants: Vec<RenderTranscriptHuman>) -> Option<SpeakerContext> {
-    (!participants.is_empty()).then(|| SpeakerContext {
-        intervals: vec![SpeakerContextInterval {
-            start_ms: 0,
-            end_ms: i64::MAX,
-            active_call: false,
-            calendar_call: true,
-            mic_isolated: None,
-            shared_microphone: false,
-            title: String::new(),
-            self_names: Vec::new(),
-            participants,
-        }],
-        meetings: Vec::new(),
-    })
+    Ok(SpeakerContext::calendar_call(participants))
 }
 
 pub async fn set_self_human_id(conn: &mut SqliteConnection, id: &str, now: &str) -> Result<()> {
@@ -676,7 +656,7 @@ mod tests {
             participants.extend(guests.iter().map(|(id, name)| person(id, name)));
             render_transcript_segments(
                 RenderTranscriptRequest {
-                    speaker_context: calendar_call_context(participants),
+                    speaker_context: SpeakerContext::calendar_call(participants),
                     preview: None,
                     transcripts: vec![RenderTranscriptInput {
                         started_at: Some(1_765_000_000_000),
@@ -699,7 +679,7 @@ mod tests {
         assert_eq!(standup[0].speaker_label, "Jane");
         assert_eq!(standup[1].speaker_label, "Speaker 1");
 
-        assert!(calendar_call_context(Vec::new()).is_none());
+        assert!(SpeakerContext::calendar_call(Vec::new()).is_none());
     }
 
     #[test]
