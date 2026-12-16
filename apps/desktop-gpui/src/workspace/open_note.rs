@@ -9,6 +9,8 @@ mod versions;
 
 pub use meeting_info::Clock;
 pub(crate) use meeting_info::description as event_description;
+#[cfg(test)]
+pub(crate) use meeting_info::description_links as event_description_links;
 pub(crate) use summary::{SummaryEvent, SummaryJobs};
 
 use std::{

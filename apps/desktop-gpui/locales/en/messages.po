@@ -1900,6 +1900,12 @@ msgstr "Your account works. Use on-device or your own key, or pick a plan."
 msgid "Recording paused {range} (Mac was asleep)"
 msgstr "Recording paused {range} (Mac was asleep)"
 
+msgid "Open note"
+msgstr "Open note"
+
+msgid "Could not change this setting. Try again."
+msgstr "Could not change this setting. Try again."
+
 msgid "Show only meetings"
 msgstr "Show only meetings"
 

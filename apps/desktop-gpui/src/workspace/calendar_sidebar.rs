@@ -339,13 +339,13 @@ impl CalendarSidebar {
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
-        self.load_meetings_only(cx);
         self.refresh_apple(cx);
         self.refresh_google(cx);
         self.refresh_outlook(cx);
         self.watch_cancel.cancel();
         self.watch_cancel = CancellationToken::new();
         let cancel = self.watch_cancel.clone();
+        self.load_meetings_only(cancel.clone(), cx);
         let reply = self.runtime.watch_query(CALENDAR_QUERY.into(), vec![]);
         cx.spawn(async move |this, cx| {
             let mut watch = match async { reply?.receive().await }.await {
@@ -542,20 +542,36 @@ impl CalendarSidebar {
         .detach();
     }
 
-    fn load_meetings_only(&mut self, cx: &mut Context<Self>) {
+    /// Follows the stored setting while the panel is open, so the switch never saves against a
+    /// stale base.
+    fn load_meetings_only(&mut self, cancel: CancellationToken, cx: &mut Context<Self>) {
         let reply = settings::watch(&self.runtime);
         cx.spawn(async move |this, cx| {
-            let Ok(watch) = async { reply?.receive().await }.await else {
+            let Ok(mut watch) = async { reply?.receive().await }.await else {
                 return;
             };
-            let setting = settings::decode(&watch.snapshots.borrow().rows)
-                .ok()
-                .and_then(|mut snapshot| snapshot.remove(MEETINGS_ONLY));
+            while !cancel.is_cancelled() && watch.terminal_error().is_none() {
+                let setting = settings::decode(&watch.snapshots.borrow_and_update().rows)
+                    .ok()
+                    .and_then(|mut snapshot| snapshot.remove(MEETINGS_ONLY));
+                let updated = this.update(cx, |this, cx| {
+                    this.meetings_only = setting;
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+                match select(
+                    watch.snapshots.changed().boxed(),
+                    cancel.cancelled().boxed(),
+                )
+                .await
+                {
+                    Either::Left((Ok(()), _)) => {}
+                    _ => break,
+                }
+            }
             let _ = watch.unsubscribe().await;
-            let _ = this.update(cx, |this, cx| {
-                this.meetings_only = setting;
-                cx.notify();
-            });
         })
         .detach();
     }
@@ -572,11 +588,15 @@ impl CalendarSidebar {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(saved) => {
                     this.meetings_only = Some(saved);
+                    this.message.clear();
                     cx.notify();
                 }
+                // The watch puts the switch back to what is stored.
                 Err(error) => {
-                    this.message = format!("Could not update the calendar: {error}");
-                    this.load_meetings_only(cx);
+                    tracing::warn!(%error, "meetings-only setting not saved");
+                    this.message =
+                        crate::i18n::t("Could not change this setting. Try again.", cx).into();
+                    cx.notify();
                 }
             });
         })
@@ -1433,7 +1453,7 @@ mod tests {
             move |_, cx| {
                 let sync = cx.new(|_| CalendarSync::new());
                 let mut view = CalendarSidebar::new(view_runtime, sync, cx);
-                view.load_meetings_only(cx);
+                view.load_meetings_only(CancellationToken::new(), cx);
                 view
             },
         );
@@ -1491,6 +1511,27 @@ mod tests {
         window.press(switch);
         settle(true);
         assert_eq!(stored().as_deref(), Some("true"));
+
+        // A change made elsewhere reaches the open switch.
+        let changed = runtime.clone();
+        futures::executor::block_on(
+            changed
+                .submit(|services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "UPDATE app_settings SET value_json = 'false' WHERE id = 'calendar_meetings_only'"
+                                .into(),
+                            vec![],
+                        )
+                        .await
+                        .map_err(|error| desktop_runtime::ServiceError::Failed(error.to_string().into()))
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        settle(false);
 
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }

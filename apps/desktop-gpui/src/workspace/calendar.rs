@@ -3566,6 +3566,22 @@ mod tests {
         );
         assert!(open_note("ev-invite"));
         assert!(!open_note("ev-trip"));
+        // The trip's description link is clickable and opens the full URL.
+        let description = window.update_view(|view, _, _| {
+            view.page
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .find(|item| &*item.id == "ev-trip")
+                .unwrap()
+                .description
+                .to_string()
+        });
+        let (shown, links) = super::super::open_note::event_description_links(&description);
+        assert_eq!(links.len(), 1);
+        assert_eq!(&shown[links[0].0.clone()], "air.example/k7q");
+        assert_eq!(links[0].1, "https://air.example/k7q");
         let tree = window.draw_tree();
         assert!(tree.try_find(Role::Button, "Add to folder").is_none());
         assert!(

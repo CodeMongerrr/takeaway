@@ -177,8 +177,8 @@ pub fn summary_ready_for_locale(
         .build()
 }
 
-/// The wake banner's button that resumes recording into the same note; clicking the banner
-/// itself opens the note.
+/// The wake banner's button that resumes recording into the same note; its Open note
+/// button and the banner itself open the note.
 const RESUME_LABEL: Option<&'static str> = Some("Resume recording");
 const RESUME_PREFIX: &str = "resume-after-sleep:";
 
@@ -208,6 +208,11 @@ fn stopped_for_sleep_with(session: &SessionId, resume: Option<&'static str>) -> 
             locale,
             resume.unwrap_or("Open Takeaway"),
         ))
+        .footer(NotificationFooter {
+            text: String::new(),
+            action_label: crate::i18n::t_static(locale, "Open note").to_owned(),
+            icon: None,
+        })
         .build()
 }
 
@@ -426,14 +431,15 @@ pub fn respond(action: Action, context: &NotificationContext) -> (bool, Step) {
                 listen: Some(true),
             },
         ),
-        (Action::Footer, _) => (
-            false,
-            if triggers.is_empty() {
-                Step::Nothing
-            } else {
-                Step::Ignore(triggers)
-            },
-        ),
+        (Action::Footer, _) => match source {
+            // The wake banner's Open note button.
+            Some(NotificationSource::Session { session_id }) => (
+                true,
+                Step::OpenSession(SessionId(session_id.as_str().into())),
+            ),
+            _ if triggers.is_empty() => (false, Step::Nothing),
+            _ => (false, Step::Ignore(triggers)),
+        },
         (Action::Dismiss | Action::Timeout, _) => (false, Step::Nothing),
     }
 }
@@ -684,7 +690,19 @@ mod tests {
         assert_eq!(shipped.action_label.as_deref(), Some("Resume recording"));
         assert_eq!(
             respond(Action::Accept, &context(&shipped)),
-            (true, Step::Resume(session))
+            (true, Step::Resume(session.clone()))
+        );
+        // Its second button opens the note without recording.
+        assert_eq!(
+            shipped
+                .footer
+                .as_ref()
+                .map(|footer| footer.action_label.as_str()),
+            Some("Open note")
+        );
+        assert_eq!(
+            respond(Action::Footer, &context(&shipped)),
+            (true, Step::OpenSession(session))
         );
     }
 }
