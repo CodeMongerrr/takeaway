@@ -177,8 +177,9 @@ fn main() -> anyhow::Result<()> {
                     let mut wake = desktop_gpui::platform::wake::receiver();
                     let mut animating = true;
                     loop {
-                        // The recording icon animates; otherwise sleep until a wake, with a
-                        // slow fallback for anything that changes without one.
+                        // The recording icon animates, and Linux pumps GTK for the tray here;
+                        // otherwise sleep until a wake, with a slow fallback for anything that
+                        // changes without one.
                         let period = if animating { 100 } else { 1_000 };
                         let timer = cx
                             .background_executor()
@@ -219,10 +220,12 @@ fn main() -> anyhow::Result<()> {
                                 cx,
                             );
                             events.poll(&mut handles, &tray, main, cx);
+                            // shortcut: Linux keeps 100 ms while a tray exists; wire glib to
+                            // wake() if idle CPU on Linux matters.
                             animating = matches!(
                                 tray.icon,
                                 desktop_gpui::platform::tray::TrayIcon::Recording(_)
-                            );
+                            ) || (cfg!(target_os = "linux") && handles.tray.is_some());
                             false
                         });
                         if done {

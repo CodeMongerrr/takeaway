@@ -26,9 +26,11 @@ pub fn wake() {
 }
 
 /// Called by the tick before it reads state, so a change made after this wakes it again.
+/// Drains first: a wake landing between the two steps is then either drained (and its change
+/// read by this tick) or sent fresh, never left as a stale PENDING that mutes later wakes.
 pub fn clear(receiver: &mut UnboundedReceiver<()>) {
-    PENDING.store(false, Ordering::Release);
     while receiver.try_recv().is_ok() {}
+    PENDING.store(false, Ordering::Release);
 }
 
 #[cfg(test)]
