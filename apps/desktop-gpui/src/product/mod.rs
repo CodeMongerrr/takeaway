@@ -2,7 +2,7 @@ pub mod account;
 mod account_view;
 pub mod art;
 pub mod assets;
-mod controls;
+pub(crate) mod controls;
 mod dictation_shortcut;
 pub mod host;
 mod insights;

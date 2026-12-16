@@ -180,6 +180,10 @@ fn main() {
         capture(&mut cx, window, &out, "invite");
         return;
     }
+    if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("calendar-sleep") {
+        calendar_sleep(&mut cx, window, &runtime, &out);
+        return;
+    }
     if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("zoom") {
         zoom(&mut cx, window, &out);
         return;
@@ -3015,4 +3019,63 @@ fn press(cx: &mut HeadlessAppContext, window: AnyWindowHandle, x: f32, y: f32) {
         cx.run_until_parked();
     }
     settle(cx);
+}
+
+/// A solo event's popover, the Show only meetings switch, and a note with a sleep gap.
+fn calendar_sleep(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<ApplicationView>,
+    runtime: &RuntimeHandle,
+    out: &std::path::Path,
+) {
+    script(
+        runtime,
+        "INSERT INTO events (id, calendar_id, title, started_at, ended_at, is_all_day, description, provider) VALUES
+           ('evt-flight', 'cal-work', 'Flight to Lisbon',
+             strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+2 days', 'start of day', '+9 hours'),
+             strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+2 days', 'start of day', '+12 hours'), 0,
+             'Booking ref K7Q2LM. Check in at https://checkin.example-air.com/manage-booking/K7Q2LM?lastName=Rivera&lang=en before you leave.',
+             'apple');
+         INSERT INTO app_settings (id, value_json) VALUES ('calendar_meetings_only', 'false');",
+    );
+    open(cx, window, Route::Calendar);
+    let flight = (chrono::Utc::now().date_naive() + chrono::Days::new(2))
+        .and_hms_opt(9, 0, 0)
+        .unwrap()
+        .and_utc()
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    if let Some(cell) = calendar_cell(flight) {
+        // The second chip; a seeded event starts earlier that day.
+        click(cx, window, cell.0 + 46., cell.1 + 62.);
+        capture(cx, window, out, "calendar-popover");
+        type_text(cx, window, &["escape"]);
+    }
+    // Back to the default: the switch on, the flight hidden.
+    script(
+        runtime,
+        "DELETE FROM app_settings WHERE id = 'calendar_meetings_only';",
+    );
+    open(cx, window, Route::Empty);
+    open(cx, window, Route::Calendar);
+    capture(cx, window, out, "calendar-meetings-only");
+    let local = |hour, minute| {
+        chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(hour, minute, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .unwrap()
+            .to_utc()
+    };
+    let reply = desktop_gpui::meeting::automation::record_sleep_gap(
+        runtime,
+        SessionId("s-sync".into()),
+        local(18, 42),
+        local(18, 47),
+    )
+    .unwrap();
+    futures::executor::block_on(reply.receive()).unwrap();
+    open(cx, window, Route::Session(SessionId("s-sync".into())));
+    capture(cx, window, out, "note-sleep");
 }

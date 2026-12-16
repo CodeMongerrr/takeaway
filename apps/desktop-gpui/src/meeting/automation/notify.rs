@@ -177,9 +177,9 @@ pub fn summary_ready_for_locale(
         .build()
 }
 
-/// The wake banner's button that resumes recording into the same note. Held until its
-/// wording is approved; while `None` the banner keeps "Open Takeaway" and only opens the note.
-const RESUME_LABEL: Option<&'static str> = None;
+/// The wake banner's button that resumes recording into the same note; clicking the banner
+/// itself opens the note.
+const RESUME_LABEL: Option<&'static str> = Some("Resume recording");
 const RESUME_PREFIX: &str = "resume-after-sleep:";
 
 /// Sleep ended a recording; on wake this says so, and that what was recorded is kept.
@@ -198,7 +198,7 @@ fn stopped_for_sleep_with(session: &SessionId, resume: Option<&'static str>) -> 
         .title(crate::i18n::t_static(locale, "Recording stopped"))
         .message(crate::i18n::t_static(
             locale,
-            "Your computer went to sleep, so the recording stopped. What was recorded is saved.",
+            "Your Mac went to sleep. What was recorded is saved.",
         ))
         .timeout(BRIEF)
         .source(NotificationSource::Session {
@@ -679,11 +679,12 @@ mod tests {
             respond(Action::Confirm, &context(&resume)),
             (true, Step::OpenSession(session.clone()))
         );
-        // Until the button's wording is approved, the shipped banner never starts recording.
+        // The shipped banner's button says so and resumes.
         let shipped = stopped_for_sleep(&session);
+        assert_eq!(shipped.action_label.as_deref(), Some("Resume recording"));
         assert_eq!(
             respond(Action::Accept, &context(&shipped)),
-            (true, Step::OpenSession(session))
+            (true, Step::Resume(session))
         );
     }
 }

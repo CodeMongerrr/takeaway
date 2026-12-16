@@ -36,6 +36,32 @@ use crate::{
     product::settings::{self, Snapshot},
 };
 
+/// Appends `{from, to}` to the note's `sleep_gaps`, which the note shows as a paused line.
+pub fn record_sleep_gap(
+    runtime: &RuntimeHandle,
+    session: SessionId,
+    from: chrono::DateTime<Utc>,
+    to: chrono::DateTime<Utc>,
+) -> Result<desktop_runtime::Reply<()>> {
+    let at = |time: chrono::DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (from, to) = (at(from), at(to));
+    runtime.submit(move |services| async move {
+        services
+            .executor
+            .execute(
+                "UPDATE sessions SET metadata_json = json_insert(
+                    CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
+                    '$.sleep_gaps[#]', json_object('from', ?2, 'to', ?3))
+                 WHERE id = ?1 AND deleted_at IS NULL"
+                    .into(),
+                vec![json!(session.0), json!(from), json!(to)],
+            )
+            .await
+            .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+        Ok(())
+    })
+}
+
 const REMINDER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What the OS reports to the app.
@@ -120,8 +146,8 @@ pub struct MeetingAutomation {
     detection_timer: Option<Task<()>>,
     reminders: Reminders,
     prompting: bool,
-    /// The recording sleep stopped, to mention on wake.
-    stopped_for_sleep: Option<SessionId>,
+    /// The recording sleep stopped and when, to mention on wake and mark in the note.
+    stopped_for_sleep: Option<(SessionId, chrono::DateTime<Utc>)>,
     triggers: Vec<String>,
     live: bool,
     window_active: bool,
@@ -307,12 +333,18 @@ impl MeetingAutomation {
             Signal::Sleep(asleep) => {
                 cx.emit(Observed::Sleep(asleep));
                 if asleep && self.capturing(cx) {
-                    self.stopped_for_sleep = Self::capture(cx).and_then(|(_, session)| session);
+                    self.stopped_for_sleep = Self::capture(cx)
+                        .and_then(|(_, session)| session)
+                        .map(|session| (session, Utc::now()));
                     // Rejoining the call after wake must raise the detection prompt again.
                     self.detection.forget_cooldowns();
                     cx.emit(Request::Stop);
-                } else if !asleep && let Some(session) = self.stopped_for_sleep.take() {
+                } else if !asleep && let Some((session, slept)) = self.stopped_for_sleep.take() {
                     self.post(notify::stopped_for_sleep(&session));
+                    if let Err(error) = record_sleep_gap(&self.runtime, session, slept, Utc::now())
+                    {
+                        tracing::warn!(%error, "sleep gap not recorded");
+                    }
                 }
             }
             Signal::Notification(key, action) => self.notification_action(key, action, cx),

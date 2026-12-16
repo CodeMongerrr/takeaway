@@ -67,6 +67,32 @@ impl Clock {
     }
 }
 
+impl Clock {
+    /// One "Recording paused 6:42–6:47 PM (Mac was asleep)" per gap in the note's metadata.
+    pub(super) fn sleep_gaps(&self, metadata_json: &str, locale: &str) -> Vec<String> {
+        let metadata: Value = serde_json::from_str(metadata_json).unwrap_or_default();
+        metadata["sleep_gaps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|gap| {
+                let from = self.format(parse_time(gap["from"].as_str()?)?, false);
+                let to = self.format(parse_time(gap["to"].as_str()?)?, false);
+                // "6:42–6:47 PM" when both share AM or PM.
+                let from = match (from.split_once(' '), to.split_once(' ')) {
+                    (Some((time, start)), Some((_, end))) if start == end => time.to_owned(),
+                    _ => from,
+                };
+                Some(crate::i18n::tf_for(
+                    locale,
+                    "Recording paused {range} (Mac was asleep)",
+                    &[("range", &format!("{from}\u{2013}{to}"))],
+                ))
+            })
+            .collect()
+    }
+}
+
 fn parse_time(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .map(|date| date.with_timezone(&Utc))
@@ -1534,14 +1560,30 @@ fn round_button(id: &'static str, path: &'static str, colors: Theme) -> gpui::St
         )
 }
 
-fn description(text: &str, colors: Theme) -> impl IntoElement {
+/// A link as one short line: no scheme, cut to 40 characters. Clicking opens the full URL.
+fn short_link(url: &str) -> String {
+    let bare = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    if bare.chars().count() <= 40 {
+        return bare.to_owned();
+    }
+    bare.chars().take(39).chain(['\u{2026}']).collect()
+}
+
+pub(crate) fn description(text: &str, colors: Theme) -> impl IntoElement {
     let parts = description_parts(text);
     let mut runs = Vec::new();
     let mut links = Vec::new();
     let mut flat = String::new();
     for (part, link) in parts {
         let start = flat.len();
-        flat.push_str(&part);
+        flat.push_str(&if link {
+            short_link(&part)
+        } else {
+            part.clone()
+        });
         if link {
             links.push((start..flat.len(), part.clone()));
         }
@@ -1753,6 +1795,44 @@ mod tests {
         );
         // An exact name match needs no `Add "…"` row.
         assert_eq!(names("mark", &[]), [("mark".into(), "Mark".into())]);
+    }
+
+    #[test]
+    fn links_show_as_one_short_line() {
+        assert_eq!(short_link("https://meet.example/x"), "meet.example/x");
+        assert_eq!(
+            short_link("https://checkin.example-air.com/manage-booking/K7Q2LM?lastName=Rivera"),
+            "checkin.example-air.com/manage-booking/\u{2026}"
+        );
+    }
+
+    #[test]
+    fn sleep_gaps_read_in_local_time() {
+        let clock = Clock {
+            use_24_hour_time: false,
+            timezone: Some(chrono_tz::America::New_York),
+        };
+        let metadata = r#"{"speaker_context":{},"sleep_gaps":[
+            {"from":"2026-12-16T23:42:00Z","to":"2026-12-16T23:47:00Z"},
+            {"from":"2026-12-16T16:58:00Z","to":"2026-12-16T17:03:00Z"},
+            {"from":"bad","to":"2026-12-16T17:03:00Z"}]}"#;
+        assert_eq!(
+            clock.sleep_gaps(metadata, "en"),
+            [
+                "Recording paused 6:42\u{2013}6:47 PM (Mac was asleep)",
+                "Recording paused 11:58 AM\u{2013}12:03 PM (Mac was asleep)",
+            ]
+        );
+        let clock = Clock {
+            use_24_hour_time: true,
+            ..clock
+        };
+        assert_eq!(
+            clock.sleep_gaps(metadata, "en")[0],
+            "Recording paused 18:42\u{2013}18:47 (Mac was asleep)"
+        );
+        assert!(clock.sleep_gaps("{}", "en").is_empty());
+        assert!(clock.sleep_gaps("not json", "en").is_empty());
     }
 
     #[test]

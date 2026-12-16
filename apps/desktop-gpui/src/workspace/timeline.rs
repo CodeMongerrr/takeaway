@@ -16,14 +16,30 @@ use super::mutations::failure;
 
 const UPCOMING_WINDOW_MS: i64 = 5 * 60 * 1000;
 
-/// With `calendar_meetings_only` on (the default), only events with a call link or someone
-/// besides you: `participants_json` holds the organizer and the other attendees.
+/// An event is a meeting with a call link or someone besides you: `participants_json` holds
+/// the organizer and the other attendees.
+macro_rules! is_meeting {
+    ($e:literal) => {
+        concat!(
+            "(",
+            $e,
+            ".meeting_link <> ''
+            OR (json_valid(",
+            $e,
+            ".participants_json) AND json_array_length(",
+            $e,
+            ".participants_json) >= 2))"
+        )
+    };
+}
+pub(super) use is_meeting;
+
+/// With `calendar_meetings_only` on (the default), only meetings.
 macro_rules! meetings_only {
     ($e:literal) => {
         concat!(
             "(COALESCE((SELECT value_json FROM app_settings WHERE id = 'calendar_meetings_only'),'true') <> 'true'
-            OR ", $e, ".meeting_link <> ''
-            OR (json_valid(", $e, ".participants_json) AND json_array_length(", $e, ".participants_json) >= 2))"
+            OR ", is_meeting!($e), ")"
         )
     };
 }
