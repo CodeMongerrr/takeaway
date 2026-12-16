@@ -4405,6 +4405,9 @@ impl CaptureService {
             .unwrap_or_else(|_| std::env::temp_dir().join("takeaway-meeting-capture"));
         let meeting_runtime = MeetingRuntime::new(staging_root);
         let meeting_router = MeetingAudioRouter::new(audio, meeting_runtime.clone());
+        let sweeper = meeting_router.clone();
+        // Raw audio a crash left behind; nothing records yet, so every staged capture is an orphan.
+        std::thread::spawn(move || drop(sweeper.sweep_staging()));
 
         // Weak sender: the router is owned by the worker, so a strong sender would prevent the
         // command channel from closing when the last `CaptureService` handle drops.

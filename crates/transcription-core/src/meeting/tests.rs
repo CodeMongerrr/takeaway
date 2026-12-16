@@ -1023,3 +1023,31 @@ fn signing_in_ends_unconfirmed_local_and_extension_starts_before_audio_opens() {
     assert!(!runtime.is_current(&unlinked_ext));
     assert!(runtime.active().is_none());
 }
+
+#[tokio::test]
+async fn the_router_sweep_removes_orphaned_staging_but_spares_active_and_unadopted_captures() {
+    let (_dir, _audio, router) = router(FakeEngine::default());
+    let runtime = router.runtime().clone();
+    let root = runtime.staging_root().to_path_buf();
+    let ended = runtime.begin("acct", "ended", LifecycleOwner::App).unwrap();
+    router.open_capture(config(None)).unwrap();
+    router.finish_capture(&ended, CaptureEndReason::UserStopped);
+    let active = runtime.begin("acct", "active", LifecycleOwner::App).unwrap();
+    router.open_capture(config(None)).unwrap();
+    // A crashed run's capture: on disk, owned by no route.
+    let orphan = CaptureIdentity {
+        account_id: "acct".into(),
+        session_id: "gone".into(),
+        capture_id: "orphan".into(),
+    };
+    staging::create_staging_dir(&root, &orphan).unwrap();
+
+    assert_eq!(router.sweep_staging(), vec!["orphan".to_string()]);
+    assert!(root.join(&ended.capture_id).is_dir(), "awaiting adoption");
+    assert!(root.join(&active.capture_id).is_dir(), "still recording");
+    assert!(!root.join("orphan").exists());
+
+    assert_eq!(router.adopt("ended"), 1);
+    assert!(!root.join(&ended.capture_id).exists());
+    assert!(root.join(&active.capture_id).is_dir());
+}
