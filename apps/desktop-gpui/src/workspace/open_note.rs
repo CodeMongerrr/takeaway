@@ -87,6 +87,8 @@ pub struct NoteView {
     batch: Option<Job>,
     /// Whether the open note has content, read when the note menu opens.
     menu_note_content: bool,
+    /// The memo editor had focus when the skeleton hid it; it gets focus back once details arrive.
+    refocus_memo: bool,
     /// Subscriptions owned by the active `TranscriptView` (Resume recording and draft-state observer).
     transcript_events: Vec<Subscription>,
     /// Cached `(has_blocking_drafts, edit_mode)` from `self.transcript` so the Transcript tab stays
@@ -582,6 +584,7 @@ impl NoteView {
             audio: None,
             batch: None,
             menu_note_content: false,
+            refocus_memo: false,
             transcript_events: Vec::new(),
             transcript_state: (false, false),
             player: None,
@@ -3474,6 +3477,14 @@ impl Render for NoteView {
         let compact_folder = self.compact_folder;
         let entity = cx.entity().downgrade();
         let pending = self.details_pending();
+        // Hiding the body drops the memo editor's focus, which a freshly opened note starts with.
+        if let Some(memo) = self.memo_editor().map(|memo| memo.focus_handle(cx)) {
+            if pending {
+                self.refocus_memo |= memo.is_focused(window);
+            } else if std::mem::take(&mut self.refocus_memo) {
+                window.defer(cx, move |window, cx| memo.focus(window, cx));
+            }
+        }
         let ready = self.current.is_some() && !self.loading && !pending;
         let tabs = self.tabs();
         let current = current_tab(self.view.as_ref(), self.mode == SessionMode::Active, &tabs);
