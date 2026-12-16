@@ -1,5 +1,7 @@
 import {
   createExecutionContext,
+  runDurableObjectAlarm,
+  runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
@@ -723,10 +725,10 @@ describe("routes", () => {
       auth: "Bearer ant_test",
       key: null,
     });
-    // No training on meeting data, whatever the app sent.
+    // Anthropic alone, and no training on meeting data, whatever the app sent.
     expect(provider).toEqual({
-      order: ["anthropic"],
-      allow_fallbacks: true,
+      only: ["anthropic"],
+      allow_fallbacks: false,
       data_collection: "deny",
     });
   });
@@ -1726,7 +1728,7 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect(await usage("usr_fetch_once", 2)).toEqual([[KEY, 60, hold]]);
   });
 
-  it("bill nothing when Soniox never finished in time, then bill the retry once", async () => {
+  it("bill nothing when Soniox never finished in time, then hold and bill the retry anew under .r1", async () => {
     const start = Date.now();
     let late = 0;
     vi.spyOn(Date, "now").mockImplementation(() => start + late);
@@ -1735,10 +1737,59 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     vi.restoreAllMocks();
     fakeSoniox(60);
     expect((await keyed("usr_timeout")).status).toBe(200);
+    // The first try is finished, so re-admitting its key would hold nothing (v0.25).
+    expect(await platform.asked("usr_timeout")).toMatchObject([
+      { key: KEY },
+      { key: `${KEY}.r1` },
+    ]);
     expect(await usage("usr_timeout", 3)).toEqual([
       [`${KEY}:0`, 0, hold],
-      [KEY, 60, hold],
+      [`${KEY}.r1`, 60, `hold_k_${KEY}.r1`],
     ]);
+  });
+
+  it("give each try after a failed one its own key, and keep it for lost answers", async () => {
+    for (const step of ["create", "create"]) {
+      // Soniox refuses the job, so nothing ran and each try ends at zero.
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+        new URL(String(input)).pathname === "/v1/files"
+          ? Response.json({ id: "file_1" })
+          : new Response(step, { status: 500 }),
+      );
+      expect((await keyed("usr_tries")).status).toBe(502);
+      vi.restoreAllMocks();
+    }
+    fakeSoniox(60);
+    expect((await keyed("usr_tries")).status).toBe(200);
+    // The answer was lost, so the app sends it once more.
+    expect((await keyed("usr_tries")).status).toBe(200);
+    expect(
+      (await platform.asked("usr_tries")).map((w) => (w as { key: string }).key),
+    ).toEqual([KEY, `${KEY}.r1`, `${KEY}.r2`, `${KEY}.r2`]);
+    expect(await usage("usr_tries", 4)).toEqual([
+      [`${KEY}:0`, 0, hold],
+      [`${KEY}.r1:0`, 0, `hold_k_${KEY}.r1`],
+      [`${KEY}.r2`, 60, `hold_k_${KEY}.r2`],
+    ]);
+  });
+
+  it("forget a piece's tries after a week, and keep a sign-out until it expires", async () => {
+    const stub = env.USERS.get(env.USERS.idFromName("usr_prune")) as any;
+    await stub.attemptKey(KEY);
+    await stub.attemptEnded(KEY, KEY);
+    expect(await stub.attemptKey("chunk_other")).toBe("chunk_other");
+    await runInDurableObject(stub, async (_o, state) => {
+      await state.storage.put("chunk:chunk_old", { n: 1, zeroed: true, at: Date.now() - 8 * 86_400_000 });
+    });
+    await stub.setRevocation({ signedOutAt: 1, sids: [] });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, async (_o, state) => {
+      expect(await state.storage.get("chunk:chunk_old")).toBeUndefined();
+      // KEY's ended try is still remembered, and the sign-out stands.
+      expect(await state.storage.get("revocation")).toBeDefined();
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+    expect(await stub.attemptKey(KEY)).toBe(`${KEY}.r1`);
   });
 
   it("bill once when the same piece arrives twice at once", async () => {

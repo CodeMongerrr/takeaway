@@ -71,6 +71,16 @@ const JWKS_REFETCH_MS = 60_000;
  * longest is 110, leaving room for the suffixes below within Platform's 120.
  */
 const CHUNK_KEY = /^chunk_[\w.:-]{1,104}$/;
+// A try's `.rN` keeps it within Platform's 120 for any N under a million.
+
+/** The latest try of one piece, by its key. */
+interface Attempt {
+  n: number;
+  zeroed: boolean;
+  at: number;
+}
+/** Past any retry of a piece, the app's 5 included, so its tries can be forgotten. */
+const ATTEMPT_TTL_MS = 7 * 86_400_000;
 
 /** A request's share of a pool, kept from admission until its usage is on the ledger. */
 interface Hold {
@@ -117,14 +127,54 @@ export class UserState extends DurableObject<Env> {
   private cached?: { allowance: Allowance; at: number };
 
   async setRevocation(r: Revocation) {
-    await this.ctx.storage.put("revocation", r);
     // Last call wins. Tokens live 10 minutes, so after 15 the record has nothing left to refuse.
-    await this.ctx.storage.setAlarm(Date.now() + REVOCATION_TTL_SECONDS * 1000);
+    const until = Date.now() + REVOCATION_TTL_SECONDS * 1000;
+    await this.ctx.storage.put({ revocation: r, revocationUntil: until });
+    await this.ctx.storage.setAlarm(until);
   }
 
+  /** Expires the sign-out record and forgets pieces' tries past any retry. The tombstone stays. */
   async alarm() {
-    // Only the sign-out record expires. The deletion tombstone stays for good.
-    await this.ctx.storage.delete("revocation");
+    const now = Date.now();
+    const until = await this.ctx.storage.get<number>("revocationUntil");
+    // A record from before revocationUntil was kept expires on its first alarm, as it always did.
+    if (!until || until <= now)
+      await this.ctx.storage.delete(["revocation", "revocationUntil"]);
+    const tries = await this.ctx.storage.list<Attempt>({ prefix: "chunk:" });
+    const old = [...tries].filter(([, t]) => t.at < now - ATTEMPT_TTL_MS);
+    for (let i = 0; i < old.length; i += 128)
+      await this.ctx.storage.delete(old.slice(i, i + 128).map(([name]) => name));
+    if (tries.size > old.length)
+      await this.ctx.storage.setAlarm(
+        Math.min(until && until > now ? until : Infinity, now + 86_400_000),
+      );
+    else if (until && until > now) await this.ctx.storage.setAlarm(until);
+  }
+
+  /**
+   * The Platform key to hold this try of a piece under. A try ended with a zero report is finished
+   * (v0.25: re-admitting its key holds nothing), so the next one runs as `<key>.r1`, `.r2`, ...
+   * Any other repeat, a lost answer or the same piece twice at once, reuses the try's key, so
+   * it is held and billed once.
+   */
+  async attemptKey(key: string): Promise<string> {
+    const name = `chunk:${key}`;
+    const last = await this.ctx.storage.get<Attempt>(name);
+    const n = !last ? 0 : last.zeroed ? last.n + 1 : last.n;
+    if (!last || last.zeroed) {
+      await this.ctx.storage.put(name, { n, zeroed: false, at: Date.now() });
+      if ((await this.ctx.storage.getAlarm()) === null)
+        await this.ctx.storage.setAlarm(Date.now() + 86_400_000);
+    }
+    return n ? `${key}.r${n}` : key;
+  }
+
+  /** The try `attempt` of `key` was ended with a zero report. */
+  async attemptEnded(key: string, attempt: string) {
+    const name = `chunk:${key}`;
+    const last = await this.ctx.storage.get<Attempt>(name);
+    if (last && (last.n ? `${key}.r${last.n}` : key) === attempt)
+      await this.ctx.storage.put(name, { ...last, zeroed: true });
   }
 
   private async revoked(claims: AccessClaims) {
@@ -1161,11 +1211,16 @@ async function ask(
     host === "api.anthropic.com"
       ? { "x-api-key": env.LLM_API_KEY }
       : { authorization: `Bearer ${env.LLM_API_KEY}` };
-  // The privacy policy promises no provider trains on meetings or calendars: the same routing
-  // Platform sends, and never a routing choice from the app.
+  // The privacy policy names Anthropic and promises no provider trains on meetings or calendars:
+  // Anthropic only, with no fallback to another host when it's busy, and never a routing choice
+  // from the app. A busy Anthropic answers 429, which the app already waits out.
   delete body.provider;
   if (host === "openrouter.ai")
-    body.provider = { order: ["anthropic"], allow_fallbacks: true, data_collection: "deny" };
+    body.provider = {
+      only: ["anthropic"],
+      allow_fallbacks: false,
+      data_collection: "deny",
+    };
   const upstream = await fetch(`${base}/messages`, {
     method: "POST",
     headers: {
@@ -1341,7 +1396,11 @@ export default {
       if (bad) return bad;
       const piece = await readPiece(req);
       if (piece instanceof Response) return piece;
-      const { seconds, key } = piece;
+      const { seconds } = piece;
+      const chunk = piece.key;
+      // Platform's key for this try: the piece's own, or `.rN` once an earlier try was ended.
+      const key = chunk && env.PLATFORM ? await me.attemptKey(chunk) : chunk;
+      piece.key = key;
       const admitted = await admitRecording(req, env, token, seconds, key);
       if (admitted && !admitted.ok) return refusedResponse(admitted);
       let release = () => {};
@@ -1364,8 +1423,11 @@ export default {
       const hold = admitted?.hold;
       // Work Soniox finished is reported at its real length; anything else ends the hold at zero.
       const billing: Billing = { reported: false };
-      const failed = () =>
-        hold && !billing.reported && endHold(req, env, claims.sub, hold, key);
+      const failed = async () => {
+        if (!hold || billing.reported) return;
+        if (chunk && key) await me.attemptEnded(chunk, key).catch(() => {});
+        await endHold(req, env, claims.sub, hold, key);
+      };
       const work = transcribe(req, piece, env, ctx, claims.sub, billing, hold)
         .then(
           async (res) => (res.ok || (await failed()), res),
