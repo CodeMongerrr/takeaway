@@ -57,3 +57,20 @@ jobs:
       - run: xcodebuild -downloadComponent MetalToolchain
       - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
       - run: cargo test --locked --workspace
+
+  # The recorder helper's Swift tests, the packaging tests and the secret scan, which the jobs
+  # above never ran. A standard macOS runner, free for this public repo; no build cache needed.
+  mac-checks:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The scan reads every commit, so it needs the whole history.
+          fetch-depth: 0
+      - uses: ./.github/actions/pnpm_install
+      - run: pnpm check:clean
+      - run: swift test --package-path tools/meeting-capture
+      - run: python3 -m unittest test_bundle
+        working-directory: apps/desktop-gpui/packaging
