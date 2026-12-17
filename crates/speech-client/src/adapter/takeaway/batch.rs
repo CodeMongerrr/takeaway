@@ -79,15 +79,16 @@ async fn do_transcribe_file(
     }
 
     jobs.set_query(url.query());
-    // A piece goes as a background job, so a sleep or a dropped connection loses nothing. A
-    // server from before jobs (404), or a piece sent without its name (400), goes the old way.
+    // A piece goes as a background job, so a sleep or a dropped connection loses nothing. Only a
+    // server from before jobs (404) goes the old way; a 400 is the server's answer, and sending the
+    // piece again elsewhere would only upload it twice.
     let submitted = send_file(client, jobs.clone(), api_key, &file_path).await?;
     match submitted.status().as_u16() {
         202 => {
             let id = submitted.json::<Submitted>().await?.id;
             poll_job(client, &jobs, &id, api_key).await
         }
-        400 | 404 => answer(send_file(client, url, api_key, &file_path).await?).await,
+        404 => answer(send_file(client, url, api_key, &file_path).await?).await,
         _ => answer(submitted).await,
     }
 }
@@ -101,6 +102,15 @@ struct Submitted {
 /// piece is often done within a second, and a long one isn't asked after more than every 3 s.
 const POLL_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
 const POLL_MOST: std::time::Duration = std::time::Duration::from_secs(3);
+/// One status check's limit: a socket left half-open by a sleep or a network change fails here
+/// rather than hanging the run. Checks are small, so 30 s is far past a slow one.
+const POLL_ASK: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(30)
+};
+/// Checks failing in a row before the run gives up and the retry loop takes over.
+const POLL_FAILURES: u32 = 5;
 
 async fn send_file(
     client: &ClientWithMiddleware,
@@ -127,7 +137,7 @@ async fn send_file(
 }
 
 /// Asks after a job until it ends: at once, then backing off. A failed ask is a passing network
-/// error, so it asks again; the caller's timeout bounds the whole wait.
+/// error, so it asks again, up to `POLL_FAILURES` in a row.
 async fn poll_job(
     client: &ClientWithMiddleware,
     jobs: &url::Url,
@@ -138,17 +148,24 @@ async fn poll_job(
     url.set_query(None);
     append_path_if_missing(&mut url, id);
     let mut wait = POLL_FIRST;
+    let mut failures = 0;
     loop {
         let asked = client
             .get(url.as_str())
             .header("Authorization", format!("Bearer {api_key}"))
+            .timeout(POLL_ASK)
             .send()
             .await;
-        // 202: still running. 429: asked too often, so wait longer and ask again.
-        if let Ok(response) = asked
-            && !matches!(response.status().as_u16(), 202 | 429)
-        {
-            return answer(response).await;
+        match asked {
+            // 202: still running. 429: asked too often, so wait longer and ask again.
+            Ok(response) if matches!(response.status().as_u16(), 202 | 429) => failures = 0,
+            Ok(response) => return answer(response).await,
+            Err(error) => {
+                failures += 1;
+                if failures >= POLL_FAILURES {
+                    return Err(error.into());
+                }
+            }
         }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(POLL_MOST);
@@ -332,6 +349,64 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn answers_a_refused_piece_without_uploading_it_again() {
+        let server = MockServer::start().await;
+        Mock::given(path("/jobs"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "kind": "bad_request" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/listen"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let error = do_transcribe_file(
+            &create_client(),
+            &server.uri(),
+            "test-key",
+            &ListenParams::default(),
+            takeaway_data::english_1::AUDIO_PATH.into(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, Error::UnexpectedStatus { status, .. } if status == 400));
+    }
+
+    #[tokio::test]
+    async fn gives_up_on_checks_that_never_answer_instead_of_hanging() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "id": "chunk_rec_1"
+            })))
+            .mount(&server)
+            .await;
+        // A socket gone quiet after a sleep: each check hangs.
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(202).set_delay(std::time::Duration::from_secs(60)))
+            .mount(&server)
+            .await;
+        let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
+        let run = do_transcribe_file(
+            &client,
+            &uri,
+            "test-key",
+            &params,
+            takeaway_data::english_1::AUDIO_PATH.into(),
+        );
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(30), run).await;
+        assert!(
+            matches!(ended, Ok(Err(_))),
+            "the run fails, so the retry loop takes over"
+        );
     }
 
     #[tokio::test]

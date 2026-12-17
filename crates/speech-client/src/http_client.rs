@@ -2,11 +2,18 @@ use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_tracing::TracingMiddleware;
 use takeaway_http::TAKEAWAY_USER_AGENT;
 
-pub(crate) fn build_reqwest_client() -> reqwest::Client {
+/// A connection that can't be made in 15 s, or goes quiet underneath (a sleep, a Wi-Fi change),
+/// is noticed instead of hanging. No overall read timeout: a synchronous transcription can rightly
+/// send nothing for minutes, so a request that needs one sets its own.
+fn base() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(TAKEAWAY_USER_AGENT)
-        .build()
-        .expect("valid Takeaway user agent")
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+}
+
+pub(crate) fn build_reqwest_client() -> reqwest::Client {
+    base().build().expect("valid Takeaway user agent")
 }
 
 pub fn create_client() -> ClientWithMiddleware {
@@ -14,7 +21,7 @@ pub fn create_client() -> ClientWithMiddleware {
 }
 
 pub fn create_client_with_headers(extra_headers: &[(String, String)]) -> ClientWithMiddleware {
-    let mut builder = reqwest::Client::builder().user_agent(TAKEAWAY_USER_AGENT);
+    let mut builder = base();
     if !extra_headers.is_empty() {
         let mut headers = reqwest::header::HeaderMap::new();
         for (name, value) in extra_headers {
