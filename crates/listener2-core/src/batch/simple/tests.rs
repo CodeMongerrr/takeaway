@@ -1784,6 +1784,41 @@ async fn each_hosted_segment_goes_with_a_fresh_token() {
 }
 
 #[tokio::test]
+async fn kept_segments_ask_for_no_token() {
+    let state = KeepingProxy::default();
+    state.fail.lock().unwrap().push(1);
+    let (base, server) = serve_keeping_proxy(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    rising_tone(&audio);
+    let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = issued.clone();
+    let source: super::super::TokenSource = Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Some("fresh".to_owned()) })
+    });
+    let run = || {
+        super::super::FRESH_TOKEN.scope(
+            source.clone(),
+            super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+                "takeaway",
+                hosted_params(base.clone(), &audio),
+                speech_interface::ListenParams::default(),
+                Duration::from_secs(1),
+                Duration::from_secs(30),
+            ),
+        )
+    };
+    // Segment 2 fails: two segments asked for a token.
+    assert!(run().await.is_err());
+    assert_eq!(issued.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // The retry keeps segment 1, so only segments 2 and 3 ask.
+    run().await.unwrap();
+    assert_eq!(issued.load(std::sync::atomic::Ordering::SeqCst), 4);
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_retranscribe_asks_the_hosted_api_for_new_work_and_starts_from_no_kept_segments() {
     let state = KeepingProxy::default();
     let (base, server) = serve_keeping_proxy(state.clone()).await;
