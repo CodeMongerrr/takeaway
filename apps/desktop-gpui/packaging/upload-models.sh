@@ -26,19 +26,19 @@ fi
 for model in $models; do
   file=$(name "$model")
   url="$downloads/models/$file"
-  status=$(code "$url")
-  case $status in
+  answer=$(code "$url")
+  case $answer in
     200) ;;
     404)
       (cd "$ROOT/apps/takeaway-api" && pnpm exec wrangler r2 object put "$bucket/models/$file" \
         --file "$ROOT/$model" --content-type application/octet-stream \
         --cache-control "public, max-age=31536000, immutable" --remote) ;;
-    *) print -r -- "Can't publish $model: $url answers HTTP $status" >&2; exit 1 ;;
+    *) print -r -- "Can't publish $model: $url answers HTTP $answer" >&2; exit 1 ;;
   esac
   served=$(mktemp)
-  status=$(curl -sS -o "$served" -w '%{http_code}' "$url")
+  answer=$(curl -sS -o "$served" -w '%{http_code}' "$url")
   got=$(shasum -a 256 "$served" | cut -d' ' -f1)
   rm -f "$served"
-  [[ $status == 200 && $got == ${file%.*} ]] \
-    || { print -r -- "The served $url (HTTP $status) differs from $model" >&2; exit 1; }
+  [[ $answer == 200 && $got == ${file%.*} ]] \
+    || { print -r -- "The served $url (HTTP $answer) differs from $model" >&2; exit 1; }
 done
