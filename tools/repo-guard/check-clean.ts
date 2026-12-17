@@ -10,8 +10,11 @@ import { accountValues, MIN_ACCOUNT_VALUE } from './account-values.ts';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8' }).trim() + '/';
-const git = (args: string[]) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+// A pre-push hook runs with GIT_DIR (and in a worktree, more) set; left in, git takes the
+// current folder as the root and finds no local files. Git finds the repo from the checkout.
+const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX'].includes(k)));
+const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8', env: GIT_ENV }).trim() + '/';
+const git = (args: string[]) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: GIT_ENV });
 const problems: string[] = [];
 
 // 1. Exact values from the ignored *.local.json(c) files (account id, subdomain, resource ids…).
