@@ -138,7 +138,8 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.krilla]
 opt-level = "s"
-[profile.release.package.usvg]
+# 0.45.1 only: typst and krilla. gpui draws every icon through 0.46, which stays at full speed.
+[profile.release.package."usvg@0.45.1"]
 opt-level = "s"
 [profile.release.package.image]
 opt-level = "s"
