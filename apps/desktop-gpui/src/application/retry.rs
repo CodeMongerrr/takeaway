@@ -191,8 +191,7 @@ struct Retry(mpsc::UnboundedSender<()>);
 impl Global for Retry {}
 
 /// The error a note stopped on after running out of tries, or None while it still retries.
-// The transcript pane's "Transcription failed" screen reads this (wired by the lead at merge).
-#[allow(dead_code)]
+// The transcript pane's existing failed screen shows it; its Retranscribe brings the note back.
 pub(crate) fn gave_up(session: &SessionId, cx: &App) -> Option<Arc<str>> {
     cx.try_global::<Waiting>()
         .and_then(|waiting| waiting.gave_up_on(session))
@@ -201,8 +200,7 @@ pub(crate) fn gave_up(session: &SessionId, cx: &App) -> Option<Arc<str>> {
 /// The person asked to transcribe a note that ran out of tries: clear its error at once and try
 /// every waiting note again. A plain retry: segments that already came back are reused, never
 /// sent or billed again (Retranscribe is for a note that already has its transcript).
-// The failed screen's Retry calls this (wired by the lead at merge).
-#[allow(dead_code)]
+// Retranscribe calls this through `retry_if_gave_up`; a visible Retry waits on its mockup (O41).
 pub fn retry_now(session: &SessionId, cx: &mut App) {
     if let Some(mut waiting) = cx.try_global::<Waiting>().cloned()
         && waiting.retry(session)
@@ -211,6 +209,18 @@ pub fn retry_now(session: &SessionId, cx: &mut App) {
         cx.refresh_windows();
     }
     kick(cx);
+}
+
+/// Retranscribe on a note that ran out of tries hands it its tries back instead of finding
+/// nothing to do: it left `Waiting`, so the usual chunk path doesn't see it. True if it did.
+pub(crate) fn retry_if_gave_up(session: &SessionId, cx: &mut App) -> bool {
+    let stopped = cx
+        .try_global::<Waiting>()
+        .is_some_and(|waiting| waiting.gave_up.contains_key(session));
+    if stopped {
+        retry_now(session, cx);
+    }
+    stopped
 }
 
 /// Tries again now, gives every note its tries back, and starts the backoff over. Retry and
@@ -430,6 +440,27 @@ mod tests {
             cx.set_global(waiting);
             retry_now(&session, cx);
             assert_eq!(gave_up(&session, cx), None);
+        });
+        assert!(kicks.try_recv().is_ok(), "a pass starts now");
+    }
+
+    #[gpui::test]
+    fn retranscribe_hands_a_note_that_gave_up_its_tries_back(cx: &mut gpui::TestAppContext) {
+        let (stopped, other) = (SessionId("s".into()), SessionId("t".into()));
+        let (sender, mut kicks) = mpsc::unbounded();
+        cx.update(|cx| {
+            cx.set_global(Retry(sender));
+            let mut waiting = Waiting::default();
+            waiting
+                .gave_up
+                .insert(stopped.clone(), "Transcription failed.".into());
+            cx.set_global(waiting);
+            assert!(
+                !retry_if_gave_up(&other, cx),
+                "a note still trying is left alone"
+            );
+            assert!(retry_if_gave_up(&stopped, cx));
+            assert_eq!(gave_up(&stopped, cx), None);
         });
         assert!(kicks.try_recv().is_ok(), "a pass starts now");
     }

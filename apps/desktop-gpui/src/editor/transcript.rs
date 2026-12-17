@@ -1186,7 +1186,13 @@ enum Screen {
     Ready,
 }
 
-fn screen(job: Option<&Job>, live: Option<&LiveMeeting>, has_words: bool, audio: bool) -> Screen {
+fn screen(
+    job: Option<&Job>,
+    live: Option<&LiveMeeting>,
+    has_words: bool,
+    audio: bool,
+    gave_up: Option<SharedString>,
+) -> Screen {
     if let Some(Job::Running { phase, percentage }) = job {
         return Screen::RunningBatch {
             phase: *phase,
@@ -1203,10 +1209,11 @@ fn screen(job: Option<&Job>, live: Option<&LiveMeeting>, has_words: bool, audio:
         };
     }
     if !visible {
-        // A failed run's error stays on the empty screen.
+        // A failed run's error stays on the empty screen, as does a recording that ran out of
+        // tries in the background, so its Retranscribe is right there.
         let error = match job {
             Some(Job::Failed(error)) => Some(error.clone()),
-            _ => None,
+            _ => gave_up,
         };
         return Screen::Empty { audio, error };
     }
@@ -2279,6 +2286,7 @@ impl Render for TranscriptView {
             live.as_ref(),
             has_words || has_active_empty_editors,
             self.audio.is_some(),
+            crate::application::retry::gave_up(&self.session, cx).map(|error| error.into()),
         );
         if !matches!(screen, Screen::Ready) {
             self.text_selection.reset();
@@ -3671,21 +3679,21 @@ mod tests {
     #[test]
     fn screens_follow_capture_states() {
         let mut live = LiveMeeting::new(SessionId("s".into()), SessionMode::Active);
-        assert_eq!(screen(None, Some(&live), false, false), Screen::Batch);
-        assert_eq!(screen(None, Some(&live), true, false), Screen::Batch);
+        assert_eq!(screen(None, Some(&live), false, false, None), Screen::Batch);
+        assert_eq!(screen(None, Some(&live), true, false, None), Screen::Batch);
         live.mode = SessionMode::Finalizing;
         assert_eq!(
-            screen(None, Some(&live), false, false),
+            screen(None, Some(&live), false, false, None),
             Screen::Listening { finalizing: true }
         );
         assert_eq!(
-            screen(None, None, false, true),
+            screen(None, None, false, true, None),
             Screen::Empty {
                 audio: true,
                 error: None
             }
         );
-        assert_eq!(screen(None, None, true, false), Screen::Ready);
+        assert_eq!(screen(None, None, true, false, None), Screen::Ready);
         // A running upload or re-transcription replaces every other screen; a failure shows
         // only while there are no words.
         let running = Job::Running {
@@ -3693,7 +3701,7 @@ mod tests {
             percentage: 0.4,
         };
         assert_eq!(
-            screen(Some(&running), None, true, true),
+            screen(Some(&running), None, true, true, None),
             Screen::RunningBatch {
                 phase: Phase::Transcribing,
                 percentage: 0.4
@@ -3701,13 +3709,27 @@ mod tests {
         );
         let failed = Job::Failed("No speech was detected in the audio.".into());
         assert_eq!(
-            screen(Some(&failed), None, false, true),
+            screen(Some(&failed), None, false, true, None),
             Screen::Empty {
                 audio: true,
                 error: Some("No speech was detected in the audio.".into())
             }
         );
-        assert_eq!(screen(Some(&failed), None, true, true), Screen::Ready);
+        assert_eq!(screen(Some(&failed), None, true, true, None), Screen::Ready);
+        // A recording that ran out of tries in the background shows the same failed screen.
+        assert_eq!(
+            screen(
+                None,
+                None,
+                false,
+                false,
+                Some("Transcription failed.".into())
+            ),
+            Screen::Empty {
+                audio: false,
+                error: Some("Transcription failed.".into())
+            }
+        );
     }
 
     #[test]

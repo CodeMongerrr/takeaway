@@ -1445,6 +1445,9 @@ impl Uploads {
         session: SessionId,
         cx: &mut Context<Self>,
     ) {
+        if crate::application::retry::retry_if_gave_up(&session, cx) {
+            return;
+        }
         let Some(services) = cx.try_global::<MeetingServices>() else {
             return;
         };
