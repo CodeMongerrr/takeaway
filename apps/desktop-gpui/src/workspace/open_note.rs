@@ -1060,7 +1060,7 @@ impl NoteView {
         let reply = self.runtime.watch_query(
             "SELECT s.folder_path, s.event_json, s.metadata_json,
                EXISTS (SELECT 1 FROM transcripts t WHERE t.session_id = s.id AND t.deleted_at IS NULL
-                 AND CASE WHEN json_valid(t.words_json) THEN json_array_length(t.words_json) ELSE 0 END > 0
+                 AND octet_length(t.words_json) > 2
                ) AS has_transcript,
                (SELECT icon_json FROM folders f WHERE f.path = s.folder_path AND f.deleted_at IS NULL
                  LIMIT 1) AS folder_icon,

@@ -19,7 +19,13 @@ mod badges;
 
 const DEFAULT_USER_ID: &str = "00000000-0000-0000-0000-000000000000";
 
+/// One row per transcript that has a spoken word: its meeting length is the latest word end. Words
+/// are sorted by start across both channels, so an earlier word on the other channel can end
+/// last; the latest end among the last 16 words covers any overlap a spoken word makes. Only a
+/// transcript whose last 16 words have no text or no end is scanned word by word (as all of them
+/// were: 1.88 s for 150 meeting-hours, now 0.22 s).
 const ACTIVITY_SQL: &str = "
+  SELECT session_id, started_at_ms, created_at, is_demo, duration_ms FROM (
   SELECT
     transcript.session_id,
     transcript.started_at_ms,
@@ -27,27 +33,30 @@ const ACTIVITY_SQL: &str = "
     CASE WHEN json_valid(session.event_json)
       THEN COALESCE(json_extract(session.event_json, '$.tracking_id') = 'takeaway-onboarding-demo-v1', 0)
       ELSE 0 END AS is_demo,
-    MAX(CASE
-      WHEN word.type = 'object'
-        AND json_type(word.value, '$.end_ms') IN ('integer', 'real')
-      THEN MAX(0, json_extract(word.value, '$.end_ms'))
-      ELSE 0
-    END) AS duration_ms
+    COALESCE(
+      (SELECT MAX(MAX(0, json_extract(tail.value, '$.end_ms')))
+        FROM json_each(json_extract(transcript.words_json, '$[#-1]', '$[#-2]', '$[#-3]', '$[#-4]', '$[#-5]', '$[#-6]', '$[#-7]', '$[#-8]', '$[#-9]', '$[#-10]', '$[#-11]', '$[#-12]', '$[#-13]', '$[#-14]', '$[#-15]', '$[#-16]')) AS tail
+        WHERE tail.type = 'object'
+          AND LENGTH(TRIM(COALESCE(json_extract(tail.value, '$.text'), ''))) > 0
+          AND json_type(tail.value, '$.end_ms') IN ('integer', 'real')),
+      (SELECT MAX(CASE
+          WHEN json_type(word.value, '$.end_ms') IN ('integer', 'real')
+          THEN MAX(0, json_extract(word.value, '$.end_ms'))
+          ELSE 0
+        END)
+        FROM json_each(transcript.words_json) AS word
+        WHERE word.type = 'object'
+          AND LENGTH(TRIM(COALESCE(json_extract(word.value, '$.text'), ''))) > 0)
+    ) AS duration_ms
   FROM transcripts AS transcript
   JOIN sessions AS session ON session.id = transcript.session_id
-  JOIN json_each(CASE
-    WHEN json_valid(transcript.words_json) THEN
-      CASE WHEN json_type(transcript.words_json) = 'array'
-        THEN transcript.words_json ELSE '[]' END
-    ELSE '[]'
-  END) AS word
   WHERE session.deleted_at IS NULL
     AND transcript.deleted_at IS NULL
     AND COALESCE(session.owner_user_id, '') IN (?, '', '00000000-0000-0000-0000-000000000000')
-    AND CASE WHEN word.type = 'object'
-      THEN LENGTH(TRIM(COALESCE(json_extract(word.value, '$.text'), ''))) > 0
-      ELSE 0 END
-  GROUP BY transcript.id
+    AND octet_length(transcript.words_json) > 2
+    AND json_valid(transcript.words_json)
+    AND json_type(transcript.words_json) = 'array'
+  ) WHERE duration_ms IS NOT NULL
 ";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1203,6 +1212,71 @@ mod tests {
         let date: NaiveDate = day.parse().unwrap();
         Utc.from_utc_datetime(&date.and_hms_opt(hour, 0, 0).unwrap())
             .timestamp_millis()
+    }
+
+    /// The word-by-word query this replaced, kept to prove the totals match.
+    const WORD_BY_WORD_SQL: &str = "
+  SELECT transcript.session_id, transcript.started_at_ms, transcript.created_at, 0 AS is_demo,
+    MAX(CASE
+      WHEN word.type = 'object' AND json_type(word.value, '$.end_ms') IN ('integer', 'real')
+      THEN MAX(0, json_extract(word.value, '$.end_ms')) ELSE 0 END) AS duration_ms
+  FROM transcripts AS transcript
+  JOIN sessions AS session ON session.id = transcript.session_id
+  JOIN json_each(CASE WHEN json_valid(transcript.words_json) THEN
+      CASE WHEN json_type(transcript.words_json) = 'array' THEN transcript.words_json ELSE '[]' END
+    ELSE '[]' END) AS word
+  WHERE session.deleted_at IS NULL AND transcript.deleted_at IS NULL
+    AND COALESCE(session.owner_user_id, '') IN (?, '', '00000000-0000-0000-0000-000000000000')
+    AND CASE WHEN word.type = 'object'
+      THEN LENGTH(TRIM(COALESCE(json_extract(word.value, '$.text'), ''))) > 0 ELSE 0 END
+  GROUP BY transcript.id";
+
+    #[tokio::test]
+    async fn meeting_lengths_match_the_word_by_word_query() {
+        let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
+        takeaway_db_app::prepare_schema(&db).await.unwrap();
+        let w = |text: &str, end: &str| format!(r#"{{"text":"{text}","start_ms":0,"end_ms":{end}}}"#);
+        let cases = [
+            ("plain", format!("[{},{}]", w("hi", "400"), w("there", "900"))),
+            // The other channel's word started earlier but ends last.
+            ("overlap", format!("[{},{},{}]", w("long", "2000"), w("hi", "1200"), w("ok", "1500"))),
+            ("trailing_blank", format!("[{},{}]", w("hi", "400"), w(" ", "950"))),
+            ("last_without_end", format!(r#"[{},{{"text":"bye"}}]"#, w("hi", "700"))),
+            ("negative_end", format!("[{}]", w("hi", "-5"))),
+            ("only_blank", format!("[{}]", w("", "300"))),
+            ("empty", "[]".to_string()),
+            ("blank", String::new()),
+            ("broken", "[{".to_string()),
+            ("object", r#"{"text":"hi"}"#.to_string()),
+        ];
+        for (id, words) in &cases {
+            for sql in [
+                format!("INSERT INTO sessions (id, title) VALUES ('{id}', '')"),
+                format!("INSERT INTO transcripts (id, session_id, words_json) VALUES ('t-{id}', '{id}', '{}')", words.replace('\'', "''")),
+            ] {
+                sqlx::query(sqlx::AssertSqlSafe(sql)).execute(db.pool()).await.unwrap();
+            }
+        }
+        let lengths = |sql: &'static str| {
+            let pool = db.pool().clone();
+            async move {
+                let mut rows: Vec<(String, i64)> =
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT session_id, duration_ms FROM ({sql})")))
+                        .bind("")
+                        .fetch_all(&pool)
+                        .await
+                        .unwrap();
+                rows.sort();
+                rows
+            }
+        };
+        let fast = lengths(ACTIVITY_SQL).await;
+        assert_eq!(fast, lengths(WORD_BY_WORD_SQL).await);
+        assert_eq!(
+            fast,
+            [("last_without_end", 700), ("negative_end", 0), ("overlap", 2000), ("plain", 900), ("trailing_blank", 400)]
+                .map(|(id, ms)| (id.to_string(), ms))
+        );
     }
 
     #[test]

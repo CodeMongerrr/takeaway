@@ -1959,3 +1959,31 @@ async fn older_participant_import_preserves_newer_speaker_only_contact_details()
     );
     tz_runtime.shutdown().await.unwrap();
 }
+
+/// The note-list checks read a transcript's stored length; a crafted export with a spaced-out
+/// empty list showed an empty Transcript tab and counted as having words.
+#[tokio::test]
+async fn imported_word_lists_are_stored_compact() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = runtime(root.path()).await;
+    let content = json!({"title": "Sync", "transcript": [{"text": "Hello"}]});
+    let mut empty = data::parse("json", "Empty", &content.to_string()).unwrap().remove(0);
+    empty.transcripts[0]["words_json"] = json!(" [ ]\n");
+    let mut spaced = data::parse("json", "Spaced", &content.to_string()).unwrap().remove(0);
+    spaced.transcripts[0]["words_json"] = json!("[ {\"text\": \"hi\"} ]\n");
+    let ids = data::import_meetings(&runtime, vec![empty, spaced], CancellationToken::new())
+        .await
+        .unwrap();
+    let words = |id| {
+        let runtime = runtime.clone();
+        async move {
+            data::snapshot(&runtime, id).await.unwrap().transcripts[0]["words_json"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    assert_eq!(words(ids[0].clone()).await, "[]");
+    assert_eq!(words(ids[1].clone()).await, r#"[{"text":"hi"}]"#);
+    runtime.shutdown().await.unwrap();
+}

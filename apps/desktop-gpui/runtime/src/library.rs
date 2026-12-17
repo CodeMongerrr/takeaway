@@ -277,7 +277,7 @@ fn library_sql(filter: &str, oldest: bool) -> String {
                         AND d.kind <> 'note' AND d.deleted_at IS NULL)
                     OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = linked.id
                         AND t.deleted_at IS NULL
-                        AND (trim(t.memo) <> '' OR (trim(t.words_json) <> '' AND trim(t.words_json) <> '[]')))
+                        AND (trim(t.memo) <> '' OR octet_length(t.words_json) > 2))
                     OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = linked.id
                         AND a.deleted_at IS NULL)
                     OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = linked.id
