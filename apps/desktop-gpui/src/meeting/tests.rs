@@ -447,13 +447,20 @@ async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
     let id = fixture.session.0.to_string();
     fixture
         .sql(
-            "UPDATE sessions SET title = 'Secret merger', folder_path = 'Legal', series_id = 'series-lock', locked = 1 WHERE id = ?",
+            "UPDATE sessions SET title = 'Secret merger', folder_path = 'Legal', series_id = 'series-lock', event_id = 'ev-sync', external_event_id = 't-board', locked = 1 WHERE id = ?",
             vec![json!(id)],
+        )
+        .await;
+    // open-sync shares the calendar event, so find_related would name the locked note.
+    fixture
+        .sql(
+            "INSERT INTO sessions (id, title, series_id, event_id) VALUES ('open-sync', 'Weekly sync', 'series-lock', 'ev-sync')",
+            vec![],
         )
         .await;
     fixture
         .sql(
-            "INSERT INTO sessions (id, title, series_id) VALUES ('open-sync', 'Weekly sync', 'series-lock')",
+            "INSERT INTO events (id, tracking_id_event, title, started_at) VALUES ('ev-sync', 't-sync', 'Sync', '2026-09-01T10:00:00Z'), ('ev-board', 't-board', 'Board review', '2026-09-02T10:00:00Z')",
             vec![],
         )
         .await;
@@ -463,6 +470,14 @@ async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
             vec![],
         )
         .await;
+    // A real Tantivy index, holding the locked note's title.
+    fixture
+        .runtime
+        .sync_search()
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
     let execute = super::tools::executor(fixture.runtime.clone(), Default::default());
     // Everything chat would send the provider: tool outputs and the folder mention's context.
     let sent = || async {
@@ -505,14 +520,66 @@ async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
                 },
                 in_legal,
             ),
+            // Outside folder chat, search_meetings reads the Tantivy index.
+            (
+                super::ai::MeetingTool::SearchMeetings {
+                    query: None,
+                    filters: None,
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::SearchMeetings {
+                    query: Some("merger".into()),
+                    filters: None,
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::SearchMeetingContent {
+                    query: "merger".into(),
+                    meeting_ids: None,
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::FindRelatedMeetings {
+                    meeting_id: Some("open-sync".into()),
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::SearchCalendarEvents {
+                    query: "board".into(),
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::GetMeeting(takeaway_agent_access::GetMeetingInput {
+                    meeting_id: id.clone(),
+                }),
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::GetMeetingTranscript(
+                    serde_json::from_value(json!({"meeting_id": id})).unwrap(),
+                ),
+                Default::default(),
+            ),
         ];
         let mut sent = Vec::new();
         for (tool, context) in calls {
+            // A refused read sends the provider nothing about the note.
             sent.push(
                 execute(tool, context, CancellationToken::new())
                     .await
-                    .unwrap()
-                    .to_string(),
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
             );
         }
         let mention = crate::chat::composer::ContextRef {
@@ -532,22 +599,32 @@ async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
     let hidden = sent().await;
     for output in &hidden {
         assert!(!output.contains("Secret merger"), "{output}");
+        assert!(!output.contains(&id), "{output}");
     }
     // The folder mention is the person's own words; it still counts no hidden note.
     assert!(
-        !hidden[..5].iter().any(|output| output.contains("Legal")),
+        !hidden[..12].iter().any(|output| output.contains("Legal")),
         "{hidden:?}"
     );
-    assert!(hidden[5].contains("(0 notes)"), "{}", hidden[5]);
+    assert!(hidden[12].contains("(0 notes)"), "{}", hidden[12]);
     assert!(hidden[1].contains("Weekly sync"));
+    assert!(hidden[5].contains("open-sync"), "{}", hidden[5]);
+    assert!(hidden[9].contains("Board review"), "{}", hidden[9]);
 
     super::access::open(&id);
     let shown = sent().await;
     super::access::close(&id);
-    for index in [0, 1, 3, 4, 5] {
-        assert!(shown[index].contains("Secret merger"), "{}", shown[index]);
+    for index in [0, 1, 3, 4, 5, 6, 7, 8, 10, 12] {
+        assert!(
+            shown[index].contains("Secret merger"),
+            "{index}: {}",
+            shown[index]
+        );
     }
     assert!(shown[2].contains("Legal"));
+    for index in [9, 11] {
+        assert!(shown[index].contains(&id), "{index}: {}", shown[index]);
+    }
     fixture.close().await;
 }
 

@@ -216,15 +216,29 @@ pub async fn search_meetings(
                 doc_type: Some("session".into()),
                 facet: None,
             },
-            limit,
+            // Fetch extra so the notes dropped below still leave `limit` results.
+            limit: crate::chat::search::LIMIT,
             options: SearchOptions::default(),
         },
-        cancellation,
+        cancellation.clone(),
     )
     .await?
     .hits;
+    // The index may be stale; the database decides which notes chat may name.
+    let ids = hits.iter().map(|hit| &hit.document.id).collect::<Vec<_>>();
+    let readable = rows(
+        runtime,
+        &cancellation,
+        "SELECT id FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) AND deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?2)))",
+        vec![json!(serde_json::to_string(&ids).map_err(failure)?), super::access::param()],
+    )
+    .await?
+    .iter()
+    .map(|row| text(row, "id"))
+    .collect::<HashSet<_>>();
     let results = hits
         .into_iter()
+        .filter(|hit| readable.contains(&hit.document.id))
         .take(limit)
         .map(|hit| {
             json!({
@@ -527,8 +541,9 @@ pub async fn search_meeting_content(
         Some(ids) => ids,
         None => active_sessions(runtime, &cancellation).await?,
     };
-    let scanned = ids.len();
     let notes = load_notes(runtime, ids, &cancellation).await?;
+    // Readable notes only, so the count can't reveal a hidden locked note.
+    let scanned = notes.len();
     let mut found = notes
         .iter()
         .filter_map(|note| search_note(note, trimmed))
@@ -988,7 +1003,7 @@ mod tests {
             .collect();
         assert_eq!(top_ids, vec!["new-5", "new-4", "new-3", "new-2", "new-1"]);
 
-        // Large tool limits are capped to MAX_MEETINGS_LIMIT (10) before calling Tantivy.
+        // Large tool limits are capped to MAX_MEETINGS_LIMIT (10).
         let capped = search_meetings(
             &runtime,
             String::new(),
@@ -1017,7 +1032,7 @@ mod tests {
         .unwrap();
         assert!(zero["results"].as_array().unwrap().is_empty());
 
-        // Locking new-5 without syncing hides its body excerpt and body-only matches immediately.
+        // Locking new-5 without syncing hides it from every search immediately.
         runtime
             .submit(|services| async move {
                 services
@@ -1044,8 +1059,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(locked_date["results"][0]["id"], "new-5");
-        assert_eq!(locked_date["results"][0]["excerpt"], "");
+        // The index still holds new-5, but a locked note is never named.
+        assert_eq!(locked_date["results"][0]["id"], "new-4");
         let locked_body = search_meetings(
             &runtime,
             "Confidential".into(),
