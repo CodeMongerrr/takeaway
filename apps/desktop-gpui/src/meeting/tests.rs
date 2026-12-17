@@ -7977,3 +7977,49 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         "non-takeaway LLM provider must not receive x-device-fingerprint"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_sweep_finishes_deletes_whose_undo_ended_and_purges_rows_even_if_a_folder_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new().await;
+    fixture
+        .sql("INSERT INTO sessions (id, title) VALUES ('5ec0d000-0000-4000-8000-000000000002', 'Second')", vec![])
+        .await;
+    let second = SessionId("5ec0d000-0000-4000-8000-000000000002".into());
+    // The runtime keeps its vault beside the database.
+    let vault = fixture.directory.join("vault");
+    let folder = |session: &SessionId| {
+        let directory = super::retention::session_directory(&vault, session).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("audio.mp3"), b"ID3-recording").unwrap();
+        directory
+    };
+    let (locked, removable) = (folder(&fixture.session), folder(&second));
+    // Deleted before a crash: the Undo window is long over and no purge ran.
+    let tombstone: Arc<str> = "2026-12-01T00:00:00.000Z".into();
+    let hold = super::recovery::PendingDeletionHold::acquire(&fixture.session);
+    for session in [&fixture.session, &second] {
+        crate::workspace::undo_delete::soft_delete(&fixture.runtime, session.clone(), tombstone.clone())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+    }
+    let activities = Activities::default();
+    let busy = activities.acquire(second.clone()).unwrap();
+    let purge = || super::retention::purge_deleted_notes(&fixture.runtime, &activities);
+    assert!(purge().await.unwrap().is_empty(), "an open Undo and an active upload both wait");
+    drop((hold, busy));
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(purge().await.unwrap(), vec![second.clone()]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!removable.exists());
+    assert!(locked.exists(), "the folder that could not be removed is only logged");
+    let left = fixture
+        .sql("SELECT COUNT(*) AS n FROM sessions WHERE id IN (?, ?)", vec![json!(fixture.session), json!(second)])
+        .await;
+    assert_eq!(left[0]["n"], 0, "rows go even when the folder stays");
+    fixture.close().await;
+}

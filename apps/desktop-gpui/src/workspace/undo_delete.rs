@@ -124,8 +124,9 @@ async fn tombstone_rows(
 
 /// Once undo has expired, removes the deleted note's folder and any
 /// orphaned interrupted-capture marker, then every row tied to the note with the purge
-/// `takeaway meetings delete` uses. A note still recording keeps its tombstoned rows.
-fn finalize(
+/// `takeaway meetings delete` uses. A note still recording keeps its tombstoned rows. The rows go
+/// even when the folder could not be removed (a locked file on Windows); the error still returns.
+pub(crate) fn finalize(
     runtime: &RuntimeHandle,
     id: SessionId,
     clear_recovery_marker: bool,
@@ -144,12 +145,13 @@ fn finalize(
         }
         let fs = super::folders::filesystem(&services.vault);
         let session_id = id.0.clone();
-        tokio::task::spawn_blocking(move || {
+        let removed = tokio::task::spawn_blocking(move || {
             let path = fs.resolve_session_dir(&session_id).map_err(failure)?;
             takeaway_fs_sync_core::session::delete_session_dir(&path).map_err(failure)
         })
         .await
-        .map_err(failure)??;
+        .map_err(failure)
+        .and_then(|removed| removed);
         if clear_recovery_marker {
             purge(services.db.pool(), &id.0).await?;
             services
@@ -164,7 +166,7 @@ fn finalize(
                 .await
                 .map_err(failure)?;
         }
-        Ok(())
+        removed
     })
 }
 

@@ -546,8 +546,49 @@ pub async fn sweep(runtime: &RuntimeHandle, vault: PathBuf, activities: Activiti
     let preferences = config::preferences(runtime).await?;
     let retention = Retention::from_setting(preferences.value("audio_retention"))?;
     let now = chrono::Utc::now().timestamp_millis();
+    purge_deleted_notes(runtime, &activities).await?;
     cleanup(runtime, vault, activities, retention, now).await?;
     Ok(())
+}
+
+/// Finishes deletes whose Undo window is over but whose purge never ran or failed: the app
+/// stopped inside the window, or the purge hit an error. A note with an open Undo toast or a
+/// running recording or upload is left for a later sweep.
+pub(crate) async fn purge_deleted_notes(
+    runtime: &RuntimeHandle,
+    activities: &Activities,
+) -> Result<Vec<SessionId>> {
+    let rows = runtime
+        .submit(|services| async move {
+            services
+                .executor
+                .execute(
+                    "SELECT id FROM sessions WHERE deleted_at IS NOT NULL AND deleted_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 seconds')".into(),
+                    vec![],
+                )
+                .await
+                .map_err(failure)
+        })?
+        .receive()
+        .await?;
+    let mut purged = Vec::new();
+    for id in rows.iter().filter_map(|row| row["id"].as_str()) {
+        let session = SessionId(id.into());
+        if super::recovery::is_pending_deletion(&session) {
+            continue;
+        }
+        let Ok(_busy) = activities.acquire(session.clone()) else {
+            continue;
+        };
+        match crate::workspace::undo_delete::finalize(runtime, session.clone(), true)?
+            .receive()
+            .await
+        {
+            Ok(()) => purged.push(session),
+            Err(error) => tracing::warn!(%error, "deleted note purge left its folder"),
+        }
+    }
+    Ok(purged)
 }
 
 /// Deletes local audio whose retention expired, and tombstoned or pending-unlink audio under any
