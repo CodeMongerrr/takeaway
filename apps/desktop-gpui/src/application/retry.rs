@@ -96,6 +96,25 @@ fn offline_text(error: &str) -> bool {
 /// that fails for good stops costing an upload every 10 minutes.
 const MAX_TRIES: u32 = 5;
 
+/// Offline passes in a row (5 s doubling, about 75 s) before retrying stops until something says
+/// the network may be back: waking from sleep, sign-in, a plan refresh, a recording ending, or
+/// Retry. An offline pass sends nothing, so there is no reason to keep asking on a timer.
+const OFFLINE_TRIES: u32 = 4;
+
+/// The wait before the next pass after one that ended with `error`; None waits for a kick.
+fn next_wait(
+    backoff: &mut Backoff,
+    offline_passes: &mut u32,
+    error: Option<&desktop_runtime::ServiceError>,
+) -> Option<std::time::Duration> {
+    *offline_passes = if error.is_some_and(offline) {
+        *offline_passes + 1
+    } else {
+        0
+    };
+    (*offline_passes < OFFLINE_TRIES).then(|| backoff.after(error))
+}
+
 /// Each waiting note's failed passes in a row. Offline passes don't count: nothing was sent.
 #[derive(Default)]
 struct Tries(HashMap<SessionId, (u32, Arc<str>)>);
@@ -150,10 +169,11 @@ pub(crate) fn gave_up(session: &SessionId, cx: &App) -> Option<Arc<str>> {
 }
 
 /// The person asked to transcribe a note that ran out of tries: clear its error at once and try
-/// every waiting note again.
-// Retranscribe on that screen calls this (wired by the lead at merge).
+/// every waiting note again. A plain retry: segments that already came back are reused, never
+/// sent or billed again (Retranscribe is for a note that already has its transcript).
+// The failed screen's Retry calls this (wired by the lead at merge).
 #[allow(dead_code)]
-pub(crate) fn retry_now(session: &SessionId, cx: &mut App) {
+pub fn retry_now(session: &SessionId, cx: &mut App) {
     if let Some(mut waiting) = cx.try_global::<Waiting>().cloned()
         && waiting.retry(session)
     {
@@ -180,9 +200,19 @@ pub(crate) fn start(
 ) {
     let (sender, mut kicks) = mpsc::unbounded();
     cx.set_global(Retry(sender));
+    // Waking from sleep is the app's sign the network may be back.
+    if let Some(automation) = crate::meeting::automation::MeetingAutomation::global(cx) {
+        cx.subscribe(&automation, |_, observed, cx| {
+            if matches!(observed, crate::meeting::automation::Observed::Sleep(false)) {
+                kick(cx);
+            }
+        })
+        .detach();
+    }
     cx.spawn(async move |cx| {
         let mut backoff = Backoff::default();
         let mut tries = Tries::default();
+        let mut offline_passes = 0;
         loop {
             let skip: HashSet<SessionId> = tries.gave_up().into_keys().collect();
             let (work, vault, activities, resolver) = (
@@ -235,12 +265,16 @@ pub(crate) fn start(
                             cx.refresh_windows();
                         }
                     });
-                    (!idle).then(|| backoff.after(error.as_ref()))
+                    if idle {
+                        None
+                    } else {
+                        next_wait(&mut backoff, &mut offline_passes, error.as_ref())
+                    }
                 }
                 Err(desktop_runtime::ServiceError::Closed) => break,
                 Err(error) => {
                     tracing::warn!(%error, "transcription retry failed");
-                    Some(backoff.after(Some(&error)))
+                    next_wait(&mut backoff, &mut offline_passes, Some(&error))
                 }
             };
             let kicked = match wait {
@@ -258,6 +292,7 @@ pub(crate) fn start(
                 Some(true) => {
                     backoff.reset();
                     tries = Tries::default();
+                    offline_passes = 0;
                 }
                 Some(false) => {}
             }
@@ -274,12 +309,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_backs_off_then_waits_for_a_kick_and_any_other_answer_starts_over() {
+        let offline = ServiceError::Failed("error sending request for url (https://x)".into());
+        let refused = ServiceError::Failed("Provider returned HTTP 503".into());
+        let (mut backoff, mut passes) = (Backoff::default(), 0);
+        let waits: Vec<_> = (0..OFFLINE_TRIES)
+            .map(|_| next_wait(&mut backoff, &mut passes, Some(&offline)))
+            .collect();
+        assert!(waits[..3].iter().all(Option::is_some), "{waits:?}");
+        assert_eq!(waits[3], None, "no timer once offline that long");
+        // A pass that reached the service goes back to the timer.
+        assert!(next_wait(&mut backoff, &mut passes, Some(&refused)).is_some());
+        assert_eq!(passes, 0);
+        assert!(next_wait(&mut backoff, &mut passes, Some(&offline)).is_some());
+    }
+
+    #[test]
     fn a_connect_error_marks_waiting_offline() {
         let error = ServiceError::Failed(
             "error sending request for url (https://api.example.com/v1/transcriptions)".into(),
         );
         let waiting = Waiting::after(HashSet::new(), Some(&error));
         assert!(waiting.offline && !waiting.sign_in);
+    }
+
+    #[gpui::test]
+    fn retry_now_clears_the_error_at_once_and_tries_again(cx: &mut gpui::TestAppContext) {
+        let session = SessionId("s".into());
+        let (sender, mut kicks) = mpsc::unbounded();
+        cx.update(|cx| {
+            cx.set_global(Retry(sender));
+            let mut waiting = Waiting::default();
+            waiting
+                .gave_up
+                .insert(session.clone(), "Transcription failed.".into());
+            cx.set_global(waiting);
+            retry_now(&session, cx);
+            assert_eq!(gave_up(&session, cx), None);
+        });
+        assert!(kicks.try_next().unwrap().is_some(), "a pass starts now");
     }
 
     #[test]
