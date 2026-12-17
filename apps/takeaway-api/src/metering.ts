@@ -22,7 +22,9 @@ export type AlertKind =
   /** A piece was re-run free more than any real use would: possible abuse, never shown to the person. */
   | "rerun_cap"
   /** Platform wouldn't cover a free re-run inside its key memory: past its 60-piece ceiling. */
-  | "rerun_not_covered";
+  | "rerun_not_covered"
+  /** A bill or zero report still unsent after 10 days: given up, since Platform forgets usage ids at 15. */
+  | "send_given_up";
 
 /**
  * Tells the operator through Platform (v0.19). Never a secret, a person's words or who they are.
@@ -32,12 +34,15 @@ export const alert = (
   env: Env,
   kind: AlertKind,
   detail?: Record<string, unknown>,
-): Promise<void> =>
-  env.PLATFORM
+): Promise<void> => {
+  // In the Worker's own log too, by kind only: never anything about the person.
+  console.warn(`alert ${kind}`);
+  return env.PLATFORM
     ? Promise.resolve()
         .then(() => platform(env).alert(kind, detail))
         .catch(() => {})
     : Promise.resolve();
+};
 
 /** The usage and event messages of a recorded piece Soniox finished. */
 export function recordedMessages(

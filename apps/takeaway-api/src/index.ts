@@ -27,8 +27,6 @@ const MAX_INVITES_BODY_BYTES = 16 * 1024;
 const MAX_DISCONNECT_BODY_BYTES = 1024;
 /** {"device": "<64 hex>"}, with room to spare. */
 const MAX_TRIAL_BODY_BYTES = 1024;
-/** How often an unknown signing key may send us to the issuer for its keys. */
-const JWKS_REFETCH_MS = 60_000;
 
 /** Only the platform binds to this. It has no public route. */
 export class PlatformHooks extends WorkerEntrypoint<Env> implements Hooks {
@@ -166,27 +164,17 @@ async function assistantsAnswer(
 }
 
 /** Keys fetched from the issuer after a rotation, added to the configured ones. */
-let fetchedKeys: { keys: Jwks["keys"]; at: number; failedAt: number } = {
-  keys: [],
-  at: 0,
-  failedAt: 0,
-};
-/** The issuer fetch under way, which every request with an unknown key waits on. */
-let fetching: Promise<void> | undefined;
-/** After a failed fetch, how long before another may try: short, so a blip signs no one out. */
-const JWKS_RETRY_MS = 5_000;
+let fetchedKeys: Jwks["keys"] = [];
 
 /**
- * Checks a token against the configured keys and any fetched since. A key id neither knows waits
- * for one shared fetch of the issuer's JWKS (at most once a minute once it worked), so a rotation
- * doesn't sign anyone out.
+ * Checks a token against the configured keys and any fetched since. A key id neither knows sends
+ * this request to the issuer's JWKS, cached at Cloudflare's edge for a minute, so a rotation
+ * signs no one out and a key id nobody has can't make us fetch more than the cache does.
  */
 async function verify(token: string, env: Env): Promise<AccessClaims> {
   const check = () =>
     verifyAccessToken(token, {
-      jwks: {
-        keys: [...JSON.parse(env.PLATFORM_JWKS).keys, ...fetchedKeys.keys],
-      },
+      jwks: { keys: [...JSON.parse(env.PLATFORM_JWKS).keys, ...fetchedKeys] },
       issuer: env.PLATFORM_ISSUER,
       audience: env.AUDIENCE,
     });
@@ -195,27 +183,19 @@ async function verify(token: string, env: Env): Promise<AccessClaims> {
   } catch (e) {
     if (!(e instanceof TokenError && e.message === "unknown key")) throw e;
   }
-  fetching ??= fetchKeys(env).finally(() => (fetching = undefined));
-  await fetching;
-  return check();
-}
-
-async function fetchKeys(env: Env) {
-  const now = Date.now();
-  if (
-    now - fetchedKeys.at < JWKS_REFETCH_MS ||
-    now - fetchedKeys.failedAt < JWKS_RETRY_MS
-  )
-    return;
+  // Per request: a promise can't be shared across requests in a Worker.
   const res = await fetch(
     new URL("/.well-known/jwks.json", env.PLATFORM_ISSUER),
+    {
+      cf: { cacheTtl: 60, cacheEverything: true },
+      signal: AbortSignal.timeout(3000),
+    },
   ).catch(() => null);
   const { keys } = res?.ok
     ? await res.json<Partial<Jwks>>().catch(() => ({}) as Partial<Jwks>)
     : {};
-  fetchedKeys = Array.isArray(keys)
-    ? { keys, at: now, failedAt: 0 }
-    : { ...fetchedKeys, failedAt: now };
+  if (Array.isArray(keys)) fetchedKeys = keys;
+  return check();
 }
 
 /**

@@ -1,5 +1,5 @@
 {
-  "contract": "v0.28",
+  "contract": "v0.30",
   "call": "admitWork",
   "how": "env.PLATFORM.admitWork(accessToken, work), or POST <issuer>/tenant/v1/admitWork with { accessToken, work } and the app key. accessToken is the person's current token from the app's own client. Values that change each run read <iso> or <issuer>.",
   "cases": [
@@ -218,7 +218,7 @@
     },
     {
       "name": "free re-run, covered",
-      "says": "rerun: true for a key Platform already billed. Same hold, covered: true, nothing held or charged. Send no usage for it.",
+      "says": "rerun: true for a key Platform already billed. Same hold, covered: true, never on the person’s hours. Send no usage for it. Its provider cost is held on the spend ceilings (paused past one), and a person gets 60 free re-run pieces in 30 days; past that a new piece answers not_covered, and the app decides what to do (v0.29).",
       "request": {
         "accessToken": "<access token>",
         "work": {
@@ -262,7 +262,7 @@
     },
     {
       "name": "free re-run of a piece never billed",
-      "says": "rerun: true for a key Platform never billed is refused. The piece stays re-runnable once it is billed normally.",
+      "says": "rerun: true for a key Platform doesn’t hold: never billed, or past the 15 days a key is remembered. why: forgotten (v0.30). Run it as a normal paid try.",
       "request": {
         "accessToken": "<access token>",
         "work": {
@@ -300,7 +300,52 @@
           },
           "trialAvailable": false,
           "asOf": "<iso>"
+        },
+        "why": "forgotten"
+      }
+    },
+    {
+      "name": "free re-run past the ceiling",
+      "says": "The person has had 60 free re-run pieces in 30 days. why: ceiling (v0.30). Don’t charge them again; Takeaway refuses and alerts.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0",
+          "rerun": true
         }
+      },
+      "response": {
+        "ok": false,
+        "reason": "not_covered",
+        "allowance": {
+          "plan": "light",
+          "status": "active",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "used": {
+            "transcribe_seconds": 61,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 53939,
+            "ai_tokens": 1000000
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "why": "ceiling"
       }
     },
     {

@@ -11,7 +11,9 @@
     "AUDIENCE": "https://takeaway.example.com",
     // Every AI request asks for zero data retention, as Platform does (owner 12-17).
     "ZERO_RETENTION": "1",
-    "LLM_MODEL": "claude-haiku-5-5",
+    // Through OpenRouter, the only route that takes the zero-retention ask; the model in its naming.
+    "LLM_BASE_URL": "https://openrouter.ai/api/v1",
+    "LLM_MODEL": "anthropic/claude-haiku-5.5",
     "PLATFORM_JWKS": "{\"keys\":[]}",
   },
   "kv_namespaces": [{ "binding": "PLATFORM_REVOCATIONS", "id": "REPLACE_WITH_STAGING_REVOCATIONS_KV_ID" }],

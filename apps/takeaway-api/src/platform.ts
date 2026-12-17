@@ -295,6 +295,8 @@ export interface Refused {
   resetsAt?: string;
   /** With `no_plan` and `limit`, the plan page, absent when no plan gives more. */
   checkoutUrl?: string;
+  /** With `not_covered` (v0.30): Platform doesn't hold the key, or the person is past the ceiling. */
+  why?: "forgotten" | "ceiling";
 }
 
 export interface ConnectedAssistant {

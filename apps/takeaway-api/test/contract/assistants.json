@@ -1,5 +1,5 @@
 {
-  "contract": "v0.28",
+  "contract": "v0.30",
   "call": "assistants",
   "how": "env.PLATFORM.assistants(accessToken) and env.PLATFORM.disconnectAssistant(accessToken, clientId), or POST <issuer>/tenant/v1/assistants and /tenant/v1/disconnectAssistant with the app key. request.call names which. Contract section 20.",
   "cases": [

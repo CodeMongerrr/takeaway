@@ -77,8 +77,8 @@ export class UserState extends DurableObject<Env> {
   started(id: string, soniox: { job: string; file: string }) {
     return pieces.started(this.pieces, id, soniox);
   }
-  notCovered(id: string) {
-    return pieces.notCovered(this.pieces, id);
+  notCovered(id: string, why?: "forgotten" | "ceiling") {
+    return pieces.notCovered(this.pieces, id, why);
   }
   uploadFailed(id: string, refused = false) {
     return pieces.uploadFailed(this.pieces, id, refused);

@@ -45,7 +45,9 @@ export interface PieceRecord {
   retryOf?: string;
   /** The piece's size in bytes, fixed when first seen: a free re-run must send the same audio. */
   size?: number;
-  /** When the paid try a free re-run re-runs was admitted: Platform forgets keys after 30 days. */
+  /** The hold was assumed, not answered (the admit threw): never chain a retryOf to it. */
+  holdGuessed?: boolean;
+  /** When the paid try a free re-run re-runs was admitted: Platform forgets keys after 15 days. */
   paidAt?: number;
   /** When each free re-run started, for the abuse guard. */
   reruns?: number[];
@@ -72,7 +74,11 @@ export type Claim =
    * free re-runs (never a limit a person sees; the app just tries again later). mismatch: a free
    * re-run whose audio isn't the piece's.
    */
-  | { act: "refuse"; id: string; why: "busy" | "capped" | "mismatch" };
+  | {
+      act: "refuse";
+      id: string;
+      why: "busy" | "capped" | "mismatch" | "deleted";
+    };
 
 /** A job Soniox hasn't finished by then is cancelled, and nothing is billed. */
 export const JOB_CANCEL_MS = 2 * 3600_000;
@@ -88,7 +94,7 @@ export const DELIVERED_KEEP_MS = 10 * 60_000;
 export const RERUNS_PER_PIECE_A_DAY = 24;
 /** And across all of a person's pieces: far above 8 hours of meetings on flaky Wi-Fi. */
 export const RERUNS_PER_USER_A_DAY = 2000;
-/** Past Platform's 30-day memory of keys, so a forgotten try is never re-admitted unheld. */
+/** Well past Platform's 15-day memory of keys, so a forgotten try is never re-admitted unheld. */
 export const PIECE_TTL_MS = 45 * 86_400_000;
 /** How often the alarm settles pieces still under way. */
 export const SETTLE_EVERY_MS = 5 * 60_000;
@@ -127,10 +133,23 @@ interface OwedZero {
   hold: string;
   ref?: string;
   id: string;
+  /** When it was first owed. */
+  at?: number;
 }
 const ZERO = "zero:";
 
+/**
+ * A bill or zero report not sent by then is given up, and we hear: Platform remembers usage ids
+ * for 15 days, so a send after that could be counted twice. Settled by hand from the alert.
+ */
+export const GIVE_UP_MS = 10 * 86_400_000;
+
+/** The account was deleted: nothing of its pieces is written, run, billed or sent again. */
+const accountGone = (ctx: Ctx) => ctx.storage.get<boolean>("deleted");
+
 async function owe(ctx: Ctx, zero: OwedZero) {
+  if (await accountGone(ctx)) return;
+  zero = { ...zero, at: zero.at ?? Date.now() };
   await ctx.storage.put(ZERO + zero.id, zero);
   if ((await ctx.storage.getAlarm()) === null)
     await ctx.storage.setAlarm(Date.now() + SETTLE_EVERY_MS);
@@ -145,7 +164,12 @@ async function sendOwed(ctx: Ctx, zero: OwedZero) {
 /** Sends every zero report still owed. True while any is left. */
 export async function sendOwedZeros(ctx: Ctx): Promise<boolean> {
   const owed = await ctx.storage.list<OwedZero>({ prefix: ZERO });
-  for (const zero of owed.values()) await sendOwed(ctx, zero);
+  for (const zero of owed.values()) {
+    if (Date.now() - (zero.at ?? Date.now()) > GIVE_UP_MS) {
+      await ctx.storage.delete(ZERO + zero.id);
+      await alert(ctx.env, "send_given_up", { kind: "zero" });
+    } else await sendOwed(ctx, zero);
+  }
   return (await ctx.storage.list({ prefix: ZERO, limit: 1 })).size > 0;
 }
 
@@ -154,6 +178,9 @@ export async function sendOwedZeros(ctx: Ctx): Promise<boolean> {
  * else for this user runs between a caller's read and this write.
  */
 async function save(ctx: Ctx, record: Omit<PieceRecord, "v"> & { v?: number }) {
+  // A request that began before the account was deleted writes nothing back.
+  if (await accountGone(ctx))
+    return { ...record, v: record.v ?? 0 } as PieceRecord;
   const stored = await ctx.storage.get<PieceRecord>(name(record.key));
   const next = { ...record, v: (stored?.v ?? 0) + 1 } as PieceRecord;
   await ctx.storage.put(name(record.key), next);
@@ -203,6 +230,8 @@ export async function claim(
     retranscribe?: boolean;
   },
 ): Promise<Claim> {
+  if (await accountGone(ctx))
+    return { act: "refuse", id: attemptId(input.key, 0), why: "deleted" };
   // An owed zero report goes first, so the hold it ends isn't still taking up a slot.
   await sendOwedZeros(ctx);
   const now = Date.now();
@@ -255,7 +284,11 @@ export async function claim(
       // Named after the last try Platform held; one it refused never reached it (v0.28).
       if (!last.free)
         return run(
-          await begin(last.n + 1, false, last.hold ? id : (last.retryOf ?? id)),
+          await begin(
+            last.n + 1,
+            false,
+            last.hold && !last.holdGuessed ? id : (last.retryOf ?? id),
+          ),
         );
     // A free re-run that failed is still owed: as for lost.
     // falls through
@@ -283,6 +316,7 @@ export async function claim(
 
 /** Platform held the try. False when the try is no longer this request's to run. */
 export async function admitted(ctx: Ctx, id: string, hold?: string) {
+  if (await accountGone(ctx)) return false;
   const record = await current(ctx, id);
   if (record?.state !== "uploading") return false;
   if (hold && !record.free) await save(ctx, { ...record, hold });
@@ -295,14 +329,15 @@ export async function started(
   id: string,
   soniox: { job: string; file: string },
 ) {
+  if (await accountGone(ctx)) return false;
   const record = await current(ctx, id);
   if (record?.state !== "uploading") return false;
   await save(ctx, { ...record, state: "running", soniox, lease: undefined });
   return true;
 }
 
-/** How long Platform remembers a billed key (v0.24): past it, a re-run is new work to Platform. */
-export const PLATFORM_KEY_MEMORY_MS = 30 * 86_400_000;
+/** How long Platform remembers a billed key and a usage id (v0.30): 15 days. */
+export const PLATFORM_KEY_MEMORY_MS = 15 * 86_400_000;
 
 /**
  * Platform wouldn't cover a free re-run. Past its memory of the billed key, the piece is plain new
@@ -310,10 +345,19 @@ export const PLATFORM_KEY_MEMORY_MS = 30 * 86_400_000;
  * Inside it, the person is past Platform's free re-run ceiling: the piece stays owed and is never
  * charged twice. True then, for the alert.
  */
-export async function notCovered(ctx: Ctx, id: string): Promise<boolean> {
+export async function notCovered(
+  ctx: Ctx,
+  id: string,
+  why?: "forgotten" | "ceiling",
+): Promise<boolean> {
   const record = await current(ctx, id);
   if (record?.state !== "uploading" || !record.free) return false;
-  if (Date.now() - (record.paidAt ?? record.at) <= PLATFORM_KEY_MEMORY_MS) {
+  // Platform says which (v0.30); an answer without it is judged by the billed try's age.
+  const ceiling =
+    why === "ceiling" ||
+    (why === undefined &&
+      Date.now() - (record.paidAt ?? record.at) <= PLATFORM_KEY_MEMORY_MS);
+  if (ceiling) {
     await fail(ctx, record);
     return true;
   }
@@ -344,7 +388,11 @@ export async function abandon(ctx: Ctx, id: string, hold = holdOf(id)) {
   const record = await ctx.storage.get<PieceRecord>(name(pieceOf(id)));
   const mine = !!record && attemptId(record.key, record.n) === id;
   if (mine && record!.state === "uploading")
-    return fail(ctx, { ...record!, hold: record!.hold ?? hold });
+    return fail(ctx, {
+      ...record!,
+      hold: record!.hold ?? hold,
+      holdGuessed: !record!.hold,
+    });
   if (mine && (record!.state !== "failed" || record!.free)) return;
   // A zero report on a hold that never existed, or already ended, is harmless.
   if (record) await owe(ctx, { user: record.user, hold, ref: record.ref, id });
@@ -386,7 +434,9 @@ async function fail(ctx: Ctx, record: PieceRecord, refused = false) {
   const id = attemptId(record.key, record.n);
   // Any paid try not billed owes a zero report, on the hold Platform may have made even when the
   // record never heard of it (a reply lost after Platform committed). One that never existed is harmless.
-  const owesZero = !record.billed && !record.free && !refused;
+  // A refused try owes one only if an earlier admit of it left a hold.
+  const owesZero =
+    !record.billed && !record.free && (!refused || !!record.hold);
   // A free re-run that failed goes back to where it came from, still owed.
   const back = record.free ? (record.deliveredAt ? "spent" : "lost") : "failed";
   await save(ctx, {
@@ -434,6 +484,7 @@ async function settleNow(
   key: string,
 ): Promise<PieceRecord | undefined> {
   const { env } = ctx;
+  if (await accountGone(ctx)) return undefined;
   const read = () => ctx.storage.get<PieceRecord>(name(key));
   let record = await read();
   if (!record) return undefined;
@@ -484,6 +535,8 @@ async function settleNow(
       }
     }
   }
+  // Deleted while Soniox was asked: nothing is billed, the record is gone with the rest.
+  if (await accountGone(ctx)) return undefined;
   record = (await read()) ?? record;
   if (
     (record.state === "done" || record.state === "delivered") &&
@@ -491,6 +544,11 @@ async function settleNow(
   ) {
     const seen = record;
     const id = attemptId(seen.key, seen.n);
+    if (now - (seen.doneAt ?? seen.at) > GIVE_UP_MS) {
+      // Past this a send could be counted twice: never sent again, and we hear.
+      await alert(env, "send_given_up", { kind: "bill" });
+      return save(ctx, { ...seen, billed: true });
+    }
     const messages = recordedMessages(
       env,
       seen.user,
@@ -541,7 +599,13 @@ async function settleNow(
  * Soniox refuses is caught by the sweep, the piece's record being gone.
  */
 export async function forgetAll(ctx: Ctx) {
+  // The keys go before any network wait, so nothing reads them meanwhile; the marker, already
+  // set, stops anything from writing them back.
   const pieces = await ctx.storage.list<PieceRecord>({ prefix: "piece:" });
+  const zeros = await ctx.storage.list({ prefix: ZERO });
+  const keys = [...pieces.keys(), ...zeros.keys(), "reruns"];
+  for (let i = 0; i < keys.length; i += 128)
+    await ctx.storage.delete(keys.slice(i, i + 128));
   await Promise.all(
     [...pieces.values()].map(async ({ soniox }) => {
       if (!soniox) return;
@@ -549,10 +613,6 @@ export async function forgetAll(ctx: Ctx) {
       await removeAtSoniox(ctx.env, `files/${soniox.file}`);
     }),
   );
-  const zeros = await ctx.storage.list({ prefix: ZERO });
-  const keys = [...pieces.keys(), ...zeros.keys(), "reruns"];
-  for (let i = 0; i < keys.length; i += 128)
-    await ctx.storage.delete(keys.slice(i, i + 128));
 }
 
 /** The alarm: settle every piece under way, and forget finished ones past PIECE_TTL_MS. */

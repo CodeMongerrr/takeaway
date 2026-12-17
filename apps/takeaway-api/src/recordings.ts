@@ -410,6 +410,7 @@ export async function runPiece(
       id = claim.id;
       if (claim.act === "refuse") {
         audio.body.cancel().catch(() => {});
+        if (claim.why === "deleted") return signIn();
         if (claim.why === "mismatch")
           return transcriptionError(
             "bad_request",
@@ -507,7 +508,9 @@ async function runTry(
     !!admitted &&
     (admitted.ok ? !admitted.covered : admitted.reason === "not_covered");
   if (uncovered) {
-    if (await me.notCovered(claim.id)) await alert(env, "rerun_not_covered");
+    const why = admitted && !admitted.ok ? admitted.why : undefined;
+    if (await me.notCovered(claim.id, why))
+      await alert(env, "rerun_not_covered");
     return refusedResponse({ ok: false, reason: "unavailable" });
   }
   if (admitted && !admitted.ok) {

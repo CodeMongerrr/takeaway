@@ -1005,7 +1005,7 @@ describe("routes", () => {
 });
 
 describe("audit fixes", () => {
-  it("accept a new signing key from the issuer's JWKS, at most once a minute", async () => {
+  it("accept a new signing key from the issuer's JWKS, cached at the edge for a minute", async () => {
     const newKey = async (kid: string) => {
       const pair = (await crypto.subtle.generateKey(
         { name: "ECDSA", namedCurve: "P-256" },
@@ -1021,8 +1021,10 @@ describe("audit fixes", () => {
     const rotated = await newKey("test2");
     const later = await newKey("test3");
     const asked: string[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const inits: RequestInit[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       asked.push(String(input));
+      inits.push(init ?? {});
       const { kty, crv, x, y, kid } = rotated;
       return Response.json({ keys: [{ kty, crv, x, y, kid }] });
     });
@@ -1039,12 +1041,17 @@ describe("audit fixes", () => {
     // Known now, and the configured key still works.
     expect((await me(rotated)).status).toBe(200);
     expect((await call("/me")).status).toBe(200);
-    // Another unknown key within the minute is refused without asking again.
+    // An unknown key is still refused. Each ask is per request, cached at Cloudflare's edge for
+    // a minute and given up after 3 s, so a key id nobody has can't make us fetch more.
     expect((await me(later)).status).toBe(401);
-    expect(asked).toHaveLength(1);
+    expect(asked).toHaveLength(2);
+    for (const init of inits) {
+      expect((init as { cf?: { cacheTtl?: number } }).cf?.cacheTtl).toBe(60);
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+    }
   });
 
-  it("let every request with a rotated key wait for one shared fetch, and retry a failed one soon", async () => {
+  it("let every request with a rotated key through, and retry a failed fetch at once", async () => {
     const pair = (await crypto.subtle.generateKey(
       { name: "ECDSA", namedCurve: "P-256" },
       true,
@@ -1058,17 +1065,12 @@ describe("audit fixes", () => {
       kid: "test4",
     };
     const { kty, crv, x, y, kid } = rotated;
-    let asked = 0;
     let fail = true;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-      asked++;
-      await new Promise((done) => setTimeout(done, 50));
-      return fail
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      fail
         ? new Response("down", { status: 503 })
-        : Response.json({ keys: [{ kty, crv, x, y, kid }] });
-    });
-    const start = Date.now() + 10 * 60_000; // past the previous test's minute
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => start);
+        : Response.json({ keys: [{ kty, crv, x, y, kid }] }),
+    );
     const me = async () =>
       exports.default.fetch(
         new Request(`${ORIGIN}/me`, {
@@ -1077,15 +1079,11 @@ describe("audit fixes", () => {
           },
         }),
       );
-    // The issuer blips: refused, but tried again seconds later, not a minute.
+    // The issuer blips: refused, and the very next request asks again.
     expect((await me()).status).toBe(401);
     fail = false;
-    clock.mockImplementation(() => start + 6_000);
-    // Three at once: one fetch, and all three wait for it.
     const answers = await Promise.all([me(), me(), me()]);
     expect(answers.map((r) => r.status)).toEqual([200, 200, 200]);
-    expect(asked).toBe(2);
-    clock.mockRestore();
   });
 
   it("refuse a trial body that's too large or has no length, before reading it", async () => {
@@ -2283,7 +2281,7 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect(await platform.asked("usr_too_long")).toEqual([]);
   });
 
-  it("forget finished pieces after a month, past Platform's 30 days, and keep a sign-out until it expires", async () => {
+  it("forget finished pieces after 45 days, past Platform's 15, and keep a sign-out until it expires", async () => {
     const stub = env.USERS.get(env.USERS.idFromName("usr_prune")) as any;
     const input = {
       user: "usr_prune",
@@ -2891,6 +2889,13 @@ function sonioxSim() {
     createFails: 0,
     statusFails: 0,
     created: 0,
+    /** Every path a DELETE reached. */
+    deletedPaths: [] as string[],
+    /** Run while a job is being created, or its status asked: to land something mid-request. */
+    onCreate: undefined as (() => Promise<unknown>) | undefined,
+    onStatus: undefined as (() => Promise<unknown>) | undefined,
+    /** How long each DELETE takes, in ms. */
+    slowDelete: 0,
     queued: () =>
       [...sim.jobs.entries()].filter(
         ([, j]) => j.status === "queued" && !j.deleted,
@@ -2902,6 +2907,9 @@ function sonioxSim() {
     const path = url.pathname;
     const job = sim.jobs.get(path.split("/")[3] ?? "");
     if (method === "DELETE") {
+      if (sim.slowDelete)
+        await new Promise((done) => setTimeout(done, sim.slowDelete));
+      sim.deletedPaths.push(path);
       if (job && path.split("/").length === 4) job.deleted = true;
       return new Response(null, { status: 204 });
     }
@@ -2914,6 +2922,7 @@ function sonioxSim() {
     if (method === "POST" && path === "/v1/transcriptions") {
       if (sim.createFails > 0)
         return (sim.createFails--, new Response("down", { status: 503 }));
+      await sim.onCreate?.();
       const body = JSON.parse(String(init?.body));
       const id = `job_${sim.next++}`;
       sim.jobs.set(id, {
@@ -2955,6 +2964,7 @@ function sonioxSim() {
         : new Response("not ready", { status: 409 });
     if (sim.statusFails > 0)
       return (sim.statusFails--, new Response("bad gateway", { status: 502 }));
+    await sim.onStatus?.();
     if (job.status === "completed") job.seenDone = true;
     return Response.json({
       status: job.status,
@@ -3566,6 +3576,113 @@ describe("the billing rules, one by one (review 3)", () => {
     expect(await sent("usr_rule_loop")).toEqual([[key, 60]]);
   });
 
+  it("go by Platform's why for an uncovered re-run: forgotten runs paid, ceiling refuses and alerts", async () => {
+    const withAlerts = (userId: string) =>
+      uncapped(
+        "/stt/jobs?meeting_id=m-rules",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "audio/mpeg",
+            "content-length": String(SECOND.length),
+            "x-takeaway-chunk": key,
+          },
+          claims: { sub: userId },
+          body: SECOND,
+        },
+        { PLATFORM: env.GEN_PLATFORM } as Partial<Env>,
+      );
+    const notCovered = (why: string) => [
+      { ok: false, reason: "not_covered", why },
+      { pass: true },
+    ];
+    await platform.alerts();
+    // A day old, but Platform says it doesn't hold the key: a normal paid try, no alert.
+    await lose("usr_why_forgotten");
+    await platform.setAdmit("usr_why_forgotten", notCovered("forgotten"));
+    expect((await withAlerts("usr_why_forgotten")).status).toBe(503);
+    expect((await withAlerts("usr_why_forgotten")).status).toBe(202);
+    const last = (await platform.asked("usr_why_forgotten")).at(-1);
+    expect(last).toMatchObject({ key: `${key}.r1` });
+    expect(last).not.toHaveProperty("rerun");
+    expect((await platform.alerts()).map(([kind]) => kind)).not.toContain(
+      "rerun_not_covered",
+    );
+    // Past the ceiling, whatever its age: refused, still owed, and we hear.
+    await lose("usr_why_ceiling");
+    const start = Date.now();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => start + 20 * 86_400_000);
+    await platform.setAdmit("usr_why_ceiling", notCovered("ceiling"));
+    expect((await withAlerts("usr_why_ceiling")).status).toBe(503);
+    clock.mockRestore();
+    expect((await platform.alerts()).map(([kind]) => kind)).toContain(
+      "rerun_not_covered",
+    );
+  });
+
+  it("never send a bill again past Platform's 15-day memory: give up at 10 days and alert", async () => {
+    const sim = sonioxSim();
+    expect((await send("usr_rule_day16")).status).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    // The worst case: each bill reaches Platform, but the reply is lost, so the Worker retries.
+    const ledger = env.PLATFORM_LEDGER;
+    const deliver = ledger.sendBatch.bind(ledger);
+    const lost = vi
+      .spyOn(ledger, "sendBatch")
+      .mockImplementation(async (batch) => {
+        await deliver(batch);
+        throw new Error("reply lost");
+      });
+    const log = vi.spyOn(console, "warn");
+    const stub = stubOf("usr_rule_day16");
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    const at = async (days: number) => {
+      clock.mockImplementation(() => start + days * 86_400_000);
+      await runInDurableObject(stub, (_, state) =>
+        state.storage.setAlarm(Date.now() + 1000),
+      );
+      await runDurableObjectAlarm(stub);
+    };
+    await at(0);
+    await at(5);
+    const withinMemory = (await sent("usr_rule_day16")).length;
+    expect(withinMemory).toBeGreaterThan(0);
+    await at(11);
+    lost.mockRestore();
+    await at(16);
+    clock.mockRestore();
+    // Nothing more after day 10, so nothing lands after Platform forgets the id.
+    expect((await sent("usr_rule_day16")).length).toBe(withinMemory);
+    expect(log).toHaveBeenCalledWith("alert send_given_up");
+    log.mockRestore();
+  });
+
+  it("give up an owed zero report at 10 days and alert, never sending it past Platform's memory", async () => {
+    const stub = stubOf("usr_rule_old_zero");
+    await runInDurableObject(stub, async (_, state) => {
+      await state.storage.put(`zero:${key}`, {
+        user: "usr_rule_old_zero",
+        hold: `hold_k_${key}`,
+        id: key,
+        at: Date.now() - 11 * 86_400_000,
+      });
+      await state.storage.setAlarm(Date.now() + 1000);
+    });
+    const log = vi.spyOn(console, "warn");
+    await runDurableObjectAlarm(stub);
+    expect(log).toHaveBeenCalledWith("alert send_given_up");
+    log.mockRestore();
+    expect(await platform.sent("usr_rule_old_zero")).toEqual([]);
+    expect(
+      await runInDurableObject(stub, (_, state) =>
+        state.storage.list({ prefix: "zero:" }).then((all) => all.size),
+      ),
+    ).toBe(0);
+  });
+
   it("end a stuck try's hold at zero even when its record never heard of the hold", async () => {
     const stub = stubOf("usr_rule_unheard");
     // Platform committed the hold; the request died before the record stored it.
@@ -3591,6 +3708,65 @@ describe("the billing rules, one by one (review 3)", () => {
         (await platform.sent("usr_rule_unheard")).map((m) => [m.id, m.hold]),
       ).toEqual([[`${key}:0`, `hold_k_${key}`]]),
     );
+  });
+
+  it("still end an earlier admit's hold when a refused try held one", async () => {
+    sonioxSim();
+    const stub = stubOf("usr_rule_held_refused");
+    // An earlier admit of this try held it; its request died, and the takeover is refused.
+    await runInDurableObject(stub, (_, state) =>
+      state.storage.put(`piece:${key}`, {
+        v: 1,
+        user: "usr_rule_held_refused",
+        key,
+        n: 0,
+        seconds: 60,
+        size: SECOND.length,
+        ref: "m",
+        state: "uploading",
+        hold: `hold_k_${key}`,
+        lease: Date.now() - 3_600_000,
+        leaseMs: 60_000,
+        billed: false,
+        at: Date.now() - 3_600_000,
+      }),
+    );
+    await platform.setAdmit("usr_rule_held_refused", {
+      ok: false,
+      reason: "paused",
+    });
+    expect((await send("usr_rule_held_refused")).status).toBe(503);
+    await vi.waitFor(async () =>
+      expect(
+        (await platform.sent("usr_rule_held_refused")).map((m) => [
+          m.id,
+          m.hold,
+        ]),
+      ).toEqual([[`${key}:0`, `hold_k_${key}`]]),
+    );
+  });
+
+  it("never chain a retry to a try whose hold was only assumed", async () => {
+    const sim = sonioxSim();
+    sim.createFails = 1;
+    expect((await send("usr_rule_guessed")).status).toBe(502);
+    // The first retry's admit reply is lost: its hold is a guess.
+    await platform.setAdmit("usr_rule_guessed", [
+      { throw: "rpc lost" },
+      { pass: true },
+    ]);
+    expect((await send("usr_rule_guessed")).status).toBe(503);
+    expect((await send("usr_rule_guessed")).status).toBe(202);
+    expect(
+      (await platform.asked("usr_rule_guessed")).map((a: any) => [
+        a.key,
+        a.retryOf,
+      ]),
+    ).toEqual([
+      [key, undefined],
+      [`${key}.r1`, key],
+      [`${key}.r2`, key],
+    ]);
   });
 
   it("name a retry after the last try Platform held, not one it refused", async () => {
@@ -3634,7 +3810,8 @@ describe("the billing rules, one by one (review 3)", () => {
       );
     const notCovered = [{ ok: false, reason: "not_covered" }, { pass: true }];
     await platform.alerts();
-    // Inside Platform's 30-day memory: past its ceiling. Owed still, never charged, and we hear.
+    // No why (before v0.30), inside Platform's 15-day memory: past its ceiling. Owed still,
+    // never charged, and we hear.
     await lose("usr_rule_ceiling");
     await platform.setAdmit("usr_rule_ceiling", notCovered);
     expect((await withAlerts("usr_rule_ceiling")).status).toBe(503);
@@ -3651,7 +3828,7 @@ describe("the billing rules, one by one (review 3)", () => {
     const start = Date.now();
     const clock = vi
       .spyOn(Date, "now")
-      .mockImplementation(() => start + 31 * 86_400_000);
+      .mockImplementation(() => start + 16 * 86_400_000);
     await platform.setAdmit("usr_rule_forgot", notCovered);
     expect((await withAlerts("usr_rule_forgot")).status).toBe(503);
     expect((await withAlerts("usr_rule_forgot")).status).toBe(202);
@@ -3774,6 +3951,35 @@ describe("the billing rules, one by one (review 3)", () => {
       .mockRejectedValue(new Error("queue down"));
     await runDurableObjectAlarm(stubOf("usr_rule_gone"));
     down.mockRestore();
+    // And the rest a person can leave behind: an owed zero report, re-run counts, an open
+    // hold from the legacy path, and a second piece still running at Soniox.
+    sim.createFails = 0;
+    const other = loud(42);
+    await call("/stt/jobs", {
+      method: "POST",
+      headers: {
+        "content-type": "audio/mpeg",
+        "x-takeaway-chunk": await keyFor(other, "rules"),
+      },
+      claims: { sub: "usr_rule_gone" },
+      body: other,
+    });
+    await runInDurableObject(stubOf("usr_rule_gone"), async (_, state) => {
+      await state.storage.put("zero:chunk_x_0.r1", {
+        user: "usr_rule_gone",
+        hold: "hold_k_chunk_x_0.r1",
+        id: "chunk_x_0.r1",
+      });
+      await state.storage.put("reruns", [Date.now()]);
+      await state.storage.put("holds", [
+        {
+          id: "h1",
+          pool: "transcribe_seconds",
+          amount: 60,
+          until: Date.now() + 60_000,
+        },
+      ]);
+    });
     await exports.PlatformHooks.deleteUser("usr_rule_gone");
     expect([...sim.jobs.values()].every((job) => job.deleted)).toBe(true);
     await runDurableObjectAlarm(stubOf("usr_rule_gone"));
@@ -3783,6 +3989,100 @@ describe("the billing rules, one by one (review 3)", () => {
         state.storage.list().then((all) => [...all.keys()]),
       ),
     ).toEqual(["deleted"]);
+  });
+
+  describe("an account deleted mid-upload keeps nothing, bills nothing (12-12)", () => {
+    const keys = (userId: string) =>
+      runInDurableObject(stubOf(userId), (_, state) =>
+        state.storage.list().then((all) => [...all.keys()]),
+      );
+    const usage = async (userId: string) =>
+      (await platform.sent(userId)).filter((m) => m.kind === "usage");
+
+    it("refuse a claim that lands after the delete", async () => {
+      await exports.PlatformHooks.deleteUser("usr_gone_claim");
+      const claim: unknown = await (runInDurableObject as any)(
+        stubOf("usr_gone_claim"),
+        (instance: any) =>
+          instance.claim({
+            user: "usr_gone_claim",
+            key,
+            seconds: 60,
+            size: SECOND.length,
+            ref: "m",
+            leaseMs: 60_000,
+          }),
+      );
+      expect(claim).toMatchObject({ act: "refuse", why: "deleted" });
+      expect(await keys("usr_gone_claim")).toEqual(["deleted"]);
+      expect(await usage("usr_gone_claim")).toEqual([]);
+    });
+
+    it("never start a job the delete landed under, and delete it at Soniox", async () => {
+      const sim = sonioxSim();
+      sim.onCreate = () => exports.PlatformHooks.deleteUser("usr_gone_start");
+      await send("usr_gone_start");
+      await runDurableObjectAlarm(stubOf("usr_gone_start"));
+      expect(await keys("usr_gone_start")).toEqual(["deleted"]);
+      expect(await usage("usr_gone_start")).toEqual([]);
+      const [id, job] = [...sim.jobs.entries()][0];
+      expect(job.deleted).toBe(true);
+      expect(sim.deletedPaths).toEqual(
+        expect.arrayContaining([
+          `/v1/transcriptions/${id}`,
+          `/v1/files/${job.file}`,
+        ]),
+      );
+    });
+
+    it("never start a job while the delete still waits on another piece at Soniox", async () => {
+      const sim = sonioxSim();
+      expect((await send("usr_gone_race")).status).toBe(202);
+      // The second piece's job is being created; the delete lands then, and is still removing
+      // the first piece at Soniox when the second piece's request carries on.
+      let creating = false;
+      sim.onCreate = async () => {
+        creating = true;
+        await new Promise((done) => setTimeout(done, 200));
+      };
+      sim.slowDelete = 400;
+      const other = loud(42);
+      const second = call("/stt/jobs", {
+        method: "POST",
+        headers: {
+          "content-type": "audio/mpeg",
+          "x-takeaway-chunk": await keyFor(other, "rules"),
+        },
+        claims: { sub: "usr_gone_race" },
+        body: other,
+      });
+      await vi.waitFor(() => expect(creating).toBe(true));
+      await exports.PlatformHooks.deleteUser("usr_gone_race");
+      await second;
+      await runDurableObjectAlarm(stubOf("usr_gone_race"));
+      expect(await keys("usr_gone_race")).toEqual(["deleted"]);
+      expect(await usage("usr_gone_race")).toEqual([]);
+      expect([...sim.jobs.values()].every((job) => job.deleted)).toBe(true);
+    });
+
+    it("never bill a job whose settle the delete landed in, and delete it at Soniox", async () => {
+      const sim = sonioxSim();
+      expect((await send("usr_gone_settle")).status).toBe(202);
+      for (const [, job] of sim.queued()) job.status = "completed";
+      sim.onStatus = () => exports.PlatformHooks.deleteUser("usr_gone_settle");
+      await runDurableObjectAlarm(stubOf("usr_gone_settle"));
+      sim.onStatus = undefined;
+      await runDurableObjectAlarm(stubOf("usr_gone_settle"));
+      expect(await keys("usr_gone_settle")).toEqual(["deleted"]);
+      expect(await usage("usr_gone_settle")).toEqual([]);
+      const [id, job] = [...sim.jobs.entries()][0];
+      expect(sim.deletedPaths).toEqual(
+        expect.arrayContaining([
+          `/v1/transcriptions/${id}`,
+          `/v1/files/${job.file}`,
+        ]),
+      );
+    });
   });
 
   it("refuse a signed-out token on the piece routes before anything is read or held", async () => {
@@ -3913,7 +4213,7 @@ describe("retryOf comes from the record, never the request", () => {
   });
 });
 
-describe("Platform's own answers (contract fixtures v0.28, Platform 716fb7b)", () => {
+describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", () => {
   /** A fixture answer with its placeholders filled in as this test environment's values. */
   const fill = (answer: unknown) =>
     JSON.parse(
@@ -3944,6 +4244,7 @@ describe("Platform's own answers (contract fixtures v0.28, Platform 716fb7b)", (
     "signed out": [401, undefined],
     "new try of a failed piece, after the plan ended": [202, undefined],
     "a second new try of the same failed try": [402, "out_of_hours"],
+    "free re-run past the ceiling": [503, "provider_down"],
   };
 
   it("send admitWork what Platform expects, and answer each of its replies as the app's own kind", async () => {
