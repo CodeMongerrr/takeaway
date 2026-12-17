@@ -121,6 +121,9 @@ pub enum RemoteReleaseInner {
     },
 }
 
+/// Feed key suffix for a platform's zstd archive.
+pub const ZSTD_SUFFIX: &str = "-zst";
+
 #[derive(Debug, Clone)]
 pub struct RemoteRelease {
     pub version: Version,
@@ -138,6 +141,16 @@ impl RemoteRelease {
                 || Err(Error::TargetNotFound(target.to_string())),
                 |p| Ok(&p.url),
             ),
+        }
+    }
+
+    /// `<target>-zst` when the feed has it: the zstd archive, about 28% smaller than the gzip one.
+    /// Builds from before zstd read only `<target>`, so both stay published.
+    pub fn preferred_target(&self, target: &str) -> String {
+        let zst = format!("{target}{ZSTD_SUFFIX}");
+        match &self.data {
+            RemoteReleaseInner::Static { platforms } if platforms.contains_key(&zst) => zst,
+            _ => target.to_string(),
         }
     }
 
@@ -235,8 +248,9 @@ impl UpdateChecker {
             return Ok(None);
         }
 
-        let download_url = release.download_url(&self.config.target)?.clone();
-        let signature = release.signature(&self.config.target)?.to_string();
+        let target = release.preferred_target(&self.config.target);
+        let download_url = release.download_url(&target)?.clone();
+        let signature = release.signature(&target)?.to_string();
 
         Ok(Some(ResolvedRelease {
             version: release.version,
@@ -531,4 +545,28 @@ mod tests {
         assert_eq!(release.version, Version::from_str("1.2.3").unwrap());
         assert!(matches!(release.data, RemoteReleaseInner::Dynamic(_)));
     }
+    #[test]
+    fn new_builds_prefer_the_zstd_archive_and_fall_back_to_gzip() {
+        let entry = |url: &str| serde_json::json!({"url": url, "signature": "Zm9v"});
+        let both: RemoteRelease = serde_json::from_value(serde_json::json!({
+            "version": "1.2.3",
+            "platforms": {
+                "darwin-aarch64": entry("https://example.com/a.tar.gz"),
+                "darwin-aarch64-zst": entry("https://example.com/a.tar.zst"),
+            }
+        }))
+        .unwrap();
+        let target = both.preferred_target("darwin-aarch64");
+        assert_eq!(both.download_url(&target).unwrap().as_str(), "https://example.com/a.tar.zst");
+        // What a build from before zstd reads is unchanged.
+        assert_eq!(both.download_url("darwin-aarch64").unwrap().as_str(), "https://example.com/a.tar.gz");
+
+        let gzip_only: RemoteRelease = serde_json::from_value(serde_json::json!({
+            "version": "1.2.3",
+            "platforms": {"darwin-aarch64": entry("https://example.com/a.tar.gz")}
+        }))
+        .unwrap();
+        assert_eq!(gzip_only.preferred_target("darwin-aarch64"), "darwin-aarch64");
+    }
+
 }

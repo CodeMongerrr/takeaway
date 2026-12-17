@@ -3154,6 +3154,7 @@ dependencies = [
  "wiremock",
  "x11rb",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
