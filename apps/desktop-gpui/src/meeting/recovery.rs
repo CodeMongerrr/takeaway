@@ -2401,10 +2401,9 @@ impl Recovery {
                     let (resolver, session, source) =
                         (resolver.clone(), session.clone(), source.clone());
                     Box::pin(async move {
-                        resolver(session, source)
-                            .await
-                            .ok()
-                            .map(|params| params.api_key)
+                        resolver(session, source).await.ok().and_then(|params| {
+                            super::hosted::takeaway_token(&params.provider, params.api_key)
+                        })
                     })
                 })
             };

@@ -27,11 +27,35 @@ pub(crate) fn transcription_failure(error: takeaway_listener2_core::Error) -> Se
     }
 }
 
+/// The token a hosted segment may ask again for: only Takeaway's own. If the person switched to
+/// their own provider mid-run, its key must never go to Takeaway's servers; the run keeps the
+/// token it started with instead.
+pub(crate) fn takeaway_token(
+    provider: &takeaway_listener2_core::BatchProvider,
+    api_key: String,
+) -> Option<String> {
+    matches!(provider, takeaway_listener2_core::BatchProvider::Takeaway).then_some(api_key)
+}
+
 #[cfg(test)]
 mod tests {
     use desktop_runtime::TranscriptionErrorKind as Kind;
 
     use super::*;
+
+    #[test]
+    fn only_a_takeaway_token_is_handed_to_a_hosted_run() {
+        use takeaway_listener2_core::BatchProvider;
+        assert_eq!(
+            takeaway_token(&BatchProvider::Takeaway, "tk".into()).as_deref(),
+            Some("tk")
+        );
+        // Switched to their own key mid-run: that key never reaches Takeaway.
+        assert_eq!(
+            takeaway_token(&BatchProvider::Deepgram, "dg-secret".into()),
+            None
+        );
+    }
 
     #[test]
     fn a_refused_piece_keeps_its_kind_and_its_words() {

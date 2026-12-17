@@ -194,7 +194,9 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                             crate::dictation::transcribe::target(&services, &request)
                                 .await
                                 .ok()
-                                .map(|target| target.api_key)
+                                .and_then(|target| {
+                                    super::hosted::takeaway_token(&target.provider, target.api_key)
+                                })
                         })
                     })
                 };
