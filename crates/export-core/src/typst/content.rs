@@ -48,7 +48,7 @@ fn build_preamble() -> String {
 )
 
 #set text(
-  font: ("Pretendard", "Noto Sans Devanagari"),
+  font: ("Pretendard", "Hiragino Sans", "Hiragino Sans GB", "Heiti TC", "Noto Sans Devanagari"),
   size: 10.5pt,
   fill: ink,
   lang: "en",

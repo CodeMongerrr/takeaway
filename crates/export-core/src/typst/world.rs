@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use takeaway_asset_download::Asset;
@@ -141,10 +141,94 @@ fn has_hangul(text: &str) -> bool {
     })
 }
 
+/// macOS's own CJK faces, read only when a PDF has that script: nothing ships or downloads.
+struct SystemFaces {
+    language: &'static str,
+    family: &'static str,
+    paths: &'static [&'static str],
+}
+
+/// W3 for body text, W6 for bold.
+const JAPANESE: SystemFaces = SystemFaces {
+    language: "Japanese",
+    family: "Hiragino Sans",
+    paths: &[
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+        "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc",
+    ],
+};
+/// One file holds W3 and W6.
+const SIMPLIFIED_CHINESE: SystemFaces = SystemFaces {
+    language: "Chinese",
+    family: "Hiragino Sans GB",
+    paths: &["/System/Library/Fonts/Hiragino Sans GB.ttc"],
+};
+/// Medium only: the Light file adds 55 MB and no bolder face exists, so headings match the body.
+const TRADITIONAL_CHINESE: SystemFaces = SystemFaces {
+    language: "Chinese",
+    family: "Heiti TC",
+    paths: &["/System/Library/Fonts/STHeiti Medium.ttc"],
+};
+
+/// Kana means Japanese. Han without kana is Chinese, Traditional when its common characters
+/// lean Traditional.
+fn system_faces_for(text: &str) -> Option<&'static SystemFaces> {
+    const SIMPLIFIED: &str = "们这个来时会说对为国学过还发问经么样开关见长电东车门马鱼语话请让认识记议论设试读谁调谈销现实应该进总结项";
+    const TRADITIONAL: &str = "們這個來時會說對為國學過還發問經麼樣開關見長電東車門馬魚語話請讓認識記議論設試讀誰調談銷現實應該進總結項";
+    let (mut han, mut simplified, mut traditional) = (false, 0, 0);
+    for c in text.chars() {
+        if matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}') {
+            return Some(&JAPANESE);
+        }
+        han |= matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}');
+        simplified += usize::from(SIMPLIFIED.contains(c));
+        traditional += usize::from(TRADITIONAL.contains(c));
+    }
+    han.then_some(if traditional > simplified { &TRADITIONAL_CHINESE } else { &SIMPLIFIED_CHINESE })
+}
+
+/// `base` plus one script's system faces, built once per base and script. A missing font fails
+/// the export in words rather than printing empty boxes.
+fn with_system(faces: &'static SystemFaces, base: &'static Fonts) -> Result<&'static Fonts, crate::Error> {
+    type Cache = Vec<((usize, &'static str), &'static Fonts)>;
+    static CACHE: Mutex<Cache> = Mutex::new(Vec::new());
+    let key = (base as *const Fonts as usize, faces.family);
+    let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some((_, fonts)) = cache.iter().find(|(cached, _)| *cached == key) {
+        return Ok(fonts);
+    }
+    let found: Vec<Font> = faces
+        .paths
+        .iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .flat_map(|bytes| Font::iter(Bytes::new(bytes)))
+        .filter(|font| font.info().family == faces.family)
+        .collect();
+    if found.is_empty() {
+        return Err(crate::Error::Fonts(format!(
+            "This PDF has {} text, and the {} font it needs isn't on this computer.",
+            faces.language, faces.family
+        )));
+    }
+    let mut fonts = base.0.clone();
+    fonts.extend(found);
+    let fonts: &'static Fonts = Box::leak(Box::new(book(fonts)));
+    cache.push((key, fonts));
+    Ok(fonts)
+}
+
+fn fonts_for(content: &str) -> Result<&'static Fonts, crate::Error> {
+    let base = base_fonts(content)?;
+    match system_faces_for(content) {
+        Some(faces) => with_system(faces, base),
+        None => Ok(base),
+    }
+}
+
 /// Pretendard once it is here. Until then only a PDF with Korean text, which the built-in fonts
 /// can't draw, waits for it (and fails fast when it can't arrive); any other PDF exports at once
 /// in the built-in fonts while Pretendard downloads in the background.
-fn fonts_for(content: &str) -> Result<&'static Fonts, crate::Error> {
+fn base_fonts(content: &str) -> Result<&'static Fonts, crate::Error> {
     if let Some(fonts) = WITH_PRETENDARD.get() {
         return Ok(fonts);
     }
@@ -242,4 +326,75 @@ mod tests {
                 .any(|font| font.info().family == "Pretendard")
         );
     }
+    #[test]
+    fn the_script_picks_the_system_face() {
+        let family = |text: &str| system_faces_for(text).map(|faces| faces.family);
+        assert_eq!(family("議事録です"), Some("Hiragino Sans"));
+        assert_eq!(family("ｶﾀｶﾅ"), Some("Hiragino Sans"));
+        assert_eq!(family("我们下周开会讨论这个项目"), Some("Hiragino Sans GB"));
+        assert_eq!(family("我們下週開會討論這個項目"), Some("Heiti TC"));
+        assert_eq!(family("Quarterly 회의록 नमस्ते"), None);
+    }
+
+    #[test]
+    fn a_missing_system_font_fails_in_words() {
+        static GONE: SystemFaces = SystemFaces {
+            language: "Japanese",
+            family: "Hiragino Sans",
+            paths: &["/nonexistent/font.ttc"],
+        };
+        let base = BUILT_IN.get_or_init(|| book(built_in()));
+        let error = with_system(&GONE, base).unwrap_err().to_string();
+        assert!(error.contains("Hiragino Sans font it needs"), "{error}");
+    }
+
+    /// Every glyph of a note, heading, body and table, comes from a real face in the script's
+    /// system family: glyph 0 is the empty box.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn japanese_and_chinese_notes_draw_every_glyph_in_their_system_face() {
+        use typst::layout::{Frame, FrameItem};
+        fn walk(frame: &Frame, seen: &mut Vec<(String, u16, bool)>) {
+            for (_, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(&group.frame, seen),
+                    FrameItem::Text(text) => {
+                        let face = text.font.info();
+                        for glyph in &text.glyphs {
+                            seen.push((face.family.clone(), face.variant.weight.to_number(), glyph.id == 0));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (family, bold, md) in SAMPLES {
+            let content = crate::typst::build_typst_content(&crate::ExportInput {
+                enhanced_md: md.to_string(),
+                memo_md: None,
+                transcript: None,
+                metadata: None,
+            });
+            let world = TypstWorld::new(content).unwrap();
+            let document = typst::compile::<typst::layout::PagedDocument>(&world).output.unwrap();
+            let mut seen = Vec::new();
+            for page in &document.pages {
+                walk(&page.frame, &mut seen);
+            }
+            assert!(seen.iter().all(|(_, _, empty)| !empty), "{family}: an empty box was drawn");
+            let weights: Vec<u16> = seen.iter().filter(|(f, _, _)| f == family).map(|(_, w, _)| *w).collect();
+            assert!(!weights.is_empty(), "{family} was not used");
+            if *bold {
+                assert!(weights.iter().any(|w| *w >= 600) && weights.iter().any(|w| *w < 600), "{family}: regular and bold");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) const SAMPLES: &[(&str, bool, &str)] = &[
+        ("Hiragino Sans", true, "## 次のステップ\n\n来週までに見積書を送ります。会議は東京で行います。\n\n| 担当 | 期限 |\n| --- | --- |\n| 田中 | 金曜日 |\n| 佐藤 | 来月 |\n"),
+        ("Hiragino Sans GB", true, "## 下一步\n\n我们下周把报价单发给客户，会议在上海举行。\n\n| 负责人 | 截止日期 |\n| --- | --- |\n| 王伟 | 周五 |\n| 李娜 | 下个月 |\n"),
+        ("Heiti TC", false, "## 下一步\n\n我們下週把報價單發給客戶，會議在台北舉行。\n\n| 負責人 | 截止日期 |\n| --- | --- |\n| 陳志明 | 週五 |\n| 林美玲 | 下個月 |\n"),
+    ];
+
 }
