@@ -182,9 +182,27 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     cancellation: cancellation.clone(),
                     progress,
                 });
+                // Each hosted segment asks for its own token, as the first one only lives minutes.
+                let fresh: takeaway_listener2_core::TokenSource = {
+                    let services = services.clone();
+                    Arc::new(move || {
+                        let services = services.clone();
+                        Box::pin(async move {
+                            let request = crate::dictation::transcribe::Request {
+                                preferences: config::preferences(&services.runtime).await.ok()?,
+                            };
+                            crate::dictation::transcribe::target(&services, &request)
+                                .await
+                                .ok()
+                                .map(|target| target.api_key)
+                        })
+                    })
+                };
+                let run =
+                    takeaway_listener2_core::FRESH_TOKEN.scope(fresh, run_batch(batch, params));
                 let output = tokio::select! {
                     _ = cancellation.cancelled() => return Err(ServiceError::Cancelled),
-                    result = run_batch(batch, params) => result.map_err(super::hosted::transcription_failure)?,
+                    result = run => result.map_err(super::hosted::transcription_failure)?,
                 };
                 Ok(Transcription {
                     response: output.response,

@@ -149,6 +149,8 @@ async fn poll_job(
     append_path_if_missing(&mut url, id);
     let mut wait = POLL_FIRST;
     let mut failures = 0;
+    let mut api_key = api_key.to_owned();
+    let mut renewed = false;
     loop {
         let asked = client
             .get(url.as_str())
@@ -158,7 +160,21 @@ async fn poll_job(
             .await;
         match asked {
             // 202: still running. 429: asked too often, so wait longer and ask again.
-            Ok(response) if matches!(response.status().as_u16(), 202 | 429) => failures = 0,
+            Ok(response) if matches!(response.status().as_u16(), 202 | 429) => {
+                failures = 0;
+                renewed = false;
+            }
+            // The token a long job started with ran out: ask again with a fresh one, once.
+            Ok(response) if response.status().as_u16() == 401 && !renewed => {
+                match crate::fresh_token::fresh_token().await {
+                    Some(fresh) => {
+                        api_key = fresh;
+                        renewed = true;
+                        continue;
+                    }
+                    None => return answer(response).await,
+                }
+            }
             Ok(response) => return answer(response).await,
             Err(error) => {
                 failures += 1;
@@ -285,6 +301,51 @@ mod tests {
         // Asked right after the job went in, then 250 ms on: a fixed 2 s came before every ask.
         assert!(asked[0] - submitted < std::time::Duration::from_secs(1));
         assert!(asked[1] - asked[0] < std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_check_whose_token_ran_out_asks_again_with_a_fresh_one() {
+        use wiremock::matchers::header;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "id": "chunk_rec_1"
+            })))
+            .mount(&server)
+            .await;
+        // The token the job went in with has run out by the time it's done.
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .and(header("authorization", "Bearer fresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "metadata": { "duration": 1 },
+                "results": { "channels": [] }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("sign in again"))
+            .mount(&server)
+            .await;
+        let source: crate::TokenSource =
+            std::sync::Arc::new(|| Box::pin(async { Some("fresh".to_owned()) }));
+        let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
+        let response = crate::FRESH_TOKEN
+            .scope(
+                source,
+                do_transcribe_file(
+                    &client,
+                    &uri,
+                    "first",
+                    &params,
+                    takeaway_data::english_1::AUDIO_PATH.into(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.metadata["duration"], 1);
     }
 
     #[tokio::test]

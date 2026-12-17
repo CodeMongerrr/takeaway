@@ -2371,6 +2371,17 @@ impl Recovery {
                 if matches!(speech, Speech::Trimmed(_)) {
                     path = trimmed;
                 }
+                // What trimming saves in billed seconds, measured rather than guessed (O11).
+                let removed = match &speech {
+                    Speech::Silent => expected_ms as f64 / 1000.,
+                    Speech::Trimmed(map) => map.removed_seconds(),
+                    Speech::Unchanged => 0.,
+                };
+                tracing::info!(
+                    chunk_seconds = expected_ms as f64 / 1000.,
+                    removed_seconds = removed,
+                    "speech trimming"
+                );
                 Ok((copy, path, speech))
             },
         )
@@ -2384,9 +2395,28 @@ impl Recovery {
                 .to_str()
                 .ok_or_else(|| failure("Audio path is not valid UTF-8."))?
                 .into();
+            // Each hosted segment asks the resolver again, for a token that is still fresh.
+            let fresh: takeaway_listener2_core::TokenSource = {
+                let (resolver, session, source) =
+                    (resolver.clone(), session.clone(), source.clone());
+                Arc::new(move || {
+                    let (resolver, session, source) =
+                        (resolver.clone(), session.clone(), source.clone());
+                    Box::pin(async move {
+                        resolver(session, source)
+                            .await
+                            .ok()
+                            .map(|params| params.api_key)
+                    })
+                })
+            };
+            let run = takeaway_listener2_core::FRESH_TOKEN.scope(
+                fresh,
+                run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params),
+            );
             Some(tokio::select! {
                 _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
-                result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(super::hosted::transcription_failure)?,
+                result = run => result.map_err(super::hosted::transcription_failure)?,
             })
         };
         // From here the words are paid for: an audio incident meanwhile (a headset dropping out)
@@ -2497,6 +2527,138 @@ mod tests {
                 }] }] }
             }))
         }
+    }
+
+    #[tokio::test]
+    async fn a_hosted_chunk_whose_token_runs_out_mid_job_asks_the_resolver_again() {
+        use wiremock::matchers::{header, method, path, path_regex};
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.path().join("db.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let session = runtime
+            .create_note("Meeting".into())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .summary
+            .id;
+        let transcript: Arc<str> = "transcript-token".into();
+        let (row, owner) = (transcript.clone(), session.clone());
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "INSERT INTO transcripts (id, session_id, started_at_ms) VALUES (?, ?, 1000)"
+                            .into(),
+                        vec![json!(row), json!(owner)],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(())
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let store = TranscriptStore(runtime.clone());
+
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/stt/jobs"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(202).set_body_json(json!({ "id": "chunk_x" })),
+            )
+            .mount(&server)
+            .await;
+        // The job is checked with the token it went in with, which has run out by then.
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex("^/stt/jobs/.+"))
+            .and(header("authorization", "Bearer token-1"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "metadata": {},
+                "results": { "channels": [{ "alternatives": [{
+                    "transcript": "recovered", "confidence": 1.0,
+                    "words": [{ "word": "recovered", "start": 0.0, "end": 0.2,
+                        "confidence": 1.0, "speaker": 0 }]
+                }] }] }
+            })))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex("^/stt/jobs/.+"))
+            .respond_with(wiremock::ResponseTemplate::new(401).set_body_string("sign in again"))
+            .mount(&server)
+            .await;
+
+        let session_dir = dir.path().join("session");
+        std::fs::create_dir_all(session_dir.join("audio-recovery")).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let path = session_dir.join("audio-recovery").join("1000-0-1000-0.mp3");
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..16_000 {
+            let t = i as f32 / 16_000.0;
+            let sample = 8000.0 * (t * 220.0 * std::f32::consts::TAU).sin();
+            writer.write_sample(sample as i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let chunk = list_recovery_chunks_after(&session_dir, None)
+            .unwrap()
+            .remove(0);
+
+        // Each ask of the resolver hands out the next token, as the account's would.
+        let issued = Arc::new(AtomicU64::new(0));
+        let base_url = format!("{}/stt", server.uri());
+        let resolver: RecoveryResolver = Arc::new(move |session, path| {
+            let (base_url, n) = (base_url.clone(), issued.fetch_add(1, Ordering::SeqCst));
+            Box::pin(async move {
+                Ok(BatchParams {
+                    session_id: session.0.to_string(),
+                    provider: takeaway_listener2_core::BatchProvider::Takeaway,
+                    file_path: path.to_string_lossy().into_owned(),
+                    model: None,
+                    base_url,
+                    api_key: format!("token-{n}"),
+                    languages: Vec::new(),
+                    keywords: Vec::new(),
+                    num_speakers: None,
+                    min_speakers: None,
+                    max_speakers: None,
+                    known_speakers: Vec::new(),
+                })
+            })
+        });
+        Recovery::default()
+            .repair(
+                &store,
+                session,
+                transcript.clone(),
+                chunk,
+                vec![Interval {
+                    start: 0,
+                    end: 1000,
+                }],
+                &resolver,
+            )
+            .await
+            .unwrap();
+        let words = store
+            .snapshot(transcript)
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .words;
+        assert_eq!(words.len(), 1, "transcribed, never 'Sign in'");
     }
 
     #[tokio::test]

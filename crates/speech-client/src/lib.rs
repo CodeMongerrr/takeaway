@@ -2,6 +2,7 @@ mod adapter;
 mod batch;
 mod error;
 mod error_detection;
+mod fresh_token;
 mod http_client;
 mod live;
 pub(crate) mod polling;
@@ -37,6 +38,7 @@ pub use adapter::{StreamingBatchEvent, StreamingBatchStream};
 
 pub use batch::{BatchClient, BatchClientBuilder};
 pub use error::Error;
+pub use fresh_token::{FRESH_TOKEN, TokenSource};
 pub use live::{
     DualHandle, FinalizeHandle, ListenClient, ListenClientBuilder, ListenClientDual,
     ListenClientDualInput, ListenClientInput,

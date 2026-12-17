@@ -28,16 +28,8 @@ tokio::task_local! {
     pub static RETRANSCRIBE: bool;
 }
 
-/// Where a hosted run gets a fresh access token. Tokens live minutes, and a long recording's
-/// segments go one after another, so each asks for one rather than reusing the first.
-pub type TokenSource = std::sync::Arc<
-    dyn Fn() -> futures_util::future::BoxFuture<'static, Option<String>> + Send + Sync,
->;
-
-tokio::task_local! {
-    /// Set by the app around a hosted run; without it the run's own token is used throughout.
-    pub static FRESH_TOKEN: TokenSource;
-}
+/// Where a hosted run gets a fresh access token: speech-client's, so its status checks share it.
+pub use speech_client::{FRESH_TOKEN, TokenSource};
 
 /// A fresh token for the next hosted segment, when the app gave a way to get one.
 pub(super) async fn fresh_token<A: BatchSttAdapter>() -> Option<String> {

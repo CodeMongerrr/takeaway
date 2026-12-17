@@ -33,7 +33,7 @@ serde_json = { workspace = true }
 strum = { workspace = true, features = ["derive"] }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["fs", "io-util", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "time"] }
 tokio-stream = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
