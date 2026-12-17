@@ -2389,7 +2389,9 @@ impl Recovery {
                 result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(super::hosted::transcription_failure)?,
             })
         };
-        self.check(generation)?;
+        // From here the words are paid for: an audio incident meanwhile (a headset dropping out)
+        // never throws them away, or the chunk would be sent, and billed, again. Only a stop does.
+        self.stopped()?;
         let mut words = Vec::new();
         let mut hints = Vec::new();
         let mut text_bytes = 0;
@@ -2440,18 +2442,26 @@ impl Recovery {
         }
         // No words, from a successful call or a chunk nobody spoke in, means silence: the chunk is
         // done, not failed.
-        self.check(generation)?;
+        self.stopped()?;
         store
             .repair(transcript, before, words, hints, gaps)?
             .receive()
             .await?;
-        self.check(generation)?;
+        self.stopped()?;
         drop(copy);
         let directory = source
             .parent()
             .and_then(|path| path.parent())
             .ok_or_else(|| failure("Invalid recovery chunk path."))?;
         release(directory, chunk.id).await
+    }
+
+    fn stopped(&self) -> Result<()> {
+        if self.cancellation.is_cancelled() {
+            Err(ServiceError::Cancelled)
+        } else {
+            Ok(())
+        }
     }
 
     fn check(&self, generation: u64) -> Result<()> {
@@ -2461,5 +2471,149 @@ impl Recovery {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A transcription service that answers one word, and bumps the recording's incident counter
+    /// while it does, as a headset dropping out mid-upload would.
+    struct Glitching(Recovery);
+
+    impl wiremock::Respond for Glitching {
+        fn respond(&self, _: &wiremock::Request) -> wiremock::ResponseTemplate {
+            self.0.incident();
+            wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "metadata": {},
+                "results": { "channels": [{ "alternatives": [{
+                    "transcript": "recovered",
+                    "confidence": 1.0,
+                    "words": [{
+                        "word": "recovered", "start": 0.0, "end": 0.2,
+                        "confidence": 1.0, "speaker": 0
+                    }]
+                }] }] }
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mic_glitch_after_the_words_came_back_keeps_them_and_sends_the_chunk_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.path().join("db.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let session = runtime
+            .create_note("Meeting".into())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .summary
+            .id;
+        let transcript: Arc<str> = "transcript-glitch".into();
+        let (row, owner) = (transcript.clone(), session.clone());
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "INSERT INTO transcripts (id, session_id, started_at_ms) VALUES (?, ?, 1000)"
+                            .into(),
+                        vec![json!(row), json!(owner)],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(())
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let store = TranscriptStore(runtime.clone());
+
+        let recovery = Recovery::default();
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(Glitching(recovery.clone()))
+            .mount(&server)
+            .await;
+
+        // One second of speech-like tone, so it isn't trimmed away as silence.
+        let session_dir = dir.path().join("session");
+        std::fs::create_dir_all(session_dir.join("audio-recovery")).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let path = session_dir.join("audio-recovery").join("1000-0-1000-0.mp3");
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..16_000 {
+            let t = i as f32 / 16_000.0;
+            let sample = 8000.0 * (t * 220.0 * std::f32::consts::TAU).sin();
+            writer.write_sample(sample as i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let chunk = list_recovery_chunks_after(&session_dir, None)
+            .unwrap()
+            .remove(0);
+
+        let base_url = format!("{}/v1", server.uri());
+        let resolver: RecoveryResolver = Arc::new(move |session, path| {
+            let base_url = base_url.clone();
+            Box::pin(async move {
+                Ok(BatchParams {
+                    session_id: session.0.to_string(),
+                    provider: takeaway_listener2_core::BatchProvider::Deepgram,
+                    file_path: path.to_string_lossy().into_owned(),
+                    model: Some("nova-3".into()),
+                    base_url,
+                    api_key: "fixture-key".into(),
+                    languages: Vec::new(),
+                    keywords: Vec::new(),
+                    num_speakers: None,
+                    min_speakers: None,
+                    max_speakers: None,
+                    known_speakers: Vec::new(),
+                })
+            })
+        });
+        recovery
+            .repair(
+                &store,
+                session,
+                transcript.clone(),
+                chunk,
+                vec![Interval {
+                    start: 0,
+                    end: 1000,
+                }],
+                &resolver,
+            )
+            .await
+            .unwrap();
+        let words = store
+            .snapshot(transcript)
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .words;
+        assert_eq!(words.len(), 1, "the paid-for words are kept");
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "sent once"
+        );
+        assert!(
+            !path.exists(),
+            "the chunk is done, never queued to send again"
+        );
     }
 }
