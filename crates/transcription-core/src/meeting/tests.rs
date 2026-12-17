@@ -1051,3 +1051,26 @@ async fn the_router_sweep_removes_orphaned_staging_but_spares_active_and_unadopt
     assert!(!root.join(&ended.capture_id).exists());
     assert!(root.join(&active.capture_id).is_dir());
 }
+
+/// The sweep reads its snapshot once; a capture that starts while it runs isn't in it, and its
+/// live staging must not be removed.
+#[tokio::test]
+async fn the_router_sweep_spares_a_capture_created_after_it_started() {
+    let (_dir, _audio, router) = router(FakeEngine::default());
+    let root = router.runtime().staging_root().to_path_buf();
+    let starting = CaptureIdentity {
+        account_id: "acct".into(),
+        session_id: "new".into(),
+        capture_id: "starting".into(),
+    };
+    staging::create_staging_dir(&root, &starting).unwrap();
+    // As if its manifest was written just after the sweep took its snapshot.
+    let manifest = root.join("starting/capture.json");
+    let mut staged: staging::StagedCapture =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    staged.created_at_ms += 60_000;
+    std::fs::write(&manifest, serde_json::to_vec(&staged).unwrap()).unwrap();
+
+    assert!(router.sweep_staging().is_empty());
+    assert!(root.join("starting").is_dir());
+}

@@ -390,12 +390,15 @@ impl MeetingAudioRouter {
     /// Removes raw staging no route still owns: what a crash, force quit or discarded recording
     /// left behind. Active captures and ended ones awaiting adoption keep theirs.
     pub fn sweep_staging(&self) -> Vec<String> {
+        // Read before the routes: a capture that starts while the sweep runs was created after
+        // this, so it is left alone even though the snapshot below doesn't know it.
+        let started = super::now_ms();
         let routed: std::collections::HashSet<String> = self.routes().1.keys().cloned().collect();
         let active = self.runtime.active().map(|active| active.identity.capture_id);
         let removed = staging::sweep_staging(
             self.runtime.staging_root(),
             active.as_deref(),
-            |staged| !routed.contains(&staged.capture.capture_id),
+            |staged| staged.created_at_ms < started && !routed.contains(&staged.capture.capture_id),
             staging::STAGING_MAX_AGE,
         );
         match removed {
