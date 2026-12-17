@@ -118,6 +118,12 @@ check() (
   "$CACHE/workspace/release/verify-updater-signature" \
     "$BUNDLE/update/Takeaway.app.tar.gz" "$BUNDLE/macos/Takeaway.app.tar.gz.sig" \
     "$APP/packaging/config/desktop.conf.stable-macos.json"
+  # Newer builds update from the zstd archive, under the feed's darwin-aarch64-zst entry.
+  python3 -c 'import json,sys; json.load(open(sys.argv[1]))["platforms"]["darwin-aarch64-zst"]' "$BUNDLE/update/latest.json" \
+    || { echo "The feed has no darwin-aarch64-zst entry; install zstd and rebuild"; exit 1; }
+  "$CACHE/workspace/release/verify-updater-signature" \
+    "$BUNDLE/update/Takeaway.app.tar.zst" "$BUNDLE/macos/Takeaway.app.tar.zst.sig" \
+    "$APP/packaging/config/desktop.conf.stable-macos.json"
 )
 
 upload() (
@@ -139,6 +145,7 @@ upload() (
   "$APP/packaging/upload-models.sh" "$PRODUCTION_BUCKET" "$PRODUCTION_DOWNLOADS"
   put "releases/$VERSION/Takeaway.dmg" "$DMG" application/x-apple-diskimage "public, max-age=31536000, immutable"
   put "releases/$VERSION/Takeaway.app.tar.gz" "$BUNDLE/update/Takeaway.app.tar.gz" application/gzip no-cache
+  put "releases/$VERSION/Takeaway.app.tar.zst" "$BUNDLE/update/Takeaway.app.tar.zst" application/zstd no-cache
   put "releases/$VERSION/latest.json" "$BUNDLE/update/latest.json" application/json no-cache
   put Takeaway.dmg "$DMG" application/x-apple-diskimage no-cache
   put latest.json "$BUNDLE/update/latest.json" application/json no-store
@@ -149,6 +156,10 @@ upload() (
   want=$(shasum -a 256 "$BUNDLE/update/Takeaway.app.tar.gz" | cut -d' ' -f1)
   got=$(curl -fsS "$url" | shasum -a 256 | cut -d' ' -f1)
   [[ "$want" == "$got" ]] || { echo "The update archive at $url differs from the build"; exit 1; }
+  url=$(curl -fsS "$PRODUCTION_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["platforms"]["darwin-aarch64-zst"]["url"])')
+  want=$(shasum -a 256 "$BUNDLE/update/Takeaway.app.tar.zst" | cut -d' ' -f1)
+  got=$(curl -fsS "$url" | shasum -a 256 | cut -d' ' -f1)
+  [[ "$want" == "$got" ]] || { echo "The zstd update archive at $url differs from the build"; exit 1; }
   echo "Production $VERSION is live"
 )
 

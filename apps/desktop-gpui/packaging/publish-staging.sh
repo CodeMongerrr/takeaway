@@ -43,6 +43,12 @@ put() {
     --file "$2" --content-type "$3" --cache-control "$4" --remote)
 }
 
+ZST="$BUNDLE/update/Takeaway-Staging.app.tar.zst"
+# Newer builds update from the zstd archive; refuse before uploading anything if it or its feed
+# entry is missing (bundle.py skips it without the zstd tool).
+[[ -f "$ZST" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))["platforms"]["darwin-aarch64-zst"]' "$BUNDLE/update/latest.json" \
+  || { echo "The zstd update archive or its feed entry is missing; install zstd and rebuild"; exit 1; }
+
 echo "== Upload"
 # The installer and the update archive go first, the feed last, so no app sees a version
 # before its files are there.
@@ -50,6 +56,7 @@ echo "== Upload"
 "$APP/packaging/upload-models.sh" "$STAGING_BUCKET" "$STAGING_DOWNLOADS"
 put Takeaway-Staging.dmg "$DMG" application/x-apple-diskimage no-cache
 put Takeaway-Staging.app.tar.gz "$BUNDLE/update/Takeaway-Staging.app.tar.gz" application/gzip no-cache
+put Takeaway-Staging.app.tar.zst "$ZST" application/zstd no-cache
 put latest.json "$BUNDLE/update/latest.json" application/json no-store
 
 served=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
@@ -57,4 +64,7 @@ served=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sy
 want=$(shasum -a 256 "$BUNDLE/update/Takeaway-Staging.app.tar.gz" | cut -d' ' -f1)
 got=$(curl -fsS "$STAGING_DOWNLOADS/Takeaway-Staging.app.tar.gz" | shasum -a 256 | cut -d' ' -f1)
 [[ "$want" == "$got" ]] || { echo "The served update archive differs from the build"; exit 1; }
+want=$(shasum -a 256 "$ZST" | cut -d' ' -f1)
+got=$(curl -fsS "$STAGING_DOWNLOADS/Takeaway-Staging.app.tar.zst" | shasum -a 256 | cut -d' ' -f1)
+[[ "$want" == "$got" ]] || { echo "The served zstd update archive differs from the build"; exit 1; }
 echo "Staging $VERSION is live"
