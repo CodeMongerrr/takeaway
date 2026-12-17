@@ -16,15 +16,19 @@ pub fn compile_to_pdf(content: &str) -> Result<Vec<u8>, crate::Error> {
 
 #[cfg(test)]
 mod tests {
-    use typst::layout::{Frame, FrameItem, PagedDocument};
+    use typst::{
+        layout::{Frame, FrameItem, PagedDocument},
+        model::Destination,
+    };
 
     use crate::{ExportInput, ExportMetadata, Transcript, TranscriptItem};
 
-    fn text_of(frame: &Frame, out: &mut String) {
+    fn text_of(frame: &Frame, out: &mut String, links: &mut Vec<String>) {
         for (_, item) in frame.items() {
             match item {
-                FrameItem::Group(group) => text_of(&group.frame, out),
+                FrameItem::Group(group) => text_of(&group.frame, out, links),
                 FrameItem::Text(text) => out.push_str(&text.text),
+                FrameItem::Link(Destination::Url(url), _) => links.push(url.to_string()),
                 _ => {}
             }
         }
@@ -51,10 +55,15 @@ mod tests {
         };
         let world = super::TypstWorld::new(super::super::build_typst_content(&input)).unwrap();
         let document: PagedDocument = typst::compile(&world).output.unwrap();
-        let mut text = String::new();
+        let (mut text, mut links) = (String::new(), Vec::new());
         for page in &document.pages {
-            text_of(&page.frame, &mut text);
+            text_of(&page.frame, &mut text, &mut links);
         }
+        // A bare URL still turns into a link.
+        assert!(
+            links.iter().any(|url| url == "https://example.com/a/b"),
+            "no link in {links:?}"
+        );
         let text: String = text.split_whitespace().collect();
         for needle in [
             "Q3//planning/*draft",

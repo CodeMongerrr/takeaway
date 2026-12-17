@@ -12,8 +12,11 @@ pub(super) fn escape_typst_string(s: &str) -> String {
         .replace('*', "\\*")
         .replace('_', "\\_")
         .replace('`', "\\`")
-        // `//` and `/*` open comments in markup.
-        .replace('/', "\\/")
+        // `//` opens a comment in markup (`/*` can't occur, `*` is escaped above). A bare URL
+        // keeps its literal `://`, which Typst reads as a link before any comment.
+        .replace("//", "\\/\\/")
+        .replace("http:\\/\\/", "http://")
+        .replace("https:\\/\\/", "https://")
 }
 
 pub(super) fn escape_typst_literal(s: &str) -> String {
