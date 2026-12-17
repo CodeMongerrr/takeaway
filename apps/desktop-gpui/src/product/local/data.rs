@@ -226,6 +226,17 @@ pub async fn import_files(
     import_meetings(runtime, meetings, cancel).await
 }
 
+/// A word list in its compact form: valid JSON re-serialized, blank text as "[]", anything else
+/// as it came.
+fn compact_words(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return "[]".into();
+    }
+    serde_json::from_str::<Value>(raw)
+        .map(|value| value.to_string())
+        .unwrap_or_else(|_| raw.to_owned())
+}
+
 pub async fn import_meetings(
     runtime: &RuntimeHandle,
     meetings: Vec<CanonicalMeeting>,
@@ -322,6 +333,13 @@ pub async fn import_meetings(
                         if let Some(obj) = transcript.as_object_mut() {
                             obj.insert("metadata_json".into(), json!(updated_metadata));
                         }
+                    }
+                    // Stored compact, so " [ ]" or "[]\n" in a crafted file can't read as having
+                    // words to the length check Home, ⌘K and note open use.
+                    if let Some(words) = transcript.get_mut("words_json")
+                        && let Some(raw) = words.as_str()
+                    {
+                        *words = json!(compact_words(raw));
                     }
                     statements.push(
                         insert_row(&services, "transcripts", transcript, Some(&library)).await?,

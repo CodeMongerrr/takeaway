@@ -833,6 +833,18 @@ where
 mod has_words_tests {
     use serde_json::json;
 
+    /// octet_length() needs SQLite 3.43. The app links its own bundled SQLite, not macOS's; this
+    /// fails if that ever changes to one too old for the transcript checks.
+    #[tokio::test]
+    async fn the_linked_sqlite_reads_lengths_from_the_record_header() {
+        let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
+        let (version, length): (String, i64) =
+            sqlx::query_as("SELECT sqlite_version(), octet_length('[]')").fetch_one(db.pool()).await.unwrap();
+        let parts: Vec<u32> = version.split('.').map(|p| p.parse().unwrap()).collect();
+        assert!((parts[0], parts[1]) >= (3, 43), "SQLite {version}");
+        assert_eq!(length, 2);
+    }
+
     #[tokio::test]
     async fn a_note_has_words_only_when_a_live_transcript_lists_some() {
         let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
