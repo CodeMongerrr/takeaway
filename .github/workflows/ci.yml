@@ -34,18 +34,21 @@ jobs:
   # No build cache: the repo's 10 GB cache budget is kept for the staging deploy, whose cache
   # saves about 35 minutes a deploy. These checks run beside the deploy, so a cold build is fine.
   rust-crates:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
+      # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
       - run: xcodebuild -downloadComponent MetalToolchain
       - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
       - run: cargo test --locked --workspace
 
   mac-app:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     defaults:
       run:
@@ -54,6 +57,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
+      # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
       - run: xcodebuild -downloadComponent MetalToolchain
       - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
       - run: cargo test --locked --workspace
