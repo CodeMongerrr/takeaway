@@ -79,3 +79,19 @@ test('an account value from a local file is caught in a committed file', () => {
   assert.equal(result.status, 1);
   assert.match(result.stdout, /src\/config\.txt/);
 });
+
+test('a hunk header cutting an allowed address short is not an email finding', () => {
+  // Git puts the nearest context line in each hunk header, cut at 80 bytes: here mid-domain.
+  const contact = `${'reach_the_team_at_this_address_when_it_breaks'.padEnd(53, '_')} = help@takeaway.theconveniencestore.ai`;
+  const body = (last: string) => [contact, ...Array.from({ length: 8 }, (_, i) => `  line ${i}`), last, ''].join('\n');
+  const dir = repo({ 'notes.txt': body('  last') });
+  writeFileSync(join(dir, 'notes.txt'), body('  changed'));
+  execFileSync('git', ['commit', '-qam', 'change a line far below'], { cwd: dir });
+  const header = execFileSync('git', ['log', '-p', '-1'], { cwd: dir, encoding: 'utf8' })
+    .split('\n')
+    .find((line) => line.startsWith('@@ '));
+  assert.match(header ?? '', /help@takeaway\.th/, 'the fixture must reproduce a cut address');
+  assert.doesNotMatch(header ?? '', /theconveniencestore\.ai/);
+  const result = guard(dir, '--no-local-values');
+  assert.equal(result.status, 0, result.stdout);
+});
