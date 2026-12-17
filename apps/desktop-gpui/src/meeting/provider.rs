@@ -239,6 +239,10 @@ impl ProviderAdapter for HttpProvider {
             };
             if !response.status().is_success() {
                 let code = response.status().as_u16();
+                // Takeaway's own 401 is a sign-out, never an API key problem: the person has none.
+                if hosted && code == 401 {
+                    return Err(failure("Sign in to continue."));
+                }
                 // A hosted 402 or 503 body says why: a plan limit or a pause, which views reword.
                 // Other bodies are the model provider's own and stay out of what people see.
                 let reason = if hosted && matches!(code, 402 | 503) {
@@ -1212,6 +1216,12 @@ mod tests {
             crate::product::account::limit_message(&error.to_string()).as_deref(),
             Some(crate::product::account::PLAN_LIMIT)
         );
+    }
+
+    #[tokio::test]
+    async fn a_hosted_sign_out_says_sign_in_never_api_key() {
+        let error = hosted_refusal(401, "sign in again").await;
+        assert_eq!(error.to_string(), "Sign in to continue.");
     }
 
     #[tokio::test]

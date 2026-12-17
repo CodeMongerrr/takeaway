@@ -88,7 +88,8 @@ impl Phase {
             crate::product::account::TRIAL_PAUSED,
             crate::product::account::UNAVAILABLE,
         ];
-        if plain.contains(&raw.as_str()) {
+        // Takeaway's own sign-out says so in these words; never read as an API key problem.
+        if plain.contains(&raw.as_str()) || raw.starts_with("Sign in") {
             return Self::Failed(raw);
         }
         let lower = raw.to_lowercase();
@@ -1384,6 +1385,7 @@ mod tests {
             "This conversation is too long for the model. Start a new chat."
         );
         assert_eq!(shown("HTTP 401 Unauthorized"), KEY_ERROR);
+        assert_eq!(shown("Sign in to continue."), "Sign in to continue.");
         assert_eq!(
             shown(crate::product::account::PLAN_LIMIT),
             crate::product::account::PLAN_LIMIT
