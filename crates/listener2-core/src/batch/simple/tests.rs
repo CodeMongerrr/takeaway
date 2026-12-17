@@ -192,7 +192,7 @@ fn write_test_wav(path: &Path) {
     writer.finalize().unwrap();
 }
 
-fn write_test_wav_samples(path: &Path, samples: usize) {
+pub(super) fn write_test_wav_samples(path: &Path, samples: usize) {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: TARGET_SAMPLE_RATE,
@@ -1733,6 +1733,8 @@ async fn each_hosted_segment_goes_with_a_fresh_token() {
         move |headers: axum::http::HeaderMap, _body: axum::body::Bytes| {
             let seen = seen.clone();
             async move {
+                // No device identifier goes to the hosted API: nothing reads one (O27).
+                assert!(!headers.contains_key("x-device-fingerprint"));
                 seen.lock().unwrap().push(
                     headers
                         .get("authorization")

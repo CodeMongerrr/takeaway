@@ -220,10 +220,6 @@ impl ProviderAdapter for HttpProvider {
                 },
             );
             builder = builder.header("x-takeaway-feature", request.feature);
-            if !self.connection.device_fingerprint.is_empty() {
-                builder =
-                    builder.header("x-device-fingerprint", &self.connection.device_fingerprint);
-            }
         }
         let timeout = self.timeout;
         let hosted = self.connection.provider == "takeaway";
@@ -1139,7 +1135,6 @@ mod tests {
             base_url: format!("{}/v1", server.uri()),
             api_key: "test-key".into(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap();
 
@@ -1184,7 +1179,6 @@ mod tests {
             base_url: format!("{}/v1", server.uri()),
             api_key: "token".into(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap();
         provider
@@ -1311,7 +1305,6 @@ mod tests {
             base_url: format!("{}/openai/v1///?api-version=2024-06-01", server.uri()),
             api_key: "   ".into(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap();
 
@@ -1358,7 +1351,6 @@ mod tests {
                 base_url: base_url.into(),
                 api_key: String::new(),
                 self_human_id: None,
-                device_fingerprint: String::new(),
             })
             .unwrap()
             .timeout
@@ -1487,7 +1479,6 @@ mod tests {
             base_url: format!("http://{addr}/v1"),
             api_key: String::new(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap();
         assert_eq!(provider.timeout, LOCAL_TIMEOUT);
@@ -1518,7 +1509,6 @@ mod tests {
             base_url: format!("http://{addr}/v1"),
             api_key: String::new(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap()
         .with_timeout(Duration::from_millis(60))

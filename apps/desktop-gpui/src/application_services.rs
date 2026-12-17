@@ -443,7 +443,6 @@ impl NativeServices {
         let providers = ProviderServices {
             runtime: runtime.clone(),
             api_url: api,
-            device_fingerprint: takeaway_host::fingerprint(),
             cloud: Arc::new(move || {
                 let account = provider_account.clone();
                 Box::pin(async move {

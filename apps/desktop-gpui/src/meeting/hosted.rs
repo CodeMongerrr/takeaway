@@ -4,6 +4,26 @@
 
 use desktop_runtime::ServiceError;
 
+/// Where a hosted run gets a fresh access token: the selected provider's connection, asked again.
+/// Tokens live minutes; a long run's segments and checks ask this rather than reuse the first.
+pub(crate) fn fresh_tokens(
+    services: super::config::ProviderServices,
+) -> takeaway_listener2_core::TokenSource {
+    std::sync::Arc::new(move || {
+        let services = services.clone();
+        Box::pin(async move {
+            let request = crate::dictation::transcribe::Request {
+                preferences: super::config::preferences(&services.runtime).await.ok()?,
+            };
+            crate::dictation::transcribe::target(&services, &request)
+                .await
+                .ok()
+                // Never a key the person chose for another provider: that one goes only there.
+                .and_then(|target| takeaway_token(&target.provider, target.api_key))
+        })
+    })
+}
+
 /// A transcription failure, typed by the hosted contract's kind, so what happens next never
 /// depends on the words a person reads.
 pub(crate) fn transcription_failure(error: takeaway_listener2_core::Error) -> ServiceError {

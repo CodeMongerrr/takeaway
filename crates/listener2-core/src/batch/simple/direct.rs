@@ -449,8 +449,7 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
         let mut client = speech_client::BatchClient::<A>::builder()
             .api_base(params.base_url.clone())
             .api_key(params.api_key.clone())
-            .params(listen_params)
-            .extra_header("x-device-fingerprint", takeaway_host::fingerprint());
+            .params(listen_params);
         if let Some(name) = hosted::name::<A>(&params.session_id, &params.file_path).await {
             client = client.extra_header(hosted::NAME_HEADER, name);
             if hosted::retranscribing() {

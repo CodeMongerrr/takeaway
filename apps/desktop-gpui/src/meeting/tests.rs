@@ -39,7 +39,6 @@ impl Fixture {
         super::config::ProviderServices {
             runtime: self.runtime.clone(),
             api_url: url.clone(),
-            device_fingerprint: "fixture-device".into(),
             cloud: Arc::new(|| {
                 Box::pin(async {
                     Ok(super::config::CloudAccess {
@@ -8118,7 +8117,7 @@ async fn startup_recovery_finalizes_already_repaired_inherited_transcript_on_ret
 }
 
 #[tokio::test]
-async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
+async fn no_llm_request_carries_a_device_identifier() {
     use futures::StreamExt;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -8138,7 +8137,6 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         base_url: server.uri(),
         api_key: "tok".into(),
         self_human_id: None,
-        device_fingerprint: "dev-fp-123".into(),
     })
     .unwrap();
     let mut stream = takeaway
@@ -8160,7 +8158,6 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         base_url: server.uri(),
         api_key: "sk-test".into(),
         self_human_id: None,
-        device_fingerprint: "dev-fp-123".into(),
     })
     .unwrap();
     let mut stream = byok
@@ -8178,13 +8175,10 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 2);
-    assert_eq!(
-        requests[0]
-            .headers
-            .get("x-device-fingerprint")
-            .and_then(|value| value.to_str().ok()),
-        Some("dev-fp-123")
-    );
+    // No request, hosted or not, carries a device identifier: nothing reads one (O27).
+    for request in &requests {
+        assert!(!request.headers.contains_key("x-device-fingerprint"));
+    }
     assert_eq!(
         requests[0]
             .headers
@@ -8193,10 +8187,6 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         Some("meeting_summary")
     );
     assert!(!requests[1].headers.contains_key("x-takeaway-feature"));
-    assert!(
-        !requests[1].headers.contains_key("x-device-fingerprint"),
-        "non-takeaway LLM provider must not receive x-device-fingerprint"
-    );
 }
 
 #[cfg(unix)]
