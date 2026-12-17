@@ -213,8 +213,10 @@ export async function claim(
       user: input.user,
       key: input.key,
       n,
-      seconds: last?.seconds ?? input.seconds,
-      size: last?.size ?? input.size,
+      // A paid try is this request's audio. A free re-run must be the billed try's audio, whose
+      // size passed the digest check; a refused request's never sticks to the piece.
+      seconds: free ? last!.seconds : input.seconds,
+      size: free ? last!.size : input.size,
       ref: last?.ref ?? input.ref,
       state: "uploading",
       free,

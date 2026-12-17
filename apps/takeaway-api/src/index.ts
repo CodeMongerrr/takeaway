@@ -25,6 +25,8 @@ import { user } from "./user-state";
 const MAX_INVITES_BODY_BYTES = 16 * 1024;
 /** {"clientId": "..."} with an id of at most 200 characters. */
 const MAX_DISCONNECT_BODY_BYTES = 1024;
+/** {"device": "<64 hex>"}, with room to spare. */
+const MAX_TRIAL_BODY_BYTES = 1024;
 /** How often an unknown signing key may send us to the issuer for its keys. */
 const JWKS_REFETCH_MS = 60_000;
 
@@ -346,6 +348,9 @@ export default {
     // A plan change or deletion is rare and sensitive, so ask the platform live.
     if (!(await platform(env).checkSession(claims)).ok) return signIn();
     if (route === "POST /trial") {
+      // {"device": "<64 hex>"} at most, or no body at all from older apps.
+      const refused = req.body && unboundedBody(req, MAX_TRIAL_BODY_BYTES);
+      if (refused) return refused;
       const body = (await req.json().catch(() => ({}))) as {
         device?: unknown;
       } | null;

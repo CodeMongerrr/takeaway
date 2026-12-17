@@ -1088,6 +1088,25 @@ describe("audit fixes", () => {
     clock.mockRestore();
   });
 
+  it("refuse a trial body that's too large or has no length, before reading it", async () => {
+    const token_ = await token({
+      sub: "usr_trial_big",
+      scope: "takeaway:write",
+    });
+    const big = await exports.default.fetch(
+      new Request(`${ORIGIN}/trial`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token_}`,
+          "content-length": String(90 * 1024 * 1024),
+        },
+        body: "{}",
+      }),
+    );
+    expect(big.status).toBe(413);
+    expect(await platform.trials("usr_trial_big")).toEqual([]);
+  });
+
   it("refuse a chat or invite body with no length or too large, before reading it", async () => {
     const upstream = vi.spyOn(globalThis, "fetch");
     const stream = () =>
@@ -2958,7 +2977,12 @@ describe("one record per piece, under any interleaving", () => {
   it("bills each finished paid try exactly once, never a free re-run, and always delivers", async () => {
     const key = await keyFor(SECOND, "prop");
     const signedOutAt = Math.floor(Date.now() / 1000) - 100;
-    for (let seed = 1; seed <= 200; seed++) {
+    // Fixed seeds on every push; the nightly run passes a fresh base (PROP_SEED_BASE), and a
+    // failure names its seed so it replays exactly.
+    const base = Number(
+      (env as unknown as { PROP_SEED_BASE?: string }).PROP_SEED_BASE ?? 0,
+    );
+    for (let seed = base + 1; seed <= base + 200; seed++) {
       const next = random(seed);
       const pick = <T>(items: T[]) => items[Math.floor(next() * items.length)];
       const userId = `usr_prop_${seed}`;
@@ -3025,6 +3049,7 @@ describe("one record per piece, under any interleaving", () => {
         const res = await uncapped(`/stt/jobs/${key}`, {
           claims: { sub: userId },
         });
+        trace.push(`poll=${res.status}`);
         if (res.status === 200) {
           delivered = true;
           atDelivery ??= { jobs: sim.created, retranscribes };
@@ -3131,7 +3156,7 @@ describe("one record per piece, under any interleaving", () => {
       }
       const paid = sent.filter((m) => (m.quantity ?? 0) > 0);
       const ids = paid.map((m) => m.id!);
-      const context = `seed ${seed}: ${JSON.stringify(sent.map((m) => [m.id, m.quantity]))}`;
+      const context = `seed ${seed}: ${JSON.stringify(sent.map((m) => [m.id, m.quantity]))}, trace ${trace.join(" ")}`;
       expect(delivered || planRefused, context).toBe(true);
       // Each paid try sent its usage once, under its own hold, and none was also zeroed.
       expect(new Set(ids).size, context).toBe(ids.length);
@@ -3640,6 +3665,25 @@ describe("the billing rules, one by one (review 3)", () => {
     expect((await platform.alerts()).map(([kind]) => kind)).not.toContain(
       "rerun_not_covered",
     );
+  });
+
+  it("never let a refused request's audio stick to the piece, so its free re-run still runs", async () => {
+    sonioxSim();
+    // Other audio under the piece's name comes first, and is refused by the digest check.
+    const wrong = await call("/stt/jobs", {
+      method: "POST",
+      headers: { "content-type": "audio/mpeg", "x-takeaway-chunk": key },
+      claims: { sub: "usr_rule_poison" },
+      body: loud(40),
+    });
+    expect(wrong.status).toBe(400);
+    vi.restoreAllMocks();
+    // The real piece is billed, then its transcript is lost: the plain resend runs free.
+    await lose("usr_rule_poison");
+    expect((await send("usr_rule_poison")).status).toBe(202);
+    expect((await platform.asked("usr_rule_poison")).at(-1)).toMatchObject({
+      rerun: true,
+    });
   });
 
   it("refuse a free re-run whose audio isn't the billed piece's", async () => {

@@ -182,6 +182,8 @@ export default defineConfig({
           SONIOX_WEBHOOK_SECRET: "whsec_test",
           LLM_API_KEY: "ant_test",
           LLM_MODEL: "claude-haiku-5-5",
+          // The interleaving test's seeds are 1-200 past this: 0 in CI, a fresh base nightly.
+          PROP_SEED_BASE: process.env.PROP_SEED_BASE ?? "0",
         },
         serviceBindings: {
           OLD_PLATFORM: { name: "platform-metering", entrypoint: "OldAppApi" },
