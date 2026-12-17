@@ -361,15 +361,19 @@ impl NotePicker {
                 return;
             }
         };
-        let (slot, pending) = (Arc::new(Mutex::new(None)), self.unsaved.clone());
-        let flush_slot = slot.clone();
+        // The flush awaits the handle itself, so a quit right after launch, before the reply
+        // came back, still saves.
+        let services = futures::FutureExt::shared(futures::FutureExt::boxed(services.receive()));
+        let (pending, flush_services) = (self.unsaved.clone(), services.clone());
         let registered = self.runtime.register_flush(Box::new(move || {
             Box::pin(async move {
                 let recent = pending.lock().unwrap_or_else(|p| p.into_inner()).take();
-                let services = flush_slot.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                match (recent, services) {
-                    (Some(recent), Some(services)) => write_recent(services, recent).await,
-                    _ => Ok(()),
+                match recent {
+                    Some(recent) => match flush_services.await {
+                        Ok(services) => write_recent(services, recent).await,
+                        Err(_) => Ok(()),
+                    },
+                    None => Ok(()),
                 }
             })
         }));
@@ -382,11 +386,8 @@ impl NotePicker {
         };
         self.attached = true;
         cx.background_spawn(async move {
-            match services.receive().await {
-                Ok(services) => *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(services),
-                Err(error) => {
-                    tracing::warn!(%error, "recently opened notes will not be saved at quit")
-                }
+            if let Err(error) = services.await {
+                tracing::warn!(%error, "recently opened notes will not be saved at quit");
             }
             if let Err(error) = registered.receive().await {
                 tracing::warn!(%error, "recently opened notes will not be saved at quit");
