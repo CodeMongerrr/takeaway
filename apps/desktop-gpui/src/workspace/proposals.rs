@@ -144,21 +144,28 @@ pub async fn persist_chat(runtime: &RuntimeHandle, proposal: NewProposal) -> Res
         .await
 }
 
-async fn set_status(runtime: &RuntimeHandle, id: Arc<str>, status: &'static str) -> Result<()> {
-    runtime
+/// Moves a proposal from one status to another; false when it was not in `from`, so two
+/// writers (an apply and a decline) can never both win.
+async fn transition(
+    runtime: &RuntimeHandle,
+    id: Arc<str>,
+    from: &'static str,
+    to: &'static str,
+) -> Result<bool> {
+    let claimed = runtime
         .submit(move |services| async move {
             services
                 .executor
                 .execute(
-                    "UPDATE session_proposals SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'pending'".into(),
-                    vec![json!(status), json!(id)],
+                    "UPDATE session_proposals SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = ? RETURNING id".into(),
+                    vec![json!(to), json!(id), json!(from)],
                 )
                 .await
-                .map_err(failure)?;
-            Ok(())
+                .map_err(failure)
         })?
         .receive()
-        .await
+        .await?;
+    Ok(!claimed.is_empty())
 }
 
 /// Replaces the memo or summary with the proposed
@@ -168,11 +175,25 @@ pub async fn apply(runtime: &RuntimeHandle, id: Arc<str>) -> Result<()> {
     let proposal = load(runtime, id.clone())
         .await?
         .ok_or_else(|| failure("Proposal not found"))?;
-    match proposal.status.as_ref() {
-        "applied" => return Ok(()),
-        "pending" => {}
-        status => return Err(failure(format!("Proposal is {status}"))),
+    // Claimed before the save, so a decline arriving mid-apply finds nothing pending.
+    // shortcut: a crash mid-apply leaves the row 'applying' and out of the inbox; add a startup
+    // reset if that is ever seen.
+    if !transition(runtime, id.clone(), "pending", APPLYING).await? {
+        return match load(runtime, id).await?.map(|p| p.status) {
+            Some(status) if status.as_ref() == "applied" => Ok(()),
+            Some(status) => Err(failure(format!("Proposal is {status}"))),
+            None => Err(failure("Proposal not found")),
+        };
     }
+    let saved = save(runtime, &proposal).await;
+    let to = if saved.is_ok() { "applied" } else { "pending" };
+    transition(runtime, id, APPLYING, to).await?;
+    saved
+}
+
+const APPLYING: &str = "applying";
+
+async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
     let target = if proposal.target_id.is_empty() {
         &proposal.session_id
     } else {
@@ -217,7 +238,7 @@ pub async fn apply(runtime: &RuntimeHandle, id: Arc<str>) -> Result<()> {
             ServiceError::Conflict => stale(),
             error => error,
         })?;
-    set_status(runtime, id, "applied").await
+    Ok(())
 }
 
 fn stale() -> ServiceError {
@@ -226,7 +247,8 @@ fn stale() -> ServiceError {
 
 /// Only a pending proposal changes.
 pub async fn decline(runtime: &RuntimeHandle, id: Arc<str>) -> Result<()> {
-    set_status(runtime, id, "declined").await
+    transition(runtime, id, "pending", "declined").await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -303,4 +325,53 @@ mod tests {
         );
         runtime.shutdown().await.unwrap();
     }
+
+    #[tokio::test]
+    async fn a_decline_during_apply_leaves_exactly_one_final_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("race.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        sql(&runtime, "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')").await;
+        let status = |id: &'static str| {
+            let runtime = runtime.clone();
+            async move { load(&runtime, id.into()).await.unwrap().unwrap().status }
+        };
+        let body = |doc: &'static str| {
+            let runtime = runtime.clone();
+            async move {
+                rows(&runtime, format!("SELECT body FROM session_documents WHERE id = '{doc}'"), vec![])
+                    .await
+                    .unwrap()[0]["body"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+
+        // An apply holding its claim: the decline finds nothing pending and changes nothing.
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('held', 's', 'summary', 'Summary', '{"type":"doc","content":[]}', '2026-11-01T00:00:00.000Z')"#).await;
+        persist_chat(&runtime, NewProposal { id: "held".into(), session_id: "s".into(), kind: SUMMARY, target_id: "held".into(), current: String::new(), proposed: "Applied".into() }).await.unwrap();
+        assert!(transition(&runtime, "held".into(), "pending", APPLYING).await.unwrap());
+        decline(&runtime, "held".into()).await.unwrap();
+        assert_eq!(status("held").await.as_ref(), APPLYING);
+        let refused = apply(&runtime, "held".into()).await.unwrap_err().to_string();
+        assert_eq!(refused, "Proposal is applying");
+
+        // Racing for real: whichever wins, the row and the document agree.
+        for round in ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"] {
+            sql(&runtime, Box::leak(format!(r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('{round}', 's', 'summary', 'Summary', '{{"type":"doc","content":[]}}', '2026-11-01T00:00:00.000Z')"#).into_boxed_str())).await;
+            persist_chat(&runtime, NewProposal { id: round.into(), session_id: "s".into(), kind: SUMMARY, target_id: round.into(), current: String::new(), proposed: format!("Won {round}") }).await.unwrap();
+            let (applied, _) = tokio::join!(apply(&runtime, round.into()), decline(&runtime, round.into()));
+            let changed = body(round).await.contains("Won");
+            match status(round).await.as_ref() {
+                "applied" => assert!(applied.is_ok() && changed, "{round}"),
+                "declined" => assert!(applied.is_err() && !changed, "{round}"),
+                other => panic!("{round} ended {other}"),
+            }
+        }
+    }
+
 }
