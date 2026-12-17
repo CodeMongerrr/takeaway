@@ -107,15 +107,24 @@ fn library() -> &'static LazyHash<Library> {
 }
 
 fn built_in() -> Vec<Font> {
-    let mut fonts: Vec<Font> = typst_assets::fonts()
+    // Only what the template sets: Libertinus Serif for the title and as the body until Pretendard
+    // arrives, DejaVu Sans Mono for code, Noto Sans Devanagari for Hindi (Pretendard has none).
+    // Typst's full set adds 6.8 MB of math and Computer Modern faces an export never reaches,
+    // since Markdown `$` is escaped.
+    const FILES: [&[u8]; 8] = [
+        include_bytes!("../../fonts/LibertinusSerif-Regular.otf"),
+        include_bytes!("../../fonts/LibertinusSerif-Italic.otf"),
+        include_bytes!("../../fonts/LibertinusSerif-Bold.otf"),
+        include_bytes!("../../fonts/LibertinusSerif-BoldItalic.otf"),
+        include_bytes!("../../fonts/DejaVuSansMono.ttf"),
+        include_bytes!("../../fonts/DejaVuSansMono-Bold.ttf"),
+        include_bytes!("../../fonts/NotoSansDevanagari-Regular.ttf"),
+        include_bytes!("../../fonts/NotoSansDevanagari-Bold.ttf"),
+    ];
+    FILES
+        .into_iter()
         .flat_map(|data| Font::iter(Bytes::new(data)))
-        .collect();
-    // Hindi and other Devanagari text; Pretendard has no Devanagari glyphs. Small, so it ships.
-    const DEVANAGARI_REGULAR: &[u8] = include_bytes!("../../fonts/NotoSansDevanagari-Regular.ttf");
-    const DEVANAGARI_BOLD: &[u8] = include_bytes!("../../fonts/NotoSansDevanagari-Bold.ttf");
-    fonts.extend(Font::iter(Bytes::new(DEVANAGARI_REGULAR)));
-    fonts.extend(Font::iter(Bytes::new(DEVANAGARI_BOLD)));
-    fonts
+        .collect()
 }
 
 fn book(fonts: Vec<Font>) -> Fonts {
@@ -350,24 +359,84 @@ mod tests {
 
     /// Every glyph of a note, heading, body and table, comes from a real face in the script's
     /// system family: glyph 0 is the empty box.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn japanese_and_chinese_notes_draw_every_glyph_in_their_system_face() {
+    /// (family, weight, italic, empty box) for every glyph the document draws.
+    fn glyphs(world: &TypstWorld) -> Vec<(String, u16, bool, bool)> {
         use typst::layout::{Frame, FrameItem};
-        fn walk(frame: &Frame, seen: &mut Vec<(String, u16, bool)>) {
+        fn walk(frame: &Frame, seen: &mut Vec<(String, u16, bool, bool)>) {
             for (_, item) in frame.items() {
                 match item {
                     FrameItem::Group(group) => walk(&group.frame, seen),
                     FrameItem::Text(text) => {
                         let face = text.font.info();
+                        let italic = face.variant.style != typst::text::FontStyle::Normal;
                         for glyph in &text.glyphs {
-                            seen.push((face.family.clone(), face.variant.weight.to_number(), glyph.id == 0));
+                            let weight = face.variant.weight.to_number();
+                            seen.push((face.family.clone(), weight, italic, glyph.id == 0));
                         }
                     }
                     _ => {}
                 }
             }
         }
+        let document = typst::compile::<typst::layout::PagedDocument>(world).output.unwrap();
+        let mut seen = Vec::new();
+        for page in &document.pages {
+            walk(&page.frame, &mut seen);
+        }
+        seen
+    }
+
+    /// The full template (title, details, headings, bold, italic, code, a table, Hindi, and
+    /// Korean once Pretendard is here) in the built-in faces and with Pretendard: no empty box,
+    /// and only the families the template names.
+    #[test]
+    fn every_export_part_draws_in_the_embedded_faces() {
+        let input = |md: &str| crate::ExportInput {
+            enhanced_md: md.to_string(),
+            memo_md: Some("Memo with *italic* and **bold** text.".into()),
+            transcript: Some(crate::Transcript {
+                items: vec![crate::TranscriptItem { speaker: Some("Asha".into()), text: "नमस्ते, let's start.".into() }],
+            }),
+            metadata: Some(crate::ExportMetadata {
+                title: "Quarterly planning".into(),
+                created_at: "17 Dec 2026".into(),
+                participants: vec!["Asha".into(), "Ben".into()],
+                event_title: None,
+                duration: Some("32 min".into()),
+            }),
+        };
+        let latin = "## Next steps\n\n**Bold**, *italic*, ***both***, `inline code` and **`bold code`**.\n\n```rust\nfn main() {}\n```\n\n| Owner | Due |\n| --- | --- |\n| Ben | Friday |\n\nहिंदी में नोट्स।";
+        let built_in = BUILT_IN.get_or_init(|| book(built_in()));
+        let pretendard = with_pretendard().unwrap();
+        for (fonts, md) in [
+            (built_in, latin.to_string()),
+            (pretendard, format!("{latin}\n\n회의록 요약입니다.")),
+        ] {
+            let world = TypstWorld {
+                source: Source::detached(crate::typst::build_typst_content(&input(&md))),
+                fonts,
+            };
+            let seen = glyphs(&world);
+            assert!(seen.iter().all(|glyph| !glyph.3), "an empty box was drawn");
+            for (family, ..) in &seen {
+                assert!(
+                    ["Libertinus Serif", "DejaVu Sans Mono", "Noto Sans Devanagari", "Pretendard"]
+                        .contains(&family.as_str()),
+                    "unexpected face {family}"
+                );
+            }
+            let mono_bold = seen.iter().any(|(f, w, ..)| f == "DejaVu Sans Mono" && *w >= 700);
+            assert!(mono_bold, "bold code uses the bold mono face");
+            if std::ptr::eq(fonts, built_in) {
+                let italic = seen.iter().any(|(f, _, i, _)| f == "Libertinus Serif" && *i);
+                assert!(italic, "italic body before Pretendard arrives");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn japanese_and_chinese_notes_draw_every_glyph_in_their_system_face() {
         for (family, bold, md) in SAMPLES {
             let content = crate::typst::build_typst_content(&crate::ExportInput {
                 enhanced_md: md.to_string(),
@@ -376,13 +445,9 @@ mod tests {
                 metadata: None,
             });
             let world = TypstWorld::new(content).unwrap();
-            let document = typst::compile::<typst::layout::PagedDocument>(&world).output.unwrap();
-            let mut seen = Vec::new();
-            for page in &document.pages {
-                walk(&page.frame, &mut seen);
-            }
-            assert!(seen.iter().all(|(_, _, empty)| !empty), "{family}: an empty box was drawn");
-            let weights: Vec<u16> = seen.iter().filter(|(f, _, _)| f == family).map(|(_, w, _)| *w).collect();
+            let seen = glyphs(&world);
+            assert!(seen.iter().all(|glyph| !glyph.3), "{family}: an empty box was drawn");
+            let weights: Vec<u16> = seen.iter().filter(|(f, ..)| f == family).map(|(_, w, ..)| *w).collect();
             assert!(!weights.is_empty(), "{family} was not used");
             if *bold {
                 assert!(weights.iter().any(|w| *w >= 600) && weights.iter().any(|w| *w < 600), "{family}: regular and bold");

@@ -3702,7 +3702,6 @@ dependencies = [
  "serde",
  "thiserror 2.0.18",
  "typst",
- "typst-assets",
  "typst-pdf",
 ]
 
