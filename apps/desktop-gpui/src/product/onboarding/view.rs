@@ -500,18 +500,28 @@ impl OnboardingView {
         if !self.live {
             return;
         }
-        crate::telemetry::track(
-            "auth_started",
-            &[
-                ("entry_point", serde_json::json!("desktop_onboarding")),
-                ("method", serde_json::json!("browser_handoff")),
-            ],
-        );
+        // A reopen returns at once; the first click's job still owns the waiting state.
+        let reopen = self.state.signing_in;
+        if !reopen {
+            crate::telemetry::track(
+                "auth_started",
+                &[
+                    ("entry_point", serde_json::json!("desktop_onboarding")),
+                    ("method", serde_json::json!("browser_handoff")),
+                ],
+            );
+        }
         self.state.signing_in = true;
         let job = self.perform(Surface::Account, Action::SignIn, provider, &[]);
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                if reopen {
+                    if let Err(error) = result {
+                        this.fail(error, cx);
+                    }
+                    return;
+                }
                 this.state.signing_in = false;
                 if let Err(error) = result {
                     if !matches!(error, ServiceError::Cancelled) {

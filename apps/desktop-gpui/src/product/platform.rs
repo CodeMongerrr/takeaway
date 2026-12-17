@@ -503,7 +503,8 @@ impl Platform {
     }
 
     /// A second sign-in while one waits, e.g. after the tab was closed: opens the waiting page
-    /// again, for this provider, and finishes when that sign-in does.
+    /// again, for this provider, and returns at once. The first sign-in finishes the job; waiting
+    /// here would hold a service slot for up to SIGN_IN_WINDOW per click.
     async fn reopen_sign_in<F>(
         &self,
         provider: Option<&str>,
@@ -518,13 +519,7 @@ impl Platform {
         if let Some(provider) = provider {
             url.query_pairs_mut().append_pair("provider", provider);
         }
-        open(url).await?;
-        let _finished = self.signing_in.lock().await;
-        if self.tokens.lock().await.is_some() {
-            Ok(())
-        } else {
-            Err(failure("Sign-in wasn't finished. Try again."))
-        }
+        open(url).await
     }
 
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<Tokens> {
@@ -1483,7 +1478,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_sign_in_reopens_the_waiting_page_and_finishes_with_it() {
+    async fn a_second_sign_in_reopens_the_waiting_page_without_waiting_for_it() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/oauth/token"))
@@ -1530,22 +1525,35 @@ mod tests {
         let first_url = opened.await.unwrap();
         assert_eq!(param(&first_url, "provider").as_deref(), Some("google"));
 
-        // Clicking again opens the same sign-in, here with another provider, and the browser
-        // finishes it.
-        platform
-            .sign_in(Some("github"), |url| async move {
-                assert_eq!(param(&url, "state"), param(&first_url, "state"));
-                assert_eq!(param(&url, "provider").as_deref(), Some("github"));
-                let back = format!(
-                    "{}?code=the-code&state={}",
-                    param(&url, "redirect_uri").unwrap(),
-                    param(&url, "state").unwrap()
-                );
-                tokio::spawn(reqwest::get(back));
-                Ok(())
-            })
+        // Clicking again, several times, opens the same sign-in, here with another provider, and
+        // each click returns at once instead of holding a service slot until the first finishes.
+        let mut reopened = None;
+        for _ in 0..5 {
+            let (url_sent, url_opened) = tokio::sync::oneshot::channel();
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                platform.sign_in(Some("github"), |url| async move {
+                    let _ = url_sent.send(url);
+                    Ok(())
+                }),
+            )
             .await
+            .expect("a second click waited for the first sign-in")
             .unwrap();
+            reopened = Some(url_opened.await.unwrap());
+        }
+        let url = reopened.unwrap();
+        assert_eq!(param(&url, "state"), param(&first_url, "state"));
+        assert_eq!(param(&url, "provider").as_deref(), Some("github"));
+        assert!(!first.is_finished());
+
+        // The browser finishes it, and the first sign-in completes.
+        let back = format!(
+            "{}?code=the-code&state={}",
+            param(&url, "redirect_uri").unwrap(),
+            param(&url, "state").unwrap()
+        );
+        reqwest::get(back).await.unwrap();
         first.await.unwrap().unwrap();
         assert_eq!(platform.account().user.unwrap().id.as_ref(), "usr_1");
         assert!(platform.sign_in_page().is_none());
