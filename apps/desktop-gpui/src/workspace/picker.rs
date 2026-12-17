@@ -2,7 +2,11 @@
 //! sidebar search button and Mod+K. `search` decides what it lists; this view draws it and owns
 //! the notes snapshot, the persisted recently opened notes and the cmdk-style selection.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use desktop_runtime::{
     CancellationToken, Generation, Reply, RuntimeHandle, SearchFilters, SearchOptions,
@@ -35,7 +39,7 @@ macro_rules! has_related_content {
                 AND d.kind <> 'note' AND d.deleted_at IS NULL)
             OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = ", $s, ".id
                 AND t.deleted_at IS NULL
-                AND (trim(t.memo) <> '' OR (trim(t.words_json) <> '' AND trim(t.words_json) <> '[]')))
+                AND (trim(t.memo) <> '' OR octet_length(t.words_json) > 2))
             OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = ", $s, ".id
                 AND a.deleted_at IS NULL)
             OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = ", $s, ".id
@@ -118,6 +122,9 @@ pub struct NotePicker {
     recent: VecDeque<SessionId>,
     /// Until the stored list is read, opened notes are kept in memory and not written back.
     restored: bool,
+    /// The list to store at quit. Writing app_settings on every open re-ran the open note's
+    /// transcript query (which reads app_settings) right after it loaded.
+    unsaved: Arc<Mutex<Option<Vec<SessionId>>>>,
     active: Option<SessionId>,
     rows: Vec<Row>,
     selected: Option<usize>,
@@ -145,6 +152,39 @@ impl Focusable for NotePicker {
 
 impl NotePicker {
     pub fn new(runtime: RuntimeHandle, cx: &mut Context<Self>) -> Self {
+        // shortcut: a crash loses the notes opened since launch from the recents list; flush on
+        // dismiss too if that is ever reported.
+        let unsaved = Arc::new(Mutex::new(None::<Vec<SessionId>>));
+        // The flush phase runs after the database queue has drained and closed, but before the
+        // pool closes: it writes straight through a Services clone, taken now.
+        let services = Arc::new(Mutex::new(None::<desktop_runtime::Services>));
+        if let Ok(reply) = runtime.service(|services| async move { Ok(services) }) {
+            let slot = services.clone();
+            cx.background_spawn(async move {
+                if let Ok(services) = reply.receive().await {
+                    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(services);
+                }
+            })
+            .detach();
+        }
+        let pending = unsaved.clone();
+        if let Ok(registered) = runtime.register_flush(Box::new(move || {
+            Box::pin(async move {
+                let recent = pending.lock().unwrap_or_else(|p| p.into_inner()).take();
+                let services = services.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                match (recent, services) {
+                    (Some(recent), Some(services)) => write_recent(services, recent).await,
+                    _ => Ok(()),
+                }
+            })
+        })) {
+            cx.background_spawn(async move {
+                if let Err(error) = registered.receive().await {
+                    tracing::warn!(%error, "recently opened notes will not be saved at quit");
+                }
+            })
+            .detach();
+        }
         let placeholder = crate::i18n::t("Search notes and pages...", cx);
         let input = cx.new(|cx| {
             TextInput::new(placeholder, cx)
@@ -170,6 +210,7 @@ impl NotePicker {
             notes: Arc::from([]),
             recent: VecDeque::new(),
             restored: false,
+            unsaved,
             active: None,
             rows: Vec::new(),
             selected: None,
@@ -310,18 +351,10 @@ impl NotePicker {
         .detach();
     }
 
-    fn save_recent(&self, cx: &mut Context<Self>) {
-        let reply = save_recent(&self.runtime, self.recent.iter().cloned().collect());
-        cx.background_spawn(async move {
-            let result = match reply {
-                Ok(reply) => reply.receive().await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                tracing::warn!(%error, "recently opened notes were not saved");
-            }
-        })
-        .detach();
+    /// Stored once, at quit, by the flush registered in `new`.
+    fn save_recent(&self, _: &mut Context<Self>) {
+        *self.unsaved.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(self.recent.iter().cloned().collect());
     }
 
     /// Rebuilds the rows. A new query selects the first item, as cmdk does; a reload keeps the
@@ -752,18 +785,20 @@ pub(super) fn save_recent(
     runtime: &RuntimeHandle,
     recent: Vec<SessionId>,
 ) -> desktop_runtime::Result<Reply<()>> {
+    runtime.submit(move |services| write_recent(services, recent))
+}
+
+async fn write_recent(services: desktop_runtime::Services, recent: Vec<SessionId>) -> desktop_runtime::Result<()> {
     let value = json!(recent.iter().map(|id| id.0.as_ref()).collect::<Vec<_>>()).to_string();
-    runtime.submit(move |services| async move {
-        services
-            .executor
-            .execute(
-                "INSERT INTO app_settings (id, value_json, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at".into(),
-                vec![json!(RECENT_KEY), json!(value)],
-            )
-            .await
-            .map(|_| ())
-            .map_err(failure)
-    })
+    services
+        .executor
+        .execute(
+            "INSERT INTO app_settings (id, value_json, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at".into(),
+            vec![json!(RECENT_KEY), json!(value)],
+        )
+        .await
+        .map(|_| ())
+        .map_err(failure)
 }
 
 impl Drop for NotePicker {
@@ -928,5 +963,50 @@ impl Render for NotePicker {
                     ),
             );
         crate::ui::motion::fade("open-note-fade", dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Opening a note wrote app_settings, which re-ran the open note's transcript query; the
+    /// list is now written once, at quit.
+    #[gpui::test]
+    fn opening_notes_writes_nothing_until_quit(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let picker = cx.new(|cx| NotePicker::new(runtime.clone(), cx));
+        cx.run_until_parked();
+        picker.update(cx, |picker, cx| {
+            picker.restored = true;
+            picker.remember(SessionId("a".into()), cx);
+            picker.remember(SessionId("b".into()), cx);
+        });
+        cx.run_until_parked();
+        let stored = || {
+            futures::executor::block_on(async {
+                load_recent(&runtime, CancellationToken::new())?.receive().await
+            })
+        };
+        assert!(stored().unwrap().is_empty(), "opening a note wrote app_settings");
+
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+        let (reopened, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let recent = futures::executor::block_on(async {
+            load_recent(&reopened, CancellationToken::new())?.receive().await
+        })
+        .unwrap();
+        assert_eq!(recent, [SessionId("b".into()), SessionId("a".into())]);
+        futures::executor::block_on(reopened.shutdown()).unwrap();
     }
 }
