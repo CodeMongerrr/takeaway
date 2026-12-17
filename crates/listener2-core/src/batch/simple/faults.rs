@@ -119,9 +119,26 @@ fn params(base_url: String, audio: &std::path::Path) -> BatchParams {
 }
 
 fn audio(dir: &std::path::Path) -> std::path::PathBuf {
+    audio_of(dir, 1)
+}
+
+/// `seconds` of 16 kHz audio: 100 s is about 3 MB, past what a socket buffers.
+fn audio_of(dir: &std::path::Path, seconds: usize) -> std::path::PathBuf {
     let path = dir.join("audio.wav");
-    super::tests::write_test_wav_samples(&path, crate::batch::TARGET_SAMPLE_RATE as usize);
+    super::tests::write_test_wav_samples(
+        &path,
+        crate::batch::TARGET_SAMPLE_RATE as usize * seconds,
+    );
     path
+}
+
+/// The name every upload must carry: the piece's, which the hosted API holds and bills by.
+fn named(names: &[String]) {
+    assert!(!names.is_empty());
+    for name in names {
+        assert!(name.starts_with("chunk_fault-test_"), "{names:?}");
+        assert_eq!(*name, names[0], "one piece, one name, one charge");
+    }
 }
 
 async fn attempt(base: &str, audio: &std::path::Path, timeout: Duration) -> crate::Result<()> {
@@ -154,31 +171,49 @@ async fn a_socket_that_goes_quiet_mid_upload_fails_within_its_timeout_and_the_re
     })
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let audio = audio(dir.path());
+    // Megabytes, so the upload is still being written when the socket goes quiet.
+    let audio = audio_of(dir.path(), 100);
     let timeout = Duration::from_secs(2);
     let started = Instant::now();
-    assert!(attempt(&base, &audio, timeout).await.is_err());
+    // An outer limit, so a missing inner timeout fails here instead of hanging the test run.
+    let first = tokio::time::timeout(timeout * 3, attempt(&base, &audio, timeout))
+        .await
+        .expect("the try ends by its own timeout");
+    assert!(
+        matches!(
+            first,
+            Err(crate::Error::BatchFailed(
+                crate::BatchFailure::DirectRequestTimedOut { .. }
+            ))
+        ),
+        "{first:?}"
+    );
     // Bound: the try's own timeout, plus a little.
     assert!(
         started.elapsed() < timeout + Duration::from_secs(1),
         "{:?}",
         started.elapsed()
     );
-    attempt(&base, &audio, timeout).await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        attempt(&base, &audio, Duration::from_secs(30)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let names = uploads(&seen);
     assert_eq!(names.len(), 2);
-    assert_eq!(
-        names[0], names[1],
-        "the retry is the same piece, billed once by name"
-    );
+    named(&names);
 }
 
 #[tokio::test]
 async fn checks_whose_connection_drops_carry_on_and_the_run_finishes() {
-    // A network change or wake mid-pass: the first three checks lose their connection.
+    // A network change or wake mid-pass: checks lose their connection twice, get an answer,
+    // then lose it three times more. Five in all, never five in a row: the run carries on.
     let (base, seen) = serve(|number, method| match (number, method) {
         (_, "POST") => Act::Reply(202, r#"{"id":"chunk_x"}"#),
-        (1..=3, _) => Act::Drop,
+        (1 | 2 | 4 | 5 | 6, _) => Act::Drop,
+        (3, _) => Act::Reply(202, r#"{"id":"chunk_x"}"#),
         _ => Act::Reply(200, DONE),
     })
     .await;
@@ -188,13 +223,15 @@ async fn checks_whose_connection_drops_carry_on_and_the_run_finishes() {
     attempt(&base, &audio, Duration::from_secs(30))
         .await
         .unwrap();
-    // Bound: the checks' backoff (0.25 + 0.5 + 1 s) with room for a loaded machine.
+    // Bound: the checks' backoff (0.25 + 0.5 + 1 + 2 + 3 + 3 s) with room for a loaded machine.
     assert!(
-        started.elapsed() < Duration::from_secs(6),
+        started.elapsed() < Duration::from_secs(15),
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(uploads(&seen).len(), 1, "one upload, one job, one charge");
+    let names = uploads(&seen);
+    assert_eq!(names.len(), 1, "one upload, one job, one charge");
+    named(&names);
 }
 
 #[tokio::test]
@@ -226,8 +263,5 @@ async fn a_provider_5xx_storm_ends_each_try_as_busy_and_the_piece_finishes_once_
     assert_eq!(busy, 10);
     let names = uploads(&seen);
     assert_eq!(names.len(), 11);
-    assert!(
-        names.iter().all(|name| *name == names[0]),
-        "one piece, one name, one charge"
-    );
+    named(&names);
 }
