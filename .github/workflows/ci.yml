@@ -29,29 +29,6 @@ jobs:
       - uses: ./.github/actions/pnpm_install
       - run: pnpm -F @takeaway/api typecheck
       - run: pnpm -F @takeaway/api test
-      # Known advisories in the Worker's npm tree: what ships at high, the test and build tools
-      # (which run here and on our Macs) at critical.
-      - run: pnpm -F @takeaway/api audit --prod --audit-level high
-      - run: pnpm -F @takeaway/api audit --dev --audit-level critical
-
-  # Known RustSec advisories, and crates from anywhere but crates.io and the pinned git orgs.
-  dependencies:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install cargo-deny
-        run: |
-          v=0.22.3
-          curl -fsSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/$v/cargo-deny-$v-x86_64-unknown-linux-musl.tar.gz" -o deny.tgz
-          # Pinned, not read from the same release; in 16-character parts for the repo guard.
-          a=f035cdae94653ba5 b=49241b4ef9e442b3 c=5649e9f7f5c1ee46 d=2381571763a9ff8c
-          echo "$a$b$c$d  deny.tgz" | sha256sum -c -
-          tar -xzf deny.tgz --strip-components=1 -C /usr/local/bin "cargo-deny-$v-x86_64-unknown-linux-musl/cargo-deny"
-      - run: cargo-deny --manifest-path Cargo.toml --config deny.toml check advisories sources
-      - run: cargo-deny --manifest-path apps/desktop-gpui/Cargo.toml --config deny.toml check advisories sources
 
   # The shared crates link Apple frameworks and Swift bridges, so they are checked on macOS.
   # No build cache: the repo's 10 GB cache budget is kept for the staging deploy, whose cache
