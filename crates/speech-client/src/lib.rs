@@ -37,12 +37,12 @@ pub use adapter::{StreamingBatchEvent, StreamingBatchStream};
 
 pub use batch::{BatchClient, BatchClientBuilder};
 pub use error::Error;
-pub use transcription_error::TranscriptionErrorKind;
 pub use live::{
     DualHandle, FinalizeHandle, ListenClient, ListenClientBuilder, ListenClientDual,
     ListenClientDualInput, ListenClientInput,
 };
 pub use takeaway_ws_client;
+pub use transcription_error::TranscriptionErrorKind;
 
 pub(crate) fn log_provider_failure(
     provider: &'static str,

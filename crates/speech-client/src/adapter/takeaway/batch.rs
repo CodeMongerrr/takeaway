@@ -97,8 +97,10 @@ struct Submitted {
     id: String,
 }
 
-/// How often a running job is asked after, unless the server says otherwise.
-const POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// The first wait between asks after a running job, doubled each time up to `POLL_MOST`: a short
+/// piece is often done within a second, and a long one isn't asked after more than every 3 s.
+const POLL_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
+const POLL_MOST: std::time::Duration = std::time::Duration::from_secs(3);
 
 async fn send_file(
     client: &ClientWithMiddleware,
@@ -124,8 +126,8 @@ async fn send_file(
         .await?)
 }
 
-/// Asks after a job until it ends. A failed ask is a passing network error, so it asks again;
-/// the caller's timeout bounds the whole wait.
+/// Asks after a job until it ends: at once, then backing off. A failed ask is a passing network
+/// error, so it asks again; the caller's timeout bounds the whole wait.
 async fn poll_job(
     client: &ClientWithMiddleware,
     jobs: &url::Url,
@@ -135,19 +137,21 @@ async fn poll_job(
     let mut url = jobs.clone();
     url.set_query(None);
     append_path_if_missing(&mut url, id);
+    let mut wait = POLL_FIRST;
     loop {
-        tokio::time::sleep(POLL).await;
-        let Ok(response) = client
+        let asked = client
             .get(url.as_str())
             .header("Authorization", format!("Bearer {api_key}"))
             .send()
-            .await
-        else {
-            continue;
-        };
-        if response.status().as_u16() != 202 {
+            .await;
+        // 202: still running. 429: asked too often, so wait longer and ask again.
+        if let Ok(response) = asked
+            && !matches!(response.status().as_u16(), 202 | 429)
+        {
             return answer(response).await;
         }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(POLL_MOST);
     }
 }
 
@@ -202,6 +206,95 @@ mod tests {
             .mount(&server)
             .await;
 
+        let response = do_transcribe_file(
+            &create_client(),
+            &server.uri(),
+            "test-key",
+            &ListenParams::default(),
+            takeaway_data::english_1::AUDIO_PATH.into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.metadata["duration"], 1);
+    }
+
+    /// Answers with `status`, noting when each request arrived.
+    struct Timed(
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+    );
+
+    impl wiremock::Respond for Timed {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            self.1.lock().unwrap().push(std::time::Instant::now());
+            ResponseTemplate::new(self.0).set_body_json(serde_json::json!({ "id": "chunk_rec_1" }))
+        }
+    }
+
+    #[tokio::test]
+    async fn asks_at_once_then_backs_off() {
+        let server = MockServer::start().await;
+        let (submitted, asked) = (Default::default(), std::sync::Arc::default());
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(Timed(202, std::sync::Arc::clone(&submitted)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(Timed(202, std::sync::Arc::clone(&asked)))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "metadata": { "duration": 1 },
+                "results": { "channels": [] }
+            })))
+            .mount(&server)
+            .await;
+        do_transcribe_file(
+            &create_client(),
+            &server.uri(),
+            "test-key",
+            &ListenParams::default(),
+            takeaway_data::english_1::AUDIO_PATH.into(),
+        )
+        .await
+        .unwrap();
+        let submitted: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>> = submitted;
+        let (submitted, asked) = (submitted.lock().unwrap()[0], asked.lock().unwrap().clone());
+        // Asked right after the job went in, then 250 ms on: a fixed 2 s came before every ask.
+        assert!(asked[0] - submitted < std::time::Duration::from_secs(1));
+        assert!(asked[1] - asked[0] < std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn keeps_asking_after_too_many_asks() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "id": "chunk_rec_1"
+            })))
+            .mount(&server)
+            .await;
+        // More 429s than the client's own retries take: the job is still asked after, not failed.
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(429))
+            .up_to_n_times(8)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "metadata": { "duration": 1 },
+                "results": { "channels": [] }
+            })))
+            .mount(&server)
+            .await;
         let response = do_transcribe_file(
             &create_client(),
             &server.uri(),
