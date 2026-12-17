@@ -1345,7 +1345,7 @@ describe("no daily limits (owner's rule)", () => {
     // hours. Logged for us.
     const onTrial = { ...light, plan: "none", trial: { tier: "full" } };
     for (const [allowance, error] of [
-      [light, "app_paused"],
+      [light, "unavailable"],
       [onTrial, "trial_paused"],
     ] as const) {
       for (const pool of ["transcribe_seconds", "ai_tokens"] as const) {
@@ -1358,7 +1358,7 @@ describe("no daily limits (owner's rule)", () => {
         expect(text).not.toMatch(/out_of_hours|limit_reached|daily/);
         if (error === "trial_paused")
           expect(JSON.parse(text)).toMatchObject({ error: "trial_paused" });
-        else expect(JSON.parse(text)).toMatchObject({ error: "app_paused" });
+        else expectNoPause(res, text);
       }
       expect(log).toHaveBeenCalledWith(
         `platform sent a daily_limit refusal; answered as ${error}`,
@@ -4444,14 +4444,14 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
     }
   });
 
-  it("answer Platform's daily pool running out as paused for everyone, never as hours", async () => {
+  it("answer Platform's daily pool running out as the trial pool's or busy, never as hours", async () => {
     fakeSoniox(60);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const noPlan = admitFixture.cases.find(
       (c) => c.name === "new key with no plan",
     )!.response as Record<string, any>;
     for (const [trial, error] of [
-      [undefined, "app_paused"],
+      [undefined, "unavailable"],
       [{ tier: "full" }, "trial_paused"],
     ] as const) {
       const userId = `usr_fixture_daily_${error}`;
@@ -4462,8 +4462,8 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
       });
       expect(res.status, error).toBe(503);
       const body = (await res.json()) as Record<string, unknown>;
-      expect(body.kind, error).toBe("paused");
-      expect(body.error).toBe(error);
+      if (trial) expect(body).toMatchObject({ kind: "paused", error });
+      else expect(body).toMatchObject({ kind: "provider_down" });
       expect(JSON.stringify(body)).not.toMatch(/daily|out_of_hours|limit/);
     }
     log.mockRestore();

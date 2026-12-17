@@ -209,11 +209,11 @@ export function refusedResponse(
     "Retry-After": String(Math.ceil((midnight - Date.now()) / 1000)),
   };
   // No plan has a daily limit (owner's rule), and no person is paused for the day (v0.31). A
-  // daily refusal Platform never sends is answered as the trial pool's on a trial, else the app's.
+  // daily refusal Platform never sends is answered as the trial pool's on a trial, else as busy.
   let reason = refused.reason;
   if ((reason as string) === "daily_limit") {
     const tier = refused.allowance?.trial?.tier;
-    reason = tier && tier !== "none" ? "trial_paused" : "app_paused";
+    reason = tier && tier !== "none" ? "trial_paused" : "unavailable";
     console.error(`platform sent a daily_limit refusal; answered as ${reason}`);
   }
   switch (reason) {
