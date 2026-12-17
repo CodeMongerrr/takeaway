@@ -639,7 +639,7 @@ def staged_dmg_size_mb(stage: Path) -> int:
                 total_bytes += entry.lstat().st_size
     stage_mb = (total_bytes + (1024 * 1024) - 1) // (1024 * 1024)
     # Pad the writable image so hdiutil and Finder (.DS_Store) never hit ENOSPC on
-    # large bundles; the final UDZO conversion compresses unused blocks away.
+    # large bundles; the final ULMO conversion compresses unused blocks away.
     return max(stage_mb + 64, int(stage_mb * 1.25) + 16)
 
 
@@ -745,10 +745,9 @@ def create_macos_dmg(
                 "hdiutil",
                 "convert",
                 str(rw_dmg),
+                # LZMA: 75.0 -> 54.6 MB against zlib-9; opens on macOS 10.15+, we need 15.
                 "-format",
-                "UDZO",
-                "-imagekey",
-                "zlib-level=9",
+                "ULMO",
                 "-ov",
                 "-o",
                 str(final_dmg),
