@@ -89,4 +89,26 @@ mod tests {
         assert_eq!(error.transcription_kind(), Some(Kind::OutOfHours));
         assert_eq!(error.to_string(), "No hours left.");
     }
+
+    #[test]
+    fn a_provider_outage_reaches_the_app_as_busy_never_a_failed_try() {
+        for wire in [
+            speech_client::TranscriptionErrorKind::ProviderDown,
+            speech_client::TranscriptionErrorKind::RateLimited,
+        ] {
+            let down = takeaway_listener2_core::Error::from(
+                takeaway_listener2_core::BatchFailure::Rejected {
+                    provider: "takeaway".into(),
+                    message: "busy, try again shortly".into(),
+                    kind: wire,
+                },
+            );
+            let kind = transcription_failure(down).transcription_kind();
+            // The two kinds application::retry waits out by time (BUSY_FOR), not by tries.
+            assert!(
+                matches!(kind, Some(Kind::ProviderDown | Kind::RateLimited)),
+                "{wire:?} became {kind:?}"
+            );
+        }
+    }
 }
