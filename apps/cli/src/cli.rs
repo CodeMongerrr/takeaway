@@ -425,7 +425,11 @@ mod tests {
 
     #[test]
     fn public_docs_and_skill_cover_the_command_contract() {
-        let docs = include_str!("../../../docs/reference/cli.mdx");
+        // A command counts as documented on the user page or the admin page.
+        let docs = concat!(
+            include_str!("../../../docs/reference/cli.mdx"),
+            include_str!("../../../docs/reference/cli-admin.mdx"),
+        );
         let skill = concat!(
             include_str!("../../../skills/takeaway/references/cli.md"),
             include_str!("../../../skills/takeaway/references/setup.md"),
