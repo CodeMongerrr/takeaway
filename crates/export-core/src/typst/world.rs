@@ -199,7 +199,11 @@ fn system_faces_for(text: &str) -> Vec<&'static SystemFaces> {
         han += usize::from(matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'));
         simplified += usize::from(SIMPLIFIED.contains(c));
         traditional += usize::from(TRADITIONAL.contains(c));
-        emoji |= matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}');
+        // Pictographs and flags, symbols, arrows (↩), technical (⏰ ⌛), shapes (▶), and anything
+        // asking for emoji presentation (FE0F) or drawn as a keycap (20E3).
+        emoji |= matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}'
+            | '\u{2190}'..='\u{21FF}' | '\u{2300}'..='\u{23FF}' | '\u{25A0}'..='\u{25FF}'
+            | '\u{FE0F}' | '\u{20E3}');
     }
     let chinese = if traditional > simplified { &TRADITIONAL_CHINESE } else { &SIMPLIFIED_CHINESE };
     let mut faces = match (kana, han) {

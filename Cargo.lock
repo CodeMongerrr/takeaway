@@ -3185,6 +3185,7 @@ dependencies = [
  "thiserror 2.0.18",
  "typst",
  "typst-pdf",
+ "unicode-normalization",
 ]
 
 [[package]]

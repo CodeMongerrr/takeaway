@@ -84,6 +84,36 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn emoji_draw_in_the_system_emoji_font() {
-        export("## Done ✅\n\nShipped 🎉 and reviewed 👍").unwrap();
+        export("## Done ✅\n\nShipped 🎉 and reviewed 👍 in Japan 🇯🇵").unwrap();
+    }
+
+    /// Emoji outside the pictograph blocks, as AI summaries write them: clocks, an arrow and a
+    /// shape with FE0F, a keycap. Nothing here is in the pictograph ranges on its own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clock_arrow_and_keycap_emoji_draw_too() {
+        export("## Next ⏰\n\nRedo ↩️, wait ⌛ ⏳, step 1️⃣, play ▶️").unwrap();
+    }
+
+    /// Bold or italic letters pasted from social media have no glyph in the export fonts; they
+    /// export as the plain letters, in the title, headings, body and code alike.
+    #[test]
+    fn styled_unicode_letters_export_as_plain_letters() {
+        let input = crate::ExportInput {
+            enhanced_md: "## 𝐐𝟒 𝐫𝐨𝐚𝐝𝐦𝐚𝐩\n\n𝘧𝘰𝘭𝘭𝘰𝘸 𝘶𝘱 on ℒ, `𝐜𝐨𝐝𝐞`, with ™ kept.".into(),
+            memo_md: None,
+            transcript: None,
+            metadata: Some(crate::ExportMetadata {
+                title: "𝐐𝟒 𝐫𝐨𝐚𝐝𝐦𝐚𝐩".into(),
+                created_at: "18 Dec 2026".into(),
+                participants: vec![],
+                event_title: None,
+                duration: None,
+            }),
+        };
+        let content = crate::typst::build_typst_content(&input);
+        assert!(content.contains("Q4 roadmap") && content.contains("follow up on L"), "{content}");
+        assert!(content.contains("code") && content.contains('™'));
+        compile_to_pdf(&content).unwrap();
     }
 }
