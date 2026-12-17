@@ -150,7 +150,7 @@ async fn listen<A: RealtimeSttAdapter>(
         append_turns: config.provider == "cartesia",
         ..Default::default()
     };
-    let mut builder = ListenClient::builder()
+    let builder = ListenClient::builder()
         .adapter::<A>()
         .api_base(config.base_url)
         .api_key(config.api_key)

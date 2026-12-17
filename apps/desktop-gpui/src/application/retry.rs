@@ -96,62 +96,75 @@ fn offline_text(error: &str) -> bool {
 /// that fails for good stops costing an upload every 10 minutes.
 const MAX_TRIES: u32 = 5;
 
-/// Offline passes in a row (5 s doubling, about 75 s) before retrying stops until something says
-/// the network may be back: waking from sleep, sign-in, a plan refresh, a recording ending, or
-/// Retry. An offline pass sends nothing, so there is no reason to keep asking on a timer.
-const OFFLINE_TRIES: u32 = 4;
-
-/// The wait before the next pass after one that ended with `error`; None waits for a kick.
+/// The wait before the next pass. Offline too: such a pass fails before any audio is read, so the
+/// timer is cheap, and it is what notices the network back (waking from sleep kicks it sooner).
 fn next_wait(
     backoff: &mut Backoff,
-    offline_passes: &mut u32,
     error: Option<&desktop_runtime::ServiceError>,
-) -> Option<std::time::Duration> {
-    *offline_passes = if error.is_some_and(offline) {
-        *offline_passes + 1
-    } else {
-        0
-    };
-    (*offline_passes < OFFLINE_TRIES).then(|| backoff.after(error))
+) -> std::time::Duration {
+    backoff.after(error)
+}
+
+/// How long a service that answers busy (down, or too many requests) is waited out before the
+/// note shows its error: a passing outage never fails a note, a lasting one still surfaces.
+const BUSY_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// A note's run of failed passes: how many, the last error, and since when the service has only
+/// answered busy.
+#[derive(Default)]
+struct Failing {
+    tries: u32,
+    error: Arc<str>,
+    busy_since: Option<std::time::Instant>,
 }
 
 /// Each waiting note's failed passes in a row. Offline passes don't count: nothing was sent.
+/// Busy answers don't either; they count by time instead (`BUSY_FOR`).
 #[derive(Default)]
-struct Tries(HashMap<SessionId, (u32, Arc<str>)>);
+struct Tries(HashMap<SessionId, Failing>);
 
 impl Tries {
-    fn record(&mut self, reports: &[recovery::InterruptedCapture]) {
+    fn record(&mut self, reports: &[recovery::InterruptedCapture], now: std::time::Instant) {
         for report in reports {
             match &report.result {
                 Ok(()) => {
                     self.0.remove(&report.session);
                 }
                 Err(error) if !offline(error) => {
-                    let tries = self.0.entry(report.session.clone()).or_default();
-                    // A format or length the service refuses won't change by trying again.
-                    let hopeless = matches!(
-                        error.transcription_kind(),
+                    let failing = self.0.entry(report.session.clone()).or_default();
+                    failing.error = error.to_string().into();
+                    match error.transcription_kind() {
+                        Some(
+                            TranscriptionErrorKind::ProviderDown
+                            | TranscriptionErrorKind::RateLimited,
+                        ) => {
+                            failing.busy_since.get_or_insert(now);
+                        }
+                        // A format or length the service refuses won't change by trying again.
                         Some(
                             TranscriptionErrorKind::RejectedFormat
-                                | TranscriptionErrorKind::TooLong
-                        )
-                    );
-                    *tries = (
-                        if hopeless { MAX_TRIES } else { tries.0 + 1 },
-                        error.to_string().into(),
-                    );
+                            | TranscriptionErrorKind::TooLong,
+                        ) => failing.tries = MAX_TRIES,
+                        _ => failing.tries += 1,
+                    }
                 }
                 Err(_) => {}
             }
         }
     }
 
-    /// The notes that ran out of tries, with their last error.
-    fn gave_up(&self) -> HashMap<SessionId, Arc<str>> {
+    /// The notes that ran out of tries, or out of patience with a busy service, with their last
+    /// error.
+    fn gave_up(&self, now: std::time::Instant) -> HashMap<SessionId, Arc<str>> {
         self.0
             .iter()
-            .filter(|(_, (tries, _))| *tries >= MAX_TRIES)
-            .map(|(session, (_, error))| (session.clone(), error.clone()))
+            .filter(|(_, failing)| {
+                failing.tries >= MAX_TRIES
+                    || failing
+                        .busy_since
+                        .is_some_and(|since| now.duration_since(since) >= BUSY_FOR)
+            })
+            .map(|(session, failing)| (session.clone(), failing.error.clone()))
             .collect()
     }
 }
@@ -212,9 +225,11 @@ pub(crate) fn start(
     cx.spawn(async move |cx| {
         let mut backoff = Backoff::default();
         let mut tries = Tries::default();
-        let mut offline_passes = 0;
         loop {
-            let skip: HashSet<SessionId> = tries.gave_up().into_keys().collect();
+            let skip: HashSet<SessionId> = tries
+                .gave_up(std::time::Instant::now())
+                .into_keys()
+                .collect();
             let (work, vault, activities, resolver) = (
                 runtime.clone(),
                 services.vault.clone(),
@@ -234,8 +249,9 @@ pub(crate) fn start(
                         .iter()
                         .find_map(|report| report.result.as_ref().err())
                         .cloned();
-                    tries.record(&pass.reports);
-                    let mut gave_up = tries.gave_up();
+                    let now = std::time::Instant::now();
+                    tries.record(&pass.reports, now);
+                    let mut gave_up = tries.gave_up(now);
                     let mut sessions = pass.waiting;
                     sessions.retain(|session| !services.capture.is_active(session));
                     gave_up.retain(|session, _| sessions.contains(session));
@@ -268,13 +284,13 @@ pub(crate) fn start(
                     if idle {
                         None
                     } else {
-                        next_wait(&mut backoff, &mut offline_passes, error.as_ref())
+                        Some(next_wait(&mut backoff, error.as_ref()))
                     }
                 }
                 Err(desktop_runtime::ServiceError::Closed) => break,
                 Err(error) => {
                     tracing::warn!(%error, "transcription retry failed");
-                    next_wait(&mut backoff, &mut offline_passes, Some(&error))
+                    Some(next_wait(&mut backoff, Some(&error)))
                 }
             };
             let kicked = match wait {
@@ -292,7 +308,6 @@ pub(crate) fn start(
                 Some(true) => {
                     backoff.reset();
                     tries = Tries::default();
-                    offline_passes = 0;
                 }
                 Some(false) => {}
             }
@@ -309,19 +324,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offline_backs_off_then_waits_for_a_kick_and_any_other_answer_starts_over() {
+    fn offline_keeps_a_timer_so_the_network_coming_back_is_noticed() {
         let offline = ServiceError::Failed("error sending request for url (https://x)".into());
-        let refused = ServiceError::Failed("Provider returned HTTP 503".into());
-        let (mut backoff, mut passes) = (Backoff::default(), 0);
-        let waits: Vec<_> = (0..OFFLINE_TRIES)
-            .map(|_| next_wait(&mut backoff, &mut passes, Some(&offline)))
+        let mut backoff = Backoff::default();
+        let waits: Vec<_> = (0..12)
+            .map(|_| next_wait(&mut backoff, Some(&offline)))
             .collect();
-        assert!(waits[..3].iter().all(Option::is_some), "{waits:?}");
-        assert_eq!(waits[3], None, "no timer once offline that long");
-        // A pass that reached the service goes back to the timer.
-        assert!(next_wait(&mut backoff, &mut passes, Some(&refused)).is_some());
-        assert_eq!(passes, 0);
-        assert!(next_wait(&mut backoff, &mut passes, Some(&offline)).is_some());
+        // Backing off to every 10 minutes, never stopping.
+        assert_eq!(*waits.last().unwrap(), std::time::Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_busy_service_is_waited_out_for_an_hour_not_counted_as_tries() {
+        let start = std::time::Instant::now();
+        let busy = |kind| {
+            report(
+                "s",
+                Err(ServiceError::Transcription {
+                    kind,
+                    message: "busy, try again shortly".into(),
+                }),
+            )
+        };
+        let mut tries = Tries::default();
+        for minute in 0..59 {
+            let kind = if minute % 2 == 0 {
+                TranscriptionErrorKind::ProviderDown
+            } else {
+                TranscriptionErrorKind::RateLimited
+            };
+            tries.record(
+                &[busy(kind)],
+                start + std::time::Duration::from_secs(minute * 60),
+            );
+        }
+        assert!(
+            tries
+                .gave_up(start + std::time::Duration::from_secs(59 * 60))
+                .is_empty()
+        );
+        // Busy for an hour: the note shows its error.
+        assert!(
+            tries
+                .gave_up(start + BUSY_FOR)
+                .contains_key(&SessionId("s".into()))
+        );
     }
 
     #[test]
@@ -347,7 +394,7 @@ mod tests {
             retry_now(&session, cx);
             assert_eq!(gave_up(&session, cx), None);
         });
-        assert!(kicks.try_next().unwrap().is_some(), "a pass starts now");
+        assert!(kicks.try_recv().is_ok(), "a pass starts now");
     }
 
     #[test]
@@ -373,9 +420,12 @@ mod tests {
             kind: TranscriptionErrorKind::RejectedFormat,
             message: "Send MP3 or WAV.".into(),
         };
-        tries.record(&[report("s", Err(refused))]);
+        tries.record(&[report("s", Err(refused))], std::time::Instant::now());
         assert_eq!(
-            tries.gave_up().get(&SessionId("s".into())).map(|e| &**e),
+            tries
+                .gave_up(std::time::Instant::now())
+                .get(&SessionId("s".into()))
+                .map(|e| &**e),
             Some("Send MP3 or WAV.")
         );
     }
@@ -398,9 +448,12 @@ mod tests {
         assert!(sign_in.sign_in && !sign_in.offline);
         let mut tries = Tries::default();
         for _ in 0..10 {
-            tries.record(&[report("s", Err(typed(TranscriptionErrorKind::Offline)))]);
+            tries.record(
+                &[report("s", Err(typed(TranscriptionErrorKind::Offline)))],
+                std::time::Instant::now(),
+            );
         }
-        assert!(tries.gave_up().is_empty());
+        assert!(tries.gave_up(std::time::Instant::now()).is_empty());
     }
 
     fn report(session: &str, result: desktop_runtime::Result<()>) -> recovery::InterruptedCapture {
@@ -418,12 +471,15 @@ mod tests {
         let mut tries = Tries::default();
         let failed = || report("s", Err(ServiceError::Failed("status: 500".into())));
         for _ in 0..MAX_TRIES - 1 {
-            tries.record(&[failed()]);
+            tries.record(&[failed()], std::time::Instant::now());
         }
-        assert!(tries.gave_up().is_empty());
-        tries.record(&[failed()]);
+        assert!(tries.gave_up(std::time::Instant::now()).is_empty());
+        tries.record(&[failed()], std::time::Instant::now());
         assert_eq!(
-            tries.gave_up().get(&SessionId("s".into())).map(|e| &**e),
+            tries
+                .gave_up(std::time::Instant::now())
+                .get(&SessionId("s".into()))
+                .map(|e| &**e),
             Some("status: 500")
         );
     }
@@ -436,16 +492,16 @@ mod tests {
             Err(ServiceError::Failed("error sending request".into())),
         );
         for _ in 0..10 {
-            tries.record(std::slice::from_ref(&offline));
+            tries.record(std::slice::from_ref(&offline), std::time::Instant::now());
         }
-        assert!(tries.gave_up().is_empty());
+        assert!(tries.gave_up(std::time::Instant::now()).is_empty());
         let failed = || report("s", Err(ServiceError::Failed("status: 500".into())));
         for _ in 0..MAX_TRIES - 1 {
-            tries.record(&[failed()]);
+            tries.record(&[failed()], std::time::Instant::now());
         }
-        tries.record(&[report("s", Ok(()))]);
-        tries.record(&[failed()]);
-        assert!(tries.gave_up().is_empty());
+        tries.record(&[report("s", Ok(()))], std::time::Instant::now());
+        tries.record(&[failed()], std::time::Instant::now());
+        assert!(tries.gave_up(std::time::Instant::now()).is_empty());
     }
 
     #[test]
