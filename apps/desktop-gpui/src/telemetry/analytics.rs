@@ -626,6 +626,11 @@ pub(super) fn flush(timeout: Duration) -> bool {
         .is_none_or(|holder| holder.core.flush(timeout))
 }
 
+/// The PostHog key compiled into this build, if any. Without one, usage data goes nowhere.
+pub(super) fn posthog_key() -> Option<&'static str> {
+    option_env!("POSTHOG_API_KEY").filter(|key| key.starts_with("phc_"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -931,9 +936,4 @@ mod tests {
         assert!(marker.exists());
         assert!(!core.track_first_open_if_needed());
     }
-}
-
-/// The PostHog key compiled into this build, if any. Without one, usage data goes nowhere.
-pub(super) fn posthog_key() -> Option<&'static str> {
-    option_env!("POSTHOG_API_KEY").filter(|key| key.starts_with("phc_"))
 }
