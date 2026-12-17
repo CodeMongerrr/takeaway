@@ -50,30 +50,6 @@ export class PlatformHooks extends WorkerEntrypoint<Env> implements Hooks {
   }
 }
 
-/** Each route and the scope it needs. */
-const ROUTES: Record<string, string> = {
-  // A finished recording, transcribed after the meeting.
-  "POST /listen": "takeaway:record",
-  // The path the Takeaway apps use for hosted speech.
-  "POST /stt/listen": "takeaway:record",
-  // The same, as a background job the app polls, so a dropped connection or a sleep loses nothing.
-  "POST /stt/jobs": "takeaway:record",
-  "GET /stt/jobs/:id": "takeaway:record",
-  "GET /allowance": "takeaway:read",
-  "GET /me": "takeaway:read",
-  "POST /trial": "takeaway:write",
-  "POST /signout-everywhere": "takeaway:write",
-  "DELETE /account": "takeaway:write",
-  // Referral link, counts and invite emails.
-  "GET /referrals": "takeaway:read",
-  // The AI assistants the person connected, and cutting one off (Platform v0.27, section 20).
-  "GET /assistants": "takeaway:read",
-  "POST /assistants/disconnect": "takeaway:write",
-  "POST /invites": "takeaway:write",
-  // Hosted summaries and chat. The apps send a Messages API body; Platform's generate answers it.
-  "POST /llm/messages": "takeaway:write",
-};
-
 /**
  * The connector's door into Takeaway, reached only over the platform's service binding, which has
  * already checked the token. Meetings live on the person's own devices, so there is nothing hosted
@@ -213,6 +189,174 @@ const CLIENTS = new Set([
   "takeaway-web",
 ]);
 
+/** What a route handler gets. */
+export interface Call {
+  req: Request;
+  env: Env;
+  ctx: ExecutionContext;
+  claims: AccessClaims;
+  token: string;
+  jobId?: string;
+}
+
+/**
+ * How a route checks that the token wasn't signed out. none: the route checks it itself, or live.
+ * kv: the KV copy first, at most about a minute behind. read: the KV copy alongside the work, for
+ * reads with no side effects. live: the KV copy, then the platform, for rare, sensitive changes.
+ */
+type Check = "none" | "kv" | "read" | "live";
+
+export interface Route {
+  scope: "takeaway:record" | "takeaway:read" | "takeaway:write";
+  check: Check;
+  limiter?: (env: Env) => RateLimit | undefined;
+  run: (c: Call) => Promise<Response>;
+}
+
+const record = (job: boolean): Route => ({
+  scope: "takeaway:record",
+  check: "none",
+  limiter: (env) => env.STT_LIMITER,
+  run: (c) => recordRoute(c.req, c.env, c.ctx, c.claims, c.token, job),
+});
+
+/**
+ * Every route, the scope it needs and what it does, in one place. A request that matches none is
+ * a 404, so a route can never fall through to another route's work.
+ */
+const ROUTES: Record<string, Route> = {
+  // A finished recording, transcribed after the meeting.
+  "POST /listen": record(false),
+  // The path the Takeaway apps use for hosted speech.
+  "POST /stt/listen": record(false),
+  // The same, as a background job the app polls, so a dropped connection or a sleep loses nothing.
+  "POST /stt/jobs": record(true),
+  "GET /stt/jobs/:id": {
+    scope: "takeaway:record",
+    check: "kv",
+    limiter: (env) => env.POLL_LIMITER,
+    run: (c) => viewPiece(c.env, c.claims.sub, c.jobId!),
+  },
+  // Live, since the app asks right after a purchase.
+  "GET /allowance": {
+    scope: "takeaway:read",
+    check: "none",
+    run: async (c) => {
+      const allowance = await user(c.env, c.claims.sub).allowanceFor(c.claims, true);
+      return allowance ? Response.json(allowance) : signIn();
+    },
+  },
+  "GET /me": {
+    scope: "takeaway:read",
+    check: "read",
+    run: async (c) => Response.json(await platform(c.env).user(c.claims.sub)),
+  },
+  // Referral link, counts and invite emails.
+  "GET /referrals": {
+    scope: "takeaway:read",
+    check: "read",
+    run: async (c) => Response.json(await platform(c.env).referral(c.claims.sub)),
+  },
+  // The AI assistants the person connected, and cutting one off (Platform v0.27, section 20).
+  "GET /assistants": {
+    scope: "takeaway:read",
+    check: "kv",
+    run: (c) => assistantsAnswer(() => platform(c.env).assistants(c.token)),
+  },
+  "POST /assistants/disconnect": {
+    scope: "takeaway:write",
+    check: "kv",
+    run: async (c) => {
+      const refused = unboundedBody(c.req, MAX_DISCONNECT_BODY_BYTES);
+      if (refused) return refused;
+      const { clientId } =
+        ((await c.req.json().catch(() => null)) as { clientId?: unknown } | null) ?? {};
+      if (typeof clientId !== "string" || !clientId || clientId.length > 200)
+        return new Response("expected { clientId }", { status: 400 });
+      return assistantsAnswer(() => platform(c.env).disconnectAssistant(c.token, clientId));
+    },
+  },
+  "POST /invites": {
+    scope: "takeaway:write",
+    check: "kv",
+    run: async (c) => {
+      const refused = unboundedBody(c.req, MAX_INVITES_BODY_BYTES);
+      if (refused) return refused;
+      const emails = inviteEmails(await c.req.json().catch(() => null));
+      if (!emails)
+        return new Response(`expected { emails: [...] }, at most ${MAX_INVITES}`, { status: 400 });
+      // The email says who it's from; the platform has no names, so it gets the account's.
+      const name = (await platform(c.env).user(c.claims.sub))?.name ?? undefined;
+      return Response.json(await platform(c.env).invite(c.claims.sub, emails, name || undefined));
+    },
+  },
+  "POST /signout-everywhere": {
+    scope: "takeaway:write",
+    check: "kv",
+    run: async (c) => {
+      await platform(c.env).signOutEverywhere(c.token);
+      return new Response(null, { status: 204 });
+    },
+  },
+  "POST /trial": {
+    scope: "takeaway:write",
+    check: "live",
+    run: async (c) => {
+      // {"device": "<64 hex>"} at most, or no body at all from older apps.
+      const refused = c.req.body && unboundedBody(c.req, MAX_TRIAL_BODY_BYTES);
+      if (refused) return refused;
+      const body = (await c.req.json().catch(() => ({}))) as { device?: unknown } | null;
+      // Already a hash; anything else is dropped, as Platform would.
+      const device =
+        typeof body?.device === "string" && /^[0-9a-f]{64}$/.test(body.device)
+          ? body.device
+          : undefined;
+      const allowance = await user(c.env, c.claims.sub).startTrial(c.claims, device);
+      return allowance ? Response.json(allowance) : signIn();
+    },
+  },
+  // The token is the proof the user asked.
+  "DELETE /account": {
+    scope: "takeaway:write",
+    check: "live",
+    run: async (c) => Response.json(await platform(c.env).deleteAccount(c.token)),
+  },
+  // Hosted summaries and chat. The apps send a Messages API body; Platform's generate answers it.
+  "POST /llm/messages": {
+    scope: "takeaway:write",
+    check: "none",
+    limiter: (env) => env.LLM_LIMITER,
+    run: (c) => llmRoute(c.req, c.env, c.ctx, c.claims, c.token),
+  },
+};
+
+/** The route for a request, or undefined. Own keys only, so no prototype name ever matches. */
+export function routeFor(method: string, path: string): { key: string; route?: Route; jobId?: string } {
+  const jobId = path.match(/^\/stt\/jobs\/(chunk_[\w.:-]{1,120})$/)?.[1];
+  const key = `${method} ${jobId ? "/stt/jobs/:id" : path}`;
+  return { key, route: Object.hasOwn(ROUTES, key) ? ROUTES[key] : undefined, jobId };
+}
+
+/** Runs a route behind its sign-out check. */
+export async function runChecked(route: Route, c: Call): Promise<Response> {
+  const revoked = () => revokedInKv(c.env.PLATFORM_REVOCATIONS, c.claims);
+  if (route.check === "read") {
+    // The KV read and the work start together; a signed-out token still gets nothing back, and an
+    // error from the work never hides that it was signed out.
+    const work = route.run(c).then(
+      (res) => ({ res }),
+      (err: unknown) => ({ err }),
+    );
+    const [out, done] = await Promise.all([revoked(), work]);
+    if (out) return signIn();
+    if ("err" in done) throw done.err;
+    return done.res;
+  }
+  if (route.check !== "none" && (await revoked())) return signIn();
+  if (route.check === "live" && !(await platform(c.env).checkSession(c.claims)).ok) return signIn();
+  return route.run(c);
+}
+
 export default {
   async fetch(req, env, ctx): Promise<Response> {
     const path = new URL(req.url).pathname;
@@ -232,117 +376,19 @@ export default {
       return new Response("only the Takeaway apps can use this API", {
         status: 403,
       });
-    const jobId = path.match(/^\/stt\/jobs\/(chunk_[\w.:-]{1,120})$/)?.[1];
-    const route = `${req.method} ${jobId ? "/stt/jobs/:id" : path}`;
-    const scope = ROUTES[route];
-    if (!scope) return new Response("Not found", { status: 404 });
-    if (!claims.scope.split(" ").includes(scope)) {
-      return new Response(`needs ${scope}`, {
+    const { route, jobId } = routeFor(req.method, path);
+    if (!route) return new Response("Not found", { status: 404 });
+    if (!claims.scope.split(" ").includes(route.scope)) {
+      return new Response(`needs ${route.scope}`, {
         status: 403,
         headers: {
-          "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${scope}"`,
+          "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${route.scope}"`,
         },
       });
     }
-    const limiter =
-      route === "POST /llm/messages"
-        ? env.LLM_LIMITER
-        : route === "POST /listen" ||
-            route === "POST /stt/listen" ||
-            route === "POST /stt/jobs"
-          ? env.STT_LIMITER
-          : route === "GET /stt/jobs/:id"
-            ? env.POLL_LIMITER
-            : undefined;
-    if (limiter && !(await limiter.limit({ key: claims.sub })).success)
-      return tooMany();
-    const me = user(env, claims.sub);
-
-    if (route === "GET /stt/jobs/:id") {
-      if (await revokedInKv(env.PLATFORM_REVOCATIONS, claims)) return signIn();
-      return viewPiece(env, claims.sub, jobId!);
-    }
-    if (
-      route === "POST /listen" ||
-      route === "POST /stt/listen" ||
-      route === "POST /stt/jobs"
-    )
-      return recordRoute(
-        req,
-        env,
-        ctx,
-        claims,
-        token,
-        route === "POST /stt/jobs",
-      );
-    if (route === "POST /llm/messages")
-      return llmRoute(req, env, ctx, claims, token);
-    if (route === "GET /allowance") {
-      // Live, since the app asks right after a purchase.
-      const allowance = await me.allowanceFor(claims, true);
-      return allowance ? Response.json(allowance) : signIn();
-    }
-
-    // The rest reads the KV copy, at most about a minute behind.
-    if (await revokedInKv(env.PLATFORM_REVOCATIONS, claims)) return signIn();
-    if (route === "GET /me")
-      return Response.json(await platform(env).user(claims.sub));
-    if (route === "GET /referrals")
-      return Response.json(await platform(env).referral(claims.sub));
-    if (route === "GET /assistants")
-      return assistantsAnswer(() => platform(env).assistants(token));
-    if (route === "POST /assistants/disconnect") {
-      const refused = unboundedBody(req, MAX_DISCONNECT_BODY_BYTES);
-      if (refused) return refused;
-      const { clientId } =
-        ((await req.json().catch(() => null)) as {
-          clientId?: unknown;
-        } | null) ?? {};
-      if (typeof clientId !== "string" || !clientId || clientId.length > 200)
-        return new Response("expected { clientId }", { status: 400 });
-      return assistantsAnswer(() =>
-        platform(env).disconnectAssistant(token, clientId),
-      );
-    }
-    if (route === "POST /invites") {
-      const refused = unboundedBody(req, MAX_INVITES_BODY_BYTES);
-      if (refused) return refused;
-      const emails = inviteEmails(await req.json().catch(() => null));
-      if (!emails)
-        return new Response(
-          `expected { emails: [...] }, at most ${MAX_INVITES}`,
-          {
-            status: 400,
-          },
-        );
-      // The email says who it's from; the platform has no names, so it gets the account's.
-      const name = (await platform(env).user(claims.sub))?.name ?? undefined;
-      return Response.json(
-        await platform(env).invite(claims.sub, emails, name || undefined),
-      );
-    }
-    if (route === "POST /signout-everywhere") {
-      await platform(env).signOutEverywhere(token);
-      return new Response(null, { status: 204 });
-    }
-    // A plan change or deletion is rare and sensitive, so ask the platform live.
-    if (!(await platform(env).checkSession(claims)).ok) return signIn();
-    if (route === "POST /trial") {
-      // {"device": "<64 hex>"} at most, or no body at all from older apps.
-      const refused = req.body && unboundedBody(req, MAX_TRIAL_BODY_BYTES);
-      if (refused) return refused;
-      const body = (await req.json().catch(() => ({}))) as {
-        device?: unknown;
-      } | null;
-      // Already a hash; anything else is dropped, as Platform would.
-      const device =
-        typeof body?.device === "string" && /^[0-9a-f]{64}$/.test(body.device)
-          ? body.device
-          : undefined;
-      const allowance = await me.startTrial(claims, device);
-      return allowance ? Response.json(allowance) : signIn();
-    }
-    return Response.json(await platform(env).deleteAccount(token)); // DELETE /account, the token is the proof the user asked
+    const limiter = route.limiter?.(env);
+    if (limiter && !(await limiter.limit({ key: claims.sub })).success) return tooMany();
+    return runChecked(route, { req, env, ctx, claims, token, jobId });
   },
 
   async scheduled(_controller, env) {
