@@ -7039,6 +7039,40 @@ async fn tool_loop_executes_five_typed_calls_then_a_final_report() {
 }
 
 #[tokio::test]
+async fn ai_jobs_run_side_by_side_so_one_long_job_does_not_block_another() {
+    let fixture = Fixture::new().await;
+    let ai = Arc::new(
+        AiServices::new(
+            fixture.runtime.clone(),
+            Arc::new(|_| Box::pin(async { Err(super::model::failure("no provider")) })),
+            Arc::new(|_, _, _| Box::pin(async { Ok(json!({})) })),
+            Arc::new(|_| false),
+        )
+        .unwrap(),
+    );
+    // The first job only finishes once the second has run: one at a time would deadlock.
+    let (started, wait) = tokio::sync::oneshot::channel::<()>();
+    let long = ai
+        .enqueue(Box::pin(async move {
+            wait.await.map_err(super::model::failure)
+        }))
+        .unwrap();
+    let short = ai
+        .enqueue(Box::pin(async move {
+            let _ = started.send(());
+            Ok(())
+        }))
+        .unwrap();
+    let both = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        (long.await, short.await)
+    })
+    .await
+    .expect("the second job waited behind the first");
+    assert!(matches!(both, (Ok(Ok(())), Ok(Ok(())))));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn cancelling_queued_chat_prevents_provider_calls_and_persistence() {
     let fixture = Fixture::new().await;
     fixture
@@ -7061,6 +7095,16 @@ async fn cancelling_queued_chat_prevents_provider_calls_and_persistence() {
             blocked.await.map_err(super::model::failure)
         }))
         .unwrap();
+    // Jobs run side by side: fill every other slot too, so the chat stays queued.
+    let (_hold, held) = tokio::sync::watch::channel(());
+    for _ in 1..super::ai::MAX_RUNNING {
+        let mut held = held.clone();
+        let _ = ai.enqueue(Box::pin(async move {
+            let _ = held.changed().await;
+            Ok(())
+        }));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let chat = ai
         .chat(fixture.session.clone(), "cancelled".into())
         .unwrap();
