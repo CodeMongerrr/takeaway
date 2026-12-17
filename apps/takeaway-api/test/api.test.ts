@@ -3753,6 +3753,42 @@ describe("the billing rules, one by one (review 3)", () => {
     ).toBe(0);
   });
 
+  it("settle only the pieces under way, never reading every piece kept for 45 days", async () => {
+    const sim = sonioxSim();
+    expect((await send("usr_rule_many")).status).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    const stub = stubOf("usr_rule_many");
+    const scans = await runInDurableObject(stub, async (_, state) => {
+      // A heavy user's month: hundreds of finished pieces kept for lost answers.
+      for (let i = 0; i < 300; i++)
+        await state.storage.put(`piece:chunk_old_${i}`, {
+          v: 1,
+          user: "usr_rule_many",
+          key: `chunk_old_${i}`,
+          n: 0,
+          seconds: 60,
+          ref: "m",
+          state: "lost",
+          billed: true,
+          leaseMs: 60_000,
+          at: Date.now() - 86_400_000,
+        });
+      const counted = { full: 0 };
+      const list = state.storage.list.bind(state.storage);
+      state.storage.list = ((options?: DurableObjectListOptions) => {
+        if (options?.prefix === "piece:" && !options.limit) counted.full++;
+        return list(options);
+      }) as typeof state.storage.list;
+      return counted;
+    });
+    await runDurableObjectAlarm(stub);
+    expect(await sent("usr_rule_many")).toEqual([[key, 60]]);
+    expect(
+      await runInDurableObject(stub, () => scans.full),
+      "the alarm read the busy list, not every record",
+    ).toBe(0);
+  });
+
   it("end a stuck try's hold at zero even when its record never heard of the hold", async () => {
     const stub = stubOf("usr_rule_unheard");
     // Platform committed the hold; the request died before the record stored it.

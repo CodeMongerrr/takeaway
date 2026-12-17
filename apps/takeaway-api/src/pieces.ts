@@ -184,9 +184,32 @@ async function save(ctx: Ctx, record: Omit<PieceRecord, "v"> & { v?: number }) {
   const stored = await ctx.storage.get<PieceRecord>(name(record.key));
   const next = { ...record, v: (stored?.v ?? 0) + 1 } as PieceRecord;
   await ctx.storage.put(name(record.key), next);
+  await markBusy(ctx, record.key, busy(next));
   if (busy(next) && (await ctx.storage.getAlarm()) === null)
     await ctx.storage.setAlarm(Date.now() + SETTLE_EVERY_MS);
   return next;
+}
+
+/**
+ * The keys of the pieces still under way, so the alarm reads those few and not every record kept
+ * for 45 days. Absent until the first alarm builds it from the records (data from before it).
+ */
+const BUSY = "busy";
+
+async function markBusy(ctx: Ctx, key: string, isBusy: boolean) {
+  if (await accountGone(ctx)) return;
+  const keys = await ctx.storage.get<string[]>(BUSY);
+  if (!keys) {
+    // A first piece starts the list; older records wait for the alarm to find them once.
+    const kept = await ctx.storage.list({ prefix: "piece:", limit: 2 });
+    if (kept.size <= 1) await ctx.storage.put(BUSY, isBusy ? [key] : []);
+    return;
+  }
+  if (keys.includes(key) === isBusy) return;
+  await ctx.storage.put(
+    BUSY,
+    isBusy ? [...keys, key] : keys.filter((k) => k !== key),
+  );
 }
 
 /**
@@ -603,7 +626,7 @@ export async function forgetAll(ctx: Ctx) {
   // set, stops anything from writing them back.
   const pieces = await ctx.storage.list<PieceRecord>({ prefix: "piece:" });
   const zeros = await ctx.storage.list({ prefix: ZERO });
-  const keys = [...pieces.keys(), ...zeros.keys(), "reruns"];
+  const keys = [...pieces.keys(), ...zeros.keys(), "reruns", BUSY, PRUNE_AFTER];
   for (let i = 0; i < keys.length; i += 128)
     await ctx.storage.delete(keys.slice(i, i + 128));
   await Promise.all(
@@ -618,17 +641,45 @@ export async function forgetAll(ctx: Ctx) {
 /** The alarm: settle every piece under way, and forget finished ones past PIECE_TTL_MS. */
 export async function settleAll(ctx: Ctx): Promise<boolean> {
   if (await ctx.storage.get("deleted")) return false;
-  const now = Date.now();
-  const pieces = await ctx.storage.list<PieceRecord>({ prefix: "piece:" });
-  let active = await sendOwedZeros(ctx);
-  const old: string[] = [];
-  for (const [stored, record] of pieces) {
-    if (busy(record)) {
-      const settled = await settle(ctx, record.key).catch(() => record);
-      active ||= !!settled && busy(settled);
-    } else if (now - record.at > PIECE_TTL_MS) old.push(stored);
+  let keys = await ctx.storage.get<string[]>(BUSY);
+  if (!keys) {
+    // Records from before the busy list: found once, the old way.
+    const pieces = await ctx.storage.list<PieceRecord>({ prefix: "piece:" });
+    keys = [...pieces.values()].filter(busy).map((record) => record.key);
+    await ctx.storage.put(BUSY, keys);
   }
+  let active = await sendOwedZeros(ctx);
+  for (const key of keys) {
+    const settled = await settle(ctx, key).catch(() => undefined);
+    // A record that is gone, or no longer under way, leaves the list.
+    if (!settled || !busy(settled)) await markBusy(ctx, key, false);
+    else active = true;
+  }
+  // Idle: forget finished pieces past PIECE_TTL_MS, a page at a time.
+  return active || (await prunePage(ctx));
+}
+
+/** A page of the records kept, oldest kept for PIECE_TTL_MS. True while more pages remain. */
+const PRUNE_PAGE = 500;
+const PRUNE_AFTER = "prune_after";
+
+async function prunePage(ctx: Ctx): Promise<boolean> {
+  const now = Date.now();
+  const after = await ctx.storage.get<string>(PRUNE_AFTER);
+  const page = await ctx.storage.list<PieceRecord>({
+    prefix: "piece:",
+    limit: PRUNE_PAGE,
+    ...(after ? { startAfter: after } : {}),
+  });
+  const old = [...page]
+    .filter(([, record]) => !busy(record) && now - record.at > PIECE_TTL_MS)
+    .map(([stored]) => stored);
   for (let i = 0; i < old.length; i += 128)
     await ctx.storage.delete(old.slice(i, i + 128));
-  return active;
+  if (page.size < PRUNE_PAGE) {
+    await ctx.storage.delete(PRUNE_AFTER);
+    return false;
+  }
+  await ctx.storage.put(PRUNE_AFTER, [...page.keys()].at(-1)!);
+  return true;
 }
