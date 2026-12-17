@@ -1704,8 +1704,11 @@ fn account_states(
     capture(cx, window, out, "settings-billing-trial-opening");
     drop(opened);
     settle(cx);
-    // Recording a dictation shortcut.
+    // Checkout finished: the same open window picks up the paid plan, and the trial card goes.
     cx.update(|cx| account::set(paid, cx));
+    open(cx, window, Route::Empty);
+    capture(cx, window, out, "sidebar-paid-after-checkout");
+    // Recording a dictation shortcut.
     open(cx, window, Route::Settings("dictation".into()));
     click(cx, window, 986., 156.);
     capture(cx, window, out, "settings-dictation-recording");
