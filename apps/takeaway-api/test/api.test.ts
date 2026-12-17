@@ -1745,6 +1745,43 @@ describe("generate", () => {
     ]);
   });
 
+  it("wait out Platform's busy on an AI call, and answer busy only once it lasts", async () => {
+    // Busy once, then the usual reply (null).
+    await platform.setGenerate("usr_gen_busy", [
+      { ok: false, reason: "busy" },
+      null,
+    ] as any);
+    expect((await ask("usr_gen_busy")).res.status).toBe(200);
+    expect(await platform.generated("usr_gen_busy")).toHaveLength(2);
+    await platform.setGenerate("usr_gen_busy_long", {
+      ok: false,
+      reason: "busy",
+    });
+    const { res, text } = await ask("usr_gen_busy_long");
+    expect(res.status).toBe(503);
+    expect(text).toBe("the model is busy, try again shortly");
+    expect(text).not.toMatch(/limit|plan|pause/i);
+    expect(await platform.generated("usr_gen_busy_long")).toHaveLength(5);
+  }, 30_000);
+
+  it("answer Platform's AI limit as the plan limit", async () => {
+    await platform.setGenerate("usr_gen_ai_limit", {
+      ok: false,
+      reason: "limit",
+      ranOut: "ai_tokens",
+      allowance: { plan: "light" },
+      resetsAt: "2027-01-01T00:00:00Z",
+      checkoutUrl: "https://issuer.example.com/billing/checkout?app=takeaway",
+    });
+    const { res, text } = await ask("usr_gen_ai_limit");
+    expect(res.status).toBe(402);
+    expect(JSON.parse(text)).toMatchObject({
+      error: "limit_reached",
+      reason: "limit",
+      ranOut: "ai_tokens",
+    });
+  });
+
   it("streams Platform's reply for the app's feature, and reports nothing itself", async () => {
     const upstream = vi.spyOn(globalThis, "fetch");
     const send = vi.spyOn(env.PLATFORM_LEDGER, "send");
@@ -3170,7 +3207,10 @@ describe("one record per piece, under any interleaving", () => {
           );
           if (opts.stale)
             expect(r.status, `seed ${seed}: a signed-out token`).toBe(401);
-          if (opts.retranscribe && r.status === 202) retranscribes++;
+          // Asked for, whether or not its try then ran: a failed one is carried on by a plain
+          // retry as the same paid work. Only a stale token or a busy refusal starts nothing.
+          if (opts.retranscribe && ![401, 429].includes(r.status))
+            retranscribes++;
           return r;
         });
       };
@@ -3664,6 +3704,8 @@ describe("the billing rules, one by one (review 3)", () => {
   });
 
   it("guard against a re-run loop: busy, try again shortly, never a limit, and the operator hears", async () => {
+    // The Worker's own backstop, past Platform's three covered re-runs a piece.
+    await (platform as any).uncapReruns("usr_rule_loop");
     const sim = await lose("usr_rule_loop");
     // Past the per-person request cap, which has its own test: only the re-run guard is tried here.
     const sendUncapped = () =>
@@ -4020,6 +4062,34 @@ describe("the billing rules, one by one (review 3)", () => {
     expect((await platform.asked("usr_rule_poison")).at(-1)).toMatchObject({
       rerun: true,
     });
+  });
+
+  it("refuse a piece's 4th covered re-run as Platform's ceiling: no second charge, and we hear", async () => {
+    const sim = await lose("usr_rule_fourth");
+    const go = () =>
+      uncapped(
+        "/stt/jobs?meeting_id=m-rules",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "audio/mpeg",
+            "content-length": String(SECOND.length),
+            "x-takeaway-chunk": key,
+          },
+          claims: { sub: "usr_rule_fourth" },
+          body: SECOND,
+        },
+        { PLATFORM: env.GEN_PLATFORM } as Partial<Env>,
+      );
+    sim.createFails = 3;
+    await platform.alerts();
+    // Three covered re-runs, each failing at Soniox, then Platform's ceiling.
+    for (let i = 0; i < 3; i++) expect((await go()).status).toBe(502);
+    expect((await go()).status).toBe(503);
+    expect((await platform.alerts()).map(([kind]) => kind)).toContain(
+      "rerun_not_covered",
+    );
+    expect(await sent("usr_rule_fourth")).toEqual([[key, 60]]);
   });
 
   it("refuse a free re-run whose audio isn't the billed piece's", async () => {

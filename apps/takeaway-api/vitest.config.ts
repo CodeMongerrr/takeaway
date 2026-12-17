@@ -34,6 +34,9 @@ const asked = [];
 const keys = new Set();
 // v0.28: the tries already named by a retryOf, and how many new tries each key is from its piece.
 const retried = new Set();
+const reruns = new Map();
+// People whose re-runs Platform doesn't cap, to reach the Worker's own backstop.
+const uncapped = new Set();
 const tries = new Map();
 const generates = new Map();
 const generated = [];
@@ -92,10 +95,15 @@ export class AppApi extends OldAppApi {
       else return next;
     }
     // Like v0.26: a re-run is covered only under a key it already knows, and holds nothing new.
-    if (work.rerun)
-      return keys.has(userId + ' ' + work.key)
-        ? { ok: true, allowance: allowance(userId), hold: 'hold_k_' + work.key, covered: true }
-        : { ok: false, reason: 'not_covered' };
+    // Like v0.31: three covered re-runs a piece, then the ceiling.
+    if (work.rerun) {
+      if (!keys.has(userId + ' ' + work.key)) return { ok: false, reason: 'not_covered', why: 'forgotten' };
+      const runs = (reruns.get(userId + ' ' + work.key) ?? 0) + 1;
+      reruns.set(userId + ' ' + work.key, runs);
+      return runs > 3 && !uncapped.has(userId)
+        ? { ok: false, reason: 'not_covered', why: 'ceiling' }
+        : { ok: true, allowance: allowance(userId), hold: 'hold_k_' + work.key, covered: true };
+    }
     if (set?.throw) throw new Error(set.throw);
     if (set) return set;
     if (work.key && keys.has(userId + ' ' + work.key))
@@ -128,6 +136,7 @@ export class AppApi extends OldAppApi {
   // v0.27 §20: what each person connected, or a refusal a test sets.
   async setAssistants(userId, list) { assistantsOf.set(userId, list); }
   async setPlan(userId, head) { overrides.set(userId, { head }); }
+  async uncapReruns(userId) { uncapped.add(userId); }
   async assistants(token) {
     proof(token);
     const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
@@ -153,7 +162,9 @@ export class GenAppApi extends AppApi {
     proof(token);
     const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
     generated.push({ userId, work });
-    const set = generates.get(userId);
+    let set = generates.get(userId);
+    // A list is answered in turn, its last answer from then on.
+    if (Array.isArray(set)) set = set.length > 1 ? set.shift() : set[0];
     if (set?.throw) throw new Error(set.throw);
     // A feature this Platform has no route for yet, the others answered as usual.
     if (set?.noRouteFor) return set.noRouteFor === work.feature ? { ok: false, reason: 'no_route' } : { ok: true, provider: 'openrouter', model: 'anthropic/claude-haiku-5.5', body: new Response(SSE).body };

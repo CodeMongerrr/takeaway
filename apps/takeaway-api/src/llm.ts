@@ -1,4 +1,5 @@
 import {
+  BUSY_RETRY_MS,
   limitReached,
   platform,
   refusedResponse,
@@ -172,6 +173,13 @@ export async function generate(
     });
   try {
     answer = await ask(featureOf(req));
+    // busy: this person's AI calls already running fill Platform's limit; one ends in seconds,
+    // as after a sleep, when several recordings each ask for their summary at once.
+    for (const wait of BUSY_RETRY_MS) {
+      if (answer.ok || answer.reason !== "busy") break;
+      await new Promise((done) => setTimeout(done, wait));
+      answer = await ask(featureOf(req));
+    }
     // A Platform without the brief's route yet (production until launch): as a summary.
     if (
       !answer.ok &&
@@ -192,6 +200,11 @@ export async function generate(
     });
   // Never around a plan, limit, pause, rate limit or missing route: only an outage.
   if (answer.reason === "unavailable" && env.LLM_API_KEY) return null;
+  if (answer.reason === "busy")
+    return new Response("the model is busy, try again shortly", {
+      status: 503,
+      headers: { "Retry-After": "5" },
+    });
   return refusedResponse(answer, "ai_tokens");
 }
 

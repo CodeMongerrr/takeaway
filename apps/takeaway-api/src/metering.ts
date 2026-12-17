@@ -97,7 +97,7 @@ export const meetingRef = (query: URLSearchParams) => {
 };
 
 /** Waits before asking again while Platform says busy: about 15 s in all, then a quiet 503. */
-const BUSY_RETRY_MS = [1000, 2000, 4000, 8000];
+export const BUSY_RETRY_MS = [1000, 2000, 4000, 8000];
 
 /**
  * Platform's plan and spend checks before a recording goes to Soniox, holding `quantity` seconds
