@@ -334,7 +334,11 @@ mod tests {
         })
         .unwrap();
         ready.receive().await.unwrap();
-        sql(&runtime, "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
         let status = |id: &'static str| {
             let runtime = runtime.clone();
             async move { load(&runtime, id.into()).await.unwrap().unwrap().status }
@@ -342,9 +346,13 @@ mod tests {
         let body = |doc: &'static str| {
             let runtime = runtime.clone();
             async move {
-                rows(&runtime, format!("SELECT body FROM session_documents WHERE id = '{doc}'"), vec![])
-                    .await
-                    .unwrap()[0]["body"]
+                rows(
+                    &runtime,
+                    format!("SELECT body FROM session_documents WHERE id = '{doc}'"),
+                    vec![],
+                )
+                .await
+                .unwrap()[0]["body"]
                     .as_str()
                     .unwrap()
                     .to_owned()
@@ -353,18 +361,52 @@ mod tests {
 
         // An apply holding its claim: the decline finds nothing pending and changes nothing.
         sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('held', 's', 'summary', 'Summary', '{"type":"doc","content":[]}', '2026-11-01T00:00:00.000Z')"#).await;
-        persist_chat(&runtime, NewProposal { id: "held".into(), session_id: "s".into(), kind: SUMMARY, target_id: "held".into(), current: String::new(), proposed: "Applied".into() }).await.unwrap();
-        assert!(transition(&runtime, "held".into(), "pending", APPLYING).await.unwrap());
+        persist_chat(
+            &runtime,
+            NewProposal {
+                id: "held".into(),
+                session_id: "s".into(),
+                kind: SUMMARY,
+                target_id: "held".into(),
+                current: String::new(),
+                proposed: "Applied".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            transition(&runtime, "held".into(), "pending", APPLYING)
+                .await
+                .unwrap()
+        );
         decline(&runtime, "held".into()).await.unwrap();
         assert_eq!(status("held").await.as_ref(), APPLYING);
-        let refused = apply(&runtime, "held".into()).await.unwrap_err().to_string();
+        let refused = apply(&runtime, "held".into())
+            .await
+            .unwrap_err()
+            .to_string();
         assert_eq!(refused, "Proposal is applying");
 
         // Racing for real: whichever wins, the row and the document agree.
         for round in ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"] {
             sql(&runtime, Box::leak(format!(r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('{round}', 's', 'summary', 'Summary', '{{"type":"doc","content":[]}}', '2026-11-01T00:00:00.000Z')"#).into_boxed_str())).await;
-            persist_chat(&runtime, NewProposal { id: round.into(), session_id: "s".into(), kind: SUMMARY, target_id: round.into(), current: String::new(), proposed: format!("Won {round}") }).await.unwrap();
-            let (applied, _) = tokio::join!(apply(&runtime, round.into()), decline(&runtime, round.into()));
+            persist_chat(
+                &runtime,
+                NewProposal {
+                    id: round.into(),
+                    session_id: "s".into(),
+                    kind: SUMMARY,
+                    target_id: round.into(),
+                    current: String::new(),
+                    proposed: format!("Won {round}"),
+                },
+            )
+            .await
+            .unwrap();
+            let (applied, _) = tokio::join!(
+                apply(&runtime, round.into()),
+                decline(&runtime, round.into())
+            );
             let changed = body(round).await.contains("Won");
             match status(round).await.as_ref() {
                 "applied" => assert!(applied.is_ok() && changed, "{round}"),
@@ -373,5 +415,4 @@ mod tests {
             }
         }
     }
-
 }

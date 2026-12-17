@@ -34,22 +34,40 @@ use crate::ui::{
 /// transcript, attachments, invited people, tags or a capture still finishing.
 macro_rules! has_related_content {
     ($s:literal) => {
-        concat!("CASE WHEN ", $s, ".locked <> 0
-            OR EXISTS(SELECT 1 FROM session_documents d WHERE d.session_id = ", $s, ".id
+        concat!(
+            "CASE WHEN ",
+            $s,
+            ".locked <> 0
+            OR EXISTS(SELECT 1 FROM session_documents d WHERE d.session_id = ",
+            $s,
+            ".id
                 AND d.kind <> 'note' AND d.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = ", $s, ".id
+            OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = ",
+            $s,
+            ".id
                 AND t.deleted_at IS NULL
                 AND (trim(t.memo) <> '' OR octet_length(t.words_json) > 2))
-            OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = ", $s, ".id
+            OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = ",
+            $s,
+            ".id
                 AND a.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = ", $s, ".id
+            OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = ",
+            $s,
+            ".id
                 AND p.source NOT IN ('auto', 'excluded')
-                AND p.human_id <> ", $s, ".owner_user_id AND p.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM session_tags st WHERE st.session_id = ", $s, ".id
+                AND p.human_id <> ",
+            $s,
+            ".owner_user_id AND p.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM session_tags st WHERE st.session_id = ",
+            $s,
+            ".id
                 AND st.deleted_at IS NULL)
             OR EXISTS(SELECT 1 FROM app_settings ap
-                WHERE ap.id = 'capture_lifecycle_pending:' || ", $s, ".id)
-        THEN 1 ELSE 0 END")
+                WHERE ap.id = 'capture_lifecycle_pending:' || ",
+            $s,
+            ".id)
+        THEN 1 ELSE 0 END"
+        )
     };
 }
 pub(super) use has_related_content;
@@ -366,7 +384,9 @@ impl NotePicker {
         cx.background_spawn(async move {
             match services.receive().await {
                 Ok(services) => *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(services),
-                Err(error) => tracing::warn!(%error, "recently opened notes will not be saved at quit"),
+                Err(error) => {
+                    tracing::warn!(%error, "recently opened notes will not be saved at quit")
+                }
             }
             if let Err(error) = registered.receive().await {
                 tracing::warn!(%error, "recently opened notes will not be saved at quit");
@@ -836,7 +856,10 @@ pub(super) fn save_recent(
     runtime.submit(move |services| write_recent(services, recent))
 }
 
-async fn write_recent(services: desktop_runtime::Services, recent: Vec<SessionId>) -> desktop_runtime::Result<()> {
+async fn write_recent(
+    services: desktop_runtime::Services,
+    recent: Vec<SessionId>,
+) -> desktop_runtime::Result<()> {
     let value = json!(recent.iter().map(|id| id.0.as_ref()).collect::<Vec<_>>()).to_string();
     services
         .executor
@@ -1076,7 +1099,6 @@ mod tests {
         assert_eq!(empty_text(&picker, cx), "No results found.");
     }
 
-
     /// Opening a note wrote app_settings, which re-ran the open note's transcript query; the
     /// list is now written once, at quit.
     #[gpui::test]
@@ -1088,7 +1110,10 @@ mod tests {
         })
         .unwrap();
         // As in the app, the window builds the picker while the runtime is still starting.
-        assert!(matches!(*runtime.state().borrow(), desktop_runtime::RuntimeState::Starting));
+        assert!(matches!(
+            *runtime.state().borrow(),
+            desktop_runtime::RuntimeState::Starting
+        ));
         let picker = cx.new(|cx| NotePicker::new(runtime.clone(), cx));
         futures::executor::block_on(ready.receive()).unwrap();
         // The shell's ready callback.
@@ -1102,10 +1127,15 @@ mod tests {
         cx.run_until_parked();
         let stored = || {
             futures::executor::block_on(async {
-                load_recent(&runtime, CancellationToken::new())?.receive().await
+                load_recent(&runtime, CancellationToken::new())?
+                    .receive()
+                    .await
             })
         };
-        assert!(stored().unwrap().is_empty(), "opening a note wrote app_settings");
+        assert!(
+            stored().unwrap().is_empty(),
+            "opening a note wrote app_settings"
+        );
 
         futures::executor::block_on(runtime.shutdown()).unwrap();
         let (reopened, ready) = RuntimeHandle::start(desktop_runtime::Profile {
@@ -1114,7 +1144,9 @@ mod tests {
         .unwrap();
         futures::executor::block_on(ready.receive()).unwrap();
         let recent = futures::executor::block_on(async {
-            load_recent(&reopened, CancellationToken::new())?.receive().await
+            load_recent(&reopened, CancellationToken::new())?
+                .receive()
+                .await
         })
         .unwrap();
         assert_eq!(recent, [SessionId("b".into()), SessionId("a".into())]);

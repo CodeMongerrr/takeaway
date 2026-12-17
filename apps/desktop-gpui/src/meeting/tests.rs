@@ -8221,21 +8221,31 @@ async fn the_sweep_finishes_deletes_whose_undo_ended_and_retries_a_folder_it_cou
     let tombstone: Arc<str> = "2026-12-01T00:00:00.000Z".into();
     let hold = super::recovery::PendingDeletionHold::acquire(&fixture.session);
     for session in [&fixture.session, &second] {
-        crate::workspace::undo_delete::soft_delete(&fixture.runtime, session.clone(), tombstone.clone())
-            .unwrap()
-            .receive()
-            .await
-            .unwrap();
+        crate::workspace::undo_delete::soft_delete(
+            &fixture.runtime,
+            session.clone(),
+            tombstone.clone(),
+        )
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
     }
     let activities = Activities::default();
     let busy = activities.acquire(second.clone()).unwrap();
     let purge = || super::retention::purge_deleted_notes(&fixture.runtime, &activities);
-    assert!(purge().await.unwrap().is_empty(), "an open Undo and an active upload both wait");
+    assert!(
+        purge().await.unwrap().is_empty(),
+        "an open Undo and an active upload both wait"
+    );
     drop((hold, busy));
 
     let left = || async {
         fixture
-            .sql("SELECT id FROM sessions WHERE id IN (?, ?)", vec![json!(fixture.session), json!(second)])
+            .sql(
+                "SELECT id FROM sessions WHERE id IN (?, ?)",
+                vec![json!(fixture.session), json!(second)],
+            )
             .await
             .iter()
             .map(|row| row["id"].as_str().unwrap().to_owned())
@@ -8246,7 +8256,11 @@ async fn the_sweep_finishes_deletes_whose_undo_ended_and_retries_a_folder_it_cou
     assert_eq!(purge().await.unwrap(), vec![second.clone()]);
     assert!(!removable.exists());
     assert!(locked.exists());
-    assert_eq!(left().await, [fixture.session.0.to_string()], "rows wait for their folder");
+    assert_eq!(
+        left().await,
+        [fixture.session.0.to_string()],
+        "rows wait for their folder"
+    );
 
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(purge().await.unwrap(), vec![fixture.session.clone()]);

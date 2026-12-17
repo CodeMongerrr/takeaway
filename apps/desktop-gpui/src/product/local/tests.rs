@@ -1967,9 +1967,13 @@ async fn imported_word_lists_are_stored_compact() {
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path()).await;
     let content = json!({"title": "Sync", "transcript": [{"text": "Hello"}]});
-    let mut empty = data::parse("json", "Empty", &content.to_string()).unwrap().remove(0);
+    let mut empty = data::parse("json", "Empty", &content.to_string())
+        .unwrap()
+        .remove(0);
     empty.transcripts[0]["words_json"] = json!(" [ ]\n");
-    let mut spaced = data::parse("json", "Spaced", &content.to_string()).unwrap().remove(0);
+    let mut spaced = data::parse("json", "Spaced", &content.to_string())
+        .unwrap()
+        .remove(0);
     spaced.transcripts[0]["words_json"] = json!("[ {\"text\": \"hi\"} ]\n");
     let ids = data::import_meetings(&runtime, vec![empty, spaced], CancellationToken::new())
         .await

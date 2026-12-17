@@ -586,7 +586,9 @@ pub(crate) async fn purge_deleted_notes(
             .await
         {
             Ok(()) => purged.push(session),
-            Err(error) => tracing::warn!(%error, "deleted note could not be removed yet; the next sweep retries"),
+            Err(error) => {
+                tracing::warn!(%error, "deleted note could not be removed yet; the next sweep retries")
+            }
         }
     }
     Ok(purged)
@@ -839,7 +841,10 @@ mod has_words_tests {
     async fn the_linked_sqlite_reads_lengths_from_the_record_header() {
         let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
         let (version, length): (String, i64) =
-            sqlx::query_as("SELECT sqlite_version(), octet_length('[]')").fetch_one(db.pool()).await.unwrap();
+            sqlx::query_as("SELECT sqlite_version(), octet_length('[]')")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
         let parts: Vec<u32> = version.split('.').map(|p| p.parse().unwrap()).collect();
         assert!((parts[0], parts[1]) >= (3, 43), "SQLite {version}");
         assert_eq!(length, 2);

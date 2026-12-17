@@ -2490,6 +2490,7 @@ pub fn preview_offline(session: SessionId, cx: &mut gpui::App) {
         sessions: [session].into(),
         sign_in: false,
         offline: true,
+        ..Default::default()
     });
     cx.refresh_windows();
 }

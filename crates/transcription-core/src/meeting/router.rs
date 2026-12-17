@@ -394,7 +394,10 @@ impl MeetingAudioRouter {
         // this, so it is left alone even though the snapshot below doesn't know it.
         let started = super::now_ms();
         let routed: std::collections::HashSet<String> = self.routes().1.keys().cloned().collect();
-        let active = self.runtime.active().map(|active| active.identity.capture_id);
+        let active = self
+            .runtime
+            .active()
+            .map(|active| active.identity.capture_id);
         let removed = staging::sweep_staging(
             self.runtime.staging_root(),
             active.as_deref(),

@@ -868,5 +868,4 @@ mod tests {
             assert_eq!(app.file_name().unwrap(), "Takeaway.app");
         }
     }
-
 }

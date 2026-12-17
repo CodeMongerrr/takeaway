@@ -195,8 +195,12 @@ fn system_faces_for(text: &str) -> Vec<&'static SystemFaces> {
     const TRADITIONAL: &str = "們這個來時會說對為國學過還發問經麼樣開關見長電東車門馬魚語話請讓認識記議論設試讀誰調談銷現實應該進總結項";
     let (mut kana, mut han, mut simplified, mut traditional, mut emoji) = (0, 0, 0, 0, false);
     for c in text.chars() {
-        kana += usize::from(matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}'));
-        han += usize::from(matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'));
+        kana += usize::from(
+            matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}'),
+        );
+        han += usize::from(
+            matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'),
+        );
         simplified += usize::from(SIMPLIFIED.contains(c));
         traditional += usize::from(TRADITIONAL.contains(c));
         // Pictographs and flags, symbols, arrows (↩), technical (⏰ ⌛), shapes (▶), and anything
@@ -205,7 +209,11 @@ fn system_faces_for(text: &str) -> Vec<&'static SystemFaces> {
             | '\u{2190}'..='\u{21FF}' | '\u{2300}'..='\u{23FF}' | '\u{25A0}'..='\u{25FF}'
             | '\u{FE0F}' | '\u{20E3}');
     }
-    let chinese = if traditional > simplified { &TRADITIONAL_CHINESE } else { &SIMPLIFIED_CHINESE };
+    let chinese = if traditional > simplified {
+        &TRADITIONAL_CHINESE
+    } else {
+        &SIMPLIFIED_CHINESE
+    };
     let mut faces = match (kana, han) {
         (0, 0) => vec![],
         (kana, han) if kana * 5 >= kana + han => vec![&JAPANESE, &SIMPLIFIED_CHINESE],
@@ -227,10 +235,16 @@ fn load(path: &str) -> Option<Bytes> {
 
 /// `base` plus the given system faces, built once per base and face set. A missing font fails
 /// the export in words rather than printing empty boxes.
-fn with_system(faces: &[&'static SystemFaces], base: &'static Fonts) -> Result<&'static Fonts, crate::Error> {
+fn with_system(
+    faces: &[&'static SystemFaces],
+    base: &'static Fonts,
+) -> Result<&'static Fonts, crate::Error> {
     type Cache = Vec<((usize, Vec<&'static str>), &'static Fonts)>;
     static CACHE: Mutex<Cache> = Mutex::new(Vec::new());
-    let key = (base as *const Fonts as usize, faces.iter().map(|f| f.family).collect::<Vec<_>>());
+    let key = (
+        base as *const Fonts as usize,
+        faces.iter().map(|f| f.family).collect::<Vec<_>>(),
+    );
     let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some((_, fonts)) = cache.iter().find(|(cached, _)| *cached == key) {
         return Ok(fonts);
@@ -368,13 +382,24 @@ mod tests {
     }
     #[test]
     fn the_majority_script_picks_the_system_faces() {
-        let families = |text: &str| system_faces_for(text).iter().map(|f| f.family).collect::<Vec<_>>();
-        assert_eq!(families("議事録です"), ["Hiragino Sans", "Hiragino Sans GB"]);
+        let families = |text: &str| {
+            system_faces_for(text)
+                .iter()
+                .map(|f| f.family)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            families("議事録です"),
+            ["Hiragino Sans", "Hiragino Sans GB"]
+        );
         assert_eq!(families("ｶﾀｶﾅ"), ["Hiragino Sans", "Hiragino Sans GB"]);
         assert_eq!(families("我们下周开会讨论这个项目"), ["Hiragino Sans GB"]);
         assert_eq!(families("我們下週開會討論這個項目"), ["Heiti TC"]);
         // A stray katakana mark in Chinese no longer swaps in the Japanese face alone.
-        assert_eq!(families("我们・下周开会讨论这个项目ー"), ["Hiragino Sans GB"]);
+        assert_eq!(
+            families("我们・下周开会讨论这个项目ー"),
+            ["Hiragino Sans GB"]
+        );
         assert_eq!(families("Done ✅"), ["Apple Color Emoji"]);
         assert!(families("Quarterly 회의록 नमस्ते").is_empty());
     }
@@ -412,7 +437,9 @@ mod tests {
                 }
             }
         }
-        let document = typst::compile::<typst::layout::PagedDocument>(world).output.unwrap();
+        let document = typst::compile::<typst::layout::PagedDocument>(world)
+            .output
+            .unwrap();
         let mut seen = Vec::new();
         for page in &document.pages {
             walk(&page.frame, &mut seen);
@@ -429,7 +456,10 @@ mod tests {
             enhanced_md: md.to_string(),
             memo_md: Some("Memo with *italic* and **bold** text.".into()),
             transcript: Some(crate::Transcript {
-                items: vec![crate::TranscriptItem { speaker: Some("Asha".into()), text: "नमस्ते, let's start.".into() }],
+                items: vec![crate::TranscriptItem {
+                    speaker: Some("Asha".into()),
+                    text: "नमस्ते, let's start.".into(),
+                }],
             }),
             metadata: Some(crate::ExportMetadata {
                 title: "Quarterly planning".into(),
@@ -454,15 +484,24 @@ mod tests {
             assert!(seen.iter().all(|glyph| !glyph.3), "an empty box was drawn");
             for (family, ..) in &seen {
                 assert!(
-                    ["Libertinus Serif", "DejaVu Sans Mono", "Noto Sans Devanagari", "Pretendard"]
-                        .contains(&family.as_str()),
+                    [
+                        "Libertinus Serif",
+                        "DejaVu Sans Mono",
+                        "Noto Sans Devanagari",
+                        "Pretendard"
+                    ]
+                    .contains(&family.as_str()),
                     "unexpected face {family}"
                 );
             }
-            let mono_bold = seen.iter().any(|(f, w, ..)| f == "DejaVu Sans Mono" && *w >= 700);
+            let mono_bold = seen
+                .iter()
+                .any(|(f, w, ..)| f == "DejaVu Sans Mono" && *w >= 700);
             assert!(mono_bold, "bold code uses the bold mono face");
             if std::ptr::eq(fonts, built_in) {
-                let italic = seen.iter().any(|(f, _, i, _)| f == "Libertinus Serif" && *i);
+                let italic = seen
+                    .iter()
+                    .any(|(f, _, i, _)| f == "Libertinus Serif" && *i);
                 assert!(italic, "italic body before Pretendard arrives");
             }
         }
@@ -480,20 +519,41 @@ mod tests {
             });
             let world = TypstWorld::new(content).unwrap();
             let seen = glyphs(&world);
-            assert!(seen.iter().all(|glyph| !glyph.3), "{family}: an empty box was drawn");
-            let weights: Vec<u16> = seen.iter().filter(|(f, ..)| f == family).map(|(_, w, ..)| *w).collect();
+            assert!(
+                seen.iter().all(|glyph| !glyph.3),
+                "{family}: an empty box was drawn"
+            );
+            let weights: Vec<u16> = seen
+                .iter()
+                .filter(|(f, ..)| f == family)
+                .map(|(_, w, ..)| *w)
+                .collect();
             assert!(!weights.is_empty(), "{family} was not used");
             if *bold {
-                assert!(weights.iter().any(|w| *w >= 600) && weights.iter().any(|w| *w < 600), "{family}: regular and bold");
+                assert!(
+                    weights.iter().any(|w| *w >= 600) && weights.iter().any(|w| *w < 600),
+                    "{family}: regular and bold"
+                );
             }
         }
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) const SAMPLES: &[(&str, bool, &str)] = &[
-        ("Hiragino Sans", true, "## 次のステップ\n\n来週までに見積書を送ります。会議は東京で行います。\n\n| 担当 | 期限 |\n| --- | --- |\n| 田中 | 金曜日 |\n| 佐藤 | 来月 |\n"),
-        ("Hiragino Sans GB", true, "## 下一步\n\n我们下周把报价单发给客户，会议在上海举行。\n\n| 负责人 | 截止日期 |\n| --- | --- |\n| 王伟 | 周五 |\n| 李娜 | 下个月 |\n"),
-        ("Heiti TC", false, "## 下一步\n\n我們下週把報價單發給客戶，會議在台北舉行。\n\n| 負責人 | 截止日期 |\n| --- | --- |\n| 陳志明 | 週五 |\n| 林美玲 | 下個月 |\n"),
+        (
+            "Hiragino Sans",
+            true,
+            "## 次のステップ\n\n来週までに見積書を送ります。会議は東京で行います。\n\n| 担当 | 期限 |\n| --- | --- |\n| 田中 | 金曜日 |\n| 佐藤 | 来月 |\n",
+        ),
+        (
+            "Hiragino Sans GB",
+            true,
+            "## 下一步\n\n我们下周把报价单发给客户，会议在上海举行。\n\n| 负责人 | 截止日期 |\n| --- | --- |\n| 王伟 | 周五 |\n| 李娜 | 下个月 |\n",
+        ),
+        (
+            "Heiti TC",
+            false,
+            "## 下一步\n\n我們下週把報價單發給客戶，會議在台北舉行。\n\n| 負責人 | 截止日期 |\n| --- | --- |\n| 陳志明 | 週五 |\n| 林美玲 | 下個月 |\n",
+        ),
     ];
-
 }

@@ -47,7 +47,13 @@ pub(crate) fn missing_characters(document: &PagedDocument) -> String {
     for page in &document.pages {
         walk(&page.frame, &mut out);
     }
-    out.into_iter().take(5).collect::<Vec<_>>().iter().map(char::to_string).collect::<Vec<_>>().join(" ")
+    out.into_iter()
+        .take(5)
+        .collect::<Vec<_>>()
+        .iter()
+        .map(char::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -68,7 +74,10 @@ mod tests {
     #[test]
     fn a_character_no_font_has_fails_the_export_in_words() {
         let error = export("Notes ⠓⠑⠇⠇⠕").unwrap_err().to_string();
-        assert!(error.contains("⠓") && error.contains("can't go in a PDF"), "{error}");
+        assert!(
+            error.contains("⠓") && error.contains("can't go in a PDF"),
+            "{error}"
+        );
         assert!(export("Plain notes, café, नमस्ते").is_ok());
     }
 
@@ -78,7 +87,8 @@ mod tests {
     #[test]
     fn a_chinese_note_with_a_stray_kana_mark_draws_every_character() {
         export("## 下一步\n\n我们・下周把报价单发给客户，这个会议说了ー认识。").unwrap();
-        export("## 次のステップ\n\n来週までに見積書を送ります。我们这说认识话语东电为对时。").unwrap();
+        export("## 次のステップ\n\n来週までに見積書を送ります。我们这说认识话语东电为对时。")
+            .unwrap();
     }
 
     #[cfg(target_os = "macos")]
@@ -112,7 +122,10 @@ mod tests {
             }),
         };
         let content = crate::typst::build_typst_content(&input);
-        assert!(content.contains("Q4 roadmap") && content.contains("follow up on L"), "{content}");
+        assert!(
+            content.contains("Q4 roadmap") && content.contains("follow up on L"),
+            "{content}"
+        );
         assert!(content.contains("code") && content.contains('™'));
         compile_to_pdf(&content).unwrap();
     }

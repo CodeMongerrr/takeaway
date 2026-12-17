@@ -1032,7 +1032,9 @@ async fn the_router_sweep_removes_orphaned_staging_but_spares_active_and_unadopt
     let ended = runtime.begin("acct", "ended", LifecycleOwner::App).unwrap();
     router.open_capture(config(None)).unwrap();
     router.finish_capture(&ended, CaptureEndReason::UserStopped);
-    let active = runtime.begin("acct", "active", LifecycleOwner::App).unwrap();
+    let active = runtime
+        .begin("acct", "active", LifecycleOwner::App)
+        .unwrap();
     router.open_capture(config(None)).unwrap();
     // A crashed run's capture: on disk, owned by no route.
     let orphan = CaptureIdentity {

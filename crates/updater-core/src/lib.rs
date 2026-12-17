@@ -557,16 +557,24 @@ mod tests {
         }))
         .unwrap();
         let target = both.preferred_target("darwin-aarch64");
-        assert_eq!(both.download_url(&target).unwrap().as_str(), "https://example.com/a.tar.zst");
+        assert_eq!(
+            both.download_url(&target).unwrap().as_str(),
+            "https://example.com/a.tar.zst"
+        );
         // What a build from before zstd reads is unchanged.
-        assert_eq!(both.download_url("darwin-aarch64").unwrap().as_str(), "https://example.com/a.tar.gz");
+        assert_eq!(
+            both.download_url("darwin-aarch64").unwrap().as_str(),
+            "https://example.com/a.tar.gz"
+        );
 
         let gzip_only: RemoteRelease = serde_json::from_value(serde_json::json!({
             "version": "1.2.3",
             "platforms": {"darwin-aarch64": entry("https://example.com/a.tar.gz")}
         }))
         .unwrap();
-        assert_eq!(gzip_only.preferred_target("darwin-aarch64"), "darwin-aarch64");
+        assert_eq!(
+            gzip_only.preferred_target("darwin-aarch64"),
+            "darwin-aarch64"
+        );
     }
-
 }
