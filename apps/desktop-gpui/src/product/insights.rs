@@ -19,9 +19,11 @@ mod badges;
 
 const DEFAULT_USER_ID: &str = "00000000-0000-0000-0000-000000000000";
 
-/// One row per transcript that has a spoken word: its meeting length is the last word's end. Words
-/// are stored in time order, so only a transcript whose last word has no text or no end is
-/// scanned word by word (as all of them were: 1.88 s for 150 meeting-hours, now 0.22 s).
+/// One row per transcript that has a spoken word: its meeting length is the latest word end. Words
+/// are sorted by start across both channels, so an earlier word on the other channel can end
+/// last; the latest end among the last 16 words covers any overlap a spoken word makes. Only a
+/// transcript whose last 16 words have no text or no end is scanned word by word (as all of them
+/// were: 1.88 s for 150 meeting-hours, now 0.22 s).
 const ACTIVITY_SQL: &str = "
   SELECT session_id, started_at_ms, created_at, is_demo, duration_ms FROM (
   SELECT
@@ -32,10 +34,11 @@ const ACTIVITY_SQL: &str = "
       THEN COALESCE(json_extract(session.event_json, '$.tracking_id') = 'takeaway-onboarding-demo-v1', 0)
       ELSE 0 END AS is_demo,
     COALESCE(
-      CASE WHEN json_type(transcript.words_json, '$[#-1]') = 'object'
-        AND LENGTH(TRIM(COALESCE(json_extract(transcript.words_json, '$[#-1].text'), ''))) > 0
-        AND json_type(transcript.words_json, '$[#-1].end_ms') IN ('integer', 'real')
-      THEN MAX(0, json_extract(transcript.words_json, '$[#-1].end_ms')) END,
+      (SELECT MAX(MAX(0, json_extract(tail.value, '$.end_ms')))
+        FROM json_each(json_extract(transcript.words_json, '$[#-1]', '$[#-2]', '$[#-3]', '$[#-4]', '$[#-5]', '$[#-6]', '$[#-7]', '$[#-8]', '$[#-9]', '$[#-10]', '$[#-11]', '$[#-12]', '$[#-13]', '$[#-14]', '$[#-15]', '$[#-16]')) AS tail
+        WHERE tail.type = 'object'
+          AND LENGTH(TRIM(COALESCE(json_extract(tail.value, '$.text'), ''))) > 0
+          AND json_type(tail.value, '$.end_ms') IN ('integer', 'real')),
       (SELECT MAX(CASE
           WHEN json_type(word.value, '$.end_ms') IN ('integer', 'real')
           THEN MAX(0, json_extract(word.value, '$.end_ms'))
@@ -1235,6 +1238,8 @@ mod tests {
         let w = |text: &str, end: &str| format!(r#"{{"text":"{text}","start_ms":0,"end_ms":{end}}}"#);
         let cases = [
             ("plain", format!("[{},{}]", w("hi", "400"), w("there", "900"))),
+            // The other channel's word started earlier but ends last.
+            ("overlap", format!("[{},{},{}]", w("long", "2000"), w("hi", "1200"), w("ok", "1500"))),
             ("trailing_blank", format!("[{},{}]", w("hi", "400"), w(" ", "950"))),
             ("last_without_end", format!(r#"[{},{{"text":"bye"}}]"#, w("hi", "700"))),
             ("negative_end", format!("[{}]", w("hi", "-5"))),
@@ -1269,7 +1274,7 @@ mod tests {
         assert_eq!(fast, lengths(WORD_BY_WORD_SQL).await);
         assert_eq!(
             fast,
-            [("last_without_end", 700), ("negative_end", 0), ("plain", 900), ("trailing_blank", 400)]
+            [("last_without_end", 700), ("negative_end", 0), ("overlap", 2000), ("plain", 900), ("trailing_blank", 400)]
                 .map(|(id, ms)| (id.to_string(), ms))
         );
     }
