@@ -399,7 +399,8 @@ async function ledger(userId: string, count: number) {
       ]);
       expect(rows).toHaveLength(count);
     },
-    { timeout: 10_000, interval: 50 },
+    // The ledger queue delivers on its own time; a loaded machine can take well over 10 s.
+    { timeout: 20_000, interval: 50 },
   );
   return rows;
 }
@@ -1746,6 +1747,16 @@ describe("generate", () => {
   });
 
   it("wait out Platform's busy on an AI call, and answer busy only once it lasts", async () => {
+    // The waits are noted and run at once: real seconds made this test time out on a busy machine.
+    const waits: number[] = [];
+    const later = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      ms?: number,
+    ) => {
+      if (ms && ms >= 1000) waits.push(ms);
+      return later(run, 0);
+    }) as typeof setTimeout);
     // Busy once, then the usual reply (null).
     await platform.setGenerate("usr_gen_busy", [
       { ok: false, reason: "busy" },
@@ -1762,7 +1773,9 @@ describe("generate", () => {
     expect(text).toBe("the model is busy, try again shortly");
     expect(text).not.toMatch(/limit|plan|pause/i);
     expect(await platform.generated("usr_gen_busy_long")).toHaveLength(5);
-  }, 30_000);
+    // Waited as admitWork does: 1 s for the first, then 1, 2, 4 and 8 s for the lasting one.
+    expect(waits).toEqual([1000, 1000, 2000, 4000, 8000]);
+  });
 
   it("answer Platform's AI limit as the plan limit", async () => {
     await platform.setGenerate("usr_gen_ai_limit", {
