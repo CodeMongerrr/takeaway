@@ -1043,6 +1043,9 @@ async fn the_router_sweep_removes_orphaned_staging_but_spares_active_and_unadopt
         capture_id: "orphan".into(),
     };
     staging::create_staging_dir(&root, &orphan).unwrap();
+    // The sweep spares anything created from the millisecond it starts; a crashed run's orphan
+    // is always older than that.
+    std::thread::sleep(std::time::Duration::from_millis(2));
 
     assert_eq!(router.sweep_staging(), vec!["orphan".to_string()]);
     assert!(root.join(&ended.capture_id).is_dir(), "awaiting adoption");
