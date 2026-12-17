@@ -1726,6 +1726,64 @@ async fn a_signed_out_hosted_answer_says_sign_in_and_keeps_its_kind() {
 }
 
 #[tokio::test]
+async fn each_hosted_segment_goes_with_a_fresh_token() {
+    let tokens = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = tokens.clone();
+    let app = Router::new().fallback(
+        move |headers: axum::http::HeaderMap, _body: axum::body::Bytes| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().unwrap().push(
+                    headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                axum::Json(serde_json::json!({ "metadata": {}, "results": { "channels": [] } }))
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    rising_tone(&audio);
+    let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let source: super::super::TokenSource = Arc::new(move || {
+        let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move { Some(format!("fresh-{n}")) })
+    });
+    super::super::FRESH_TOKEN
+        .scope(
+            source,
+            super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+                "takeaway",
+                hosted_params(format!("http://{address}/stt"), &audio),
+                speech_interface::ListenParams::default(),
+                Duration::from_secs(1),
+                Duration::from_secs(30),
+            ),
+        )
+        .await
+        .unwrap();
+    // Three one-second segments, each sent with its own token, never the run's first one.
+    let tokens = tokens.lock().unwrap().clone();
+    assert_eq!(
+        tokens
+            .iter()
+            .filter(|t| t.starts_with("Bearer fresh-"))
+            .count(),
+        tokens.len(),
+        "{tokens:?}"
+    );
+    let distinct: std::collections::HashSet<_> = tokens.iter().collect();
+    assert_eq!(distinct.len(), 3, "{tokens:?}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_retranscribe_asks_the_hosted_api_for_new_work_and_starts_from_no_kept_segments() {
     let state = KeepingProxy::default();
     let (base, server) = serve_keeping_proxy(state.clone()).await;

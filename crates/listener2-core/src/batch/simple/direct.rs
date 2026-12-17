@@ -291,6 +291,10 @@ pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
     for path in segments.paths() {
         let mut segment_params = params.clone();
         segment_params.file_path = path.to_string_lossy().into_owned();
+        // A long recording outlives one token: each hosted segment goes with a fresh one.
+        if let Some(token) = hosted::fresh_token::<A>().await {
+            segment_params.api_key = token;
+        }
         let name = match &kept {
             Some(_) => hosted::name::<A>(&params.session_id, &segment_params.file_path).await,
             None => None,
