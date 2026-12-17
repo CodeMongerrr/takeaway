@@ -10,14 +10,29 @@ pub struct UsageSettingRow {
 
 /// Only capture clocks and their measurement ledger; never notes, transcripts,
 /// attendee fields, provider configuration or lifecycle markers' raw memo.
+/// The usage and stop records that touch `[from_ms, until_ms)`, and any that can't be read (so they
+/// are still counted as invalid). The limit bounds one window, never a lifetime of captures.
 pub async fn list_usage_setting_rows(
     conn: &mut SqliteConnection,
+    from_ms: i64,
+    until_ms: i64,
 ) -> Result<Vec<UsageSettingRow>, sqlx::Error> {
     sqlx::query_as(
         "SELECT substr(id,1,1100) AS id, substr(value_json,1,2049) AS value_json FROM app_settings
-         WHERE id GLOB 'capture_usage:*' OR id GLOB 'capture_stop:*'
-         ORDER BY id LIMIT ?",
+         WHERE (id GLOB 'capture_usage:*' AND (
+             NOT json_valid(value_json)
+             OR COALESCE(json_type(value_json,'$.startedAtMs'),'') NOT IN ('integer','real')
+             OR COALESCE(json_type(value_json,'$.stoppedAtMs'),'') NOT IN ('integer','real')
+             OR (json_extract(value_json,'$.startedAtMs') < ?2
+                 AND json_extract(value_json,'$.stoppedAtMs') >= ?1)))
+            OR (id GLOB 'capture_stop:*' AND (
+             NOT json_valid(value_json)
+             OR COALESCE(json_type(value_json),'') <> 'integer'
+             OR (CAST(value_json AS INTEGER) >= ?1 AND CAST(value_json AS INTEGER) < ?2)))
+         ORDER BY id LIMIT ?3",
     )
+    .bind(from_ms)
+    .bind(until_ms)
     .bind((USAGE_METADATA_LIMIT + 1) as i64)
     .fetch_all(&mut *conn)
     .await
