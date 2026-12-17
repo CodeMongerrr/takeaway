@@ -139,6 +139,8 @@ function scan(text: string, where: string): string[] {
       if (open) out.push(`${where}:${open} ${START} with no ${END}`);
       open = 0;
     }
+    // A hunk header ends with a cut-off copy of a context line; every line is scanned in full where it was added.
+    if (where === 'history' && line.startsWith('@@ ')) return;
     if (line.includes(END)) {
       open = 0;
       return;
