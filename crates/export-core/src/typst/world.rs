@@ -179,48 +179,75 @@ const TRADITIONAL_CHINESE: SystemFaces = SystemFaces {
     paths: &["/System/Library/Fonts/STHeiti Medium.ttc"],
 };
 
-/// Kana means Japanese. Han without kana is Chinese, Traditional when its common characters
-/// lean Traditional.
-fn system_faces_for(text: &str) -> Option<&'static SystemFaces> {
+/// Colour emoji. 189 MB, so it is mapped rather than read: only the glyphs a PDF draws load.
+const EMOJI: SystemFaces = SystemFaces {
+    language: "emoji",
+    family: "Apple Color Emoji",
+    paths: &["/System/Library/Fonts/Apple Color Emoji.ttc"],
+};
+
+/// The system faces a note's text needs, primary script first. Japanese only when kana is at
+/// least a fifth of its CJK characters, as in Japanese prose, so a stray '・' or 'ー' in a
+/// Chinese note doesn't swap the Chinese face out. Japanese also loads Hiragino Sans GB for the
+/// Simplified characters Hiragino Sans lacks (们, 这, 说); both Chinese faces cover kana.
+fn system_faces_for(text: &str) -> Vec<&'static SystemFaces> {
     const SIMPLIFIED: &str = "们这个来时会说对为国学过还发问经么样开关见长电东车门马鱼语话请让认识记议论设试读谁调谈销现实应该进总结项";
     const TRADITIONAL: &str = "們這個來時會說對為國學過還發問經麼樣開關見長電東車門馬魚語話請讓認識記議論設試讀誰調談銷現實應該進總結項";
-    let (mut han, mut simplified, mut traditional) = (false, 0, 0);
+    let (mut kana, mut han, mut simplified, mut traditional, mut emoji) = (0, 0, 0, 0, false);
     for c in text.chars() {
-        if matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}') {
-            return Some(&JAPANESE);
-        }
-        han |= matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}');
+        kana += usize::from(matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}'));
+        han += usize::from(matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'));
         simplified += usize::from(SIMPLIFIED.contains(c));
         traditional += usize::from(TRADITIONAL.contains(c));
+        emoji |= matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}');
     }
-    han.then_some(if traditional > simplified { &TRADITIONAL_CHINESE } else { &SIMPLIFIED_CHINESE })
+    let chinese = if traditional > simplified { &TRADITIONAL_CHINESE } else { &SIMPLIFIED_CHINESE };
+    let mut faces = match (kana, han) {
+        (0, 0) => vec![],
+        (kana, han) if kana * 5 >= kana + han => vec![&JAPANESE, &SIMPLIFIED_CHINESE],
+        _ => vec![chinese],
+    };
+    if emoji {
+        faces.push(&EMOJI);
+    }
+    faces
 }
 
-/// `base` plus one script's system faces, built once per base and script. A missing font fails
+fn load(path: &str) -> Option<Bytes> {
+    let file = std::fs::File::open(path).ok()?;
+    // SAFETY: the system font files sit on the read-only, signed system volume, so the mapping
+    // can't change under us.
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    Some(Bytes::new(map))
+}
+
+/// `base` plus the given system faces, built once per base and face set. A missing font fails
 /// the export in words rather than printing empty boxes.
-fn with_system(faces: &'static SystemFaces, base: &'static Fonts) -> Result<&'static Fonts, crate::Error> {
-    type Cache = Vec<((usize, &'static str), &'static Fonts)>;
+fn with_system(faces: &[&'static SystemFaces], base: &'static Fonts) -> Result<&'static Fonts, crate::Error> {
+    type Cache = Vec<((usize, Vec<&'static str>), &'static Fonts)>;
     static CACHE: Mutex<Cache> = Mutex::new(Vec::new());
-    let key = (base as *const Fonts as usize, faces.family);
+    let key = (base as *const Fonts as usize, faces.iter().map(|f| f.family).collect::<Vec<_>>());
     let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some((_, fonts)) = cache.iter().find(|(cached, _)| *cached == key) {
         return Ok(fonts);
     }
-    let found: Vec<Font> = faces
-        .paths
-        .iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .flat_map(|bytes| Font::iter(Bytes::new(bytes)))
-        .filter(|font| font.info().family == faces.family)
-        .collect();
-    if found.is_empty() {
-        return Err(crate::Error::Fonts(format!(
-            "This PDF has {} text, and the {} font it needs isn't on this computer.",
-            faces.language, faces.family
-        )));
-    }
     let mut fonts = base.0.clone();
-    fonts.extend(found);
+    for face in faces {
+        let found: Vec<Font> = face
+            .paths
+            .iter()
+            .filter_map(|path| load(path))
+            .flat_map(Font::iter)
+            .filter(|font| font.info().family == face.family)
+            .collect();
+        if found.is_empty() {
+            return Err(crate::Error::Fonts(format!(
+                "This PDF has {} text, and the {} font it needs isn't on this computer.",
+                face.language, face.family
+            )));
+        }
+        fonts.extend(found);
+    }
     let fonts: &'static Fonts = Box::leak(Box::new(book(fonts)));
     cache.push((key, fonts));
     Ok(fonts)
@@ -228,9 +255,9 @@ fn with_system(faces: &'static SystemFaces, base: &'static Fonts) -> Result<&'st
 
 fn fonts_for(content: &str) -> Result<&'static Fonts, crate::Error> {
     let base = base_fonts(content)?;
-    match system_faces_for(content) {
-        Some(faces) => with_system(faces, base),
-        None => Ok(base),
+    match system_faces_for(content).as_slice() {
+        [] => Ok(base),
+        faces => with_system(faces, base),
     }
 }
 
@@ -336,13 +363,16 @@ mod tests {
         );
     }
     #[test]
-    fn the_script_picks_the_system_face() {
-        let family = |text: &str| system_faces_for(text).map(|faces| faces.family);
-        assert_eq!(family("議事録です"), Some("Hiragino Sans"));
-        assert_eq!(family("ｶﾀｶﾅ"), Some("Hiragino Sans"));
-        assert_eq!(family("我们下周开会讨论这个项目"), Some("Hiragino Sans GB"));
-        assert_eq!(family("我們下週開會討論這個項目"), Some("Heiti TC"));
-        assert_eq!(family("Quarterly 회의록 नमस्ते"), None);
+    fn the_majority_script_picks_the_system_faces() {
+        let families = |text: &str| system_faces_for(text).iter().map(|f| f.family).collect::<Vec<_>>();
+        assert_eq!(families("議事録です"), ["Hiragino Sans", "Hiragino Sans GB"]);
+        assert_eq!(families("ｶﾀｶﾅ"), ["Hiragino Sans", "Hiragino Sans GB"]);
+        assert_eq!(families("我们下周开会讨论这个项目"), ["Hiragino Sans GB"]);
+        assert_eq!(families("我們下週開會討論這個項目"), ["Heiti TC"]);
+        // A stray katakana mark in Chinese no longer swaps in the Japanese face alone.
+        assert_eq!(families("我们・下周开会讨论这个项目ー"), ["Hiragino Sans GB"]);
+        assert_eq!(families("Done ✅"), ["Apple Color Emoji"]);
+        assert!(families("Quarterly 회의록 नमस्ते").is_empty());
     }
 
     #[test]
@@ -353,7 +383,7 @@ mod tests {
             paths: &["/nonexistent/font.ttc"],
         };
         let base = BUILT_IN.get_or_init(|| book(built_in()));
-        let error = with_system(&GONE, base).unwrap_err().to_string();
+        let error = with_system(&[&GONE], base).unwrap_err().to_string();
         assert!(error.contains("Hiragino Sans font it needs"), "{error}");
     }
 

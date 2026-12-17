@@ -11,6 +11,7 @@ serde = { workspace = true, features = ["derive"] }
 takeaway-asset-download = { workspace = true }
 thiserror = { workspace = true }
 
+memmap2 = "0.9.10"
 pulldown-cmark = { version = "0.13.0", default-features = false }
 typst = "0.14.2"
 typst-pdf = "0.14.2"
