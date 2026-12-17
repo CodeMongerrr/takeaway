@@ -2,10 +2,12 @@ mod adapter;
 mod batch;
 mod error;
 mod error_detection;
+mod fresh_token;
 mod http_client;
 mod live;
 pub(crate) mod polling;
 mod providers;
+mod transcription_error;
 
 #[cfg(test)]
 pub(crate) mod test_utils;
@@ -36,11 +38,13 @@ pub use adapter::{StreamingBatchEvent, StreamingBatchStream};
 
 pub use batch::{BatchClient, BatchClientBuilder};
 pub use error::Error;
+pub use fresh_token::{FRESH_TOKEN, TokenSource};
 pub use live::{
     DualHandle, FinalizeHandle, ListenClient, ListenClientBuilder, ListenClientDual,
     ListenClientDualInput, ListenClientInput,
 };
 pub use takeaway_ws_client;
+pub use transcription_error::TranscriptionErrorKind;
 
 pub(crate) fn log_provider_failure(
     provider: &'static str,

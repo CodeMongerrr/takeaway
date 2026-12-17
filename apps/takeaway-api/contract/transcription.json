@@ -1,0 +1,89 @@
+{
+  "$comment": "The hosted transcription contract between the Takeaway apps and the Worker. Both sides test against this file: apps/takeaway-api/test and crates/speech-client. Change it only together. The chunk name ends in the first 32 hex (128 bits) of the body's SHA-256, which the server checks. 410: the piece was already transcribed and delivered, and its transcript dropped; only an explicit Retranscribe (x-takeaway-retranscribe: 1) runs it again.",
+  "version": 1,
+  "maxUploadBytes": 99614720,
+  "formats": [
+    "audio/mpeg",
+    "audio/wav"
+  ],
+  "maxSeconds": 14400,
+  "chunkHeader": "x-takeaway-chunk",
+  "chunkPattern": "^chunk_[A-Za-z0-9_.:-]{1,63}_[0-9a-f]{32}$",
+  "routes": {
+    "submit": "POST /stt/jobs",
+    "poll": "GET /stt/jobs/{id}",
+    "transcribe": "POST /stt/listen"
+  },
+  "poll": {
+    "running": 202,
+    "done": 200
+  },
+  "errors": [
+    {
+      "status": 400,
+      "kind": "bad_request",
+      "retry": false
+    },
+    {
+      "status": 401,
+      "kind": "signed_out",
+      "retry": false
+    },
+    {
+      "status": 402,
+      "kind": "out_of_hours",
+      "retry": false
+    },
+    {
+      "status": 411,
+      "kind": "bad_request",
+      "retry": false
+    },
+    {
+      "status": 410,
+      "kind": "bad_request",
+      "retry": false
+    },
+    {
+      "status": 413,
+      "kind": "too_long",
+      "retry": false
+    },
+    {
+      "status": 415,
+      "kind": "rejected_format",
+      "retry": false
+    },
+    {
+      "status": 422,
+      "kind": "too_long",
+      "retry": false
+    },
+    {
+      "status": 429,
+      "kind": "rate_limited",
+      "retry": true
+    },
+    {
+      "status": 502,
+      "kind": "provider_down",
+      "retry": true
+    },
+    {
+      "status": 503,
+      "kind": "provider_down",
+      "retry": true
+    },
+    {
+      "status": 503,
+      "kind": "paused",
+      "retry": true
+    },
+    {
+      "status": 503,
+      "kind": "no_route",
+      "retry": true
+    }
+  ],
+  "retranscribeHeader": "x-takeaway-retranscribe"
+}

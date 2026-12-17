@@ -19,9 +19,12 @@ use super::super::{
     BatchParams, BatchRunMode, BatchRunOutput, format_user_friendly_error, log_batch_failure,
     session_span,
 };
+use super::hosted;
 use crate::BatchRuntime;
 
-pub(super) const DIRECT_BATCH_TIMEOUT_FLOOR: Duration = Duration::from_secs(15 * 60);
+/// Past the hosted API's own least wait for Soniox (15 minutes) plus an upload, so the app doesn't
+/// give up on a piece the server is about to answer and send it again.
+pub(super) const DIRECT_BATCH_TIMEOUT_FLOOR: Duration = Duration::from_secs(20 * 60);
 pub(super) const DIRECT_BATCH_TIMEOUT_CEILING: Duration = Duration::from_secs(6 * 60 * 60);
 const DIRECT_BATCH_TIMEOUT_BUFFER: Duration = Duration::from_secs(5 * 60);
 const DIRECT_BATCH_AUDIO_DURATION_MULTIPLIER: u32 = 2;
@@ -125,7 +128,9 @@ pub(super) async fn run_direct_batch<A: BatchSttAdapter>(
     let audio_duration = audio_duration(&params.file_path);
     let timeout = direct_batch_timeout_for_audio(audio_duration);
 
-    match segment_plan(&params.file_path, audio_duration, limit) {
+    let plan = segment_plan(&params.file_path, audio_duration, limit)
+        .or_else(|| hosted::segments::<A>(&params.file_path, limit));
+    match plan {
         Some(segment_duration) => {
             run_segmented_batch::<A>(provider, params, listen_params, segment_duration, timeout)
                 .await
@@ -271,7 +276,7 @@ pub(super) fn merge_channel_responses(responses: Vec<Response>) -> Response {
     }
 }
 
-async fn run_segmented_batch<A: BatchSttAdapter>(
+pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
     provider: &str,
     params: BatchParams,
     mut listen_params: speech_interface::ListenParams,
@@ -281,10 +286,25 @@ async fn run_segmented_batch<A: BatchSttAdapter>(
     let segments = split_batch_upload(&params.file_path, segment_duration, provider).await?;
     listen_params.channels = 1;
 
+    let kept = hosted::Kept::for_recording::<A>(&params.file_path);
     let mut responses = Vec::with_capacity(segments.paths().len());
     for path in segments.paths() {
         let mut segment_params = params.clone();
         segment_params.file_path = path.to_string_lossy().into_owned();
+        // A long recording outlives one token: each hosted segment goes with a fresh one.
+        if let Some(token) = hosted::fresh_token::<A>().await {
+            segment_params.api_key = token;
+        }
+        let name = match &kept {
+            Some(_) => hosted::name::<A>(&params.session_id, &segment_params.file_path).await,
+            None => None,
+        };
+        if let (Some(kept), Some(name)) = (&kept, &name)
+            && let Some(response) = kept.get(name)
+        {
+            responses.push(response);
+            continue;
+        }
 
         let output = run_direct_batch_with_timeout::<A>(
             provider,
@@ -293,7 +313,13 @@ async fn run_segmented_batch<A: BatchSttAdapter>(
             timeout,
         )
         .await?;
+        if let (Some(kept), Some(name)) = (&kept, &name) {
+            kept.put(name, &output.response);
+        }
         responses.push(output.response);
+    }
+    if let Some(kept) = kept {
+        kept.clear();
     }
 
     Ok(BatchRunOutput {
@@ -419,12 +445,18 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
     let span = session_span(&params.session_id);
 
     async {
-        let client = speech_client::BatchClient::<A>::builder()
+        let mut client = speech_client::BatchClient::<A>::builder()
             .api_base(params.base_url.clone())
             .api_key(params.api_key.clone())
             .params(listen_params)
-            .extra_header("x-device-fingerprint", takeaway_host::fingerprint())
-            .build();
+            .extra_header("x-device-fingerprint", takeaway_host::fingerprint());
+        if let Some(name) = hosted::name::<A>(&params.session_id, &params.file_path).await {
+            client = client.extra_header(hosted::NAME_HEADER, name);
+            if hosted::retranscribing() {
+                client = client.extra_header(hosted::RETRANSCRIBE_HEADER, "1");
+            }
+        }
+        let client = client.build();
 
         tracing::debug!("transcribing file");
         let response = match tokio::time::timeout(
@@ -436,11 +468,15 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
             Ok(Ok(response)) => response,
             Ok(Err(err)) => {
                 let raw_error = format!("{err:?}");
-                let message = format_user_friendly_error(&raw_error);
+                let kind = err.transcription_kind();
+                let message = hosted::message::<A>(kind)
+                    .map(String::from)
+                    .unwrap_or_else(|| format_user_friendly_error(&raw_error));
                 log_batch_failure("direct_batch_transcription", &raw_error);
-                return Err(crate::BatchFailure::DirectRequestFailed {
+                return Err(crate::BatchFailure::Rejected {
                     provider: provider.to_string(),
                     message,
+                    kind,
                 }
                 .into());
             }

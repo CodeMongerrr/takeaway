@@ -123,6 +123,15 @@ export interface PlatformHooks {
   ): Promise<{ done: true } | { done: false; retryAfterSeconds?: number }>;
   exportUser(userId: string): Promise<ReadableStream<Uint8Array>>;
   revoke(userId: string, r: Revocation): Promise<void>;
+  /** Called by Billing when any of these change, once per team member, possibly twice (v0.25). */
+  planChanged?(userId: string, plan: PlanChange): Promise<void>;
+}
+
+export interface PlanChange {
+  plan: string;
+  status: string;
+  periodEnd: string;
+  teamId?: string;
 }
 
 export interface Allowance {
@@ -140,13 +149,6 @@ export interface Allowance {
     | { tier: "full" }
     | { tier: "small"; growUrl: string }
     | { tier: "none"; why: "disposable" | "used" };
-  /** Today's use, on plans with a daily cap. */
-  today?: {
-    limits: Record<string, number>;
-    used: Record<string, number>;
-    remaining: Record<string, number>;
-    resetsAt: string;
-  };
 }
 
 /** env.PLATFORM: service platform-metering, entrypoint AppApi, props { app: "takeaway" }. */
@@ -166,6 +168,13 @@ export interface AppApiRpc {
   signOutEverywhere(accessToken: string): Promise<void>;
   /** The user's referral link and what it has earned so far. */
   referral(userId: string): Promise<Referral>;
+  /** v0.27 §20: the AI assistants this person connected, by their own access token. */
+  assistants(accessToken: string): Promise<ConnectedAssistant[] | Refused>;
+  /** v0.27 §20: cuts one off. Idempotent: a second call answers { disconnected: 0 }. */
+  disconnectAssistant(
+    accessToken: string,
+    clientId: string,
+  ): Promise<{ disconnected: number } | Refused>;
   /** Emails the referral link to each address the platform hasn't already invited. */
   invite(
     userId: string,
@@ -186,8 +195,27 @@ export interface AppApiRpc {
       quantity?: number;
       provider?: string;
       model?: string;
+      /**
+       * v0.24: up to 120 of `A-Za-z0-9_.:-`. The same key always returns the same hold,
+       * `hold_k_<key>`, held, reported or expired, so a retry is never held or charged again.
+       */
+      key?: string;
+      /**
+       * v0.26: a free re-run of a piece Platform already billed under `key`. It runs every check but
+       * the allowance, holds and charges nothing, and answers `covered: true`; a key never billed
+       * is refused `not_covered`. Send no usage for it.
+       */
+      rerun?: boolean;
+      /**
+       * A new try (`key`) of the recording an earlier key already admitted: held afresh, but let
+       * in as a retry of that key, needing a signed-in, unpaused person and no plan.
+       */
+      retryOf?: string;
     },
-  ): Promise<{ ok: true; allowance: Allowance; hold?: string } | Refused>;
+  ): Promise<
+    | { ok: true; allowance: Allowance; hold?: string; covered?: boolean }
+    | Refused
+  >;
   /**
    * A model reply in Messages API format. Platform picks the model, holds the limits and writes
    * the ledger, so the app reports no usage for it. A refusal is an answer, never a throw.
@@ -205,9 +233,13 @@ export interface AppApiRpc {
 
 /** Takeaway's model features. */
 export type AiFeature =
-  "meeting_summary" | "note_title" | "note_chat" | "clean_copy";
+  | "meeting_summary"
+  | "meeting_brief"
+  | "note_title"
+  | "note_chat"
+  | "clean_copy";
 
-/** The Messages API request, minus the model. maxTokens is clamped to 16,000..64,000. */
+/** The Messages API request, minus the model. Platform caps maxTokens per feature from its registry. */
 export interface Generate {
   messages: unknown[];
   system?: unknown;
@@ -237,28 +269,42 @@ export interface Work {
 export interface Refused {
   ok: false;
   /**
-   * `paused`: hosted work is stopped for this person until the next UTC day.
-   * `app_paused`: it is stopped for everyone in the app until then. Not their doing.
+   * `paused`: no longer sent (v0.31, no daily limits); answered as an outage if it ever is.
+   * `app_paused`: it is stopped for everyone in the app until the next UTC day. Not their doing.
    * `trial_paused`: today's pool for every trial is spent until then. Paid plans are untouched.
    * `busy`: two of this person's pieces are already held; try again when one finishes.
+   * `rate_limited`: too many requests from this person for now (v0.25).
+   * `no_route`: no model route serves this feature now (v0.25).
+   * `unavailable`: Platform's own outage, the only refusal a deployment's own key may cover.
    */
   reason:
     | "signed_out"
     | "no_plan"
     | "limit"
-    | "daily_limit"
     | "paused"
     | "app_paused"
     | "trial_paused"
     | "unavailable"
-    | "busy";
+    | "busy"
+    | "rate_limited"
+    | "no_route"
+    | "not_covered";
   allowance?: Allowance;
-  /** With `limit` and `daily_limit`, the limit that ran out. */
+  /** With `limit`, the limit that ran out. */
   ranOut?: string;
-  /** With `limit` and `daily_limit`, when it fills again. */
+  /** With `limit`, when it fills again. */
   resetsAt?: string;
-  /** With `no_plan`, `limit` and `daily_limit`, the plan page, absent when no plan gives more. */
+  /** With `no_plan` and `limit`, the plan page, absent when no plan gives more. */
   checkoutUrl?: string;
+  /** With `not_covered` (v0.30): Platform doesn't hold the key, or the person is past the ceiling. */
+  why?: "forgotten" | "ceiling";
+}
+
+export interface ConnectedAssistant {
+  clientId: string;
+  name: string;
+  approvedAt: string;
+  lastUsedAt: string | null;
 }
 
 export interface Referral {
@@ -288,7 +334,9 @@ export type LedgerMessage =
       app: "takeaway";
       userId: string;
       metric:
-        "transcribe_live_seconds" | "transcribe_batch_seconds" | "ai_tokens";
+        | "transcribe_live_seconds"
+        | "transcribe_batch_seconds"
+        | "ai_tokens";
       quantity: number;
       at: string;
       ref?: string;

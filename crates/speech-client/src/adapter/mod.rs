@@ -246,6 +246,10 @@ pub trait RealtimeSttAdapter: Clone + Default + Send + Sync + 'static {
 }
 
 pub trait BatchSttAdapter: Clone + Default + Send + Sync + 'static {
+    /// Takeaway's own hosted API, which wants each piece named by its digest and sent as MP3 or
+    /// WAV. Checked by the compiler, never by matching a provider's name or URL.
+    const HOSTED: bool = false;
+
     fn provider_name(&self) -> &'static str {
         "unknown"
     }

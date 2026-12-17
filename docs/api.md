@@ -56,15 +56,15 @@ Hosted summaries and chat. Send a Messages API body and read the reply as a serv
 - **Metering:** input and output tokens count against `ai_tokens`.
 - **Response:** the stream, or:
 
-  | Status | When                                                                                       |
-  | ------ | ------------------------------------------------------------------------------------------ |
-  | 400    | The body isn't a Messages API body                                                         |
-  | 401    | The person signed out                                                                      |
-  | 402    | No plan, or no AI tokens left this period or today. The body says which, as for `/listen`  |
-  | 411    | No `Content-Length`                                                                        |
-  | 413    | The body is over 4 MB                                                                      |
-  | 503    | Hosted AI is paused until the next UTC day, or the model is unavailable. See `Retry-After` |
-  | 503    | Takeaway is paused for everyone. The body is JSON, as for `/listen`                        |
+  | Status | When                                                                                      |
+  | ------ | ----------------------------------------------------------------------------------------- |
+  | 400    | The body isn't a Messages API body                                                        |
+  | 401    | The person signed out                                                                     |
+  | 402    | No plan, or no AI tokens left this period or today. The body says which, as for `/listen` |
+  | 411    | No `Content-Length`                                                                       |
+  | 413    | The body is over 4 MB                                                                     |
+  | 503    | The model is unavailable. See `Retry-After`                                               |
+  | 503    | Takeaway is paused for everyone. The body is JSON, as for `/listen`                       |
 
   When the account service can't answer and the deployment has its own `LLM_API_KEY`, the API answers on that key instead.
 
@@ -87,16 +87,16 @@ A finished recording, transcribed after the meeting. `/stt/listen` is the path t
 - **Response:** a file transcript: `results.channels[0].alternatives[0]` holds `transcript` and `words`, each word with `word`, `punctuated_word`, `start` and `end` in seconds, `confidence` and `speaker` (0, 1, ...).
 - **Errors:**
 
-  | Status | When                                                                                               |
-  | ------ | -------------------------------------------------------------------------------------------------- |
-  | 400    | The body was empty                                                                                 |
-  | 401    | The person signed out or the account was deleted                                                   |
-  | 402    | No transcription time is left                                                                      |
-  | 411    | The request had no `Content-Length`                                                                |
-  | 413    | The recording is over 95 MB                                                                        |
-  | 429    | Too many recordings this minute, or at once, on a self-run copy                                    |
-  | 502    | The speech provider couldn't transcribe it, try again                                              |
-  | 503    | Paused until tomorrow (UTC), unavailable, or two recordings are already running. See `Retry-After` |
-  | 503    | Takeaway is paused for everyone, below                                                             |
+  | Status | When                                                                  |
+  | ------ | --------------------------------------------------------------------- |
+  | 400    | The body was empty                                                    |
+  | 401    | The person signed out or the account was deleted                      |
+  | 402    | No transcription time is left                                         |
+  | 411    | The request had no `Content-Length`                                   |
+  | 413    | The recording is over 95 MB                                           |
+  | 429    | Too many recordings this minute, or at once, on a self-run copy       |
+  | 502    | The speech provider couldn't transcribe it, try again                 |
+  | 503    | Unavailable, or two recordings are already running. See `Retry-After` |
+  | 503    | Takeaway is paused for everyone, below                                |
 
   When the hosted service is paused for everyone until the next UTC midnight, the 503 has a JSON body, `{ "error": "app_paused", "resetsAt": "2026-12-14T00:00:00.000Z" }`, and `Retry-After` counts the seconds to `resetsAt`. It isn't anything the person did. When only the day's pool for free trials is spent, the body says `"error": "trial_paused"` instead, with the same `resetsAt` and `Retry-After`. Paid plans are never refused this way. The other 503s are plain text.

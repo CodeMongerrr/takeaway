@@ -14,6 +14,8 @@
     // Pinned: a production Worker never accepts a staging or local issuer or key.
     "PLATFORM_ISSUER": "https://account.theconveniencestore.ai",
     "AUDIENCE": "https://takeaway.theconveniencestore.ai",
+    // Every AI request asks for zero data retention, as Platform does (owner 12-17).
+    "ZERO_RETENTION": "1",
     "LLM_MODEL": "anthropic/claude-haiku-5.5",
     "LLM_BASE_URL": "https://openrouter.ai/api/v1",
     // The production public keys `production:up` prints, never staging's.
@@ -26,12 +28,16 @@
     { "binding": "PLATFORM", "service": "platform-metering", "entrypoint": "AppApi", "props": { "app": "takeaway" } },
   ],
   "queues": { "producers": [{ "binding": "PLATFORM_LEDGER", "queue": "platform-ledger-takeaway" }] },
-  // Production's own namespaces; staging uses 4001 and 4002. The account service uses 1001 to 2004.
+  // Production's own namespaces; staging uses 4001 to 4003. The account service uses 1001 to 2004.
   "ratelimits": [
     { "name": "STT_LIMITER", "namespace_id": "3001", "simple": { "limit": 10, "period": 60 } },
     { "name": "LLM_LIMITER", "namespace_id": "3002", "simple": { "limit": 60, "period": 60 } },
+    // Job status checks: each reaches Soniox on the one shared key. The app asks at most ~20 a minute.
+    { "name": "POLL_LIMITER", "namespace_id": "3003", "simple": { "limit": 120, "period": 60 } },
   ],
-  // Hourly: delete Soniox files and jobs a cut-off request left behind.
-  "triggers": { "crons": ["0 * * * *"] },
+  // Every ten minutes: delete Soniox files and jobs a cut-off request left behind.
+  // Runs next to Platform's D1 and Durable Objects, which each hosted admit calls 4 to 6 times in a row.
+  "placement": { "mode": "smart" },
+  "triggers": { "crons": ["*/10 * * * *"] },
   "observability": { "enabled": true, "redact_query_string": true },
 }

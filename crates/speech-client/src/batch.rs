@@ -341,7 +341,14 @@ mod tests {
             same_host_result.is_err(),
             "redirect from proxy to non-proxy path must be rejected"
         );
-        let received = same_host_proxy.received_requests().await.unwrap();
+        // The job submit comes first and gets this mock's 404; the listen fallback is what matters.
+        let received: Vec<_> = same_host_proxy
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path() != "/stt/jobs")
+            .collect();
         assert_eq!(received.len(), 1);
         assert_eq!(received[0].url.path(), "/stt/listen");
 

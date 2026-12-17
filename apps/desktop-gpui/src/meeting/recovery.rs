@@ -673,8 +673,16 @@ pub async fn retry_pending(
     vault: PathBuf,
     activities: Activities,
     resolver: RecoveryResolver,
+    // Notes whose tries ran out: left alone until the person asks again.
+    skip: HashSet<SessionId>,
 ) -> Result<RetryPass> {
-    let rows = pending_marker_rows(runtime).await?;
+    let mut rows = pending_marker_rows(runtime).await?;
+    rows.retain(|row| {
+        row["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("capture_lifecycle_pending:"))
+            .is_none_or(|id| !skip.contains(&SessionId(id.into())))
+    });
     let reports = recover_startup_rows(runtime, vault, activities, resolver, rows).await?;
     let waiting = pending_marker_rows(runtime)
         .await?
@@ -692,18 +700,15 @@ pub async fn retry_pending(
 /// An answer every chunk would get, such as signed out, out of hours or paused. Sending more
 /// chunks in the same pass only spends uploads.
 pub(super) fn is_refusal(error: &ServiceError) -> bool {
-    let text = error.to_string();
-    text.starts_with("Sign in")
-        || text == crate::product::account::PLAN_LIMIT
-        || [
-            "status: 401",
-            "status: 402",
-            "status: 403",
-            "limit_reached",
-            "paused",
-        ]
-        .iter()
-        .any(|answer| text.contains(answer))
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    match error.transcription_kind() {
+        Some(kind) => matches!(kind, Kind::SignedOut | Kind::OutOfHours | Kind::Paused),
+        // The app's own answers before any request: no session, or no plan.
+        None => {
+            let text = error.to_string();
+            text.starts_with("Sign in") || text == crate::product::account::PLAN_LIMIT
+        }
+    }
 }
 
 /// How long to wait before transcription that failed is tried again: 5 s, doubling to 10 min,
@@ -734,21 +739,23 @@ impl Backoff {
     }
 }
 
-/// shortcut: the batch client drops response headers, so this reads the hosted service's
-/// known answers instead of its Retry-After (a pause lasts until UTC midnight, busy for 60 s);
-/// carry the header through speech-client if other providers need it.
+/// The service's known waits, by kind: a pause lasts until UTC midnight, and a busy, rate
+/// limited or unrouted service gets a minute. shortcut: the batch client drops response
+/// headers, so Retry-After itself isn't read; carry it through speech-client if it ever varies.
 fn retry_after(error: &ServiceError) -> std::time::Duration {
-    let text = error.to_string();
-    if text.contains("paused") {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        std::time::Duration::from_secs(86_400 - now % 86_400)
-    } else if text.contains("status: 503") || text.contains("status: 429") {
-        std::time::Duration::from_secs(60)
-    } else {
-        std::time::Duration::ZERO
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    match error.transcription_kind() {
+        Some(Kind::Paused) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            std::time::Duration::from_secs(86_400 - now % 86_400)
+        }
+        Some(Kind::ProviderDown | Kind::RateLimited | Kind::NoRoute) => {
+            std::time::Duration::from_secs(60)
+        }
+        _ => std::time::Duration::ZERO,
     }
 }
 
@@ -826,6 +833,462 @@ pub async fn recover_session(
     recover_marker_row(runtime, &vault, &activities, &resolver, row).await
 }
 
+/// Whether an interrupted capture's note is still there to recover into: the state of its primary
+/// transcript, or the report (or nothing, to defer) to give instead.
+#[allow(clippy::too_many_arguments)]
+async fn resolve_primary(
+    runtime: &RuntimeHandle,
+    vault: &Path,
+    activities: &Activities,
+    row: &serde_json::Value,
+    session: &SessionId,
+    primary: &CaptureTarget,
+    inherited: &[CaptureTarget],
+    retained: bool,
+) -> Result<std::result::Result<RecoveryTargetState, Option<InterruptedCapture>>> {
+    let transcript = primary.transcript.clone();
+    let mut primary_state = RecoveryTargetState::Present;
+    for attempt in 0..2 {
+        primary_state = match check_transcript(runtime, session, &primary.transcript).await {
+            Ok(state) => state,
+            Err(error) => {
+                return Ok(Err(Some(InterruptedCapture {
+                    session: session.clone(),
+                    transcript,
+                    title: string(row, "title")?.to_owned().into(),
+                    retained,
+                    result: Err(error),
+                })));
+            }
+        };
+        let is_orphan_candidate = match primary_state {
+            RecoveryTargetState::LockedSession => {
+                tracing::info!(
+                    session_id = %session.0,
+                    "deferring interrupted capture recovery for locked note"
+                );
+                return Ok(Err(None));
+            }
+            RecoveryTargetState::ForeignTranscript => {
+                return Ok(Err(Some(InterruptedCapture {
+                    session: session.clone(),
+                    transcript,
+                    title: string(row, "title")?.to_owned().into(),
+                    retained,
+                    result: Err(ServiceError::Conflict),
+                })));
+            }
+            RecoveryTargetState::DeletedSession => true,
+            RecoveryTargetState::DeletedTranscript => {
+                match check_inherited_targets(runtime, session, inherited).await {
+                    Ok(InheritedTargetsState::LockedSession) => {
+                        tracing::info!(
+                            session_id = %session.0,
+                            "deferring interrupted capture recovery for locked note"
+                        );
+                        return Ok(Err(None));
+                    }
+                    Ok(InheritedTargetsState::DeletedSession | InheritedTargetsState::NoneLive) => {
+                        true
+                    }
+                    Ok(InheritedTargetsState::HasLive) => false,
+                    Ok(InheritedTargetsState::HasConflict) => {
+                        return Ok(Err(Some(InterruptedCapture {
+                            session: session.clone(),
+                            transcript,
+                            title: string(row, "title")?.to_owned().into(),
+                            retained,
+                            result: Err(ServiceError::Conflict),
+                        })));
+                    }
+                    Err(error) => {
+                        return Ok(Err(Some(InterruptedCapture {
+                            session: session.clone(),
+                            transcript,
+                            title: string(row, "title")?.to_owned().into(),
+                            retained,
+                            result: Err(error),
+                        })));
+                    }
+                }
+            }
+            RecoveryTargetState::Present | RecoveryTargetState::MissingTranscript => false,
+        };
+        if !is_orphan_candidate {
+            break;
+        }
+        let cleanup_result = {
+            let _audio_guard = activities.lock_session_audio(session.0.as_ref()).await;
+            discard_orphaned(
+                runtime,
+                vault,
+                session.clone(),
+                transcript.clone(),
+                inherited,
+            )
+            .await
+        };
+        match cleanup_result {
+            Ok(OrphanCleanupOutcome::Cleaned(reason)) => {
+                tracing::info!(
+                    session_id = %session.0,
+                    transcript_id = %transcript,
+                    reason,
+                    "discarded orphaned interrupted capture marker"
+                );
+                return Ok(Err(None));
+            }
+            Ok(OrphanCleanupOutcome::Deferred) => {
+                tracing::info!(
+                    session_id = %session.0,
+                    "deferring interrupted capture cleanup while note deletion can still be undone"
+                );
+                return Ok(Err(None));
+            }
+            Ok(OrphanCleanupOutcome::Aborted) => {
+                tracing::info!(
+                    session_id = %session.0,
+                    "aborted orphaned interrupted capture cleanup after session state changed"
+                );
+                if attempt == 1 {
+                    return Ok(Err(None));
+                }
+            }
+            Err(error) => {
+                return Ok(Err(Some(InterruptedCapture {
+                    session: session.clone(),
+                    transcript,
+                    title: string(row, "title")?.to_owned().into(),
+                    retained,
+                    result: Err(error),
+                })));
+            }
+        }
+    }
+    Ok(Ok(primary_state))
+}
+
+/// Transcribes the capture's recovery chunks into their transcripts, oldest first, giving up a
+/// pass after three failures in a row or on an answer every chunk would get.
+#[allow(clippy::too_many_arguments)]
+async fn transcribe_chunks(
+    runtime: &RuntimeHandle,
+    resolver: &RecoveryResolver,
+    directory: &Path,
+    store: &TranscriptStore,
+    session: &SessionId,
+    primary: &CaptureTarget,
+    inherited: &[CaptureTarget],
+    earliest: i64,
+    prepared: &mut HashSet<Arc<str>>,
+    deleted_targets: &mut HashSet<Arc<str>>,
+) -> Result<()> {
+    let recovery = Recovery::default();
+    let earliest_ms = earliest.max(0) as u64;
+    let mut failed_chunks = HashSet::new();
+    let mut deferred_error: Option<ServiceError> = None;
+    // shortcut: failures in a row stand in for an account or network error, which fails every
+    // chunk; classify provider errors if bad chunks ever cluster.
+    let mut failures_in_a_row = 0;
+    let mut cursor: Option<(u64, u64)> = None;
+    'chunks: loop {
+        if failures_in_a_row >= 3 {
+            break;
+        }
+        let chunks = Recovery::chunks_after(directory.to_path_buf(), cursor).await?;
+        if chunks.is_empty() {
+            break;
+        }
+        for chunk in chunks {
+            if failures_in_a_row >= 3 {
+                break 'chunks;
+            }
+            cursor = Some((chunk.capture_started_at, chunk.start_ms));
+            if chunk.capture_started_at < earliest_ms {
+                release(directory, chunk.id).await?;
+                continue;
+            }
+            if failed_chunks.contains(&chunk.id) {
+                continue;
+            }
+            match resolve_chunk_target(&chunk, primary, inherited) {
+                Some(target) if deleted_targets.contains(&target.transcript) => {
+                    release(directory, chunk.id).await?;
+                }
+                Some(target) if target.transcript == primary.transcript => {
+                    if !prepared.contains(&target.transcript) {
+                        match ensure_recovery_transcript_ready(runtime, store, session, target)
+                            .await?
+                        {
+                            TargetReady::Ready => {
+                                prepared.insert(target.transcript.clone());
+                            }
+                            TargetReady::Deleted => {
+                                deleted_targets.insert(target.transcript.clone());
+                                release(directory, chunk.id).await?;
+                                continue;
+                            }
+                        }
+                    }
+                    let chunk_id = chunk.id.clone();
+                    let gap = chunk_interval(&chunk, target.started);
+                    // A failed chunk stays for the next run; later chunks still recover.
+                    if let Err(error) = recovery
+                        .repair(
+                            store,
+                            session.clone(),
+                            target.transcript.clone(),
+                            chunk,
+                            vec![gap],
+                            resolver,
+                        )
+                        .await
+                    {
+                        let refused = is_refusal(&error);
+                        deferred_error.get_or_insert(error);
+                        if refused {
+                            break 'chunks;
+                        }
+                        failed_chunks.insert(chunk_id);
+                        failures_in_a_row += 1;
+                    } else {
+                        failures_in_a_row = 0;
+                    }
+                }
+                Some(target) => {
+                    let chunk_id = chunk.id.clone();
+                    let target_transcript = target.transcript.clone();
+                    let mut target_deleted = false;
+                    let outcome = async {
+                        if !prepared.contains(&target.transcript) {
+                            match ensure_recovery_transcript_ready(runtime, store, session, target)
+                                .await?
+                            {
+                                TargetReady::Ready => {
+                                    prepared.insert(target.transcript.clone());
+                                }
+                                TargetReady::Deleted => {
+                                    target_deleted = true;
+                                    return release(directory, chunk.id).await;
+                                }
+                            }
+                        }
+                        let gap = chunk_interval(&chunk, target.started);
+                        recovery
+                            .repair(
+                                store,
+                                session.clone(),
+                                target.transcript.clone(),
+                                chunk,
+                                vec![gap],
+                                resolver,
+                            )
+                            .await
+                    }
+                    .await;
+                    if target_deleted {
+                        deleted_targets.insert(target_transcript);
+                    }
+                    if let Err(error) = outcome {
+                        let refused = is_refusal(&error);
+                        deferred_error.get_or_insert(error);
+                        if refused {
+                            break 'chunks;
+                        }
+                        failed_chunks.insert(chunk_id);
+                        failures_in_a_row += 1;
+                    } else {
+                        failures_in_a_row = 0;
+                    }
+                }
+                None => {
+                    deferred_error.get_or_insert_with(|| {
+                        failure(
+                            "Audio from an earlier interrupted recording in this note can't be recovered here.",
+                        )
+                    });
+                    failed_chunks.insert(chunk.id);
+                }
+            }
+        }
+    }
+    if let Some(error) = deferred_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Once every chunk is transcribed: drops or keeps the recording as the capture asked, closes
+/// its transcripts and clears its marker.
+#[allow(clippy::too_many_arguments)]
+async fn settle_recovered(
+    runtime: &RuntimeHandle,
+    vault: &Path,
+    activities: &Activities,
+    directory: &Path,
+    session: &SessionId,
+    primary: &CaptureTarget,
+    inherited: &[CaptureTarget],
+    retained: bool,
+    retain_archive: bool,
+    prepared: &HashSet<Arc<str>>,
+    deleted_targets: &mut HashSet<Arc<str>>,
+) -> Result<()> {
+    // Drop unreadable partials belonging to already-deleted targets before deciding whether
+    // live recovery audio is still unresolved or ready for "Don't save" audio deletion.
+    let mut unresolved = unreadable_partial(
+        runtime,
+        session,
+        directory.to_path_buf(),
+        primary.clone(),
+        inherited.to_vec(),
+        prepared,
+        deleted_targets,
+    )
+    .await?;
+    let primary_deleted = deleted_targets.contains(&primary.transcript);
+    if !unresolved {
+        if primary_deleted {
+            // When the primary capture's transcript was deleted/replaced, ownership of the
+            // current primary recording is unknown (for example a replacement upload), so
+            // preserve it and only clean up recovery-owned artifacts.
+            let _audio_guard = activities.lock_session_audio(session.0.as_ref()).await;
+            cleanup_recovery_artifacts(directory.to_path_buf(), false).await?;
+        } else if !retain_archive {
+            // "Don't save" audio goes only once every chunk is transcribed.
+            // Record the pending unlink before removing local audio.
+            let _audio_guard = activities.lock_session_audio(session.0.as_ref()).await;
+            let target_sha = super::upload::resolve_session_audio_eviction_sha(
+                runtime,
+                directory.to_path_buf(),
+                session.clone(),
+            )
+            .await?;
+            if let Some(ref sha) = target_sha {
+                super::upload::begin_session_audio_unlink(runtime, session.clone(), sha.clone())
+                    .await?;
+            }
+            let deleted = delete_transcribed(directory.to_path_buf(), target_sha.clone()).await?;
+            if deleted && let Some(sha) = target_sha {
+                super::upload::finish_session_audio_unlink(runtime, session.clone(), sha).await?;
+            }
+            unresolved = !deleted;
+        }
+    }
+    if unresolved {
+        return Err(failure(
+            "Unreadable audio from the interrupted recording is kept until you discard it.",
+        ));
+    }
+    if !primary_deleted {
+        if retain_archive {
+            let _ = remove_delete_on_stop(directory.to_path_buf()).await?;
+        }
+        let settles_retained_archive = retained
+            || inherited
+                .iter()
+                .any(|target| target.retained && !deleted_targets.contains(&target.transcript));
+        if settles_retained_archive {
+            let audio_dir = directory.to_path_buf();
+            let vault_for_audio = vault.to_path_buf();
+            let session_for_audio = session.clone();
+            let validated_audio = match tokio::task::spawn_blocking(move || {
+                let Some(raw_path) = takeaway_fs_sync_core::audio::path(&audio_dir) else {
+                    return Ok(None);
+                };
+                super::retention::validate_session_audio_path(
+                    &vault_for_audio,
+                    &session_for_audio,
+                    &raw_path,
+                )
+                .map(Some)
+            })
+            .await
+            .map_err(failure)?
+            {
+                Ok(validated) => validated,
+                Err(validation_error) => {
+                    tracing::warn!(
+                        session_id = %session.0,
+                        %validation_error,
+                        "ignoring invalid or symlinked recovered audio path"
+                    );
+                    None
+                }
+            };
+            if let Some(validated_path) = validated_audio
+                && let Err(catalog_error) = super::upload::catalog_session_audio_file(
+                    runtime,
+                    validated_path,
+                    session.clone(),
+                )
+                .await
+            {
+                tracing::warn!(
+                    session_id = %session.0,
+                    %catalog_error,
+                    "failed to catalog recovered audio"
+                );
+            }
+            // Settle any existing `processing` primary audio catalog row even when the local
+            // recording is absent or ignored, so completed transcript recovery never leaves a
+            // previously cataloged row stuck in `processing`.
+            super::upload::mark_session_audio_transcription_complete(runtime, session.clone())
+                .await?;
+        }
+    }
+    let extra_transcripts: Vec<Arc<str>> = prepared
+        .iter()
+        .cloned()
+        .chain(inherited.iter().map(|target| target.transcript.clone()))
+        .filter(|id| id != &primary.transcript)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if !extra_transcripts.is_empty() {
+        let session = session.clone();
+        runtime
+            .submit(move |services| async move {
+                let statements = extra_transcripts
+                    .into_iter()
+                    .map(|transcript| {
+                        statement(
+                            "UPDATE transcripts SET ended_at_ms = COALESCE(ended_at_ms, CAST(unixepoch('now') * 1000 AS INTEGER)) WHERE id = ? AND session_id = ? AND deleted_at IS NULL",
+                            vec![json!(transcript), json!(session)],
+                            None,
+                        )
+                    })
+                    .collect();
+                services
+                    .executor
+                    .execute_transaction(statements)
+                    .await
+                    .map_err(failure)?;
+                Ok(())
+            })?
+            .receive()
+            .await?;
+    }
+    finalize_marker(
+        runtime,
+        session.clone(),
+        primary.transcript.clone(),
+        FinalizeMarkerOptions {
+            extra_closed_transcript: None,
+            primary_transcript: if primary_deleted {
+                PrimaryTranscriptClose::Skip
+            } else if prepared.contains(&primary.transcript) {
+                PrimaryTranscriptClose::RequirePresent
+            } else {
+                PrimaryTranscriptClose::CloseIfPresent
+            },
+            discard_processing_audio: false,
+            require_marker: true,
+        },
+    )
+    .await
+}
+
 async fn recover_marker_row(
     runtime: &RuntimeHandle,
     vault: &Path,
@@ -854,124 +1317,14 @@ async fn recover_marker_row(
         ..
     } = parsed;
     let transcript = primary.transcript.clone();
-    let mut primary_state = RecoveryTargetState::Present;
-    for attempt in 0..2 {
-        primary_state = match check_transcript(runtime, &session, &primary.transcript).await {
-            Ok(state) => state,
-            Err(error) => {
-                return Ok(Some(InterruptedCapture {
-                    session,
-                    transcript,
-                    title: string(&row, "title")?.to_owned().into(),
-                    retained,
-                    result: Err(error),
-                }));
-            }
-        };
-        let is_orphan_candidate = match primary_state {
-            RecoveryTargetState::LockedSession => {
-                tracing::info!(
-                    session_id = %session.0,
-                    "deferring interrupted capture recovery for locked note"
-                );
-                return Ok(None);
-            }
-            RecoveryTargetState::ForeignTranscript => {
-                return Ok(Some(InterruptedCapture {
-                    session,
-                    transcript,
-                    title: string(&row, "title")?.to_owned().into(),
-                    retained,
-                    result: Err(ServiceError::Conflict),
-                }));
-            }
-            RecoveryTargetState::DeletedSession => true,
-            RecoveryTargetState::DeletedTranscript => {
-                match check_inherited_targets(runtime, &session, &inherited).await {
-                    Ok(InheritedTargetsState::LockedSession) => {
-                        tracing::info!(
-                            session_id = %session.0,
-                            "deferring interrupted capture recovery for locked note"
-                        );
-                        return Ok(None);
-                    }
-                    Ok(InheritedTargetsState::DeletedSession | InheritedTargetsState::NoneLive) => {
-                        true
-                    }
-                    Ok(InheritedTargetsState::HasLive) => false,
-                    Ok(InheritedTargetsState::HasConflict) => {
-                        return Ok(Some(InterruptedCapture {
-                            session,
-                            transcript,
-                            title: string(&row, "title")?.to_owned().into(),
-                            retained,
-                            result: Err(ServiceError::Conflict),
-                        }));
-                    }
-                    Err(error) => {
-                        return Ok(Some(InterruptedCapture {
-                            session,
-                            transcript,
-                            title: string(&row, "title")?.to_owned().into(),
-                            retained,
-                            result: Err(error),
-                        }));
-                    }
-                }
-            }
-            RecoveryTargetState::Present | RecoveryTargetState::MissingTranscript => false,
-        };
-        if !is_orphan_candidate {
-            break;
-        }
-        let cleanup_result = {
-            let _audio_guard = activities.lock_session_audio(session.0.as_ref()).await;
-            discard_orphaned(
-                runtime,
-                vault,
-                session.clone(),
-                transcript.clone(),
-                &inherited,
-            )
-            .await
-        };
-        match cleanup_result {
-            Ok(OrphanCleanupOutcome::Cleaned(reason)) => {
-                tracing::info!(
-                    session_id = %session.0,
-                    transcript_id = %transcript,
-                    reason,
-                    "discarded orphaned interrupted capture marker"
-                );
-                return Ok(None);
-            }
-            Ok(OrphanCleanupOutcome::Deferred) => {
-                tracing::info!(
-                    session_id = %session.0,
-                    "deferring interrupted capture cleanup while note deletion can still be undone"
-                );
-                return Ok(None);
-            }
-            Ok(OrphanCleanupOutcome::Aborted) => {
-                tracing::info!(
-                    session_id = %session.0,
-                    "aborted orphaned interrupted capture cleanup after session state changed"
-                );
-                if attempt == 1 {
-                    return Ok(None);
-                }
-            }
-            Err(error) => {
-                return Ok(Some(InterruptedCapture {
-                    session,
-                    transcript,
-                    title: string(&row, "title")?.to_owned().into(),
-                    retained,
-                    result: Err(error),
-                }));
-            }
-        }
-    }
+    let primary_state = match resolve_primary(
+        runtime, vault, activities, &row, &session, &primary, &inherited, retained,
+    )
+    .await?
+    {
+        Ok(state) => state,
+        Err(report) => return Ok(report),
+    };
     let result = async {
         let directory = session_directory(vault, &session)?;
         let store = TranscriptStore(runtime.clone());
@@ -987,298 +1340,31 @@ async fn recover_marker_row(
             }
             _ => {}
         }
-        let recovery = Recovery::default();
-        let earliest_ms = earliest.max(0) as u64;
-        let mut failed_chunks = HashSet::new();
-        let mut deferred_error: Option<ServiceError> = None;
-        // shortcut: failures in a row stand in for an account or network error, which fails every
-        // chunk; classify provider errors if bad chunks ever cluster.
-        let mut failures_in_a_row = 0;
-        let mut cursor: Option<(u64, u64)> = None;
-        'chunks: loop {
-            if failures_in_a_row >= 3 {
-                break;
-            }
-            let chunks = Recovery::chunks_after(directory.clone(), cursor).await?;
-            if chunks.is_empty() {
-                break;
-            }
-            for chunk in chunks {
-                if failures_in_a_row >= 3 {
-                    break 'chunks;
-                }
-                cursor = Some((chunk.capture_started_at, chunk.start_ms));
-                if chunk.capture_started_at < earliest_ms {
-                    release(&directory, chunk.id).await?;
-                    continue;
-                }
-                if failed_chunks.contains(&chunk.id) {
-                    continue;
-                }
-                match resolve_chunk_target(&chunk, &primary, &inherited) {
-                    Some(target) if deleted_targets.contains(&target.transcript) => {
-                        release(&directory, chunk.id).await?;
-                    }
-                    Some(target) if target.transcript == primary.transcript => {
-                        if !prepared.contains(&target.transcript) {
-                            match ensure_recovery_transcript_ready(
-                                runtime, &store, &session, target,
-                            )
-                            .await?
-                            {
-                                TargetReady::Ready => {
-                                    prepared.insert(target.transcript.clone());
-                                }
-                                TargetReady::Deleted => {
-                                    deleted_targets.insert(target.transcript.clone());
-                                    release(&directory, chunk.id).await?;
-                                    continue;
-                                }
-                            }
-                        }
-                        let chunk_id = chunk.id.clone();
-                        let gap = chunk_interval(&chunk, target.started);
-                        // A failed chunk stays for the next run; later chunks still recover.
-                        if let Err(error) = recovery
-                            .repair(
-                                &store,
-                                session.clone(),
-                                target.transcript.clone(),
-                                chunk,
-                                vec![gap],
-                                resolver,
-                            )
-                            .await
-                        {
-                            let refused = is_refusal(&error);
-                            deferred_error.get_or_insert(error);
-                            if refused {
-                                break 'chunks;
-                            }
-                            failed_chunks.insert(chunk_id);
-                            failures_in_a_row += 1;
-                        } else {
-                            failures_in_a_row = 0;
-                        }
-                    }
-                    Some(target) => {
-                        let chunk_id = chunk.id.clone();
-                        let target_transcript = target.transcript.clone();
-                        let mut target_deleted = false;
-                        let outcome = async {
-                            if !prepared.contains(&target.transcript) {
-                                match ensure_recovery_transcript_ready(
-                                    runtime, &store, &session, target,
-                                )
-                                .await?
-                                {
-                                    TargetReady::Ready => {
-                                        prepared.insert(target.transcript.clone());
-                                    }
-                                    TargetReady::Deleted => {
-                                        target_deleted = true;
-                                        return release(&directory, chunk.id).await;
-                                    }
-                                }
-                            }
-                            let gap = chunk_interval(&chunk, target.started);
-                            recovery
-                                .repair(
-                                    &store,
-                                    session.clone(),
-                                    target.transcript.clone(),
-                                    chunk,
-                                    vec![gap],
-                                    resolver,
-                                )
-                                .await
-                        }
-                        .await;
-                        if target_deleted {
-                            deleted_targets.insert(target_transcript);
-                        }
-                        if let Err(error) = outcome {
-                            let refused = is_refusal(&error);
-                            deferred_error.get_or_insert(error);
-                            if refused {
-                                break 'chunks;
-                            }
-                            failed_chunks.insert(chunk_id);
-                            failures_in_a_row += 1;
-                        } else {
-                            failures_in_a_row = 0;
-                        }
-                    }
-                    None => {
-                        deferred_error.get_or_insert_with(|| {
-                            failure(
-                                "Audio from an earlier interrupted recording in this note can't be recovered here.",
-                            )
-                        });
-                        failed_chunks.insert(chunk.id);
-                    }
-                }
-            }
-        }
-        if let Some(error) = deferred_error {
-            return Err(error);
-        }
-        // Drop unreadable partials belonging to already-deleted targets before deciding whether
-        // live recovery audio is still unresolved or ready for "Don't save" audio deletion.
-        let mut unresolved = unreadable_partial(
+        transcribe_chunks(
             runtime,
+            resolver,
+            &directory,
+            &store,
             &session,
-            directory.clone(),
-            primary.clone(),
-            inherited.clone(),
-            &prepared,
+            &primary,
+            &inherited,
+            earliest,
+            &mut prepared,
             &mut deleted_targets,
         )
         .await?;
-        let primary_deleted = deleted_targets.contains(&primary.transcript);
-        if !unresolved {
-            if primary_deleted {
-                // When the primary capture's transcript was deleted/replaced, ownership of the
-                // current primary recording is unknown (for example a replacement upload), so
-                // preserve it and only clean up recovery-owned artifacts.
-                let _audio_guard = activities.lock_session_audio(session.0.as_ref()).await;
-                cleanup_recovery_artifacts(directory.clone(), false).await?;
-            } else if !retain_archive {
-                // "Don't save" audio goes only once every chunk is transcribed.
-                // Record the pending unlink before removing local audio.
-                let _audio_guard = activities.lock_session_audio(session.0.as_ref()).await;
-                let target_sha = super::upload::resolve_session_audio_eviction_sha(
-                    runtime,
-                    directory.clone(),
-                    session.clone(),
-                )
-                .await?;
-                if let Some(ref sha) = target_sha {
-                    super::upload::begin_session_audio_unlink(
-                        runtime,
-                        session.clone(),
-                        sha.clone(),
-                    )
-                    .await?;
-                }
-                let deleted = delete_transcribed(directory.clone(), target_sha.clone()).await?;
-                if deleted && let Some(sha) = target_sha {
-                    super::upload::finish_session_audio_unlink(runtime, session.clone(), sha)
-                        .await?;
-                }
-                unresolved = !deleted;
-            }
-        }
-        if unresolved {
-            return Err(failure(
-                "Unreadable audio from the interrupted recording is kept until you discard it.",
-            ));
-        }
-        if !primary_deleted {
-            if retain_archive {
-                let _ = remove_delete_on_stop(directory.clone()).await?;
-            }
-            let settles_retained_archive = retained
-                || inherited
-                    .iter()
-                    .any(|target| target.retained && !deleted_targets.contains(&target.transcript));
-            if settles_retained_archive {
-                let audio_dir = directory.clone();
-                let vault_for_audio = vault.to_path_buf();
-                let session_for_audio = session.clone();
-                let validated_audio = match tokio::task::spawn_blocking(move || {
-                    let Some(raw_path) = takeaway_fs_sync_core::audio::path(&audio_dir) else {
-                        return Ok(None);
-                    };
-                    super::retention::validate_session_audio_path(
-                        &vault_for_audio,
-                        &session_for_audio,
-                        &raw_path,
-                    )
-                    .map(Some)
-                })
-                .await
-                .map_err(failure)?
-                {
-                    Ok(validated) => validated,
-                    Err(validation_error) => {
-                        tracing::warn!(
-                            session_id = %session.0,
-                            %validation_error,
-                            "ignoring invalid or symlinked recovered audio path"
-                        );
-                        None
-                    }
-                };
-                if let Some(validated_path) = validated_audio
-                    && let Err(catalog_error) = super::upload::catalog_session_audio_file(
-                        runtime,
-                        validated_path,
-                        session.clone(),
-                    )
-                    .await
-                {
-                    tracing::warn!(
-                        session_id = %session.0,
-                        %catalog_error,
-                        "failed to catalog recovered audio"
-                    );
-                }
-                // Settle any existing `processing` primary audio catalog row even when the local
-                // recording is absent or ignored, so completed transcript recovery never leaves a
-                // previously cataloged row stuck in `processing`.
-                super::upload::mark_session_audio_transcription_complete(runtime, session.clone())
-                    .await?;
-            }
-        }
-        let extra_transcripts: Vec<Arc<str>> = prepared
-            .iter()
-            .cloned()
-            .chain(inherited.iter().map(|target| target.transcript.clone()))
-            .filter(|id| id != &primary.transcript)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        if !extra_transcripts.is_empty() {
-            let session = session.clone();
-            runtime
-                .submit(move |services| async move {
-                    let statements = extra_transcripts
-                        .into_iter()
-                        .map(|transcript| {
-                            statement(
-                                "UPDATE transcripts SET ended_at_ms = COALESCE(ended_at_ms, CAST(unixepoch('now') * 1000 AS INTEGER)) WHERE id = ? AND session_id = ? AND deleted_at IS NULL",
-                                vec![json!(transcript), json!(session)],
-                                None,
-                            )
-                        })
-                        .collect();
-                    services
-                        .executor
-                        .execute_transaction(statements)
-                        .await
-                        .map_err(failure)?;
-                    Ok(())
-                })?
-                .receive()
-                .await?;
-        }
-        finalize_marker(
+        settle_recovered(
             runtime,
-            session.clone(),
-            primary.transcript.clone(),
-            FinalizeMarkerOptions {
-                extra_closed_transcript: None,
-                primary_transcript: if primary_deleted {
-                    PrimaryTranscriptClose::Skip
-                } else if prepared.contains(&primary.transcript) {
-                    PrimaryTranscriptClose::RequirePresent
-                } else {
-                    PrimaryTranscriptClose::CloseIfPresent
-                },
-                discard_processing_audio: false,
-                require_marker: true,
-            },
+            vault,
+            activities,
+            &directory,
+            &session,
+            &primary,
+            &inherited,
+            retained,
+            retain_archive,
+            &prepared,
+            &mut deleted_targets,
         )
         .await
     }
@@ -2283,6 +2369,17 @@ impl Recovery {
                 if matches!(speech, Speech::Trimmed(_)) {
                     path = trimmed;
                 }
+                // What trimming saves in billed seconds, measured rather than guessed (O11).
+                let removed = match &speech {
+                    Speech::Silent => expected_ms as f64 / 1000.,
+                    Speech::Trimmed(map) => map.removed_seconds(),
+                    Speech::Unchanged => 0.,
+                };
+                tracing::info!(
+                    chunk_seconds = expected_ms as f64 / 1000.,
+                    removed_seconds = removed,
+                    "speech trimming"
+                );
                 Ok((copy, path, speech))
             },
         )
@@ -2296,12 +2393,33 @@ impl Recovery {
                 .to_str()
                 .ok_or_else(|| failure("Audio path is not valid UTF-8."))?
                 .into();
+            // Each hosted segment asks the resolver again, for a token that is still fresh.
+            let fresh: takeaway_listener2_core::TokenSource = {
+                let (resolver, session, source) =
+                    (resolver.clone(), session.clone(), source.clone());
+                Arc::new(move || {
+                    let (resolver, session, source) =
+                        (resolver.clone(), session.clone(), source.clone());
+                    Box::pin(async move {
+                        resolver(session, source)
+                            .await
+                            .ok()
+                            .map(|params| params.api_key)
+                    })
+                })
+            };
+            let run = takeaway_listener2_core::FRESH_TOKEN.scope(
+                fresh,
+                run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params),
+            );
             Some(tokio::select! {
                 _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
-                result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(failure)?,
+                result = run => result.map_err(super::hosted::transcription_failure)?,
             })
         };
-        self.check(generation)?;
+        // From here the words are paid for: an audio incident meanwhile (a headset dropping out)
+        // never throws them away, or the chunk would be sent, and billed, again. Only a stop does.
+        self.stopped()?;
         let mut words = Vec::new();
         let mut hints = Vec::new();
         let mut text_bytes = 0;
@@ -2352,18 +2470,26 @@ impl Recovery {
         }
         // No words, from a successful call or a chunk nobody spoke in, means silence: the chunk is
         // done, not failed.
-        self.check(generation)?;
+        self.stopped()?;
         store
             .repair(transcript, before, words, hints, gaps)?
             .receive()
             .await?;
-        self.check(generation)?;
+        self.stopped()?;
         drop(copy);
         let directory = source
             .parent()
             .and_then(|path| path.parent())
             .ok_or_else(|| failure("Invalid recovery chunk path."))?;
         release(directory, chunk.id).await
+    }
+
+    fn stopped(&self) -> Result<()> {
+        if self.cancellation.is_cancelled() {
+            Err(ServiceError::Cancelled)
+        } else {
+            Ok(())
+        }
     }
 
     fn check(&self, generation: u64) -> Result<()> {
@@ -2373,5 +2499,281 @@ impl Recovery {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A transcription service that answers one word, and bumps the recording's incident counter
+    /// while it does, as a headset dropping out mid-upload would.
+    struct Glitching(Recovery);
+
+    impl wiremock::Respond for Glitching {
+        fn respond(&self, _: &wiremock::Request) -> wiremock::ResponseTemplate {
+            self.0.incident();
+            wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "metadata": {},
+                "results": { "channels": [{ "alternatives": [{
+                    "transcript": "recovered",
+                    "confidence": 1.0,
+                    "words": [{
+                        "word": "recovered", "start": 0.0, "end": 0.2,
+                        "confidence": 1.0, "speaker": 0
+                    }]
+                }] }] }
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hosted_chunk_whose_token_runs_out_mid_job_asks_the_resolver_again() {
+        use wiremock::matchers::{header, method, path, path_regex};
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.path().join("db.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let session = runtime
+            .create_note("Meeting".into())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .summary
+            .id;
+        let transcript: Arc<str> = "transcript-token".into();
+        let (row, owner) = (transcript.clone(), session.clone());
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "INSERT INTO transcripts (id, session_id, started_at_ms) VALUES (?, ?, 1000)"
+                            .into(),
+                        vec![json!(row), json!(owner)],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(())
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let store = TranscriptStore(runtime.clone());
+
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/stt/jobs"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(202).set_body_json(json!({ "id": "chunk_x" })),
+            )
+            .mount(&server)
+            .await;
+        // The job is checked with the token it went in with, which has run out by then.
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex("^/stt/jobs/.+"))
+            .and(header("authorization", "Bearer token-1"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "metadata": {},
+                "results": { "channels": [{ "alternatives": [{
+                    "transcript": "recovered", "confidence": 1.0,
+                    "words": [{ "word": "recovered", "start": 0.0, "end": 0.2,
+                        "confidence": 1.0, "speaker": 0 }]
+                }] }] }
+            })))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex("^/stt/jobs/.+"))
+            .respond_with(wiremock::ResponseTemplate::new(401).set_body_string("sign in again"))
+            .mount(&server)
+            .await;
+
+        let session_dir = dir.path().join("session");
+        std::fs::create_dir_all(session_dir.join("audio-recovery")).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let path = session_dir.join("audio-recovery").join("1000-0-1000-0.mp3");
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..16_000 {
+            let t = i as f32 / 16_000.0;
+            let sample = 8000.0 * (t * 220.0 * std::f32::consts::TAU).sin();
+            writer.write_sample(sample as i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let chunk = list_recovery_chunks_after(&session_dir, None)
+            .unwrap()
+            .remove(0);
+
+        // Each ask of the resolver hands out the next token, as the account's would.
+        let issued = Arc::new(AtomicU64::new(0));
+        let base_url = format!("{}/stt", server.uri());
+        let resolver: RecoveryResolver = Arc::new(move |session, path| {
+            let (base_url, n) = (base_url.clone(), issued.fetch_add(1, Ordering::SeqCst));
+            Box::pin(async move {
+                Ok(BatchParams {
+                    session_id: session.0.to_string(),
+                    provider: takeaway_listener2_core::BatchProvider::Takeaway,
+                    file_path: path.to_string_lossy().into_owned(),
+                    model: None,
+                    base_url,
+                    api_key: format!("token-{n}"),
+                    languages: Vec::new(),
+                    keywords: Vec::new(),
+                    num_speakers: None,
+                    min_speakers: None,
+                    max_speakers: None,
+                    known_speakers: Vec::new(),
+                })
+            })
+        });
+        Recovery::default()
+            .repair(
+                &store,
+                session,
+                transcript.clone(),
+                chunk,
+                vec![Interval {
+                    start: 0,
+                    end: 1000,
+                }],
+                &resolver,
+            )
+            .await
+            .unwrap();
+        let words = store
+            .snapshot(transcript)
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .words;
+        assert_eq!(words.len(), 1, "transcribed, never 'Sign in'");
+    }
+
+    #[tokio::test]
+    async fn a_mic_glitch_after_the_words_came_back_keeps_them_and_sends_the_chunk_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.path().join("db.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let session = runtime
+            .create_note("Meeting".into())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .summary
+            .id;
+        let transcript: Arc<str> = "transcript-glitch".into();
+        let (row, owner) = (transcript.clone(), session.clone());
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "INSERT INTO transcripts (id, session_id, started_at_ms) VALUES (?, ?, 1000)"
+                            .into(),
+                        vec![json!(row), json!(owner)],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(())
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let store = TranscriptStore(runtime.clone());
+
+        let recovery = Recovery::default();
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(Glitching(recovery.clone()))
+            .mount(&server)
+            .await;
+
+        // One second of speech-like tone, so it isn't trimmed away as silence.
+        let session_dir = dir.path().join("session");
+        std::fs::create_dir_all(session_dir.join("audio-recovery")).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let path = session_dir.join("audio-recovery").join("1000-0-1000-0.mp3");
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..16_000 {
+            let t = i as f32 / 16_000.0;
+            let sample = 8000.0 * (t * 220.0 * std::f32::consts::TAU).sin();
+            writer.write_sample(sample as i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let chunk = list_recovery_chunks_after(&session_dir, None)
+            .unwrap()
+            .remove(0);
+
+        let base_url = format!("{}/v1", server.uri());
+        let resolver: RecoveryResolver = Arc::new(move |session, path| {
+            let base_url = base_url.clone();
+            Box::pin(async move {
+                Ok(BatchParams {
+                    session_id: session.0.to_string(),
+                    provider: takeaway_listener2_core::BatchProvider::Deepgram,
+                    file_path: path.to_string_lossy().into_owned(),
+                    model: Some("nova-3".into()),
+                    base_url,
+                    api_key: "fixture-key".into(),
+                    languages: Vec::new(),
+                    keywords: Vec::new(),
+                    num_speakers: None,
+                    min_speakers: None,
+                    max_speakers: None,
+                    known_speakers: Vec::new(),
+                })
+            })
+        });
+        recovery
+            .repair(
+                &store,
+                session,
+                transcript.clone(),
+                chunk,
+                vec![Interval {
+                    start: 0,
+                    end: 1000,
+                }],
+                &resolver,
+            )
+            .await
+            .unwrap();
+        let words = store
+            .snapshot(transcript)
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .words;
+        assert_eq!(words.len(), 1, "the paid-for words are kept");
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "sent once"
+        );
+        assert!(
+            !path.exists(),
+            "the chunk is done, never queued to send again"
+        );
     }
 }

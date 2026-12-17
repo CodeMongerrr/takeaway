@@ -24,6 +24,13 @@ pub(in crate::batch) fn temporary_audio_directory(
     }
 }
 
+/// The number of channels a recording has, when it can be read.
+pub(super) fn audio_channels(file_path: &str) -> Option<u16> {
+    takeaway_audio_utils::source_from_path(file_path)
+        .ok()
+        .map(|source| u16::from(source.channels()))
+}
+
 pub(super) fn audio_duration(file_path: &str) -> Option<Duration> {
     takeaway_audio_utils::source_from_path(file_path)
         .ok()

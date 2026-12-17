@@ -23,6 +23,7 @@ use consolidate::consolidate_hosted_speakers;
 pub use diarize::KnownSpeaker;
 use diarize::apply_local_diarization;
 use progressive::run_progressive_batch_session;
+pub use simple::{FRESH_TOKEN, RETRANSCRIBE, TokenSource};
 use simple::{run_apple_speech_batch, run_direct_batch_for_adapter_kind, run_soniqo_batch};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, strum::Display, strum::EnumString)]
@@ -585,7 +586,8 @@ mod tests {
             }
         });
 
-        let app = axum::Router::new().fallback(move || {
+        // Reads the upload whole, as a server does, so the client never writes into a closed socket.
+        let app = axum::Router::new().fallback(move |_upload: axum::body::Bytes| {
             let body = deepgram_body.clone();
             async move { axum::Json(body) }
         });

@@ -5386,6 +5386,7 @@ dependencies = [
  "reqwest-middleware",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "speech-client",
  "speech-interface",
  "strum 0.28.0",

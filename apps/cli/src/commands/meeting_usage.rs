@@ -54,7 +54,7 @@ pub async fn read(db: &takeaway_db_core::Db, from_ms: i64, until_ms: i64) -> Res
         ));
     }
     let mut tx = db.pool().begin().await.map_err(|_| failure())?;
-    let settings = list_usage_setting_rows(&mut tx)
+    let settings = list_usage_setting_rows(&mut tx, from_ms, until_ms)
         .await
         .map_err(|_| failure())?;
     let candidates = list_unmeasured_session_candidates(&mut tx, from_ms, until_ms)
@@ -183,6 +183,37 @@ mod tests {
                 && !text.contains("private-pending-id")
         );
         assert!(read(&db, until, from).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn usage_still_reads_a_day_after_500_days_of_captures() {
+        let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
+        takeaway_db_app::prepare_schema(&db).await.unwrap();
+        // A managed recorder at 20 captures a day: past the 20,000 row limit in about 500 days.
+        let first = 1_750_000_000_000_i64;
+        let from = first + 501 * 86_400_000;
+        let until = from + 86_400_000;
+        let mut tx = db.pool().begin().await.unwrap();
+        for i in 0..=takeaway_db_app::USAGE_METADATA_LIMIT as i64 {
+            let start = first + i * 2_160_000;
+            let usage = serde_json::json!({"version":1,"sessionId":format!("m{i}"),"transcriptId":"t","startedAtMs":start,"stoppedAtMs":start+60000});
+            sqlx::query("INSERT INTO app_settings(id,value_json) VALUES(?,?)")
+                .bind(format!("capture_usage:m{i}:t"))
+                .bind(usage.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        let usage = serde_json::json!({"version":1,"sessionId":"today","transcriptId":"t","startedAtMs":from+1000,"stoppedAtMs":from+61000});
+        sqlx::query("INSERT INTO app_settings(id,value_json) VALUES('capture_usage:today:t',?)")
+            .bind(usage.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let json = serde_json::to_value(read(&db, from, until).await.unwrap()).unwrap();
+        assert_eq!(json["coverage"]["measured_captures"], 1);
+        assert_eq!(json["intervals"][0]["started_at_ms"], from + 1000);
     }
 
     #[tokio::test]

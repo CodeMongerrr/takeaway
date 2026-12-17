@@ -182,9 +182,27 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     cancellation: cancellation.clone(),
                     progress,
                 });
+                // Each hosted segment asks for its own token, as the first one only lives minutes.
+                let fresh: takeaway_listener2_core::TokenSource = {
+                    let services = services.clone();
+                    Arc::new(move || {
+                        let services = services.clone();
+                        Box::pin(async move {
+                            let request = crate::dictation::transcribe::Request {
+                                preferences: config::preferences(&services.runtime).await.ok()?,
+                            };
+                            crate::dictation::transcribe::target(&services, &request)
+                                .await
+                                .ok()
+                                .map(|target| target.api_key)
+                        })
+                    })
+                };
+                let run =
+                    takeaway_listener2_core::FRESH_TOKEN.scope(fresh, run_batch(batch, params));
                 let output = tokio::select! {
                     _ = cancellation.cancelled() => return Err(ServiceError::Cancelled),
-                    result = run_batch(batch, params) => result.map_err(failure)?,
+                    result = run => result.map_err(super::hosted::transcription_failure)?,
                 };
                 Ok(Transcription {
                     response: output.response,
@@ -1484,7 +1502,18 @@ impl Uploads {
                     move |host, session, updates, cancellation| {
                         Box::pin(async move {
                             let _lease = host.activities.acquire(session.clone())?;
-                            transcribe_and_retain(&host, session, audio, updates, cancellation)
+                            // The person asked for a new transcript: the hosted API bills it as new work.
+                            takeaway_listener2_core::RETRANSCRIBE
+                                .scope(
+                                    true,
+                                    transcribe_and_retain(
+                                        &host,
+                                        session,
+                                        audio,
+                                        updates,
+                                        cancellation,
+                                    ),
+                                )
                                 .await
                         })
                     },
