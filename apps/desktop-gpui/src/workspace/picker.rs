@@ -125,6 +125,8 @@ pub struct NotePicker {
     /// The list to store at quit. Writing app_settings on every open re-ran the open note's
     /// transcript query (which reads app_settings) right after it loaded.
     unsaved: Arc<Mutex<Option<Vec<SessionId>>>>,
+    /// Whether the quit flush is registered: only possible once the runtime is ready.
+    attached: bool,
     active: Option<SessionId>,
     rows: Vec<Row>,
     selected: Option<usize>,
@@ -152,39 +154,7 @@ impl Focusable for NotePicker {
 
 impl NotePicker {
     pub fn new(runtime: RuntimeHandle, cx: &mut Context<Self>) -> Self {
-        // shortcut: a crash loses the notes opened since launch from the recents list; flush on
-        // dismiss too if that is ever reported.
         let unsaved = Arc::new(Mutex::new(None::<Vec<SessionId>>));
-        // The flush phase runs after the database queue has drained and closed, but before the
-        // pool closes: it writes straight through a Services clone, taken now.
-        let services = Arc::new(Mutex::new(None::<desktop_runtime::Services>));
-        if let Ok(reply) = runtime.service(|services| async move { Ok(services) }) {
-            let slot = services.clone();
-            cx.background_spawn(async move {
-                if let Ok(services) = reply.receive().await {
-                    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(services);
-                }
-            })
-            .detach();
-        }
-        let pending = unsaved.clone();
-        if let Ok(registered) = runtime.register_flush(Box::new(move || {
-            Box::pin(async move {
-                let recent = pending.lock().unwrap_or_else(|p| p.into_inner()).take();
-                let services = services.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                match (recent, services) {
-                    (Some(recent), Some(services)) => write_recent(services, recent).await,
-                    _ => Ok(()),
-                }
-            })
-        })) {
-            cx.background_spawn(async move {
-                if let Err(error) = registered.receive().await {
-                    tracing::warn!(%error, "recently opened notes will not be saved at quit");
-                }
-            })
-            .detach();
-        }
         let placeholder = crate::i18n::t("Search notes and pages...", cx);
         let input = cx.new(|cx| {
             TextInput::new(placeholder, cx)
@@ -211,6 +181,7 @@ impl NotePicker {
             recent: VecDeque::new(),
             restored: false,
             unsaved,
+            attached: false,
             active: None,
             rows: Vec::new(),
             selected: None,
@@ -260,6 +231,7 @@ impl NotePicker {
 
     /// Reads the notes and, the first time, the stored recently opened notes.
     pub fn load(&mut self, cx: &mut Context<Self>) {
+        self.attach(cx);
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         let generation = self.generation.advance();
@@ -351,7 +323,56 @@ impl NotePicker {
         .detach();
     }
 
-    /// Stored once, at quit, by the flush registered in `new`.
+    /// Registers the quit flush that stores the recents list. The picker is built before the
+    /// runtime is ready, when both calls answer Busy, so this runs from `load`, which the shell
+    /// first calls once the runtime is ready.
+    /// shortcut: a crash loses the notes opened since launch from the recents list.
+    fn attach(&mut self, cx: &mut Context<Self>) {
+        if self.attached {
+            return;
+        }
+        // The flush phase runs after the database queue has drained and closed, but before the
+        // pool closes: it writes straight through a Services clone, taken now.
+        let services = match self.runtime.service(|services| async move { Ok(services) }) {
+            Ok(reply) => reply,
+            Err(error) => {
+                tracing::warn!(%error, "recently opened notes can't be saved at quit yet");
+                return;
+            }
+        };
+        let (slot, pending) = (Arc::new(Mutex::new(None)), self.unsaved.clone());
+        let flush_slot = slot.clone();
+        let registered = self.runtime.register_flush(Box::new(move || {
+            Box::pin(async move {
+                let recent = pending.lock().unwrap_or_else(|p| p.into_inner()).take();
+                let services = flush_slot.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                match (recent, services) {
+                    (Some(recent), Some(services)) => write_recent(services, recent).await,
+                    _ => Ok(()),
+                }
+            })
+        }));
+        let registered = match registered {
+            Ok(reply) => reply,
+            Err(error) => {
+                tracing::warn!(%error, "recently opened notes can't be saved at quit yet");
+                return;
+            }
+        };
+        self.attached = true;
+        cx.background_spawn(async move {
+            match services.receive().await {
+                Ok(services) => *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(services),
+                Err(error) => tracing::warn!(%error, "recently opened notes will not be saved at quit"),
+            }
+            if let Err(error) = registered.receive().await {
+                tracing::warn!(%error, "recently opened notes will not be saved at quit");
+            }
+        })
+        .detach();
+    }
+
+    /// Stored once, at quit, by the flush `attach` registers.
     fn save_recent(&self, _: &mut Context<Self>) {
         *self.unsaved.lock().unwrap_or_else(|p| p.into_inner()) =
             Some(self.recent.iter().cloned().collect());
@@ -781,6 +802,9 @@ pub(super) fn load_recent(
     })
 }
 
+/// The quit flush writes through `write_recent`; this is the same write through the handle, for
+/// tests that store a list directly.
+#[cfg(test)]
 pub(super) fn save_recent(
     runtime: &RuntimeHandle,
     recent: Vec<SessionId>,
@@ -980,8 +1004,12 @@ mod tests {
             database: directory.path().join("library.sqlite"),
         })
         .unwrap();
-        futures::executor::block_on(ready.receive()).unwrap();
+        // As in the app, the window builds the picker while the runtime is still starting.
+        assert!(matches!(*runtime.state().borrow(), desktop_runtime::RuntimeState::Starting));
         let picker = cx.new(|cx| NotePicker::new(runtime.clone(), cx));
+        futures::executor::block_on(ready.receive()).unwrap();
+        // The shell's ready callback.
+        picker.update(cx, |picker, cx| picker.load(cx));
         cx.run_until_parked();
         picker.update(cx, |picker, cx| {
             picker.restored = true;
