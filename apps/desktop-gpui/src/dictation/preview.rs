@@ -110,7 +110,6 @@ async fn run(
     }
     let model = config.params.model.as_deref();
     match config.provider.as_str() {
-        "takeaway" => listen::<TakeawayAdapter>(config, receiver, updates).await,
         "deepgram" if model.is_some_and(DeepgramFluxAdapter::is_model) => {
             listen::<DeepgramFluxAdapter>(config, receiver, updates).await
         }
@@ -156,9 +155,6 @@ async fn listen<A: RealtimeSttAdapter>(
         .api_base(config.base_url)
         .api_key(config.api_key)
         .params(config.params);
-    if config.provider == "takeaway" {
-        builder = builder.extra_header("x-device-fingerprint", takeaway_host::fingerprint());
-    }
     let client = builder.build_single().await.map_err(|_| ())?;
     let (ended_tx, mut ended_rx) = tokio::sync::oneshot::channel();
     let mut ended_tx = Some(ended_tx);
@@ -295,6 +291,25 @@ mod tests {
             Some(Update::Transcript { text, partial }) => (text, partial),
             other => panic!("expected a transcript, got {other:?}"),
         }
+    }
+
+    /// Hosted transcription has no live route: a preview for it ends at once, without opening a
+    /// connection, and dictation goes on to its own transcription as always.
+    #[tokio::test]
+    async fn a_hosted_preview_opens_no_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = PreviewConfig {
+            provider: "takeaway".into(),
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            api_key: "token".into(),
+            params: ListenParams::default(),
+        };
+        let (_sender, receiver) = mpsc::channel(1);
+        let updates: Updates = std::sync::Arc::new(|_| {});
+        assert!(run(config, receiver, &updates).await.is_err());
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "no connection was opened");
     }
 
     #[test]
