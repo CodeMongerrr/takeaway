@@ -32,6 +32,7 @@ export const flatten = (v: unknown): string[] =>
 // A wrangler *.local.jsonc is a whole config. Only what its committed *.example.jsonc lacks is
 // an account value, less the public token audience, model choice and endpoint.
 const PUBLIC_KEYS = new Set(['AUDIENCE', 'LLM_MODEL', 'LLM_BASE_URL']);
+const CRON = /^[\d*/,\- ]+$/;
 export const accountValues = (path: string): string[] => {
   const walk = (v: unknown, key = ''): string[] =>
     typeof v === 'string' ? (PUBLIC_KEYS.has(key) ? [] : [v]) : v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => walk(x, k)) : [];
@@ -39,5 +40,6 @@ export const accountValues = (path: string): string[] => {
   if (!path.endsWith('.jsonc')) return flatten(JSON.parse(text));
   const example = path.replace(/\.local\.jsonc$/, '.example.jsonc');
   const known = existsSync(example) ? readFileSync(example, 'utf8') : '';
-  return walk(parseJsonc(text)).filter((v) => !known.includes(JSON.stringify(v)));
+  // A cron schedule ("0 * * * *") names no account, and matches inside any other schedule.
+  return walk(parseJsonc(text)).filter((v) => !known.includes(JSON.stringify(v)) && !CRON.test(v));
 };

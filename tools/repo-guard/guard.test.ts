@@ -117,3 +117,11 @@ test('reserved .example and .test addresses are not findings', () => {
   const result = guard(dir, '--no-local-values');
   assert.equal(result.status, 0, result.stdout);
 });
+
+test('a cron schedule in a local wrangler config is not an account value', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-cron-'));
+  writeFileSync(join(dir, 'wrangler.staging.example.jsonc'), '{ "name": "x" }');
+  const local = join(dir, 'wrangler.staging.local.jsonc');
+  writeFileSync(local, '{ "name": "x", "account_id": "a1b2c3d4e5f6a7b8", "triggers": { "crons": ["0 * * * *", "*/15 2-4 * * 1,3"] } }');
+  assert.deepEqual(accountValues(local), ['a1b2c3d4e5f6a7b8']);
+});
