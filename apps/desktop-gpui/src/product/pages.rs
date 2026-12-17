@@ -1779,24 +1779,24 @@ impl PreferencesView {
                             &colors,
                         )
                     })
-                    .child(self.switch_row(
-                        "telemetry_consent",
-                        i18n::t_resolved("Share usage data", cx),
-                        None,
-                        true,
-                        &colors,
-                        cx,
-                    ))
-                    .child(
-                        self.switch_row(
-                            "crash_reporting_consent",
-                            i18n::t_resolved("Share error reports", cx),
-                            crate::telemetry::is_test_build()
-                                .then(|| i18n::t("This test build always sends them.", cx)),
-                            true,
-                            &colors,
-                            cx,
-                        ),
+                    .children(
+                        consent_rows(
+                            crate::telemetry::can_share_usage(),
+                            crate::telemetry::can_send_reports(),
+                            crate::telemetry::is_test_build(),
+                        )
+                        .into_iter()
+                        .map(|(key, label, note)| {
+                            self.switch_row(
+                                key,
+                                i18n::t_resolved(label, cx),
+                                note.map(|note| i18n::t(note, cx)),
+                                true,
+                                &colors,
+                                cx,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
                     ),
             )
             .child(self.report_a_problem(&colors, cx))
@@ -2565,6 +2565,27 @@ impl PreferencesView {
     }
 }
 
+/// Privacy's consent switches as (setting, label, note). Each shows only when this build can act
+/// on it: usage data needs a PostHog key, error reports a reporting address.
+fn consent_rows(
+    usage: bool,
+    reports: bool,
+    test_build: bool,
+) -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+    let mut rows = Vec::new();
+    if usage {
+        rows.push(("telemetry_consent", "Share usage data", None));
+    }
+    if reports {
+        rows.push((
+            "crash_reporting_consent",
+            "Share error reports",
+            test_build.then_some("This test build always sends them."),
+        ));
+    }
+    rows
+}
+
 fn shortcut_chip(label: String, colors: &Theme) -> Div {
     div()
         .px(px(6.))
@@ -2771,6 +2792,32 @@ fn known_app_name(id: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyless_build_shows_no_consent_switches() {
+        // Tests build with no PostHog key and start no reporting client.
+        assert!(
+            consent_rows(
+                crate::telemetry::can_share_usage(),
+                crate::telemetry::can_send_reports(),
+                true,
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            consent_rows(true, false, true),
+            [("telemetry_consent", "Share usage data", None)]
+        );
+        assert_eq!(
+            consent_rows(false, true, true),
+            [(
+                "crash_reporting_consent",
+                "Share error reports",
+                Some("This test build always sends them.")
+            )]
+        );
+        assert_eq!(consent_rows(false, true, false)[0].2, None);
+    }
 
     #[test]
     fn dictionary_terms_normalize() {

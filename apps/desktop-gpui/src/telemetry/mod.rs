@@ -145,6 +145,11 @@ pub fn can_send_reports() -> bool {
     sentry::can_send()
 }
 
+/// Whether this build can send usage data at all. Builds without a PostHog key can't.
+pub fn can_share_usage() -> bool {
+    analytics::posthog_key().is_some()
+}
+
 pub const SUPPORT_EMAIL: &str = "support@takeaway.theconveniencestore.ai";
 
 /// The app and system lines a report or support email carries.

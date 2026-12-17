@@ -190,7 +190,6 @@ pub const PAGES: &[Page] = &[
         "product/ShieldCheckIcon.svg",
         &[
             "Lock app",
-            "Share usage data",
             "Send sanitized crash and error reports to help improve Takeaway.",
         ],
     ),
@@ -294,6 +293,8 @@ mod tests {
         assert_eq!(found(" 24-HOUR "), ["appearance"]);
         assert_eq!(found("api key"), ["transcription", "intelligence"]);
         assert_eq!(found("advanced lock"), ["privacy"]);
+        // Keywords are static and keyless builds hide the usage data switch.
+        assert!(!found("usage data").contains(&"privacy"));
         assert_eq!(
             found("microphone"),
             ["notifications", "dictation", "meetings", "permissions"]

@@ -145,7 +145,7 @@ pub(super) fn init(channel: Option<Channel>, root: &Path) {
         return;
     };
     let mut builder = AnalyticsClientBuilder::default();
-    if let Some(key) = option_env!("POSTHOG_API_KEY").filter(|key| key.starts_with("phc_")) {
+    if let Some(key) = posthog_key() {
         builder = builder.with_posthog(key);
     }
     let core = AnalyticsCore::new(
@@ -931,4 +931,9 @@ mod tests {
         assert!(marker.exists());
         assert!(!core.track_first_open_if_needed());
     }
+}
+
+/// The PostHog key compiled into this build, if any. Without one, usage data goes nowhere.
+pub(super) fn posthog_key() -> Option<&'static str> {
+    option_env!("POSTHOG_API_KEY").filter(|key| key.starts_with("phc_"))
 }
