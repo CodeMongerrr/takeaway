@@ -35,7 +35,8 @@ pub fn limit_message(error: &str) -> Option<String> {
     if error.contains("trial_paused") {
         return Some(TRIAL_PAUSED.into());
     }
-    // Both pauses end at the next UTC midnight, which the Worker's Retry-After counts down to.
+    // The two shared pools, all trials and the whole app, reopen at the next UTC midnight.
+    // There is no per-person daily ceiling (contract v0.31), so no pause is ever this person's.
     let until = || {
         let midnight = (chrono::Utc::now().date_naive() + chrono::Days::new(1))
             .and_time(chrono::NaiveTime::MIN)
@@ -51,10 +52,6 @@ pub fn limit_message(error: &str) -> Option<String> {
             "Takeaway is paused for everyone until {}. It isn't anything you did.",
             until()
         ));
-    }
-    // This person's hidden spend ceiling: never an amount, never a plan limit.
-    if error.contains("paused until tomorrow") {
-        return Some(format!("Takeaway is temporarily paused until {}.", until()));
     }
     if error.contains("503") && (error.contains("unavailable") || error.contains("busy")) {
         return Some(UNAVAILABLE.into());
@@ -567,18 +564,13 @@ mod tests {
     #[test]
     fn a_hosted_pause_or_outage_reads_as_a_sentence() {
         use super::{TRIAL_PAUSED, UNAVAILABLE, limit_message};
-        for paused in [
-            r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#,
-            "Provider returned HTTP 503. hosted AI is paused until tomorrow, or use your own key",
-        ] {
-            let shown = limit_message(paused).unwrap();
-            assert!(
-                shown.starts_with("Takeaway is temporarily paused until "),
-                "{shown}"
-            );
-            assert!(!shown.contains("plan") && !shown.contains('$'), "{shown}");
-            assert_eq!(limit_message(&shown), None);
-        }
+        // Contract v0.31 has no per-person daily pause, so its old wording gets no sentence.
+        assert_eq!(
+            limit_message(
+                r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#
+            ),
+            None
+        );
         let everyone = r#"Provider returned HTTP 503. {"error":"app_paused","resetsAt":"2026-12-14T00:00:00.000Z"}"#;
         let shown = limit_message(everyone).unwrap();
         assert!(

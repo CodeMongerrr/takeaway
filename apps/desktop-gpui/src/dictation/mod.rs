@@ -1757,13 +1757,13 @@ mod tests {
     }
 
     #[test]
-    fn a_hosted_pause_reads_as_temporarily_paused() {
-        let body = "hosted transcription is paused until tomorrow, or use your own key";
+    fn an_app_wide_pause_says_until_when() {
+        let body = r#"{"error":"app_paused"}"#;
         let shown = message(&failed(format!(
             "UnexpectedStatus {{ status: 503, body: {body:?} }}"
         )));
         assert!(
-            shown.starts_with("Takeaway is temporarily paused until "),
+            shown.starts_with("Takeaway is paused for everyone until "),
             "{shown}"
         );
     }

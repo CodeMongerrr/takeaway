@@ -3991,7 +3991,7 @@ fn transcription_retries_back_off_and_wait_as_long_as_the_service_asks() {
     );
     assert_eq!(backoff.after(Some(&busy)).as_secs(), 60);
     let paused = super::model::failure(
-        r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#,
+        r#"UnexpectedStatus { status: 503, body: "{\"error\":\"app_paused\"}" }"#,
     );
     let until_midnight = backoff.after(Some(&paused)).as_secs();
     assert!((1..=86_400).contains(&until_midnight));

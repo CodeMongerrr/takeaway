@@ -1394,8 +1394,8 @@ mod tests {
             crate::product::account::PLAN_LIMIT
         );
         assert!(
-            shown("Provider returned HTTP 503. hosted AI is paused until tomorrow, or use your own key")
-                .starts_with("Takeaway is temporarily paused until ")
+            shown(r#"Provider returned HTTP 503. {"error":"app_paused"}"#)
+                .starts_with("Takeaway is paused for everyone until ")
         );
     }
 

@@ -1130,7 +1130,7 @@ mod callback_tests {
             assert_eq!(error(&state), None);
         }
 
-        let paused = r#"UnexpectedStatus { status: 503, body: "hosted transcription is paused until tomorrow, or use your own key" }"#;
+        let paused = r#"UnexpectedStatus { status: 503, body: "{\"error\":\"app_paused\"}" }"#;
         record_repair_result(&state, &capture, Err(failure(paused)), &mut shown);
         assert_eq!(error(&state).as_deref(), Some(paused));
         record_repair_result(&state, &capture, Ok(()), &mut shown);
