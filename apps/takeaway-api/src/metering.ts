@@ -203,17 +203,17 @@ export function refusedResponse(
   pool: Pool = "transcribe_seconds",
 ): Response {
   const ai = pool === "ai_tokens";
-  // A paused day ends at the next UTC midnight.
+  // The trial pool's day ends at the next UTC midnight.
   const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
   const untilMidnight = {
     "Retry-After": String(Math.ceil((midnight - Date.now()) / 1000)),
   };
-  // No plan has a daily limit (owner's rule). Platform's own daily pool (its trial and spend
-  // guard) running out is answered as the apps' busy-today (a trial) or paused, never as hours.
+  // No plan has a daily limit (owner's rule), and no person is paused for the day (v0.31). A
+  // daily refusal from an older Platform is answered as the trial pool's on a trial, else busy.
   let reason = refused.reason;
   if ((reason as string) === "daily_limit") {
     const tier = refused.allowance?.trial?.tier;
-    reason = tier && tier !== "none" ? "trial_paused" : "paused";
+    reason = tier && tier !== "none" ? "trial_paused" : "app_paused";
     console.error(`platform sent a daily_limit refusal; answered as ${reason}`);
   }
   switch (reason) {
@@ -233,17 +233,18 @@ export function refusedResponse(
         },
         { status: 402 },
       );
-    case "paused": {
-      const message = `hosted ${ai ? "AI" : "transcription"} is paused until tomorrow, or use your own key`;
-      return ai
-        ? new Response(message, { status: 503, headers: untilMidnight })
-        : transcriptionError("paused", 503, message, {
-            headers: untilMidnight,
-          });
-    }
+    // Platform's backstop on the whole app's spend: busy, not the person's doing, never a limit
+    // or a plan to buy. An older Platform's personal pause is answered the same way.
     case "app_paused":
+    case "paused": {
+      const message = `${ai ? "the model" : "transcription"} is busy, try again shortly`;
+      const headers = { "Retry-After": "60" };
+      return ai
+        ? new Response(message, { status: 503, headers })
+        : transcriptionError("provider_down", 503, message, { headers });
+    }
     case "trial_paused":
-      // Everyone's, not this person's: the apps say so, with the time it ends.
+      // Every trial's pool for today: the apps say so, with the time it ends.
       return Response.json(
         {
           error: reason,

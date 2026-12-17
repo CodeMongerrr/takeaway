@@ -408,7 +408,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Platform paused the whole app, or every trial: a 503 the apps can tell apart, until the next UTC midnight. */
+/**
+ * Platform's backstop on the whole app's spend (v0.31): a plain busy, try again shortly. Never a
+ * pause, a day, a limit or a plan to buy.
+ */
+function expectBusy(res: Response, text: string, ai = false) {
+  expect(res.status).toBe(503);
+  expect(res.headers.get("Retry-After")).toBe("60");
+  expect(text).toMatch(/busy, try again shortly/);
+  expect(text).not.toMatch(
+    /paus|tomorrow|today|daily|limit|plan|checkout|midnight/i,
+  );
+  if (!ai) expect(JSON.parse(text)).toMatchObject({ kind: "provider_down" });
+}
+
+/** Every trial's pool for today is spent: a 503 the apps can tell apart, until the next UTC midnight. */
 function expectAppPaused(res: Response, body: unknown, error = "app_paused") {
   const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
   expect(res.status).toBe(503);
@@ -1331,11 +1345,11 @@ describe("no daily limits (owner's rule)", () => {
       const text = await res.text();
       expect(text).not.toMatch(/daily/i);
     }
-    // Platform's own daily pool running out: busy today on a trial, paused otherwise, never
+    // Platform's own daily pool running out: busy today on a trial, plain busy otherwise, never
     // hours. Logged for us.
     const onTrial = { ...light, plan: "none", trial: { tier: "full" } };
     for (const [allowance, error] of [
-      [light, "paused"],
+      [light, "app_paused"],
       [onTrial, "trial_paused"],
     ] as const) {
       for (const pool of ["transcribe_seconds", "ai_tokens"] as const) {
@@ -1348,9 +1362,7 @@ describe("no daily limits (owner's rule)", () => {
         expect(text).not.toMatch(/out_of_hours|limit_reached|daily/);
         if (error === "trial_paused")
           expect(JSON.parse(text)).toMatchObject({ error: "trial_paused" });
-        else if (pool === "transcribe_seconds")
-          expect(JSON.parse(text)).toMatchObject({ kind: "paused" });
-        else expect(text).toContain("paused");
+        else expectBusy(res, text, pool === "ai_tokens");
       }
       expect(log).toHaveBeenCalledWith(
         `platform sent a daily_limit refusal; answered as ${error}`,
@@ -1457,7 +1469,8 @@ describe("admitWork", () => {
         });
       if (status === 503)
         expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
-      if (reason === "app_paused") expectAppPaused(res, await res.json());
+      if (reason === "app_paused" || reason === "paused")
+        expectBusy(res, await res.text());
       if (reason === "trial_paused")
         expectAppPaused(res, await res.json(), "trial_paused");
     }
@@ -1827,7 +1840,8 @@ describe("generate", () => {
       }
       if (reason === "unavailable")
         expect(res.headers.get("Retry-After")).toBe("60");
-      if (reason === "app_paused") expectAppPaused(res, JSON.parse(text));
+      if (reason === "app_paused" || reason === "paused")
+        expectBusy(res, text, true);
       if (reason === "trial_paused")
         expectAppPaused(res, JSON.parse(text), "trial_paused");
     }
@@ -2963,8 +2977,9 @@ describe("the app and server contract (contract/transcription.json)", () => {
     for (const [reason, pair] of [
       ["rate_limited", "429 rate_limited"],
       ["unavailable", "503 provider_down"],
-      ["paused", "503 paused"],
-      ["app_paused", "503 paused"],
+      ["paused", "503 provider_down"],
+      ["app_paused", "503 provider_down"],
+      ["trial_paused", "503 paused"],
       ["no_route", "503 no_route"],
     ]) {
       await platform.setAdmit(`usr_c_${reason}`, { ok: false, reason });
@@ -4389,7 +4404,7 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
     "new key with no plan": [402, "out_of_hours"],
     "too many calls": [429, "rate_limited"],
     "no route for the model": [503, "no_route"],
-    "paused at the spend ceiling": [503, "paused"],
+    "paused at the spend ceiling": [503, "provider_down"],
     "signed out": [401, undefined],
     "new try of a failed piece, after the plan ended": [202, undefined],
     "a second new try of the same failed try": [402, "out_of_hours"],
@@ -4434,14 +4449,14 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
     }
   });
 
-  it("answer Platform's daily pool running out as busy or paused, never as hours", async () => {
+  it("answer Platform's daily pool running out as busy, never as hours", async () => {
     fakeSoniox(60);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const noPlan = admitFixture.cases.find(
       (c) => c.name === "new key with no plan",
     )!.response as Record<string, any>;
     for (const [trial, error] of [
-      [undefined, "paused"],
+      [undefined, "app_paused"],
       [{ tier: "full" }, "trial_paused"],
     ] as const) {
       const userId = `usr_fixture_daily_${error}`;
@@ -4452,7 +4467,7 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
       });
       expect(res.status, error).toBe(503);
       const body = (await res.json()) as Record<string, unknown>;
-      expect(body.kind, error).toBe("paused");
+      expect(body.kind, error).toBe(trial ? "paused" : "provider_down");
       if (trial) expect(body.error).toBe("trial_paused");
       expect(JSON.stringify(body)).not.toMatch(/daily|out_of_hours|limit/);
     }

@@ -269,8 +269,8 @@ export interface Work {
 export interface Refused {
   ok: false;
   /**
-   * `paused`: hosted work is stopped for this person until the next UTC day.
-   * `app_paused`: it is stopped for everyone in the app until then. Not their doing.
+   * `paused`: no longer sent (v0.31, no daily limits); kept so an older Platform is still read.
+   * `app_paused`: Platform's backstop on the whole app's spend. Not their doing.
    * `trial_paused`: today's pool for every trial is spent until then. Paid plans are untouched.
    * `busy`: two of this person's pieces are already held; try again when one finishes.
    * `rate_limited`: too many requests from this person for now (v0.25).
