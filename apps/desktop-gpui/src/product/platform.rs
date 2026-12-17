@@ -45,7 +45,11 @@ const CHECKOUT_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// Refresh this long before the access token runs out.
 const REFRESH_EARLY_SECONDS: u64 = 60;
 /// Longer than one token request can take, so a live holder is always waited out.
-const SESSION_LOCK_WAIT: Duration = Duration::from_secs(45);
+const SESSION_LOCK_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(45)
+};
 const SIGNED_IN_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Takeaway</title>\
 <body style=\"font:16px system-ui;margin:20vh auto;max-width:28em;text-align:center\">\
 <h1 style=\"font-weight:400\">You're signed in.</h1><p>Go back to Takeaway. You can close this tab.</p>";
@@ -566,11 +570,21 @@ impl Platform {
             std::mem::replace(&mut account.stored_sign_in, stored) != stored
         });
         let result = match saved {
-            Some(Ok(saved)) => {
-                self.store
-                    .write(TOKENS_KEY.into(), Zeroizing::new(saved))
-                    .await
-            }
+            // Tried twice: a session saved only in memory makes other processes spend the
+            // replaced token, which ends the session.
+            Some(Ok(saved)) => match self
+                .store
+                .write(TOKENS_KEY.into(), Zeroizing::new(saved.clone()))
+                .await
+            {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    self.store
+                        .write(TOKENS_KEY.into(), Zeroizing::new(saved))
+                        .await
+                }
+            },
             Some(Err(_)) => Err(failure("Takeaway couldn't save your sign-in.")),
             None => self.store.remove(TOKENS_KEY.into()).await,
         };
@@ -658,7 +672,13 @@ impl Platform {
         }
         // Other processes of this channel share the stored session: refresh one at a time, and
         // take up a session another one already renewed instead of spending its old token.
-        let _session = self.session_lock().await;
+        let session = self.session_lock().await;
+        // Never refresh without the lock: the platform ends the whole session when a replaced
+        // refresh token comes back (it reads as stolen), so waiting is safer than racing.
+        if session.is_none() && self.config.session_lock.is_some() {
+            return Err(failure(crate::product::account::UNAVAILABLE));
+        }
+        let _session = session;
         if let Ok(Some(stored)) = self.stored().await
             && stored.refresh_token != *self.in_store_slot()
         {
@@ -2324,6 +2344,31 @@ mod tests {
         assert_eq!(held(&staying).await, rotating.current());
         assert!(!store.2.load(Ordering::SeqCst));
         assert!(staying.account().stored_sign_in);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_never_runs_without_the_session_lock() {
+        let server = MockServer::start().await;
+        let rotating = Rotating::mount(&server).await;
+        let store = Arc::new(MemoryStore::default());
+        expired_session(&store, 1);
+        let lock = tempfile::tempdir().unwrap();
+        let (waiting, _) = two_processes(&server, &store, lock.path()).await;
+        // Another process holds the lock past the wait.
+        let holder = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock.path().join("platform-session.lock"))
+            .unwrap();
+        holder.try_lock().unwrap();
+        let error = waiting.access_token().await.unwrap_err().to_string();
+        assert!(!error.starts_with("Sign in"), "{error}");
+        assert_eq!(rotating.current(), Some("r1".into()), "r1 was never spent");
+        // Once the lock is free, the refresh goes ahead.
+        drop(holder);
+        waiting.access_token().await.unwrap();
+        assert_ne!(rotating.current(), Some("r1".into()));
     }
 
     #[tokio::test]
