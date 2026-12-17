@@ -23,6 +23,8 @@ export type AlertKind =
   | "rerun_cap"
   /** Platform wouldn't cover a free re-run inside its key memory: past its 60-piece ceiling. */
   | "rerun_not_covered"
+  /** The Worker crashed, answered a 5xx it didn't plan, or its cron or kept-alive work failed. */
+  | "worker_error"
   /** A bill or zero report still unsent after 10 days: given up, since Platform forgets usage ids at 15. */
   | "send_given_up";
 

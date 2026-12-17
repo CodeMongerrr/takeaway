@@ -18,6 +18,7 @@ import {
   verifyAccessToken,
   type Refused,
 } from "./platform";
+import { alertOnErrors } from "./errors";
 import { recordRoute, viewPiece } from "./recordings";
 import { sonioxCallback, sweepSoniox } from "./soniox";
 import { user } from "./user-state";
@@ -357,7 +358,7 @@ export async function runChecked(route: Route, c: Call): Promise<Response> {
   return route.run(c);
 }
 
-export default {
+export default alertOnErrors({
   async fetch(req, env, ctx): Promise<Response> {
     const path = new URL(req.url).pathname;
     // Soniox's callback carries its own secret, not a person's token.
@@ -394,7 +395,7 @@ export default {
   async scheduled(_controller, env) {
     await sweepSoniox(env);
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env>);
 
 // What tests and wrangler reach through the main module.
 export { UserState } from "./user-state";

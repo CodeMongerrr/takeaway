@@ -4727,3 +4727,84 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
     }
   });
 });
+
+describe("error alerts (O42, Platform's alertOnErrors pattern)", () => {
+  it("tell us of a crash, an unplanned 5xx, a failed cron and failed waitUntil work, with the route and never the request", async () => {
+    const { alertOnErrors, routeOf } = await import("../src/errors");
+    const withAlerts = { ...env, PLATFORM: env.GEN_PLATFORM } as Env;
+    await platform.alerts();
+    const h = alertOnErrors({
+      async fetch(req, _env, ctx) {
+        const path = new URL(req.url).pathname;
+        if (path.startsWith("/boom"))
+          throw new TypeError(
+            `bad thing for sam@example.com ${await req.text()}`,
+          );
+        if (path === "/later")
+          ctx.waitUntil(Promise.reject(new RangeError("sam@example.com")));
+        return new Response(null, {
+          status:
+            path === "/oops"
+              ? 500
+              : path === "/busy"
+                ? 503
+                : path === "/provider"
+                  ? 502
+                  : 200,
+        });
+      },
+      async scheduled() {
+        throw new RangeError("cron");
+      },
+    });
+    const run = async (req: Request) => {
+      const ctx = createExecutionContext();
+      const answer = await Promise.resolve()
+        .then(() => h.fetch(req as never, withAlerts, ctx))
+        .catch((e: unknown) => e);
+      await waitOnExecutionContext(ctx);
+      return answer;
+    };
+    expect(
+      await run(
+        new Request(
+          `${ORIGIN}/boom/usr_abc123/chunk_rec_9?email=sam@example.com`,
+          {
+            method: "POST",
+            body: "secret body",
+          },
+        ),
+      ),
+    ).toBeInstanceOf(TypeError);
+    await run(new Request(`${ORIGIN}/oops`));
+    await run(new Request(`${ORIGIN}/busy`)); // planned 503: quiet
+    await run(new Request(`${ORIGIN}/provider`)); // planned 502: quiet
+    await run(new Request(`${ORIGIN}/fine`));
+    await run(new Request(`${ORIGIN}/later`));
+    const ctx = createExecutionContext();
+    await expect(
+      h.scheduled!(
+        { cron: "*/10 * * * *", scheduledTime: 0, noRetry() {} } as never,
+        withAlerts,
+        ctx,
+      ),
+    ).rejects.toThrow(RangeError);
+    await waitOnExecutionContext(ctx);
+    const raised = await platform.alerts();
+    expect(raised).toEqual([
+      ["worker_error", { where: "POST /boom/:id/:id", error: "TypeError" }],
+      ["worker_error", { where: "GET /oops", status: 500 }],
+      [
+        "worker_error",
+        { where: "GET /later", step: "waitUntil", error: "RangeError" },
+      ],
+      ["worker_error", { where: "cron */10 * * * *", error: "RangeError" }],
+    ]);
+    expect(JSON.stringify(raised)).not.toMatch(
+      /secret body|sam@|usr_abc|chunk_rec|email=/,
+    );
+    expect(
+      routeOf("https://x.test/stt/jobs/chunk_rec-1_abc?meeting_id=m"),
+    ).toBe("/stt/jobs/:id");
+  });
+});
