@@ -42,6 +42,8 @@ That depends on how you transcribe and summarise. See [Models and keys](models.m
 
 **Nothing is kept.** Your notes are written by an AI model we run through trusted cloud providers. Every request asks for zero data retention, so your words are never stored by the provider or used to train any AI.
 
+A lock hides a meeting from Takeaway's chat, search, CLI, MCP server and the assistants you connect. It doesn't encrypt the meeting. The meeting stays in Takeaway's folder on this Mac, where other programs that can read your files can open it.
+
 Takeaway's own chat can't see a locked note, not even its title or folder, until you open it with **View note** or unlock it.
 
 Takeaway needs a free account, even with an on-device model or your own key.
