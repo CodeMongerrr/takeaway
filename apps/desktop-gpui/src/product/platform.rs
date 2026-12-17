@@ -857,11 +857,14 @@ impl Platform {
                     .store(false, std::sync::atomic::Ordering::Relaxed);
             }
             let mut checkout = self.checkout_pending();
-            if checkout
-                .as_ref()
-                .is_some_and(|(_, before)| plan_of(&account) != *before)
-            {
-                *checkout = None;
+            if let Some((_, before)) = checkout.as_mut() {
+                let now = plan_of(&account);
+                // No plan was loaded when checkout opened: this first good read is the baseline.
+                if before.is_none() {
+                    *before = now;
+                } else if now != *before {
+                    *checkout = None;
+                }
             }
             drop(checkout);
             self.account.send_replace(account);
@@ -1883,6 +1886,43 @@ mod tests {
             reads().await,
             paid,
             "once the plan changed, a fresh plan isn't read"
+        );
+    }
+
+    #[tokio::test]
+    async fn checkout_opened_before_the_plan_loaded_keeps_reading_on_return() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "usr_1" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/allowance"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(allowance("trial", "trialing", 108_000)),
+            )
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "a", "expires_at": u64::MAX / 2 }).to_string(),
+        );
+        let platform = platform(&server, store).await;
+        // No plan loaded yet when checkout opens.
+        platform.checkout_opened();
+        platform.refresh_account().await.unwrap();
+        let reads = || async { server.received_requests().await.unwrap().len() };
+        let before = reads().await;
+        platform
+            .refresh_if_older(Duration::from_secs(300))
+            .await
+            .unwrap();
+        assert!(
+            reads().await > before,
+            "the first plan read is the baseline, not a change"
         );
     }
 

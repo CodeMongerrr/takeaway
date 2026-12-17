@@ -133,20 +133,26 @@ async fn watch_checkout(
 }
 
 /// Refreshes every [`PLAN_POLL`] until the plan differs from `before` or [`PLAN_WATCH`] ends.
-/// `refresh` yields the plan after a good refresh. Returns how many refreshes ran.
+/// `refresh` yields the plan after a good refresh. With no plan `before`, the first good read
+/// becomes it. Returns how many refreshes ran.
 async fn watch_plan<
     P: PartialEq,
     W: std::future::Future,
-    R: std::future::Future<Output = Option<P>>,
+    R: std::future::Future<Output = Option<Option<P>>>,
 >(
-    before: P,
+    mut before: Option<P>,
     mut wait: impl FnMut() -> W,
     mut refresh: impl FnMut() -> R,
 ) -> u32 {
     let polls = (PLAN_WATCH.as_secs() / PLAN_POLL.as_secs()) as u32;
     for poll in 1..=polls {
         wait().await;
-        if refresh().await.is_some_and(|plan| plan != before) {
+        let Some(plan) = refresh().await else {
+            continue;
+        };
+        if before.is_none() {
+            before = plan;
+        } else if plan != before {
             return poll;
         }
     }
@@ -506,15 +512,15 @@ mod tests {
         let watch = |changes_at: u32| {
             let mut refreshes = 0;
             block_on(super::watch_plan(
-                "none",
+                Some("none"),
                 || ready(()),
                 || {
                     refreshes += 1;
                     // A failed refresh in the middle keeps watching.
                     ready(match refreshes {
                         2 => None,
-                        n if n >= changes_at => Some("light"),
-                        _ => Some("none"),
+                        n if n >= changes_at => Some(Some("light")),
+                        _ => Some(Some("none")),
                     })
                 },
             ))
@@ -522,6 +528,21 @@ mod tests {
         assert_eq!(watch(3), 3);
         // 3 s apart for 2 minutes, then it stops.
         assert_eq!(watch(u32::MAX), 40);
+    }
+
+    #[test]
+    fn with_no_plan_at_checkout_the_first_read_is_the_baseline() {
+        use futures::{executor::block_on, future::ready};
+        let mut refreshes = 0;
+        let polls = block_on(super::watch_plan(
+            None,
+            || ready(()),
+            || {
+                refreshes += 1;
+                ready(Some(Some(if refreshes >= 4 { "light" } else { "trial" })))
+            },
+        ));
+        assert_eq!(polls, 4);
     }
 
     #[test]
