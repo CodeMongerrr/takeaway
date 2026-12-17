@@ -82,7 +82,7 @@ test('an account value from a local file is caught in a committed file', () => {
 
 test('a hunk header cutting an allowed address short is not an email finding', () => {
   // Git puts the nearest context line in each hunk header, cut at 80 bytes: here mid-domain.
-  const contact = `${'reach_the_team_at_this_address_when_it_breaks'.padEnd(53, '_')} = help@takeaway.theconveniencestore.ai`;
+  const contact = `${'reach_the_team_at_this_address_when_it_breaks'.padEnd(50, '_')} = support@takeaway.theconveniencestore.ai`;
   const body = (last: string) => [contact, ...Array.from({ length: 8 }, (_, i) => `  line ${i}`), last, ''].join('\n');
   const dir = repo({ 'notes.txt': body('  last') });
   writeFileSync(join(dir, 'notes.txt'), body('  changed'));
@@ -90,8 +90,30 @@ test('a hunk header cutting an allowed address short is not an email finding', (
   const header = execFileSync('git', ['log', '-p', '-1'], { cwd: dir, encoding: 'utf8' })
     .split('\n')
     .find((line) => line.startsWith('@@ '));
-  assert.match(header ?? '', /help@takeaway\.th/, 'the fixture must reproduce a cut address');
+  assert.match(header ?? '', /support@takeaway\.th/, 'the fixture must reproduce a cut address');
   assert.doesNotMatch(header ?? '', /theconveniencestore\.ai/);
+  const result = guard(dir, '--no-local-values');
+  assert.equal(result.status, 0, result.stdout);
+});
+
+// Built from parts so this file never holds a personal-looking address itself.
+const PERSONAL = ['jane.doe', 'gmail.com'].join('@');
+
+test('a personal address is caught in the tree and, once removed, in history', () => {
+  const dir = repo({ 'notes.txt': `write to ${PERSONAL}\n` });
+  const inTree = guard(dir, '--no-local-values');
+  assert.notEqual(inTree.status, 0);
+  assert.match(inTree.stdout, /notes\.txt:1 email address/);
+  writeFileSync(join(dir, 'notes.txt'), 'write to the team\n');
+  execFileSync('git', ['commit', '-qam', 'remove it'], { cwd: dir });
+  const inHistory = guard(dir, '--no-local-values');
+  assert.notEqual(inHistory.status, 0);
+  assert.doesNotMatch(inHistory.stdout, /notes\.txt:1/);
+  assert.match(inHistory.stdout, /history:\d+ email address/);
+});
+
+test('reserved .example and .test addresses are not findings', () => {
+  const dir = repo({ 'notes.txt': ['name@group.example', 'name@host.test', ''].join('\n') });
   const result = guard(dir, '--no-local-values');
   assert.equal(result.status, 0, result.stdout);
 });
