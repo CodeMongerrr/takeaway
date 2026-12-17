@@ -65,6 +65,12 @@ jobs:
           key: production-rust-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
           restore-keys: production-rust-${{ runner.os }}-
       - run: xcodebuild -downloadComponent MetalToolchain
+      # Updates ship as zstd beside gzip (bundle.py, publish scripts). Installed on the runner if
+      # its image lacks it; fails here, before any build or upload, if it still isn't there.
+      - name: Check the zstd tool
+        run: |
+          command -v zstd || brew install zstd
+          zstd --version
       # Cargo build scripts, Swift and Node run here, so this step gets no secret and no keychain.
       # shortcut: a build script can still leave files that later steps run; move signing to its
       # own job on a fresh runner if the dependency tree stops being trusted.
