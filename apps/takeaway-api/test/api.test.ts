@@ -2586,9 +2586,9 @@ describe("background transcription (phase 2)", () => {
     });
   const poll = (userId: string, id = PIECE) =>
     call(`/stt/jobs/${id}`, { claims: { sub: userId } });
-  const webhook = (secret: string) =>
+  const webhook = (secret: string, url = `${ORIGIN}/soniox/webhook`) =>
     exports.default.fetch(
-      new Request(`${ORIGIN}/soniox/webhook`, {
+      new Request(url, {
         method: "POST",
         headers: {
           "x-takeaway-webhook": secret,
@@ -2613,13 +2613,18 @@ describe("background transcription (phase 2)", () => {
     expect(await res.json()).toEqual({ id: PIECE });
     expect(soniox.request).toMatchObject({
       client_reference_id: `usr_bg/${PIECE}`,
-      webhook_url: `${ORIGIN}/soniox/webhook`,
+      webhook_url: `${ORIGIN}/soniox/webhook?ref=${encodeURIComponent(`usr_bg/${PIECE}`)}`,
       webhook_auth_header_name: "x-takeaway-webhook",
       webhook_auth_header_value: "whsec_test",
     });
     expect(soniox.deleted).toEqual([]);
     expect((await poll("usr_bg")).status).toBe(202);
     job.processing = false;
+    // Soniox says so itself; the app's next check has the transcript.
+    expect(
+      (await webhook("whsec_test", soniox.request.webhook_url as string))
+        .status,
+    ).toBe(204);
     const done = await poll("usr_bg");
     expect(done.status).toBe(200);
     expect(
@@ -2631,6 +2636,42 @@ describe("background transcription (phase 2)", () => {
     // Read again after a lost answer: the same transcript, billed once.
     expect((await poll("usr_bg")).status).toBe(200);
     expect(await usage("usr_bg", 2)).toEqual([[PIECE, 60]]);
+  });
+
+  it("ask Soniox about a running job at most every 30 s from the app's checks, and let the webhook say when it ends", async () => {
+    const job = { processing: true };
+    const soniox = fakeSoniox(60, job);
+    expect((await start("usr_bg_quiet")).status).toBe(202);
+    const asks = () =>
+      (
+        vi.mocked(globalThis.fetch).mock.calls as [
+          RequestInfo | URL,
+          RequestInit?,
+        ][]
+      ).filter(
+        ([input, init]) =>
+          String(input).endsWith("/v1/transcriptions/job_1") &&
+          (init?.method ?? "GET") === "GET",
+      ).length;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    for (let i = 0; i < 5; i++)
+      expect((await poll("usr_bg_quiet")).status).toBe(202);
+    expect(asks()).toBe(1);
+    clock.mockImplementation(() => now + 31_000);
+    expect((await poll("usr_bg_quiet")).status).toBe(202);
+    expect(asks()).toBe(2);
+    // The webhook names the job's owner in its address: one ask, the settle's own.
+    job.processing = false;
+    expect(
+      (await webhook("whsec_test", soniox.request.webhook_url as string))
+        .status,
+    ).toBe(204);
+    await vi.waitFor(() => expect(asks()).toBe(3));
+    expect((await poll("usr_bg_quiet")).status).toBe(200);
+    clock.mockRestore();
+    // And no second ask by the callback to learn whose job it was.
+    expect(asks()).toBe(3);
   });
 
   it("give user B a 404 for user A's job", async () => {
@@ -3213,6 +3254,8 @@ describe("one record per piece, under any interleaving", () => {
       sim.statusFails = 0;
       for (let round = 0; round < 10 && !delivered; round++) {
         for (const [, job] of sim.queued()) job.status = "completed";
+        // The app keeps asking for a while; the fake Soniox sends no webhook to cut that short.
+        late += 31_000;
         const status = await poll();
         if (status === 202) continue;
         const res = await send();

@@ -290,6 +290,16 @@ export async function sonioxCallback(
     return new Response("Not found", { status: 404 });
   const { id } = (await req.json<{ id?: string }>().catch(() => null)) ?? {};
   if (typeof id !== "string") return new Response(null, { status: 204 });
+  // Whose job it is, from the callback's own address; jobs from before that ask Soniox.
+  const named = jobOwner(new URL(req.url).searchParams.get("ref") ?? undefined);
+  if (named) {
+    ctx.waitUntil(
+      user(env, named.userId)
+        .settle(pieceOf(named.id))
+        .catch(() => {}),
+    );
+    return new Response(null, { status: 204 });
+  }
   const res = await fetch(
     `${SONIOX}/transcriptions/${encodeURIComponent(id)}`,
     {

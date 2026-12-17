@@ -45,6 +45,8 @@ export interface PieceRecord {
   retryOf?: string;
   /** The piece's size in bytes, fixed when first seen: a free re-run must send the same audio. */
   size?: number;
+  /** When Soniox last answered about this running job. */
+  checkedAt?: number;
   /** The hold was assumed, not answered (the admit threw): never chain a retryOf to it. */
   holdGuessed?: boolean;
   /** When the paid try a free re-run re-runs was admitted: Platform forgets keys after 15 days. */
@@ -491,10 +493,11 @@ const sonioxGet = (env: Env, path: string) =>
 export function settle(
   ctx: Ctx,
   key: string,
+  quick = false,
 ): Promise<PieceRecord | undefined> {
   const run = (ctx.locks.get(key) ?? Promise.resolve())
     .catch(() => {})
-    .then(() => settleNow(ctx, key));
+    .then(() => settleNow(ctx, key, quick));
   ctx.locks.set(key, run);
   run
     .finally(() => ctx.locks.get(key) === run && ctx.locks.delete(key))
@@ -502,9 +505,13 @@ export function settle(
   return run;
 }
 
+/** With the webhook on, how long an app's check trusts the last answer Soniox gave. */
+export const QUICK_CHECK_MS = 30_000;
+
 async function settleNow(
   ctx: Ctx,
   key: string,
+  quick = false,
 ): Promise<PieceRecord | undefined> {
   const { env } = ctx;
   if (await accountGone(ctx)) return undefined;
@@ -519,10 +526,20 @@ async function settleNow(
     await fail(ctx, record);
     return read();
   }
-  if (record.state === "running" && record.soniox) {
-    const seen = record;
+  // An app's check while the webhook will say when the job ends: the last answer stands a while.
+  const fresh =
+    quick &&
+    !!env.SONIOX_WEBHOOK_SECRET &&
+    now - (record.checkedAt ?? 0) < QUICK_CHECK_MS &&
+    now - record.at <= SONIOX_KEEP_MS;
+  if (record.state === "running" && record.soniox && !fresh) {
+    let seen = record;
     const soniox = seen.soniox!;
     const res = await sonioxGet(env, `transcriptions/${soniox.job}`);
+    // Noted for the app's next checks; what follows compares against this version.
+    if (res?.ok && env.SONIOX_WEBHOOK_SECRET)
+      seen =
+        (await update(ctx, seen, (r) => ({ ...r, checkedAt: now }))) ?? seen;
     const job = res?.ok
       ? await res
           .json<{ status: string; audio_duration_ms?: number }>()

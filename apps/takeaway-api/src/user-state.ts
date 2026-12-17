@@ -97,8 +97,8 @@ export class UserState extends DurableObject<Env> {
     return pieces.lost(this.pieces, id);
   }
   /** Brings a piece up to date with Soniox; another user's piece is never here. */
-  settle(key: string) {
-    return pieces.settle(this.pieces, key);
+  settle(key: string, quick = false) {
+    return pieces.settle(this.pieces, key, quick);
   }
 
   private async revoked(claims: AccessClaims) {

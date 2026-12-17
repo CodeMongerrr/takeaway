@@ -340,7 +340,8 @@ export async function viewPiece(
   id: string,
 ): Promise<Response> {
   const me = user(env, userId);
-  const record = await me.settle(pieceOf(id));
+  // The app asks every few seconds; with the webhook on, Soniox isn't asked each time.
+  const record = await me.settle(pieceOf(id), true);
   if (!record) return new Response("Not found", { status: 404 });
   const current = attemptId(record.key, record.n);
   if (record.state === "uploading" || record.state === "running")
@@ -529,7 +530,8 @@ async function runTry(
     ...(env.SONIOX_WEBHOOK_SECRET
       ? {
           webhook: {
-            url: new URL("/soniox/webhook", req.url).href,
+            // Whose job it is, so the callback needs no Soniox call to find out.
+            url: `${new URL("/soniox/webhook", req.url).href}?ref=${encodeURIComponent(`${userId}/${claim.id}`)}`,
             secret: env.SONIOX_WEBHOOK_SECRET,
           },
         }
