@@ -2099,6 +2099,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn twenty_callers_at_expiry_share_one_refresh() {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "old", "refresh_token": "refresh-1", "expires_at": 1 })
+                .to_string(),
+        );
+        // Platform ends the session if a replaced refresh token is used again: one refresh only.
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({
+                        "access_token": "new", "refresh_token": "refresh-2", "expires_in": 600
+                    }))
+                    .set_delay(std::time::Duration::from_millis(100)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let platform = Arc::new(platform(&server, store.clone()).await);
+        let callers = (0..20).map(|_| {
+            let platform = platform.clone();
+            tokio::spawn(async move { platform.access_token().await })
+        });
+        for caller in futures::future::join_all(callers).await {
+            assert_eq!(caller.unwrap().unwrap(), "new");
+        }
+        server.verify().await;
+    }
+
+    #[tokio::test]
     async fn an_expired_token_is_refreshed_and_a_refused_refresh_signs_out() {
         let server = MockServer::start().await;
         let store = Arc::new(MemoryStore::default());
