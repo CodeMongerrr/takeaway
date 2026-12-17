@@ -82,7 +82,17 @@ async fn do_transcribe_file(
     // A piece goes as a background job, so a sleep or a dropped connection loses nothing. Only a
     // server from before jobs (404) goes the old way; a 400 is the server's answer, and sending the
     // piece again elsewhere would only upload it twice.
-    let submitted = send_file(client, jobs.clone(), api_key, &file_path).await?;
+    let mut api_key = api_key.to_owned();
+    let mut submitted = send_file(client, jobs.clone(), &api_key, &file_path).await?;
+    // The token ran out before the piece went in (a retry after busy, a long wait): once more
+    // with a fresh one. A refused fresh token is a real sign-out, answered as it is.
+    if submitted.status().as_u16() == 401
+        && let Some(fresh) = renewed(&api_key).await
+    {
+        api_key = fresh;
+        submitted = send_file(client, jobs.clone(), &api_key, &file_path).await?;
+    }
+    let api_key = api_key.as_str();
     match submitted.status().as_u16() {
         202 => {
             let id = submitted.json::<Submitted>().await?.id;
@@ -91,6 +101,14 @@ async fn do_transcribe_file(
         404 => answer(send_file(client, url, api_key, &file_path).await?).await,
         _ => answer(submitted).await,
     }
+}
+
+/// A fresh token that isn't the one just refused. The same one back means the session was revoked,
+/// so asking again only repeats the refusal: None, and the 401 is answered as a sign-out.
+async fn renewed(refused: &str) -> Option<String> {
+    crate::fresh_token::fresh_token()
+        .await
+        .filter(|fresh| fresh != refused)
 }
 
 #[derive(serde::Deserialize)]
@@ -166,7 +184,7 @@ async fn poll_job(
             }
             // The token a long job started with ran out: ask again with a fresh one, once.
             Ok(response) if response.status().as_u16() == 401 && !renewed => {
-                match crate::fresh_token::fresh_token().await {
+                match self::renewed(&api_key).await {
                     Some(fresh) => {
                         api_key = fresh;
                         renewed = true;
@@ -346,6 +364,84 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.metadata["duration"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_submit_whose_token_ran_out_goes_again_with_a_fresh_one() {
+        use wiremock::matchers::header;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .and(header("authorization", "Bearer fresh"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "id": "chunk_rec_1"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("sign in again"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .and(header("authorization", "Bearer fresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "metadata": { "duration": 1 },
+                "results": { "channels": [] }
+            })))
+            .mount(&server)
+            .await;
+        let source: crate::TokenSource =
+            std::sync::Arc::new(|| Box::pin(async { Some("fresh".to_owned()) }));
+        let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
+        let response = crate::FRESH_TOKEN
+            .scope(
+                source,
+                do_transcribe_file(
+                    &client,
+                    &uri,
+                    "stale",
+                    &params,
+                    takeaway_data::english_1::AUDIO_PATH.into(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.metadata["duration"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_session_is_a_sign_out_not_a_retry() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("sign in again"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // The account hands back the very token just refused: the session was revoked.
+        let source: crate::TokenSource =
+            std::sync::Arc::new(|| Box::pin(async { Some("revoked".to_owned()) }));
+        let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
+        let error = crate::FRESH_TOKEN
+            .scope(
+                source,
+                do_transcribe_file(
+                    &client,
+                    &uri,
+                    "revoked",
+                    &params,
+                    takeaway_data::english_1::AUDIO_PATH.into(),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.transcription_kind(),
+            crate::TranscriptionErrorKind::SignedOut
+        );
+        server.verify().await;
     }
 
     #[tokio::test]
