@@ -233,6 +233,16 @@ fn upgrade_message(
     .then(|| (t("Your trial has ended"), "Choose a plan"))
 }
 
+/// The sidebar's plan card is showing.
+pub(crate) fn upgrade_card_shown(cx: &gpui::App) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    crate::product::account::current(cx)
+        .claims
+        .is_some_and(|claims| upgrade_message(&claims, now, "en").is_some())
+}
+
 fn upgrade_card(colors: Theme, cx: &mut Context<WorkspaceView>) -> Option<gpui::Div> {
     let account = crate::product::account::current(cx);
     let now = std::time::SystemTime::now()

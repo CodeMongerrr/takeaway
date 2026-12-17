@@ -501,8 +501,66 @@ pub fn set(account: Account, cx: &mut App) {
     }
 }
 
+/// How often a plan on screen is read again, so a change made elsewhere (the billing portal,
+/// another Mac) shows without a click.
+pub const PLAN_ON_SCREEN_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Every `PLAN_ON_SCREEN_EVERY`, re-reads the plan if `shown` says Billing or the plan card is on
+/// screen; otherwise reads nothing. Runs until the task is dropped (the window loses focus).
+/// shortcut: polls; listen for Platform's planChanged instead once the app has a push channel.
+pub fn poll_plan_while_shown(
+    cx: &mut App,
+    shown: impl Fn(&mut App) -> bool + 'static,
+    reread: impl Fn(&mut App) + 'static,
+) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(PLAN_ON_SCREEN_EVERY).await;
+            cx.update(|cx| {
+                if shown(cx) {
+                    reread(cx);
+                }
+            });
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    fn a_plan_on_screen_is_read_every_30_s_and_not_once_it_is_gone(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let shown = Rc::new(Cell::new(true));
+        let reads = Rc::new(Cell::new(0));
+        let task = cx.update(|cx| {
+            let (shown, reads) = (shown.clone(), reads.clone());
+            super::poll_plan_while_shown(
+                cx,
+                move |_| shown.get(),
+                move |_| reads.set(reads.get() + 1),
+            )
+        });
+        let every = super::PLAN_ON_SCREEN_EVERY;
+        cx.executor().advance_clock(every / 2);
+        assert_eq!(reads.get(), 0, "nothing before the first 30 s");
+        cx.executor().advance_clock(every / 2);
+        assert_eq!(reads.get(), 1, "a change made elsewhere shows within 30 s");
+        cx.executor().advance_clock(every * 2);
+        assert_eq!(reads.get(), 3);
+        // Billing closed and no card: nothing is read.
+        shown.set(false);
+        cx.executor().advance_clock(every * 10);
+        assert_eq!(reads.get(), 3, "no polling once the plan is off screen");
+        // Billing opened again in the same focused window: reads resume.
+        shown.set(true);
+        cx.executor().advance_clock(every);
+        assert_eq!(reads.get(), 4);
+        // The window loses focus and the task goes: nothing more.
+        drop(task);
+        cx.executor().advance_clock(every * 10);
+        assert_eq!(reads.get(), 4);
+    }
+
     #[test]
     fn the_checkout_watch_stops_once_the_plan_changes_or_time_runs_out() {
         use futures::{executor::block_on, future::ready};

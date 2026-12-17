@@ -87,6 +87,8 @@ pub struct ApplicationView {
     meeting: Option<Entity<MeetingPane>>,
     meeting_host: MeetingHost,
     main_window_active: bool,
+    /// Re-reads the plan every 30 s while the window has focus and Billing or the plan card shows.
+    plan_on_screen: Option<gpui::Task<()>>,
     floating_pinned_session: Option<SessionId>,
     automation: Entity<crate::meeting::automation::MeetingAutomation>,
     dictation: Option<Entity<crate::dictation::Dictation>>,
@@ -188,18 +190,19 @@ impl ApplicationView {
                     this.main_window_active = active;
                     if active {
                         this.floating_pinned_session = None;
-                        // A plan bought on the website shows when the person comes back.
-                        if let Some(account) =
-                            cx.try_global::<crate::application_services::PlatformAccount>()
-                        {
-                            let recheck = account.recheck(std::time::Duration::from_secs(300));
-                            cx.background_executor()
-                                .spawn(async move {
-                                    let _ = recheck.await;
-                                })
-                                .detach();
-                        }
-                    } else if let Some(product) = &this.product {
+                        // A plan bought on the website shows when the person comes back: at once
+                        // when it's on screen, otherwise at most every 5 minutes.
+                        let within = if this.plan_shown(cx) {
+                            std::time::Duration::ZERO
+                        } else {
+                            std::time::Duration::from_secs(300)
+                        };
+                        reread_plan(within, cx);
+                        this.plan_on_screen = Some(Self::poll_plan_on_screen(cx));
+                    } else {
+                        this.plan_on_screen = None;
+                    }
+                    if !active && let Some(product) = &this.product {
                         product.update(cx, |product, cx| product.cancel_shortcut_capture(cx));
                     }
                     this.sync_floating_bar(cx);
@@ -633,6 +636,9 @@ impl ApplicationView {
             meeting: None,
             meeting_host,
             main_window_active: window.is_window_active(),
+            plan_on_screen: window
+                .is_window_active()
+                .then(|| Self::poll_plan_on_screen(cx)),
             floating_pinned_session: None,
             automation,
             dictation,
@@ -1778,6 +1784,29 @@ impl ApplicationView {
         .detach();
     }
 
+    /// Re-reads the plan every 30 s while it's on screen; dropped when the window loses focus.
+    fn poll_plan_on_screen(cx: &mut Context<Self>) -> gpui::Task<()> {
+        let view = cx.entity().downgrade();
+        crate::product::account::poll_plan_while_shown(
+            cx,
+            move |cx| {
+                view.upgrade()
+                    .is_some_and(|view| view.read(cx).plan_shown(cx))
+            },
+            |cx| reread_plan(std::time::Duration::from_secs(25), cx),
+        )
+    }
+
+    /// Billing or the sidebar's plan card is on screen in the focused main window.
+    pub(super) fn plan_shown(&self, cx: &App) -> bool {
+        self.main_window_active
+            && (self
+                .product
+                .as_ref()
+                .is_some_and(|product| product.read(cx).shows_billing())
+                || crate::workspace::upgrade_card_shown(cx))
+    }
+
     fn product_route(&self, cx: &App) -> Option<ProductRoute> {
         self.product
             .as_ref()
@@ -2463,6 +2492,18 @@ pub fn preview_offline(session: SessionId, cx: &mut gpui::App) {
         offline: true,
     });
     cx.refresh_windows();
+}
+
+/// Reads the plan again unless it was read within `within`.
+pub(super) fn reread_plan(within: std::time::Duration, cx: &mut App) {
+    if let Some(account) = cx.try_global::<crate::application_services::PlatformAccount>() {
+        let recheck = account.recheck(within);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = recheck.await;
+            })
+            .detach();
+    }
 }
 
 pub(crate) fn recovery_toast_id(session: &SessionId) -> String {

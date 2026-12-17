@@ -67,7 +67,12 @@ impl ApplicationView {
                         .update(cx, |uploads, _| uploads.mark_auto_notes(session));
                 }
             }
-            Observed::Sleep(false) => {}
+            // Waking: a plan changed while the Mac slept shows at once if it's on screen.
+            Observed::Sleep(false) => {
+                if self.plan_shown(cx) {
+                    super::reread_plan(std::time::Duration::ZERO, cx);
+                }
+            }
         }
     }
 }

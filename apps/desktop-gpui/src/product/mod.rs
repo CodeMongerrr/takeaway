@@ -79,6 +79,11 @@ pub struct ProductPane {
 }
 
 impl ProductPane {
+    /// Billing is the page on screen.
+    pub fn shows_billing(&self) -> bool {
+        self.active.id == "billing"
+    }
+
     pub fn new(
         context: LaneContext,
         route: ProductRoute,
