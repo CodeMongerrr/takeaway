@@ -3848,6 +3848,30 @@ describe("the billing rules, one by one (review 3)", () => {
     ).toBe(0);
   });
 
+  it("bill a piece on the next alarm when settling it failed once", async () => {
+    const sim = sonioxSim();
+    expect((await send("usr_rule_flaky")).status).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    const stub = stubOf("usr_rule_flaky");
+    // A passing storage error on the piece's record, once.
+    await runInDurableObject(stub, (_, state) => {
+      const get = state.storage.get.bind(state.storage);
+      let failed = false;
+      state.storage.get = ((stored: string, ...rest: unknown[]) => {
+        if (!failed && stored === `piece:${key}`) {
+          failed = true;
+          throw new Error("storage busy");
+        }
+        return (get as any)(stored, ...rest);
+      }) as typeof state.storage.get;
+    });
+    await runDurableObjectAlarm(stub);
+    expect(await sent("usr_rule_flaky")).toEqual([]);
+    // The alarm comes back for it, and bills it.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await sent("usr_rule_flaky")).toEqual([[key, 60]]);
+  });
+
   it("settle only the pieces under way, never reading every piece kept for 45 days", async () => {
     const sim = sonioxSim();
     expect((await send("usr_rule_many")).status).toBe(202);

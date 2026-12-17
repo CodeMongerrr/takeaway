@@ -673,7 +673,12 @@ export async function settleAll(ctx: Ctx): Promise<boolean> {
   }
   let active = await sendOwedZeros(ctx);
   for (const key of keys) {
-    const settled = await settle(ctx, key).catch(() => undefined);
+    const settled = await settle(ctx, key).catch(() => null);
+    // A passing storage or network error: still under way, so the alarm comes back for it.
+    if (settled === null) {
+      active = true;
+      continue;
+    }
     // A record that is gone, or no longer under way, leaves the list.
     if (!settled || !busy(settled)) await markBusy(ctx, key, false);
     else active = true;
