@@ -24,8 +24,9 @@ import worker, {
   scoped,
   outputBudget,
 } from "../src/index";
-import { JOB_CANCEL_MS } from "../src/pieces";
+import { JOB_CANCEL_MS, SETTLE_EVERY_MS, SONIOX_KEEP_MS } from "../src/pieces";
 import { b64url, type AccessClaims } from "../src/platform";
+import { UserState } from "../src/user-state";
 import admitFixture from "./contract/admitWork.json";
 import assistantsFixture from "./contract/assistants.json";
 import { normalise } from "./contract/normalise";
@@ -818,6 +819,7 @@ describe("routes", () => {
       | { url: string; auth: string | null; key: string | null }
       | undefined;
     let provider: unknown;
+    let upstreamBody: Record<string, unknown> = {};
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const headers = new Headers(init?.headers);
       sent = {
@@ -825,22 +827,29 @@ describe("routes", () => {
         auth: headers.get("authorization"),
         key: headers.get("x-api-key"),
       };
-      provider = JSON.parse(String(init?.body)).provider;
+      upstreamBody = JSON.parse(String(init?.body));
+      provider = upstreamBody.provider;
       return new Response("", {
         headers: { "content-type": "text/event-stream" },
       });
     });
     const before = env.LLM_BASE_URL;
     env.LLM_BASE_URL = "https://openrouter.ai/api/v1";
+    env.ZERO_RETENTION = "1";
     const res = await call("/llm/messages", {
       method: "POST",
       claims: { sub: "usr_router", scope: "takeaway:write" },
       body: JSON.stringify({
         messages: [{ role: "user", content: "Hi" }],
         provider: { data_collection: "allow" },
+        // A changed app reaching for costlier models or paid tools on our key.
+        models: ["some/costlier-model"],
+        plugins: [{ id: "web" }],
+        transforms: ["middle-out"],
       }),
     }).finally(() => {
       env.LLM_BASE_URL = before;
+      env.ZERO_RETENTION = undefined;
     });
     expect(res.status).toBe(200);
     expect(sent).toEqual({
@@ -848,12 +857,39 @@ describe("routes", () => {
       auth: "Bearer ant_test",
       key: null,
     });
-    // Anthropic alone, and no training on meeting data, whatever the app sent.
+    // The zero-retention hosts alone, as Platform routes it, whatever the app sent.
     expect(provider).toEqual({
-      only: ["anthropic"],
+      only: ["amazon-bedrock", "google-vertex"],
+      zdr: true,
       allow_fallbacks: false,
       data_collection: "deny",
     });
+    // Only the allowed fields, never the app's body as it came.
+    expect(Object.keys(upstreamBody).sort()).toEqual(
+      [
+        "max_tokens",
+        "messages",
+        "model",
+        "provider",
+        "stream",
+        "system",
+      ].sort(),
+    );
+  });
+
+  it("never send an own-key request without zero retention while the switch is on", async () => {
+    const upstream = vi.spyOn(globalThis, "fetch");
+    env.ZERO_RETENTION = "1";
+    // Anthropic's own API can't be asked for zero retention: refused, nothing sent.
+    const direct = await call("/llm/messages", {
+      method: "POST",
+      claims: { sub: "usr_zdr_direct", scope: "takeaway:write" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hi" }] }),
+    }).finally(() => {
+      env.ZERO_RETENTION = undefined;
+    });
+    expect(direct.status).toBe(503);
+    expect(upstream).not.toHaveBeenCalled();
   });
 
   it("refuse the model when no AI tokens are left", async () => {
@@ -1006,6 +1042,50 @@ describe("audit fixes", () => {
     // Another unknown key within the minute is refused without asking again.
     expect((await me(later)).status).toBe(401);
     expect(asked).toHaveLength(1);
+  });
+
+  it("let every request with a rotated key wait for one shared fetch, and retry a failed one soon", async () => {
+    const pair = (await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const rotated = {
+      ...((await crypto.subtle.exportKey(
+        "jwk",
+        pair.privateKey,
+      )) as JsonWebKey),
+      kid: "test4",
+    };
+    const { kty, crv, x, y, kid } = rotated;
+    let asked = 0;
+    let fail = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      asked++;
+      await new Promise((done) => setTimeout(done, 50));
+      return fail
+        ? new Response("down", { status: 503 })
+        : Response.json({ keys: [{ kty, crv, x, y, kid }] });
+    });
+    const start = Date.now() + 10 * 60_000; // past the previous test's minute
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => start);
+    const me = async () =>
+      exports.default.fetch(
+        new Request(`${ORIGIN}/me`, {
+          headers: {
+            Authorization: `Bearer ${await token({ sub: "usr_rot2" }, JSON.stringify(rotated))}`,
+          },
+        }),
+      );
+    // The issuer blips: refused, but tried again seconds later, not a minute.
+    expect((await me()).status).toBe(401);
+    fail = false;
+    clock.mockImplementation(() => start + 6_000);
+    // Three at once: one fetch, and all three wait for it.
+    const answers = await Promise.all([me(), me(), me()]);
+    expect(answers.map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(asked).toBe(2);
+    clock.mockRestore();
   });
 
   it("refuse a chat or invite body with no length or too large, before reading it", async () => {
@@ -2378,6 +2458,22 @@ describe("Platform v0.25", () => {
     );
   });
 
+  it("rate-limit job status checks, which reach Soniox on the shared key", async () => {
+    const upstream = vi.spyOn(globalThis, "fetch");
+    const statuses: number[] = [];
+    for (let i = 0; i < 121; i++)
+      statuses.push(
+        (
+          await call("/stt/jobs/chunk_poll_0", {
+            claims: { sub: "usr_poll_loop" },
+          })
+        ).status,
+      );
+    expect(statuses.slice(0, 120)).not.toContain(429);
+    expect(statuses[120]).toBe(429);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it("answer rate_limited with a 429 and no_route with a 503, without reaching Soniox", async () => {
     const soniox = fakeSoniox();
     await platform.setAdmit("usr_rl", { ok: false, reason: "rate_limited" });
@@ -2546,8 +2642,8 @@ describe("background transcription (phase 2)", () => {
     const now = Date.now();
     const clock = vi
       .spyOn(Date, "now")
-      .mockImplementation(() => now + 3 * 3600_000);
-    await runDurableObjectAlarm(stub); // unread past 2 h: dropped
+      .mockImplementation(() => now + SONIOX_KEEP_MS + 60_000);
+    await runDurableObjectAlarm(stub); // unread past the privacy bound: dropped
     clock.mockRestore();
     expect(soniox.deleted).toContain("/v1/transcriptions/job_1");
     // The app wakes and sends the piece again: it runs free, and comes back.
@@ -2627,6 +2723,27 @@ describe("background transcription (phase 2)", () => {
       );
     }
     expect(asked[0]).toBe(asked[1]);
+  });
+
+  it("still transcribe an unnamed piece from an older app, billed once, and log it", async () => {
+    fakeSoniox(60);
+    const log = vi.spyOn(console, "warn");
+    const res = await call("/stt/listen", {
+      method: "POST",
+      headers: { "content-type": "audio/mpeg", "x-takeaway-chunk": "" },
+      claims: { sub: "usr_legacy_unnamed" },
+      body: SECOND,
+    });
+    expect(res.status).toBe(200);
+    expect(log).toHaveBeenCalledWith("legacy unnamed piece");
+    await vi.waitFor(async () =>
+      expect(
+        (await platform.sent("usr_legacy_unnamed"))
+          .filter((m) => m.kind === "usage")
+          .map((m) => m.quantity),
+      ).toEqual([60]),
+    );
+    log.mockRestore();
   });
 
   it("want a named piece", async () => {
@@ -2745,6 +2862,9 @@ function sonioxSim() {
     file: string;
     reference?: string;
     deleted: boolean;
+    createdAt: number;
+    /** The Worker read it as finished. Past the privacy bound a job it never could is just deleted. */
+    seenDone?: boolean;
   };
   const sim = {
     jobs: new Map<string, SimJob>(),
@@ -2782,6 +2902,7 @@ function sonioxSim() {
         file: body.file_id,
         reference: body.client_reference_id,
         deleted: false,
+        createdAt: Date.now(),
       });
       sim.created++;
       return Response.json({ id });
@@ -2792,7 +2913,7 @@ function sonioxSim() {
           .filter(([, j]) => !j.deleted)
           .map(([id, j]) => ({
             id,
-            created_at: new Date().toISOString(),
+            created_at: new Date(j.createdAt).toISOString(),
             client_reference_id: j.reference,
           })),
       });
@@ -2815,6 +2936,7 @@ function sonioxSim() {
         : new Response("not ready", { status: 409 });
     if (sim.statusFails > 0)
       return (sim.statusFails--, new Response("bad gateway", { status: 502 }));
+    if (job.status === "completed") job.seenDone = true;
     return Response.json({
       status: job.status,
       audio_duration_ms: 60_000,
@@ -2888,6 +3010,9 @@ describe("one record per piece, under any interleaving", () => {
           body,
         });
         return res.then((r) => {
+          trace.push(
+            `${opts.retranscribe ? "rt" : opts.hangUp ? "hu" : "send"}=${r.status}`,
+          );
           if (opts.stale)
             expect(r.status, `seed ${seed}: a signed-out token`).toBe(401);
           if (opts.retranscribe && r.status === 202) retranscribes++;
@@ -2969,7 +3094,12 @@ describe("one record per piece, under any interleaving", () => {
           }
         },
       ];
-      for (let i = 0; i < 14; i++) await pick(steps)();
+      const trace: string[] = [];
+      for (let i = 0; i < 14; i++) {
+        const k = Math.floor(next() * steps.length);
+        trace.push(`s${k}`);
+        await steps[k]();
+      }
       await Promise.allSettled(pending);
       await platform.setAdmit(userId, [{ pass: true }]);
       // Then the world recovers: the ledger, Soniox, and the app keeps asking.
@@ -3011,9 +3141,9 @@ describe("one record per piece, under any interleaving", () => {
       }
       const zeroed = sent.filter((m) => m.quantity === 0).map((m) => m.id);
       for (const id of ids) expect(zeroed, context).not.toContain(`${id}:0`);
-      // Every job Soniox finished was paid for, by its own try or the billed try it re-ran.
+      // Every job the Worker saw finish was paid for, by its own try or the billed try it re-ran.
       const finished = [...sim.jobs.values()]
-        .filter((job) => job.status === "completed")
+        .filter((job) => job.seenDone)
         .map((job) => job.reference?.split("/")[1]);
       for (const id of finished) expect(ids, context).toContain(id);
       // A new paid try only ever comes from the person asking for one.
@@ -3029,7 +3159,7 @@ describe("one record per piece, under any interleaving", () => {
         (w) => (w as { rerun?: boolean }).rerun,
       ).length;
       const completed = [...sim.jobs.values()].filter(
-        (job) => job.status === "completed",
+        (job) => job.seenDone,
       ).length;
       expect(completed, context).toBeLessThanOrEqual(ids.length + freeRuns);
       // Every Soniox job was let in by Platform first, free re-runs included.
@@ -3049,7 +3179,7 @@ describe("one record per piece, under any interleaving", () => {
         .catch(async () =>
           expect(
             await openHolds(),
-            `${context}, asked ${JSON.stringify(asked.map((w: any) => [w.key, w.retryOf, w.rerun]))}`,
+            `${context}, trace ${trace.join(" ")}, asked ${JSON.stringify(asked.map((w: any) => [w.key, w.retryOf, w.rerun]))}`,
           ).toEqual([]),
         );
       vi.restoreAllMocks();
@@ -3100,7 +3230,7 @@ describe("the billing rules, one by one (review 3)", () => {
     const start = Date.now();
     const clock = vi
       .spyOn(Date, "now")
-      .mockImplementation(() => start + 3 * 3600_000);
+      .mockImplementation(() => start + SONIOX_KEEP_MS + 60_000);
     await runDurableObjectAlarm(stubOf(userId));
     clock.mockRestore();
     return sim;
@@ -3276,6 +3406,71 @@ describe("the billing rules, one by one (review 3)", () => {
     expect(billed).toEqual([[`${key}.r12`, 60]]);
   });
 
+  describe("nothing at Soniox outlives upload + 2.5 h (the privacy page's bound)", () => {
+    const BOUND = 150 * 60_000;
+    const SWEEP_EVERY = 10 * 60_000; // the cron in wrangler.jsonc
+    const at = (ms: number) => {
+      const start = Date.now();
+      return vi.spyOn(Date, "now").mockImplementation(() => start + ms);
+    };
+
+    it("leave room for the next alarm or sweep inside the bound, on every path", () => {
+      expect(JOB_CANCEL_MS).toBeLessThan(SONIOX_KEEP_MS);
+      expect(SETTLE_EVERY_MS).toBeLessThanOrEqual(SWEEP_EVERY);
+      // A piece's own record, then the sweep for one whose record can't be read.
+      expect(SONIOX_KEEP_MS + SWEEP_EVERY).toBeLessThanOrEqual(BOUND);
+      // A request cut off before its piece knew of the upload.
+      expect(ORPHAN_AGE_MS + SWEEP_EVERY).toBeLessThanOrEqual(BOUND);
+    });
+
+    it("delete a running job past the bound though Soniox won't answer, and bill nothing", async () => {
+      const sim = sonioxSim();
+      expect((await send("usr_bound_running")).status).toBe(202);
+      sim.statusFails = 1000;
+      const clock = at(SONIOX_KEEP_MS + 60_000);
+      await runDurableObjectAlarm(stubOf("usr_bound_running"));
+      clock.mockRestore();
+      expect([...sim.jobs.values()].every((job) => job.deleted)).toBe(true);
+      expect(await sent("usr_bound_running")).toEqual([[`${key}:0`, 0]]);
+    });
+
+    it("delete an unread transcript at the bound though its bill hasn't gone out, then bill it once", async () => {
+      const sim = sonioxSim();
+      expect((await send("usr_bound_unbilled")).status).toBe(202);
+      for (const [, job] of sim.queued()) job.status = "completed";
+      const down = vi
+        .spyOn(env.PLATFORM_LEDGER, "sendBatch")
+        .mockRejectedValue(new Error("queue down"));
+      const stub = stubOf("usr_bound_unbilled");
+      let clock = at(2 * 3600_000);
+      await runDurableObjectAlarm(stub);
+      clock.mockRestore();
+      expect([...sim.jobs.values()].some((job) => job.deleted)).toBe(false);
+      clock = at(SONIOX_KEEP_MS + 60_000);
+      await runDurableObjectAlarm(stub);
+      expect([...sim.jobs.values()].every((job) => job.deleted)).toBe(true);
+      down.mockRestore();
+      await runDurableObjectAlarm(stub);
+      clock.mockRestore();
+      expect(await sent("usr_bound_unbilled")).toEqual([[key, 60]]);
+      // The app asks again: the transcript is gone, so it runs free.
+      expect((await send("usr_bound_unbilled")).status).toBe(202);
+    });
+
+    it("sweep a job past the bound even when its piece's record can't be read", async () => {
+      const sim = sonioxSim();
+      expect((await send("usr_bound_sweep")).status).toBe(202);
+      const settle = vi
+        .spyOn(UserState.prototype, "settle")
+        .mockRejectedValue(new Error("unreachable"));
+      const clock = at(SONIOX_KEEP_MS + 60_000);
+      await sweepSoniox(env);
+      clock.mockRestore();
+      settle.mockRestore();
+      expect([...sim.jobs.values()].every((job) => job.deleted)).toBe(true);
+    });
+  });
+
   it("never cap a heavy real day: 8 hours of 60 s pieces, each lost and re-run twice", async () => {
     const stub = stubOf("usr_rule_heavy");
     const lostPiece = (i: number) => ({
@@ -3346,6 +3541,107 @@ describe("the billing rules, one by one (review 3)", () => {
     expect(await sent("usr_rule_loop")).toEqual([[key, 60]]);
   });
 
+  it("end a stuck try's hold at zero even when its record never heard of the hold", async () => {
+    const stub = stubOf("usr_rule_unheard");
+    // Platform committed the hold; the request died before the record stored it.
+    await runInDurableObject(stub, async (_, state) => {
+      await state.storage.setAlarm(Date.now() + 60_000);
+      await state.storage.put(`piece:${key}`, {
+        v: 1,
+        user: "usr_rule_unheard",
+        key,
+        n: 0,
+        seconds: 60,
+        ref: "m",
+        state: "uploading",
+        lease: Date.now() - 3_600_000,
+        leaseMs: 60_000,
+        billed: false,
+        at: Date.now() - 3_600_000,
+      });
+    });
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () =>
+      expect(
+        (await platform.sent("usr_rule_unheard")).map((m) => [m.id, m.hold]),
+      ).toEqual([[`${key}:0`, `hold_k_${key}`]]),
+    );
+  });
+
+  it("name a retry after the last try Platform held, not one it refused", async () => {
+    const sim = sonioxSim();
+    sim.createFails = 1;
+    expect((await send("usr_rule_chain2")).status).toBe(502);
+    // The first retry is refused before Platform holds anything.
+    await platform.setAdmit("usr_rule_chain2", [
+      { ok: false, reason: "rate_limited" },
+      { pass: true },
+    ]);
+    expect((await send("usr_rule_chain2")).status).toBe(429);
+    expect((await send("usr_rule_chain2")).status).toBe(202);
+    expect(
+      (await platform.asked("usr_rule_chain2")).map((a: any) => [
+        a.key,
+        a.retryOf,
+      ]),
+    ).toEqual([
+      [key, undefined],
+      [`${key}.r1`, key],
+      [`${key}.r2`, key],
+    ]);
+  });
+
+  it("run a piece Platform forgot as a normal paid try, and refuse one past the ceiling without charging twice", async () => {
+    const withAlerts = (userId: string) =>
+      uncapped(
+        "/stt/jobs?meeting_id=m-rules",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "audio/mpeg",
+            "content-length": String(SECOND.length),
+            "x-takeaway-chunk": key,
+          },
+          claims: { sub: userId },
+          body: SECOND,
+        },
+        { PLATFORM: env.GEN_PLATFORM } as Partial<Env>,
+      );
+    const notCovered = [{ ok: false, reason: "not_covered" }, { pass: true }];
+    await platform.alerts();
+    // Inside Platform's 30-day memory: past its ceiling. Owed still, never charged, and we hear.
+    await lose("usr_rule_ceiling");
+    await platform.setAdmit("usr_rule_ceiling", notCovered);
+    expect((await withAlerts("usr_rule_ceiling")).status).toBe(503);
+    expect((await platform.alerts()).map(([kind]) => kind)).toContain(
+      "rerun_not_covered",
+    );
+    expect((await withAlerts("usr_rule_ceiling")).status).toBe(202);
+    expect((await platform.asked("usr_rule_ceiling")).at(-1)).toMatchObject({
+      key,
+      rerun: true,
+    });
+    // Past it: Platform forgot the key, so the next send is a plain paid try, and no alert.
+    await lose("usr_rule_forgot");
+    const start = Date.now();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => start + 31 * 86_400_000);
+    await platform.setAdmit("usr_rule_forgot", notCovered);
+    expect((await withAlerts("usr_rule_forgot")).status).toBe(503);
+    expect((await withAlerts("usr_rule_forgot")).status).toBe(202);
+    clock.mockRestore();
+    expect((await platform.asked("usr_rule_forgot")).at(-1)).toMatchObject({
+      key: `${key}.r1`,
+    });
+    expect((await platform.asked("usr_rule_forgot")).at(-1)).not.toHaveProperty(
+      "rerun",
+    );
+    expect((await platform.alerts()).map(([kind]) => kind)).not.toContain(
+      "rerun_not_covered",
+    );
+  });
+
   it("refuse a free re-run whose audio isn't the billed piece's", async () => {
     await lose("usr_rule_bytes");
     const res = await call("/stt/jobs", {
@@ -3398,6 +3694,51 @@ describe("the billing rules, one by one (review 3)", () => {
     zero.mockRestore();
     await runDurableObjectAlarm(stubOf("usr_rule_zero"));
     expect(await sent("usr_rule_zero")).toEqual([[`${key}:0`, 0]]);
+  });
+
+  it("keep a failed try's unsent zero report when the app retries at once, and end that hold", async () => {
+    const sim = sonioxSim();
+    sim.createFails = 1;
+    const down = vi
+      .spyOn(env.PLATFORM_LEDGER, "send")
+      .mockRejectedValue(new Error("queue down"));
+    expect((await send("usr_rule_zero_retry")).status).toBe(502);
+    // The app retries within seconds, the queue still down: the new try runs.
+    expect((await send("usr_rule_zero_retry")).status).toBe(202);
+    down.mockRestore();
+    for (const [, job] of sim.queued()) job.status = "completed";
+    expect((await poll("usr_rule_zero_retry")).status).toBe(200);
+    await runDurableObjectAlarm(stubOf("usr_rule_zero_retry"));
+    expect(await sent("usr_rule_zero_retry")).toEqual([
+      [`${key}.r1`, 60],
+      [`${key}:0`, 0],
+    ]);
+    expect(
+      await (
+        platform as unknown as { openHolds(u: string): Promise<string[]> }
+      ).openHolds("usr_rule_zero_retry"),
+    ).toEqual([]);
+  });
+
+  it("delete everything at Soniox when the account goes, and bill the deleted user nothing", async () => {
+    const sim = sonioxSim();
+    expect((await send("usr_rule_gone")).status).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    // The bill can't go out yet, and the app never read the transcript.
+    const down = vi
+      .spyOn(env.PLATFORM_LEDGER, "sendBatch")
+      .mockRejectedValue(new Error("queue down"));
+    await runDurableObjectAlarm(stubOf("usr_rule_gone"));
+    down.mockRestore();
+    await exports.PlatformHooks.deleteUser("usr_rule_gone");
+    expect([...sim.jobs.values()].every((job) => job.deleted)).toBe(true);
+    await runDurableObjectAlarm(stubOf("usr_rule_gone"));
+    expect(await sent("usr_rule_gone")).toEqual([]);
+    expect(
+      await runInDurableObject(stubOf("usr_rule_gone"), (_, state) =>
+        state.storage.list().then((all) => [...all.keys()]),
+      ),
+    ).toEqual(["deleted"]);
   });
 
   it("refuse a signed-out token on the piece routes before anything is read or held", async () => {

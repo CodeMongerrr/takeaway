@@ -45,8 +45,8 @@ export interface PieceRecord {
   retryOf?: string;
   /** The piece's size in bytes, fixed when first seen: a free re-run must send the same audio. */
   size?: number;
-  /** A zero report this try still owes Platform: sent again by settle() until it goes through. */
-  zeroPending?: boolean;
+  /** When the paid try a free re-run re-runs was admitted: Platform forgets keys after 30 days. */
+  paidAt?: number;
   /** When each free re-run started, for the abuse guard. */
   reruns?: number[];
   soniox?: { job: string; file: string };
@@ -56,7 +56,7 @@ export interface PieceRecord {
   durationMs?: number;
   /** This try's usage is on the ledger: set only once the send succeeded. */
   billed?: boolean;
-  /** Soniox no longer has the transcript of this finished try: lost once it's billed. */
+  /** Soniox no longer has this finished try's transcript: lost once it's billed (from durationMs). */
   missing?: boolean;
   at: number;
   doneAt?: number;
@@ -76,8 +76,12 @@ export type Claim =
 
 /** A job Soniox hasn't finished by then is cancelled, and nothing is billed. */
 export const JOB_CANCEL_MS = 2 * 3600_000;
-/** A finished transcript nobody has read is dropped then, making its piece free to re-run. */
-export const UNDELIVERED_KEEP_MS = 2 * 3600_000;
+/**
+ * Nothing of a try stays at Soniox past this from its upload, billed or not, running or done. With
+ * the next alarm (5 min) or sweep (10 min) it stays inside the privacy page's "about two and a half
+ * hours". An unread transcript gone by then is re-run free when the app asks again.
+ */
+export const SONIOX_KEEP_MS = 135 * 60_000;
 /** A read transcript stays this long, for an answer lost on the way. */
 export const DELIVERED_KEEP_MS = 10 * 60_000;
 /** Free re-runs of one lost piece an hour: unlimited over time, never a loop. */
@@ -111,9 +115,39 @@ export interface Ctx {
 }
 
 const name = (key: string) => `piece:${key}`;
-/** Still something to settle: a run under way, a transcript waiting, or a zero report owed. */
-const busy = (record: PieceRecord) =>
-  ACTIVE.includes(record.state) || !!record.zeroPending;
+/** Still something to settle: a run under way, or a transcript waiting. */
+const busy = (record: PieceRecord) => ACTIVE.includes(record.state);
+
+/**
+ * A zero report a failed try owes Platform, to end its hold. Kept under its own key, never on the
+ * piece's record, so a new try can't drop it; sent again until Platform has it.
+ */
+interface OwedZero {
+  user: string;
+  hold: string;
+  ref?: string;
+  id: string;
+}
+const ZERO = "zero:";
+
+async function owe(ctx: Ctx, zero: OwedZero) {
+  await ctx.storage.put(ZERO + zero.id, zero);
+  if ((await ctx.storage.getAlarm()) === null)
+    await ctx.storage.setAlarm(Date.now() + SETTLE_EVERY_MS);
+  await sendOwed(ctx, zero);
+}
+
+async function sendOwed(ctx: Ctx, zero: OwedZero) {
+  if (await zeroReport(ctx.env, zero.user, zero.hold, zero.ref, zero.id))
+    await ctx.storage.delete(ZERO + zero.id);
+}
+
+/** Sends every zero report still owed. True while any is left. */
+export async function sendOwedZeros(ctx: Ctx): Promise<boolean> {
+  const owed = await ctx.storage.list<OwedZero>({ prefix: ZERO });
+  for (const zero of owed.values()) await sendOwed(ctx, zero);
+  return (await ctx.storage.list({ prefix: ZERO, limit: 1 })).size > 0;
+}
 
 /**
  * Writes the record over the stored one, bumping the version. Storage calls only, so nothing
@@ -169,6 +203,8 @@ export async function claim(
     retranscribe?: boolean;
   },
 ): Promise<Claim> {
+  // An owed zero report goes first, so the hold it ends isn't still taking up a slot.
+  await sendOwedZeros(ctx);
   const now = Date.now();
   const last = await ctx.storage.get<PieceRecord>(name(input.key));
   const begin = (n: number, free: boolean, retryOf?: string) =>
@@ -183,6 +219,7 @@ export async function claim(
       state: "uploading",
       free,
       reruns: free ? [...today(last?.reruns, now), now] : last?.reruns,
+      paidAt: free ? (last?.paidAt ?? last?.at) : now,
       lease: now,
       leaseMs: input.leaseMs,
       billed: free,
@@ -213,7 +250,11 @@ export async function claim(
         ? run(await begin(last.n + 1, false))
         : { act: "refuse", id, why: "busy" };
     case "failed":
-      if (!last.free) return run(await begin(last.n + 1, false, id));
+      // Named after the last try Platform held; one it refused never reached it (v0.28).
+      if (!last.free)
+        return run(
+          await begin(last.n + 1, false, last.hold ? id : (last.retryOf ?? id)),
+        );
     // A free re-run that failed is still owed: as for lost.
     // falls through
     case "lost":
@@ -258,10 +299,39 @@ export async function started(
   return true;
 }
 
-/** The uploading request failed before Soniox had a job: the run ends, its hold at zero. */
-export async function uploadFailed(ctx: Ctx, id: string) {
+/** How long Platform remembers a billed key (v0.24): past it, a re-run is new work to Platform. */
+export const PLATFORM_KEY_MEMORY_MS = 30 * 86_400_000;
+
+/**
+ * Platform wouldn't cover a free re-run. Past its memory of the billed key, the piece is plain new
+ * work: the try ends failed, the re-run isn't counted, and the next send is a normal paid try.
+ * Inside it, the person is past Platform's free re-run ceiling: the piece stays owed and is never
+ * charged twice. True then, for the alert.
+ */
+export async function notCovered(ctx: Ctx, id: string): Promise<boolean> {
   const record = await current(ctx, id);
-  if (record?.state === "uploading") await fail(ctx, record);
+  if (record?.state !== "uploading" || !record.free) return false;
+  if (Date.now() - (record.paidAt ?? record.at) <= PLATFORM_KEY_MEMORY_MS) {
+    await fail(ctx, record);
+    return true;
+  }
+  const everyone = (await ctx.storage.get<number[]>("reruns")) ?? [];
+  await ctx.storage.put("reruns", everyone.slice(0, -1));
+  await save(ctx, {
+    ...record,
+    state: "failed",
+    free: undefined,
+    billed: false,
+    lease: undefined,
+    reruns: record.reruns?.slice(0, -1),
+  });
+  return false;
+}
+
+/** The uploading request failed before Soniox had a job: the run ends, its hold at zero. */
+export async function uploadFailed(ctx: Ctx, id: string, refused = false) {
+  const record = await current(ctx, id);
+  if (record?.state === "uploading") await fail(ctx, record, refused);
 }
 
 /**
@@ -275,7 +345,7 @@ export async function abandon(ctx: Ctx, id: string, hold = holdOf(id)) {
     return fail(ctx, { ...record!, hold: record!.hold ?? hold });
   if (mine && (record!.state !== "failed" || record!.free)) return;
   // A zero report on a hold that never existed, or already ended, is harmless.
-  if (record) await zeroReport(ctx.env, record.user, hold, record.ref, id);
+  if (record) await owe(ctx, { user: record.user, hold, ref: record.ref, id });
 }
 
 /** The transcript reached a request. The first read starts the keep for lost answers. */
@@ -310,9 +380,11 @@ export async function lost(ctx: Ctx, id: string) {
  * The run ends with nothing billed. A paid try fails, its hold ended at zero, and the next try is
  * new. A free re-run goes back to lost: it used nothing up, and the piece stays owed.
  */
-async function fail(ctx: Ctx, record: PieceRecord) {
+async function fail(ctx: Ctx, record: PieceRecord, refused = false) {
   const id = attemptId(record.key, record.n);
-  const owesZero = !!record.hold && !record.billed && !record.free;
+  // Any paid try not billed owes a zero report, on the hold Platform may have made even when the
+  // record never heard of it (a reply lost after Platform committed). One that never existed is harmless.
+  const owesZero = !record.billed && !record.free && !refused;
   // A free re-run that failed goes back to where it came from, still owed.
   const back = record.free ? (record.deliveredAt ? "spent" : "lost") : "failed";
   await save(ctx, {
@@ -321,25 +393,14 @@ async function fail(ctx: Ctx, record: PieceRecord) {
     free: undefined,
     soniox: undefined,
     lease: undefined,
-    zeroPending: owesZero,
   });
-  if (owesZero) await sendZero(ctx, record.key, id);
-}
-
-/** Sends a failed try's zero report; only once it went through does the try stop owing it. */
-async function sendZero(ctx: Ctx, key: string, id: string) {
-  const record = await ctx.storage.get<PieceRecord>(name(key));
-  if (!record?.zeroPending || !record.hold) return;
-  const sent = await zeroReport(
-    ctx.env,
-    record.user,
-    record.hold,
-    record.ref,
-    id,
-  );
-  const now = await ctx.storage.get<PieceRecord>(name(key));
-  if (sent && now && now.n === record.n && now.zeroPending)
-    await save(ctx, { ...now, zeroPending: undefined });
+  if (owesZero)
+    await owe(ctx, {
+      user: record.user,
+      hold: record.hold ?? holdOf(id),
+      ref: record.ref,
+      id,
+    });
 }
 
 const sonioxGet = (env: Env, path: string) =>
@@ -375,10 +436,6 @@ async function settleNow(
   let record = await read();
   if (!record) return undefined;
   const now = Date.now();
-  if (record.zeroPending) {
-    await sendZero(ctx, key, attemptId(record.key, record.n));
-    record = (await read()) ?? record;
-  }
   if (
     record.state === "uploading" &&
     now - (record.lease ?? 0) >= record.leaseMs
@@ -412,8 +469,11 @@ async function settleNow(
       await removeAtSoniox(env, `files/${soniox.file}`);
       await removeAtSoniox(env, `transcriptions/${soniox.job}`);
       return read();
-    } else if (job && now - seen.at > JOB_CANCEL_MS) {
-      // Still queued or running after 2 h, by Soniox's own answer: cancel it, bill nothing.
+    } else if (
+      (job && now - seen.at > JOB_CANCEL_MS) ||
+      now - seen.at > SONIOX_KEEP_MS
+    ) {
+      // Still running after 2 h by Soniox's own answer, or past the bound whatever it answers.
       if (await removeAtSoniox(env, `transcriptions/${soniox.job}`)) {
         await removeAtSoniox(env, `files/${soniox.file}`);
         if (await unmoved()) await fail(ctx, seen);
@@ -451,26 +511,54 @@ async function settleNow(
   record = (await read()) ?? record;
   if (record.missing && record.billed)
     return save(ctx, { ...record, ...gone(record) });
-  const unread =
-    record.state === "done" &&
-    now - (record.doneAt ?? now) > UNDELIVERED_KEEP_MS;
+  const expired =
+    (record.state === "done" || record.state === "delivered") &&
+    now - record.at > SONIOX_KEEP_MS;
   const stale =
     record.state === "delivered" &&
     now - (record.deliveredAt ?? now) > DELIVERED_KEEP_MS;
-  // Only once billed: until then the transcript is the proof of work kept for the next send.
-  if ((unread || stale) && record.billed && record.soniox) {
+  if ((expired || stale) && record.soniox && (expired || record.billed)) {
+    // Past the bound it goes, billed or not: the bill needs only the seconds, sent from the record
+    // until it goes through, and then the piece is marked gone.
     const seen = record;
-    if (await removeAtSoniox(env, `transcriptions/${seen.soniox!.job}`))
-      await update(ctx, seen, (r) => ({ ...r, ...gone(r) }));
+    if (await removeAtSoniox(env, `transcriptions/${seen.soniox!.job}`)) {
+      await removeAtSoniox(env, `files/${seen.soniox!.file}`);
+      await update(ctx, seen, (r) =>
+        r.billed
+          ? { ...r, ...gone(r) }
+          : { ...r, soniox: undefined, missing: true },
+      );
+    }
   }
   return read();
 }
 
+/**
+ * The account is deleted: every piece's audio and transcript leave Soniox now, and nothing of its
+ * pieces, owed zero reports or re-run counts is kept, so nothing is billed after this. A delete
+ * Soniox refuses is caught by the sweep, the piece's record being gone.
+ */
+export async function forgetAll(ctx: Ctx) {
+  const pieces = await ctx.storage.list<PieceRecord>({ prefix: "piece:" });
+  await Promise.all(
+    [...pieces.values()].map(async ({ soniox }) => {
+      if (!soniox) return;
+      await removeAtSoniox(ctx.env, `transcriptions/${soniox.job}`);
+      await removeAtSoniox(ctx.env, `files/${soniox.file}`);
+    }),
+  );
+  const zeros = await ctx.storage.list({ prefix: ZERO });
+  const keys = [...pieces.keys(), ...zeros.keys(), "reruns"];
+  for (let i = 0; i < keys.length; i += 128)
+    await ctx.storage.delete(keys.slice(i, i + 128));
+}
+
 /** The alarm: settle every piece under way, and forget finished ones past PIECE_TTL_MS. */
 export async function settleAll(ctx: Ctx): Promise<boolean> {
+  if (await ctx.storage.get("deleted")) return false;
   const now = Date.now();
   const pieces = await ctx.storage.list<PieceRecord>({ prefix: "piece:" });
-  let active = false;
+  let active = await sendOwedZeros(ctx);
   const old: string[] = [];
   for (const [stored, record] of pieces) {
     if (busy(record)) {

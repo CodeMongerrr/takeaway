@@ -27,6 +27,9 @@ declare namespace Cloudflare {
     /** Per-user request caps from wrangler.jsonc. A copy without them runs uncapped. */
     STT_LIMITER?: RateLimit;
     LLM_LIMITER?: RateLimit;
+    POLL_LIMITER?: RateLimit;
+    /** "1": every AI request asks for zero data retention, as Platform does (owner 12-17). */
+    ZERO_RETENTION?: string;
   }
 }
 interface Env extends Cloudflare.Env {}

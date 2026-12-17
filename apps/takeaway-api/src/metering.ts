@@ -20,7 +20,9 @@ export type AlertKind =
   /** The sweep couldn't list or delete them. */
   | "soniox_cleanup_failed"
   /** A piece was re-run free more than any real use would: possible abuse, never shown to the person. */
-  | "rerun_cap";
+  | "rerun_cap"
+  /** Platform wouldn't cover a free re-run inside its key memory: past its 60-piece ceiling. */
+  | "rerun_not_covered";
 
 /**
  * Tells the operator through Platform (v0.19). Never a secret, a person's words or who they are.

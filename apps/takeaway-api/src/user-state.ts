@@ -77,8 +77,11 @@ export class UserState extends DurableObject<Env> {
   started(id: string, soniox: { job: string; file: string }) {
     return pieces.started(this.pieces, id, soniox);
   }
-  uploadFailed(id: string) {
-    return pieces.uploadFailed(this.pieces, id);
+  notCovered(id: string) {
+    return pieces.notCovered(this.pieces, id);
+  }
+  uploadFailed(id: string, refused = false) {
+    return pieces.uploadFailed(this.pieces, id, refused);
   }
   abandon(id: string, hold?: string) {
     return pieces.abandon(this.pieces, id, hold);
@@ -198,8 +201,11 @@ export class UserState extends DurableObject<Env> {
   }
 
   /** deleteUser: leave the tombstone first, so nothing for this user is served or written again. */
+  /** Account deleted (12-12 decision): the marker first, then everything this user had at Soniox. */
   async forget() {
     await this.ctx.storage.put("deleted", true);
     this.cached = undefined;
+    await pieces.forgetAll(this.pieces);
+    await this.ctx.storage.delete("holds");
   }
 }

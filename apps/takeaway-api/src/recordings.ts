@@ -501,14 +501,19 @@ async function runTry(
     piece.body.cancel().catch(() => {});
     return refusedResponse({ ok: false, reason: "unavailable" });
   }
-  if (admitted && !admitted.ok) {
-    await me.uploadFailed(claim.id);
-    return refusedResponse(admitted);
-  }
-  if (claim.free && admitted && !admitted.covered) {
-    // Platform doesn't count it as paid for: never run it free.
-    await me.uploadFailed(claim.id);
+  // Platform doesn't count a free re-run as paid for: never run it free, never charge it twice.
+  const uncovered =
+    claim.free &&
+    !!admitted &&
+    (admitted.ok ? !admitted.covered : admitted.reason === "not_covered");
+  if (uncovered) {
+    if (await me.notCovered(claim.id)) await alert(env, "rerun_not_covered");
     return refusedResponse({ ok: false, reason: "unavailable" });
+  }
+  if (admitted && !admitted.ok) {
+    // Platform refused it, so there's no hold to end.
+    await me.uploadFailed(claim.id, true);
+    return refusedResponse(admitted);
   }
   if (!(await me.admitted(claim.id, admitted?.hold))) {
     // The run ended while Platform held it: let go of that hold.
@@ -552,11 +557,12 @@ export async function recordRoute(
   // Before any hold, since a bad body has nothing to transcribe.
   const bad = badUpload(req);
   if (bad) return bad;
-  // Hosted pieces are named, so each is run and billed once whatever happens to the request.
-  if (
-    (background || env.PLATFORM) &&
-    !CHUNK_KEY.test(req.headers.get("x-takeaway-chunk") ?? "")
-  )
+  // Background pieces are named, so each is run and billed once whatever happens to the request.
+  // Apps from before piece names still send unnamed pieces to /listen and /stt/listen: those run
+  // on the legacy path below, until no app sends them.
+  const name = req.headers.get("x-takeaway-chunk") ?? "";
+  const named = CHUNK_KEY.test(name);
+  if ((background || name) && !named)
     return transcriptionError(
       "bad_request",
       400,
@@ -579,7 +585,9 @@ export async function recordRoute(
     ctx.waitUntil(work);
     return work;
   }
-  // An unnamed piece from an older app, or a copy without Platform.
+  // An unnamed piece from an older app, or a copy without Platform. Logged (no user or content)
+  // so the path can be retired once nothing uses it.
+  if (env.PLATFORM) console.warn("legacy unnamed piece");
   const { seconds } = piece;
   const admitted = await admitRecording(req, env, token, seconds);
   if (admitted && !admitted.ok) return refusedResponse(admitted);

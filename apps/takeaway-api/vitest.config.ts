@@ -72,7 +72,7 @@ export class AppApi extends OldAppApi {
   async admitWork(token, work) {
     proof(token);
     const userId = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
-    const set = admits.get(userId);
+    let set = admits.get(userId);
     // Like v0.25: a key it has seen gets its hold back at once, held, reported or run out, with no
     // allowance check. Only a new key is held, so tests can tell a fresh hold from a reused one.
     const fresh = !work.key || !keys.has(userId + ' ' + work.key);
@@ -88,7 +88,7 @@ export class AppApi extends OldAppApi {
         }
         throw new Error(next.throw);
       }
-      if (next?.pass) { if (!set.length || set[0] === next) admits.delete(userId); }
+      if (next?.pass) { if (!set.length || set[0] === next) admits.delete(userId); set = undefined; }
       else return next;
     }
     // Like v0.26: a re-run is covered only under a key it already knows, and holds nothing new.

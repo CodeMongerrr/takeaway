@@ -210,11 +210,6 @@ async function ask(
   userId: string,
   meter: (used: Promise<number>) => void,
 ): Promise<Response> {
-  // The model comes from this deployment's settings, and provider-run tools are not offered.
-  body.model = env.LLM_MODEL;
-  body.stream = true;
-  // The same budget Platform's registry gives the feature.
-  body.max_tokens = budget;
   // Any provider that speaks the Anthropic Messages API. Anthropic takes x-api-key, others a bearer token.
   const base = env.LLM_BASE_URL || "https://api.anthropic.com/v1";
   const host = new URL(base).hostname;
@@ -222,16 +217,45 @@ async function ask(
     host === "api.anthropic.com"
       ? { "x-api-key": env.LLM_API_KEY }
       : { authorization: `Bearer ${env.LLM_API_KEY}` };
-  // The privacy policy names Anthropic and promises no provider trains on meetings or calendars:
-  // Anthropic only, with no fallback to another host when it's busy, and never a routing choice
-  // from the app. A busy Anthropic answers 429, which the app already waits out.
-  delete body.provider;
-  if (host === "openrouter.ai")
-    body.provider = {
-      only: ["anthropic"],
-      allow_fallbacks: false,
-      data_collection: "deny",
-    };
+  // Every request asks for zero data retention when the switch is on, as on Platform. Only
+  // OpenRouter takes that ask, so another host is never sent anything then.
+  const zeroRetention = env.ZERO_RETENTION === "1";
+  if (zeroRetention && host !== "openrouter.ai")
+    return new Response("the model is unavailable", { status: 503 });
+  // Built from the fields Platform's own path takes, never the app's body as it came: a changed
+  // app can't pick other models, routing or paid plugins on our key. The model and budget are
+  // this deployment's (the same budget Platform's registry gives the feature).
+  const request: Body = {
+    model: env.LLM_MODEL,
+    stream: true,
+    max_tokens: budget,
+    messages: body.messages,
+    ...(body.system === undefined ? {} : { system: body.system }),
+    ...(Array.isArray(body.tools) && body.tools.length
+      ? { tools: body.tools }
+      : {}),
+    ...(body.tool_choice === undefined
+      ? {}
+      : { tool_choice: body.tool_choice }),
+    // Through OpenRouter, routed as Platform routes it (b5bc696). Zero retention on: only the
+    // hosts that keep nothing, with zdr asked for in the request itself. Off: Anthropic only.
+    ...(host === "openrouter.ai"
+      ? {
+          provider: zeroRetention
+            ? {
+                only: ["amazon-bedrock", "google-vertex"],
+                zdr: true,
+                allow_fallbacks: false,
+                data_collection: "deny",
+              }
+            : {
+                only: ["anthropic"],
+                allow_fallbacks: false,
+                data_collection: "deny",
+              },
+        }
+      : {}),
+  };
   const upstream = await fetch(`${base}/messages`, {
     method: "POST",
     headers: {
@@ -239,7 +263,7 @@ async function ask(
       ...auth,
       "anthropic-version": "2023-06-01",
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(request),
   });
   if (!upstream.ok || !upstream.body) {
     // These are about the app's request and worth showing it. The rest, such as the operator's

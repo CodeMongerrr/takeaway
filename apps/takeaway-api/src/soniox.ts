@@ -1,5 +1,5 @@
 import { alert, type AlertKind } from "./metering";
-import { pieceOf } from "./pieces";
+import { pieceOf, SONIOX_KEEP_MS } from "./pieces";
 import { type Piece, unavailable } from "./recordings";
 import { user } from "./user-state";
 
@@ -382,6 +382,16 @@ export async function sweepSoniox(env: Env) {
         // A background job: settled here if its callback was lost, and its transcript kept
         // until the app has read it.
         const owner = jobOwner(item.client_reference_id);
+        // Past the privacy bound it goes, whatever its piece's record could say or not: the
+        // record then bills from its own seconds and marks the piece lost, or fails the try.
+        if (
+          owner &&
+          Date.parse(item.created_at) < Date.now() - SONIOX_KEEP_MS
+        ) {
+          leftovers[kind] = (leftovers[kind] ?? 0) + 1;
+          if (!(await removeAtSoniox(env, `${kind}/${item.id}`))) undeleted++;
+          continue;
+        }
         if (owner) {
           // Its piece's record settles it, bills it and drops it when it's done with it.
           const record = await user(env, owner.userId)

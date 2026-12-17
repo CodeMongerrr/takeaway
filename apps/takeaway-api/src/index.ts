@@ -164,11 +164,20 @@ async function assistantsAnswer(
 }
 
 /** Keys fetched from the issuer after a rotation, added to the configured ones. */
-let fetchedKeys: { keys: Jwks["keys"]; at: number } = { keys: [], at: 0 };
+let fetchedKeys: { keys: Jwks["keys"]; at: number; failedAt: number } = {
+  keys: [],
+  at: 0,
+  failedAt: 0,
+};
+/** The issuer fetch under way, which every request with an unknown key waits on. */
+let fetching: Promise<void> | undefined;
+/** After a failed fetch, how long before another may try: short, so a blip signs no one out. */
+const JWKS_RETRY_MS = 5_000;
 
 /**
- * Checks a token against the configured keys and any fetched since. A key id neither knows sends
- * us to the issuer's JWKS, at most once a minute, so a rotation doesn't sign everyone out.
+ * Checks a token against the configured keys and any fetched since. A key id neither knows waits
+ * for one shared fetch of the issuer's JWKS (at most once a minute once it worked), so a rotation
+ * doesn't sign anyone out.
  */
 async function verify(token: string, env: Env): Promise<AccessClaims> {
   const check = () =>
@@ -182,20 +191,29 @@ async function verify(token: string, env: Env): Promise<AccessClaims> {
   try {
     return await check();
   } catch (e) {
-    if (
-      !(e instanceof TokenError && e.message === "unknown key") ||
-      Date.now() - fetchedKeys.at < JWKS_REFETCH_MS
-    )
-      throw e;
+    if (!(e instanceof TokenError && e.message === "unknown key")) throw e;
   }
-  // Marked before the fetch, so requests arriving meanwhile don't all fetch too.
-  fetchedKeys = { ...fetchedKeys, at: Date.now() };
+  fetching ??= fetchKeys(env).finally(() => (fetching = undefined));
+  await fetching;
+  return check();
+}
+
+async function fetchKeys(env: Env) {
+  const now = Date.now();
+  if (
+    now - fetchedKeys.at < JWKS_REFETCH_MS ||
+    now - fetchedKeys.failedAt < JWKS_RETRY_MS
+  )
+    return;
   const res = await fetch(
     new URL("/.well-known/jwks.json", env.PLATFORM_ISSUER),
-  );
-  const { keys } = res.ok ? await res.json<Partial<Jwks>>() : {};
-  if (Array.isArray(keys)) fetchedKeys = { keys, at: fetchedKeys.at };
-  return check();
+  ).catch(() => null);
+  const { keys } = res?.ok
+    ? await res.json<Partial<Jwks>>().catch(() => ({}) as Partial<Jwks>)
+    : {};
+  fetchedKeys = Array.isArray(keys)
+    ? { keys, at: now, failedAt: 0 }
+    : { ...fetchedKeys, failedAt: now };
 }
 
 /**
@@ -251,7 +269,9 @@ export default {
             route === "POST /stt/listen" ||
             route === "POST /stt/jobs"
           ? env.STT_LIMITER
-          : undefined;
+          : route === "GET /stt/jobs/:id"
+            ? env.POLL_LIMITER
+            : undefined;
     if (limiter && !(await limiter.limit({ key: claims.sub })).success)
       return tooMany();
     const me = user(env, claims.sub);
