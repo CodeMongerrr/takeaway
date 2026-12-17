@@ -90,7 +90,7 @@ takeaway --version
 
 `takeaway meetings delete` permanently removes a completed local meeting, its document history, transcripts, recordings, meeting chat, voiceprint candidates, and derived search index. A person confirms it by typing yes at a terminal. It refuses to run when input is piped, so it can't be run unattended from a script. Locked meetings are refused. It requires `--if-export-sha256` and `--require-transcription-complete`. The hash is the SHA-256 of the complete JSON export, either as printed to stdout with its final newline or as saved with `--output`. Close the desktop app first. A changed export, unfinished transcript, or pending proposal prevents deletion. An interrupted file removal can be resumed with the same meeting ID and hash.
 
-Administrators of managed installs can find the managed capture commands in the [CLI admin reference](cli-admin.mdx).
+Administrators of managed installs can find the managed capture commands on the [Managed capture (admins)](managed-capture.mdx) page.
 
 ## Import a recording
 

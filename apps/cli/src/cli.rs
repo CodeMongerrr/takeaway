@@ -428,7 +428,7 @@ mod tests {
         // A command counts as documented on the user page or the admin page.
         let docs = concat!(
             include_str!("../../../docs/reference/cli.mdx"),
-            include_str!("../../../docs/reference/cli-admin.mdx"),
+            include_str!("../../../docs/reference/managed-capture.mdx"),
         );
         let skill = concat!(
             include_str!("../../../skills/takeaway/references/cli.md"),
