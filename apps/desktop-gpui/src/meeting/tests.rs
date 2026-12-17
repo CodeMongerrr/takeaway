@@ -7260,6 +7260,40 @@ async fn tool_loop_executes_five_typed_calls_then_a_final_report() {
 }
 
 #[tokio::test]
+async fn ai_jobs_run_side_by_side_so_one_long_job_does_not_block_another() {
+    let fixture = Fixture::new().await;
+    let ai = Arc::new(
+        AiServices::new(
+            fixture.runtime.clone(),
+            Arc::new(|_| Box::pin(async { Err(super::model::failure("no provider")) })),
+            Arc::new(|_, _, _| Box::pin(async { Ok(json!({})) })),
+            Arc::new(|_| false),
+        )
+        .unwrap(),
+    );
+    // The first job only finishes once the second has run: one at a time would deadlock.
+    let (started, wait) = tokio::sync::oneshot::channel::<()>();
+    let long = ai
+        .enqueue(Box::pin(async move {
+            wait.await.map_err(super::model::failure)
+        }))
+        .unwrap();
+    let short = ai
+        .enqueue(Box::pin(async move {
+            let _ = started.send(());
+            Ok(())
+        }))
+        .unwrap();
+    let both = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        (long.await, short.await)
+    })
+    .await
+    .expect("the second job waited behind the first");
+    assert!(matches!(both, (Ok(Ok(())), Ok(Ok(())))));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn cancelling_queued_chat_prevents_provider_calls_and_persistence() {
     let fixture = Fixture::new().await;
     fixture
@@ -7282,6 +7316,16 @@ async fn cancelling_queued_chat_prevents_provider_calls_and_persistence() {
             blocked.await.map_err(super::model::failure)
         }))
         .unwrap();
+    // Jobs run side by side: fill every other slot too, so the chat stays queued.
+    let (_hold, held) = tokio::sync::watch::channel(());
+    for _ in 1..super::ai::MAX_RUNNING {
+        let mut held = held.clone();
+        let _ = ai.enqueue(Box::pin(async move {
+            let _ = held.changed().await;
+            Ok(())
+        }));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let chat = ai
         .chat(fixture.session.clone(), "cancelled".into())
         .unwrap();
@@ -8153,4 +8197,85 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         !requests[1].headers.contains_key("x-device-fingerprint"),
         "non-takeaway LLM provider must not receive x-device-fingerprint"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_sweep_finishes_deletes_whose_undo_ended_and_retries_a_folder_it_could_not_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new().await;
+    fixture
+        .sql("INSERT INTO sessions (id, title) VALUES ('5ec0d000-0000-4000-8000-000000000002', 'Second')", vec![])
+        .await;
+    let second = SessionId("5ec0d000-0000-4000-8000-000000000002".into());
+    // The runtime keeps its vault beside the database.
+    let vault = fixture.directory.join("vault");
+    let folder = |session: &SessionId| {
+        let directory = super::retention::session_directory(&vault, session).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("audio.mp3"), b"ID3-recording").unwrap();
+        directory
+    };
+    let (locked, removable) = (folder(&fixture.session), folder(&second));
+    // Deleted before a crash: the Undo window is long over and no purge ran.
+    let tombstone: Arc<str> = "2026-12-01T00:00:00.000Z".into();
+    let hold = super::recovery::PendingDeletionHold::acquire(&fixture.session);
+    for session in [&fixture.session, &second] {
+        crate::workspace::undo_delete::soft_delete(&fixture.runtime, session.clone(), tombstone.clone())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+    }
+    let activities = Activities::default();
+    let busy = activities.acquire(second.clone()).unwrap();
+    let purge = || super::retention::purge_deleted_notes(&fixture.runtime, &activities);
+    assert!(purge().await.unwrap().is_empty(), "an open Undo and an active upload both wait");
+    drop((hold, busy));
+
+    let left = || async {
+        fixture
+            .sql("SELECT id FROM sessions WHERE id IN (?, ?)", vec![json!(fixture.session), json!(second)])
+            .await
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // A file held open: its folder can't go, so its rows stay to lead the next sweep back.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(purge().await.unwrap(), vec![second.clone()]);
+    assert!(!removable.exists());
+    assert!(locked.exists());
+    assert_eq!(left().await, [fixture.session.0.to_string()], "rows wait for their folder");
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(purge().await.unwrap(), vec![fixture.session.clone()]);
+    assert!(!locked.exists());
+    assert!(left().await.is_empty());
+    fixture.close().await;
+}
+
+/// The calendar-ignore update runs after the delete commits. Its failure reported the delete as
+/// failed, so the note left Undo while the sweep still purged it a minute later.
+#[tokio::test]
+async fn a_delete_whose_calendar_update_fails_still_reports_success() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sql(
+            r#"UPDATE sessions SET event_json = '{"tracking_id":"evt-1"}' WHERE id = ?"#,
+            vec![json!(fixture.session)],
+        )
+        .await;
+    // Any failure of the separate calendar write will do.
+    fixture.sql("DROP TABLE app_settings", vec![]).await;
+    let deleted = crate::workspace::undo_delete::soft_delete(
+        &fixture.runtime,
+        fixture.session.clone(),
+        "2026-12-18T00:00:00.000Z".into(),
+    )
+    .unwrap()
+    .receive()
+    .await;
+    assert!(matches!(deleted, Ok(Some(_))), "{deleted:?}");
+    fixture.close().await;
 }

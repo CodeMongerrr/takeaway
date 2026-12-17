@@ -3071,6 +3071,7 @@ dependencies = [
  "chrono-tz 0.10.4",
  "csv",
  "db-app",
+ "db-core",
  "db-execute",
  "desktop-identity",
  "desktop-runtime",
@@ -3153,6 +3154,7 @@ dependencies = [
  "wiremock",
  "x11rb",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -3697,12 +3699,13 @@ version = "0.1.0"
 dependencies = [
  "asset-download",
  "chrono",
+ "memmap2",
  "pulldown-cmark",
  "serde",
  "thiserror 2.0.18",
  "typst",
- "typst-assets",
  "typst-pdf",
+ "unicode-normalization",
 ]
 
 [[package]]

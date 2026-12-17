@@ -382,9 +382,14 @@ fn retention_session_columns() -> String {
          COALESCE((SELECT l.absent_sha256 FROM session_attachments a JOIN attachment_local_state l ON l.attachment_id = a.id WHERE a.session_id = sessions.id AND a.source_type = 'session_audio' AND a.source_id = 'primary' ORDER BY a.updated_at DESC, a.id LIMIT 1), '') AS absent_sha256, \
          COALESCE((SELECT CASE WHEN json_valid(s.value_json) AND json_type(s.value_json, '$.sha256') = 'text' THEN json_extract(s.value_json, '$.sha256') ELSE '' END FROM app_settings s WHERE s.id = '{exempt_prefix}' || sessions.id LIMIT 1), '') AS retention_exempt_sha256, \
          deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM session_attachments a WHERE a.session_id = sessions.id AND a.source_type = 'session_audio' AND a.source_id = 'primary' AND a.deleted_at IS NULL AND json_valid(a.metadata_json) AND json_extract(a.metadata_json, '$.transcript_status') = 'processing') AS expirable, \
-         EXISTS (SELECT 1 FROM transcripts t WHERE t.session_id = sessions.id AND t.deleted_at IS NULL AND json_valid(t.words_json) AND json_array_length(t.words_json) > 0) AS has_words"
+         {HAS_WORDS} AS has_words"
     )
 }
+
+/// Whether a note has transcript words, without parsing any word list: this runs every minute
+/// over every note, and parsing each transcript's words read the whole library each time.
+const HAS_WORDS: &str = "EXISTS (SELECT 1 FROM transcripts t WHERE t.session_id = sessions.id \
+    AND t.deleted_at IS NULL AND t.words_json NOT IN ('', '[]'))";
 
 struct RetentionCandidate {
     id: String,
@@ -541,8 +546,49 @@ pub async fn sweep(runtime: &RuntimeHandle, vault: PathBuf, activities: Activiti
     let preferences = config::preferences(runtime).await?;
     let retention = Retention::from_setting(preferences.value("audio_retention"))?;
     let now = chrono::Utc::now().timestamp_millis();
+    purge_deleted_notes(runtime, &activities).await?;
     cleanup(runtime, vault, activities, retention, now).await?;
     Ok(())
+}
+
+/// Finishes deletes whose Undo window is over but whose purge never ran or failed: the app
+/// stopped inside the window, or the purge hit an error. A note with an open Undo toast or a
+/// running recording or upload is left for a later sweep.
+pub(crate) async fn purge_deleted_notes(
+    runtime: &RuntimeHandle,
+    activities: &Activities,
+) -> Result<Vec<SessionId>> {
+    let rows = runtime
+        .submit(|services| async move {
+            services
+                .executor
+                .execute(
+                    "SELECT id FROM sessions WHERE deleted_at IS NOT NULL AND deleted_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 seconds')".into(),
+                    vec![],
+                )
+                .await
+                .map_err(failure)
+        })?
+        .receive()
+        .await?;
+    let mut purged = Vec::new();
+    for id in rows.iter().filter_map(|row| row["id"].as_str()) {
+        let session = SessionId(id.into());
+        if super::recovery::is_pending_deletion(&session) {
+            continue;
+        }
+        let Ok(_busy) = activities.acquire(session.clone()) else {
+            continue;
+        };
+        match crate::workspace::undo_delete::finalize(runtime, session.clone(), true)?
+            .receive()
+            .await
+        {
+            Ok(()) => purged.push(session),
+            Err(error) => tracing::warn!(%error, "deleted note could not be removed yet; the next sweep retries"),
+        }
+    }
+    Ok(purged)
 }
 
 /// Deletes local audio whose retention expired, and tombstoned or pending-unlink audio under any
@@ -780,4 +826,50 @@ where
         }
     }
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod has_words_tests {
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_note_has_words_only_when_a_live_transcript_lists_some() {
+        let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
+        takeaway_db_app::prepare_schema(&db).await.unwrap();
+        for (session, words, deleted) in [
+            ("words", Some(r#"[{"word":"hi"}]"#), false),
+            ("empty", Some("[]"), false),
+            ("blank", Some(""), false),
+            ("trashed", Some(r#"[{"word":"hi"}]"#), true),
+        ] {
+            sqlx::query("INSERT INTO sessions (id, title) VALUES (?, '')")
+                .bind(session)
+                .execute(db.pool())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO transcripts (id, session_id, words_json, deleted_at) VALUES (?, ?, ?, ?)",
+            )
+            .bind(format!("t-{session}"))
+            .bind(session)
+            .bind(words)
+            .bind(deleted.then_some("2026-12-17T00:00:00Z"))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, {} FROM sessions ORDER BY id",
+            super::HAS_WORDS
+        )))
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        let has: Vec<_> = rows
+            .iter()
+            .filter(|(_, has)| *has != 0)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(has, ["words"], "{}", json!(rows));
+    }
 }

@@ -12,6 +12,7 @@ from `apps/desktop-gpui/packaging/`.
 """
 
 import argparse
+import hashlib
 import glob
 import json
 import os
@@ -145,10 +146,33 @@ LINUX_APPIMAGE_EXCLUDED_LIB_PATTERNS = [
     ]
 ]
 
-APPIMAGETOOL_URLS = {
-    "x86_64": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage",
-    "aarch64": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-aarch64.AppImage",
+# A tagged release, checked against the SHA-256 GitHub publishes for it, so the packaging run
+# never executes whatever the upstream "continuous" build happens to be that day.
+APPIMAGETOOL_VERSION = "1.9.1"
+APPIMAGETOOL = {
+    "x86_64": (
+        f"https://github.com/AppImage/appimagetool/releases/download/{APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage",
+        "ed4ce84f0d9caff6"
+        "6f50bcca6ff6f35a"
+        "ae54ce8135408b3f"
+        "a33abfc3cb384eb0",
+    ),
+    "aarch64": (
+        f"https://github.com/AppImage/appimagetool/releases/download/{APPIMAGETOOL_VERSION}/appimagetool-aarch64.AppImage",
+        "f0837e7448a0c1e4"
+        "e650a93bb3e85802"
+        "546e60654ef28757"
+        "6f46c71c126a9158",
+    ),
 }
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(1 << 16), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def platform_of(target):
@@ -394,20 +418,31 @@ def write_macos_update_feed(
         return None
     feed_url = endpoints[0]
     name = config["productName"].replace(" ", "-") + ".app.tar.gz"
-    signature = archive.with_name(archive.name + ".sig").read_text().strip()
     out_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(archive, out_dir / name)
+    platforms = {}
+    # The zstd archive gets its own "-zst" key: builds that only read gzip never look for it.
+    for key, source, published in [
+        (f"darwin-{target_arch(target)}", archive, name),
+        (
+            f"darwin-{target_arch(target)}-zst",
+            zstd_archive_path(archive),
+            name.removesuffix(".gz") + ".zst",
+        ),
+    ]:
+        signature = source.with_name(source.name + ".sig")
+        if source is not archive and not (source.is_file() and signature.is_file()):
+            continue
+        shutil.copy2(source, out_dir / published)
+        platforms[key] = {
+            "url": urllib.parse.urljoin(
+                feed_url, f"releases/{version}/{published}" if versioned else published
+            ),
+            "signature": signature.read_text().strip(),
+        }
     feed = {
         "version": version,
         "pub_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "platforms": {
-            f"darwin-{target_arch(target)}": {
-                "url": urllib.parse.urljoin(
-                    feed_url, f"releases/{version}/{name}" if versioned else name
-                ),
-                "signature": signature,
-            }
-        },
+        "platforms": platforms,
     }
     feed_path = out_dir / urllib.parse.urlparse(feed_url).path.rsplit("/", 1)[-1]
     feed_path.write_text(json.dumps(feed, indent=2) + "\n")
@@ -565,6 +600,27 @@ def create_macos_updater_tarball(app: Path, output_path: Path):
         env=env,
         check=True,
     )
+    # The same tree as zstd, 28% smaller (75.0 -> 53.9 MB measured). Builds that read only gzip
+    # keep the .tar.gz; newer ones take this one through the feed's "-zst" entry.
+    zst = zstd_archive_path(output_path)
+    zst.unlink(missing_ok=True)
+    if not shutil.which("zstd"):
+        print("warning: zstd not found; publishing the gzip update archive only")
+        return None
+    tar = subprocess.Popen(
+        ["tar", "-cf", "-", "-C", str(app.parent), app.name], env=env, stdout=subprocess.PIPE
+    )
+    subprocess.run(
+        ["zstd", "-q", "-19", "--long=27", "-T0", "-o", str(zst)], stdin=tar.stdout, check=True
+    )
+    tar.stdout.close()
+    if tar.wait() != 0:
+        raise SystemExit("tar failed while writing the zstd update archive")
+    return zst
+
+
+def zstd_archive_path(gzip_archive: Path) -> Path:
+    return gzip_archive.with_name(gzip_archive.name.removesuffix(".gz") + ".zst")
 
 
 def style_dmg_window(
@@ -615,7 +671,7 @@ def staged_dmg_size_mb(stage: Path) -> int:
                 total_bytes += entry.lstat().st_size
     stage_mb = (total_bytes + (1024 * 1024) - 1) // (1024 * 1024)
     # Pad the writable image so hdiutil and Finder (.DS_Store) never hit ENOSPC on
-    # large bundles; the final UDZO conversion compresses unused blocks away.
+    # large bundles; the final ULMO conversion compresses unused blocks away.
     return max(stage_mb + 64, int(stage_mb * 1.25) + 16)
 
 
@@ -721,10 +777,9 @@ def create_macos_dmg(
                 "hdiutil",
                 "convert",
                 str(rw_dmg),
+                # LZMA: 75.0 -> 54.6 MB against zlib-9; opens on macOS 10.15+, we need 15.
                 "-format",
-                "UDZO",
-                "-imagekey",
-                "zlib-level=9",
+                "ULMO",
                 "-ov",
                 "-o",
                 str(final_dmg),
@@ -861,12 +916,14 @@ def bundle_macos(
 
     # 9. Updater tarball + signature.
     updater = macos_dir / f"{product}.app.tar.gz"
-    create_macos_updater_tarball(app, updater)
+    zst = create_macos_updater_tarball(app, updater)
     # The update archive is signed only when a signing key is supplied.
     if not args.no_sign and (
         run_env.get("UPDATER_SIGNER") or run_env.get("UPDATER_SIGNING_PRIVATE_KEY")
     ):
         sign_updater_artifact(updater, version=args.version, env=run_env)
+        if zst:
+            sign_updater_artifact(zst, version=args.version, env=run_env)
         # Production keeps every release under releases/<version>/ (publish-production.sh).
         write_macos_update_feed(
             config,
@@ -1066,16 +1123,20 @@ def find_or_fetch_appimagetool(arch: str, env=None) -> Path:
     if found:
         return Path(found)
     cache_home = Path(run_env.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    cached = cache_home / "takeaway" / f"appimagetool-{arch}.AppImage"
-    if cached.is_file() and cached.stat().st_size > 0:
+    pinned = APPIMAGETOOL.get(arch)
+    if not pinned:
+        sys.exit(f"No appimagetool download configured for architecture {arch}")
+    url, sha256 = pinned
+    cached = cache_home / "takeaway" / f"appimagetool-{APPIMAGETOOL_VERSION}-{arch}.AppImage"
+    if cached.is_file() and sha256_of(cached) == sha256:
         cached.chmod(cached.stat().st_mode | 0o755)
         return cached
-    url = APPIMAGETOOL_URLS.get(arch)
-    if not url:
-        sys.exit(f"No appimagetool download configured for architecture {arch}")
     cached.parent.mkdir(parents=True, exist_ok=True)
     tmp = cached.with_suffix(".tmp")
     urllib.request.urlretrieve(url, tmp)
+    if sha256_of(tmp) != sha256:
+        tmp.unlink(missing_ok=True)
+        sys.exit(f"appimagetool {APPIMAGETOOL_VERSION} from {url} doesn't match its pinned SHA-256")
     tmp.chmod(0o755)
     tmp.replace(cached)
     return cached

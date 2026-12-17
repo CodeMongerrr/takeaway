@@ -27,13 +27,6 @@ class NotificationManager {
     }
   }
 
-  func dismiss() {
-    if let mostRecent = activeNotifications.values.max(by: { $0.creationIndex < $1.creationIndex })
-    {
-      mostRecent.dismiss()
-    }
-  }
-
   func dismissAll() {
     let dismiss = { [self] in
       Array(activeNotifications.values).forEach { $0.dismiss() }

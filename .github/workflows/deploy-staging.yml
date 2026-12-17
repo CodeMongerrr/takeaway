@@ -63,6 +63,12 @@ jobs:
       # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
       - run: xcodebuild -downloadComponent MetalToolchain
+      # Updates ship as zstd beside gzip (bundle.py, publish scripts). Installed on the runner if
+      # its image lacks it; fails here, before any build or upload, if it still isn't there.
+      - name: Check the zstd tool
+        run: |
+          command -v zstd || brew install zstd
+          zstd --version
       # The Developer ID certificate lives in a throwaway keychain for this run only, so
       # updates keep the app's permissions and keychain access.
       - name: Import the Developer ID certificate

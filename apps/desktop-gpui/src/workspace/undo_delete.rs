@@ -65,9 +65,11 @@ pub fn soft_delete(
         if deleted != 1 {
             return Ok(None);
         }
+        // The delete is committed: a failure here must not report it as failed, or the note
+        // drops out of Undo while the sweep still purges it. The event just stays on the calendar.
         if let Some(tracking) = tracking.filter(|tracking| !tracking.is_empty()) {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            takeaway_db_app::update_ignored_calendar_item(
+            if let Err(error) = takeaway_db_app::update_ignored_calendar_item(
                 pool,
                 IgnoredCalendarItemKind::Events,
                 &tracking,
@@ -75,7 +77,9 @@ pub fn soft_delete(
                 &now,
             )
             .await
-            .map_err(failure)?;
+            {
+                tracing::warn!(%error, "deleted note's calendar event was not hidden");
+            }
         }
         Ok(Some(row.title.into()))
     })
@@ -124,8 +128,10 @@ async fn tombstone_rows(
 
 /// Once undo has expired, removes the deleted note's folder and any
 /// orphaned interrupted-capture marker, then every row tied to the note with the purge
-/// `takeaway meetings delete` uses. A note still recording keeps its tombstoned rows.
-fn finalize(
+/// `takeaway meetings delete` uses. A note still recording keeps its tombstoned rows, and so does
+/// one whose folder could not be removed (a file held open by a player or antivirus): the rows
+/// are what lead the retention sweep back to retry, so they go only once the folder is gone.
+pub(crate) fn finalize(
     runtime: &RuntimeHandle,
     id: SessionId,
     clear_recovery_marker: bool,

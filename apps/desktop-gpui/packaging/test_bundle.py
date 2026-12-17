@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -187,6 +188,29 @@ def make_args(bundle_dir: Path, *, target="x86_64-unknown-linux-gnu"):
 
 
 class ConfigAndGeneratorTests(unittest.TestCase):
+    def test_appimagetool_download_must_match_its_pinned_sha256(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as home:
+            env = {"XDG_CACHE_HOME": home, "PATH": ""}
+            cached = Path(home) / "takeaway" / f"appimagetool-{bundle.APPIMAGETOOL_VERSION}-x86_64.AppImage"
+            cached.parent.mkdir(parents=True)
+            # A cached copy with the wrong bytes is never trusted.
+            cached.write_bytes(b"stale")
+            fetched = []
+
+            def fake_download(url, path):
+                fetched.append(url)
+                Path(path).write_bytes(b"not the pinned release")
+
+            with mock.patch.object(bundle.urllib.request, "urlretrieve", fake_download):
+                with self.assertRaises(SystemExit) as stopped:
+                    bundle.find_or_fetch_appimagetool("x86_64", env=env)
+            self.assertIn("pinned SHA-256", str(stopped.exception))
+            self.assertEqual(len(fetched), 1)
+            self.assertIn(f"/download/{bundle.APPIMAGETOOL_VERSION}/", fetched[0])
+            self.assertFalse(cached.with_suffix(".tmp").exists())
+
     def test_load_config_merges_channel_and_target_configs(self):
         arm_stable = bundle.load_config("stable", "aarch64-apple-darwin")
         self.assertEqual(arm_stable["productName"], "Takeaway")
@@ -320,6 +344,79 @@ class ConfigAndGeneratorTests(unittest.TestCase):
             self.assertEqual(sig, artifact.with_name(artifact.name + ".sig"))
             self.assertEqual(sig.read_text(), "1.2.3\n")
 
+    @unittest.skipUnless(shutil.which("zstd"), "zstd not installed")
+    def test_the_update_archive_is_written_as_gzip_and_zstd_of_the_same_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "Takeaway.app"
+            (app / "Contents").mkdir(parents=True)
+            (app / "Contents" / "Info.plist").write_text("<plist/>")
+            gz = root / "out" / "Takeaway.app.tar.gz"
+            zst = bundle.create_macos_updater_tarball(app, gz)
+            self.assertEqual(zst, root / "out" / "Takeaway.app.tar.zst")
+            listing = lambda *cmd: subprocess.run(cmd, capture_output=True, check=True).stdout
+            from_zst = subprocess.run(
+                ["zstd", "-dc", "--long=27", str(zst)], capture_output=True, check=True
+            ).stdout
+            names = subprocess.run(
+                ["tar", "-tf", "-"], input=from_zst, capture_output=True, check=True
+            ).stdout
+            self.assertEqual(names, listing("tar", "-tzf", str(gz)))
+
+    # Dry run of a signed release. shortcut: needs updater-core's sign/verify binaries and an
+    # unencrypted minisign (Ed25519) test key pair, so CI skips it; run it before changing the
+    # feed or signing (minisign 2.x CLI keys use another format the updater rejects).
+    @unittest.skipUnless(
+        shutil.which("zstd")
+        and os.environ.get("UPDATER_TOOLS_DIR")
+        and os.environ.get("UPDATER_TEST_KEYS"),
+        "needs zstd, UPDATER_TOOLS_DIR (sign/verify-updater-*) and UPDATER_TEST_KEYS",
+    )
+    def test_the_feed_lists_gzip_and_zstd_archives_that_both_verify(self):
+        tools = Path(os.environ["UPDATER_TOOLS_DIR"])
+        keys = Path(os.environ["UPDATER_TEST_KEYS"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copy(keys / "key.pub", root / "key.pub")
+            shutil.copy(keys / "key.sec", root / "key.sec")
+            config = bundle.load_config("staging", "aarch64-apple-darwin")
+            config["updater"]["pubkey"] = base64.b64encode(
+                (root / "key.pub").read_bytes()
+            ).decode()
+            (root / "config.json").write_text(json.dumps(config))
+            app = root / "Takeaway Staging.app"
+            (app / "Contents").mkdir(parents=True)
+            (app / "Contents" / "Info.plist").write_text("<plist/>")
+            gz = root / "macos" / "Takeaway Staging.app.tar.gz"
+            zst = bundle.create_macos_updater_tarball(app, gz)
+            env = {
+                **os.environ,
+                "UPDATER_SIGNER": str(tools / "sign-updater-artifact"),
+                "UPDATER_SIGNING_PRIVATE_KEY_PATH": str(root / "key.sec"),
+            }
+            for archive in (gz, zst):
+                bundle.sign_updater_artifact(archive, version="1.2.3", env=env)
+            feed = json.loads(
+                bundle.write_macos_update_feed(
+                    config, "aarch64-apple-darwin", "1.2.3", gz, root / "update"
+                ).read_text()
+            )
+            self.assertEqual(
+                set(feed["platforms"]), {"darwin-aarch64", "darwin-aarch64-zst"}
+            )
+            for key, entry in feed["platforms"].items():
+                published = root / "update" / entry["url"].rsplit("/", 1)[-1]
+                (root / "feed.sig").write_text(entry["signature"])
+                subprocess.run(
+                    [
+                        tools / "verify-updater-signature",
+                        published,
+                        root / "feed.sig",
+                        root / "config.json",
+                    ],
+                    check=True,
+                )
+
     def test_write_macos_update_feed_points_at_the_archive_beside_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -347,6 +444,29 @@ class ConfigAndGeneratorTests(unittest.TestCase):
                 (root / "update" / "Takeaway-Staging.app.tar.gz").read_bytes(),
                 b"archive",
             )
+
+            # With a signed zstd archive beside it, the feed adds a "-zst" key for newer builds
+            # and leaves the gzip entry older builds read exactly as it was.
+            zst = root / "Takeaway Staging.app.tar.zst"
+            zst.write_bytes(b"zstd archive")
+            zst.with_name(zst.name + ".sig").write_text("enN0ZA==\n")
+            both = json.loads(
+                bundle.write_macos_update_feed(
+                    config, "aarch64-apple-darwin", "1.2.3", archive, root / "both"
+                ).read_text()
+            )["platforms"]
+            self.assertEqual(
+                both["darwin-aarch64-zst"],
+                {
+                    "url": "https://takeaway-staging.theconveniencestore.ai/Takeaway-Staging.app.tar.zst",
+                    "signature": "enN0ZA==",
+                },
+            )
+            self.assertEqual(both["darwin-aarch64"], feed["platforms"]["darwin-aarch64"])
+            self.assertEqual(
+                (root / "both" / "Takeaway-Staging.app.tar.zst").read_bytes(), b"zstd archive"
+            )
+            zst.unlink()
 
             stable = bundle.load_config("stable", "aarch64-apple-darwin")
             stable_feed = bundle.write_macos_update_feed(

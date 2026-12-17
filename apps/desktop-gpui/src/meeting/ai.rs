@@ -187,6 +187,9 @@ pub type ToolExecutor = Arc<
 >;
 pub type StreamObserver = Arc<dyn Fn(StreamUpdate) + Send + Sync>;
 type Job = BoxFuture<'static, ()>;
+
+/// AI jobs (summaries, chat, briefs) that may run at once.
+pub(super) const MAX_RUNNING: usize = 4;
 pub type CaptureActivity = Arc<dyn Fn(&SessionId) -> bool + Send + Sync>;
 
 pub struct StreamUpdate {
@@ -246,8 +249,18 @@ impl AiServices {
             .name("meeting-ai".into())
             .spawn(move || {
                 executor.block_on(async move {
+                    // Jobs run side by side, up to MAX_RUNNING, so one long summary doesn't
+                    // hold up chat in another note. A note's own jobs stay in order through its
+                    // session lock.
+                    let running = Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING));
                     while let Some(job) = queue.recv().await {
-                        job.await;
+                        let Ok(permit) = running.clone().acquire_owned().await else {
+                            break;
+                        };
+                        tokio::spawn(async move {
+                            job.await;
+                            drop(permit);
+                        });
                     }
                 })
             })
