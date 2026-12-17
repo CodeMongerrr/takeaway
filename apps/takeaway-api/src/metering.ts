@@ -203,13 +203,13 @@ export function refusedResponse(
   pool: Pool = "transcribe_seconds",
 ): Response {
   const ai = pool === "ai_tokens";
-  // The trial pool's day ends at the next UTC midnight.
+  // The app's backstop and the trial pool end their day at the next UTC midnight.
   const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
   const untilMidnight = {
     "Retry-After": String(Math.ceil((midnight - Date.now()) / 1000)),
   };
   // No plan has a daily limit (owner's rule), and no person is paused for the day (v0.31). A
-  // daily refusal from an older Platform is answered as the trial pool's on a trial, else busy.
+  // daily refusal Platform never sends is answered as the trial pool's on a trial, else the app's.
   let reason = refused.reason;
   if ((reason as string) === "daily_limit") {
     const tier = refused.allowance?.trial?.tier;
@@ -233,18 +233,10 @@ export function refusedResponse(
         },
         { status: 402 },
       );
-    // Platform's backstop on the whole app's spend: busy, not the person's doing, never a limit
-    // or a plan to buy. An older Platform's personal pause is answered the same way.
+    // No person is paused any more (v0.31): an older Platform's "paused" falls to the default.
     case "app_paused":
-    case "paused": {
-      const message = `${ai ? "the model" : "transcription"} is busy, try again shortly`;
-      const headers = { "Retry-After": "60" };
-      return ai
-        ? new Response(message, { status: 503, headers })
-        : transcriptionError("provider_down", 503, message, { headers });
-    }
     case "trial_paused":
-      // Every trial's pool for today: the apps say so, with the time it ends.
+      // Everyone's, not this person's: the apps say so, with the time it ends.
       return Response.json(
         {
           error: reason,

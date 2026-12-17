@@ -409,20 +409,16 @@ afterEach(() => {
 });
 
 /**
- * Platform's backstop on the whole app's spend (v0.31): a plain busy, try again shortly. Never a
- * pause, a day, a limit or a plan to buy.
+ * No person is paused for the day any more (v0.31): an old "paused" refusal is answered as an
+ * outage, with none of the old pause wording.
  */
-function expectBusy(res: Response, text: string, ai = false) {
+function expectNoPause(res: Response, text: string) {
   expect(res.status).toBe(503);
   expect(res.headers.get("Retry-After")).toBe("60");
-  expect(text).toMatch(/busy, try again shortly/);
-  expect(text).not.toMatch(
-    /paus|tomorrow|today|daily|limit|plan|checkout|midnight/i,
-  );
-  if (!ai) expect(JSON.parse(text)).toMatchObject({ kind: "provider_down" });
+  expect(text).not.toMatch(/paus|tomorrow|own key|daily|limit|plan/i);
 }
 
-/** Every trial's pool for today is spent: a 503 the apps can tell apart, until the next UTC midnight. */
+/** Platform paused the whole app, or every trial: a 503 the apps can tell apart, until the next UTC midnight. */
 function expectAppPaused(res: Response, body: unknown, error = "app_paused") {
   const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000;
   expect(res.status).toBe(503);
@@ -1362,7 +1358,7 @@ describe("no daily limits (owner's rule)", () => {
         expect(text).not.toMatch(/out_of_hours|limit_reached|daily/);
         if (error === "trial_paused")
           expect(JSON.parse(text)).toMatchObject({ error: "trial_paused" });
-        else expectBusy(res, text, pool === "ai_tokens");
+        else expect(JSON.parse(text)).toMatchObject({ error: "app_paused" });
       }
       expect(log).toHaveBeenCalledWith(
         `platform sent a daily_limit refusal; answered as ${error}`,
@@ -1469,8 +1465,8 @@ describe("admitWork", () => {
         });
       if (status === 503)
         expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
-      if (reason === "app_paused" || reason === "paused")
-        expectBusy(res, await res.text());
+      if (reason === "paused") expectNoPause(res, await res.text());
+      if (reason === "app_paused") expectAppPaused(res, await res.json());
       if (reason === "trial_paused")
         expectAppPaused(res, await res.json(), "trial_paused");
     }
@@ -1840,8 +1836,8 @@ describe("generate", () => {
       }
       if (reason === "unavailable")
         expect(res.headers.get("Retry-After")).toBe("60");
-      if (reason === "app_paused" || reason === "paused")
-        expectBusy(res, text, true);
+      if (reason === "paused") expectNoPause(res, text);
+      if (reason === "app_paused") expectAppPaused(res, JSON.parse(text));
       if (reason === "trial_paused")
         expectAppPaused(res, JSON.parse(text), "trial_paused");
     }
@@ -2978,8 +2974,7 @@ describe("the app and server contract (contract/transcription.json)", () => {
       ["rate_limited", "429 rate_limited"],
       ["unavailable", "503 provider_down"],
       ["paused", "503 provider_down"],
-      ["app_paused", "503 provider_down"],
-      ["trial_paused", "503 paused"],
+      ["app_paused", "503 paused"],
       ["no_route", "503 no_route"],
     ]) {
       await platform.setAdmit(`usr_c_${reason}`, { ok: false, reason });
@@ -4449,7 +4444,7 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
     }
   });
 
-  it("answer Platform's daily pool running out as busy, never as hours", async () => {
+  it("answer Platform's daily pool running out as paused for everyone, never as hours", async () => {
     fakeSoniox(60);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const noPlan = admitFixture.cases.find(
@@ -4467,8 +4462,8 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
       });
       expect(res.status, error).toBe(503);
       const body = (await res.json()) as Record<string, unknown>;
-      expect(body.kind, error).toBe(trial ? "paused" : "provider_down");
-      if (trial) expect(body.error).toBe("trial_paused");
+      expect(body.kind, error).toBe("paused");
+      expect(body.error).toBe(error);
       expect(JSON.stringify(body)).not.toMatch(/daily|out_of_hours|limit/);
     }
     log.mockRestore();
