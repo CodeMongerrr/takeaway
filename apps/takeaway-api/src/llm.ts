@@ -17,7 +17,11 @@ import {
 import { user } from "./user-state";
 
 /** Reply budgets, as Platform's registry caps generate: a title is a few words. */
-const OUTPUT_BUDGET: Partial<Record<AiFeature, number>> = { note_title: 64 };
+const OUTPUT_BUDGET: Partial<Record<AiFeature, number>> = {
+  note_title: 64,
+  // Platform's own cap for a pre-meeting brief (8007e73).
+  meeting_brief: 512,
+};
 const DEFAULT_OUTPUT_BUDGET = 4000;
 /** About four bytes a token, so a request's input is guessed from its body. */
 export const BYTES_PER_TOKEN = 4;
@@ -69,6 +73,7 @@ const SSE = {
 
 const FEATURES: readonly AiFeature[] = [
   "meeting_summary",
+  "meeting_brief",
   "note_title",
   "note_chat",
   "clean_copy",
@@ -153,17 +158,27 @@ export async function generate(
 ): Promise<Response | null> {
   if (!env.PLATFORM) return null;
   let answer: Generated | Refused;
-  try {
-    answer = await platform(env).generate(token, {
-      feature: featureOf(req),
+  const ask = (feature: AiFeature) =>
+    platform(env).generate(token, {
+      feature,
       waiting: true,
       messages: body.messages as unknown[],
       system: body.system,
+      // The brief's own budget, whichever route it goes by.
       maxTokens: outputBudget(featureOf(req), body),
       tools: body.tools as unknown[] | undefined,
       toolChoice: body.tool_choice,
       stream: true,
     });
+  try {
+    answer = await ask(featureOf(req));
+    // A Platform without the brief's route yet (production until launch): as a summary.
+    if (
+      !answer.ok &&
+      answer.reason === "no_route" &&
+      featureOf(req) === "meeting_brief"
+    )
+      answer = await ask("meeting_summary");
   } catch (e) {
     // A missing method means an older Platform. Platform failing to answer at all is an outage,
     // which this deployment's own key covers when it has one.

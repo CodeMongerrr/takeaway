@@ -234,6 +234,7 @@ export interface AppApiRpc {
 /** Takeaway's model features. */
 export type AiFeature =
   | "meeting_summary"
+  | "meeting_brief"
   | "note_title"
   | "note_chat"
   | "clean_copy";

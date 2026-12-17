@@ -1719,6 +1719,23 @@ describe("generate", () => {
     return { res, text };
   }
 
+  it("send a pre-meeting brief as meeting_brief, and as a summary where Platform has no route yet", async () => {
+    const brief = { "x-takeaway-feature": "meeting_brief" };
+    expect((await ask("usr_gen_brief", brief)).res.status).toBe(200);
+    expect(await platform.generated("usr_gen_brief")).toMatchObject([
+      { feature: "meeting_brief", maxTokens: 512 },
+    ]);
+    // Production before launch: no route for the brief, so it goes as a summary, same budget.
+    await platform.setGenerate("usr_gen_brief_old", {
+      noRouteFor: "meeting_brief",
+    });
+    expect((await ask("usr_gen_brief_old", brief)).res.status).toBe(200);
+    expect(await platform.generated("usr_gen_brief_old")).toMatchObject([
+      { feature: "meeting_brief" },
+      { feature: "meeting_summary", maxTokens: 512 },
+    ]);
+  });
+
   it("streams Platform's reply for the app's feature, and reports nothing itself", async () => {
     const upstream = vi.spyOn(globalThis, "fetch");
     const send = vi.spyOn(env.PLATFORM_LEDGER, "send");

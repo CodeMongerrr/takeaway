@@ -155,6 +155,8 @@ export class GenAppApi extends AppApi {
     generated.push({ userId, work });
     const set = generates.get(userId);
     if (set?.throw) throw new Error(set.throw);
+    // A feature this Platform has no route for yet, the others answered as usual.
+    if (set?.noRouteFor) return set.noRouteFor === work.feature ? { ok: false, reason: 'no_route' } : { ok: true, provider: 'openrouter', model: 'anthropic/claude-haiku-5.5', body: new Response(SSE).body };
     return set ?? { ok: true, provider: 'openrouter', model: 'anthropic/claude-haiku-5.5', body: new Response(SSE).body };
   }
   async alert(kind, detail) { alerts.push([kind, detail]); }
