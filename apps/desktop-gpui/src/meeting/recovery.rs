@@ -849,7 +849,7 @@ async fn resolve_primary(
     let transcript = primary.transcript.clone();
     let mut primary_state = RecoveryTargetState::Present;
     for attempt in 0..2 {
-        primary_state = match check_transcript(runtime, &session, &primary.transcript).await {
+        primary_state = match check_transcript(runtime, session, &primary.transcript).await {
             Ok(state) => state,
             Err(error) => {
                 return Ok(Err(Some(InterruptedCapture {
@@ -880,7 +880,7 @@ async fn resolve_primary(
             }
             RecoveryTargetState::DeletedSession => true,
             RecoveryTargetState::DeletedTranscript => {
-                match check_inherited_targets(runtime, &session, &inherited).await {
+                match check_inherited_targets(runtime, session, inherited).await {
                     Ok(InheritedTargetsState::LockedSession) => {
                         tracing::info!(
                             session_id = %session.0,
@@ -924,7 +924,7 @@ async fn resolve_primary(
                 vault,
                 session.clone(),
                 transcript.clone(),
-                &inherited,
+                inherited,
             )
             .await
         };
@@ -974,7 +974,7 @@ async fn resolve_primary(
 async fn transcribe_chunks(
     runtime: &RuntimeHandle,
     resolver: &RecoveryResolver,
-    directory: &PathBuf,
+    directory: &Path,
     store: &TranscriptStore,
     session: &SessionId,
     primary: &CaptureTarget,
@@ -995,7 +995,7 @@ async fn transcribe_chunks(
         if failures_in_a_row >= 3 {
             break;
         }
-        let chunks = Recovery::chunks_after(directory.clone(), cursor).await?;
+        let chunks = Recovery::chunks_after(directory.to_path_buf(), cursor).await?;
         if chunks.is_empty() {
             break;
         }
@@ -1005,19 +1005,19 @@ async fn transcribe_chunks(
             }
             cursor = Some((chunk.capture_started_at, chunk.start_ms));
             if chunk.capture_started_at < earliest_ms {
-                release(&directory, chunk.id).await?;
+                release(directory, chunk.id).await?;
                 continue;
             }
             if failed_chunks.contains(&chunk.id) {
                 continue;
             }
-            match resolve_chunk_target(&chunk, &primary, &inherited) {
+            match resolve_chunk_target(&chunk, primary, inherited) {
                 Some(target) if deleted_targets.contains(&target.transcript) => {
-                    release(&directory, chunk.id).await?;
+                    release(directory, chunk.id).await?;
                 }
                 Some(target) if target.transcript == primary.transcript => {
                     if !prepared.contains(&target.transcript) {
-                        match ensure_recovery_transcript_ready(runtime, &store, &session, target)
+                        match ensure_recovery_transcript_ready(runtime, store, session, target)
                             .await?
                         {
                             TargetReady::Ready => {
@@ -1025,7 +1025,7 @@ async fn transcribe_chunks(
                             }
                             TargetReady::Deleted => {
                                 deleted_targets.insert(target.transcript.clone());
-                                release(&directory, chunk.id).await?;
+                                release(directory, chunk.id).await?;
                                 continue;
                             }
                         }
@@ -1035,7 +1035,7 @@ async fn transcribe_chunks(
                     // A failed chunk stays for the next run; later chunks still recover.
                     if let Err(error) = recovery
                         .repair(
-                            &store,
+                            store,
                             session.clone(),
                             target.transcript.clone(),
                             chunk,
@@ -1061,24 +1061,22 @@ async fn transcribe_chunks(
                     let mut target_deleted = false;
                     let outcome = async {
                         if !prepared.contains(&target.transcript) {
-                            match ensure_recovery_transcript_ready(
-                                runtime, &store, &session, target,
-                            )
-                            .await?
+                            match ensure_recovery_transcript_ready(runtime, store, session, target)
+                                .await?
                             {
                                 TargetReady::Ready => {
                                     prepared.insert(target.transcript.clone());
                                 }
                                 TargetReady::Deleted => {
                                     target_deleted = true;
-                                    return release(&directory, chunk.id).await;
+                                    return release(directory, chunk.id).await;
                                 }
                             }
                         }
                         let gap = chunk_interval(&chunk, target.started);
                         recovery
                             .repair(
-                                &store,
+                                store,
                                 session.clone(),
                                 target.transcript.clone(),
                                 chunk,
@@ -1127,7 +1125,7 @@ async fn settle_recovered(
     runtime: &RuntimeHandle,
     vault: &Path,
     activities: &Activities,
-    directory: &PathBuf,
+    directory: &Path,
     session: &SessionId,
     primary: &CaptureTarget,
     inherited: &[CaptureTarget],
@@ -1140,11 +1138,11 @@ async fn settle_recovered(
     // live recovery audio is still unresolved or ready for "Don't save" audio deletion.
     let mut unresolved = unreadable_partial(
         runtime,
-        &session,
-        directory.clone(),
+        session,
+        directory.to_path_buf(),
         primary.clone(),
         inherited.to_vec(),
-        &prepared,
+        prepared,
         deleted_targets,
     )
     .await?;
@@ -1155,14 +1153,14 @@ async fn settle_recovered(
             // current primary recording is unknown (for example a replacement upload), so
             // preserve it and only clean up recovery-owned artifacts.
             let _audio_guard = activities.lock_session_audio(session.0.as_ref()).await;
-            cleanup_recovery_artifacts(directory.clone(), false).await?;
+            cleanup_recovery_artifacts(directory.to_path_buf(), false).await?;
         } else if !retain_archive {
             // "Don't save" audio goes only once every chunk is transcribed.
             // Record the pending unlink before removing local audio.
             let _audio_guard = activities.lock_session_audio(session.0.as_ref()).await;
             let target_sha = super::upload::resolve_session_audio_eviction_sha(
                 runtime,
-                directory.clone(),
+                directory.to_path_buf(),
                 session.clone(),
             )
             .await?;
@@ -1170,7 +1168,7 @@ async fn settle_recovered(
                 super::upload::begin_session_audio_unlink(runtime, session.clone(), sha.clone())
                     .await?;
             }
-            let deleted = delete_transcribed(directory.clone(), target_sha.clone()).await?;
+            let deleted = delete_transcribed(directory.to_path_buf(), target_sha.clone()).await?;
             if deleted && let Some(sha) = target_sha {
                 super::upload::finish_session_audio_unlink(runtime, session.clone(), sha).await?;
             }
@@ -1184,14 +1182,14 @@ async fn settle_recovered(
     }
     if !primary_deleted {
         if retain_archive {
-            let _ = remove_delete_on_stop(directory.clone()).await?;
+            let _ = remove_delete_on_stop(directory.to_path_buf()).await?;
         }
         let settles_retained_archive = retained
             || inherited
                 .iter()
                 .any(|target| target.retained && !deleted_targets.contains(&target.transcript));
         if settles_retained_archive {
-            let audio_dir = directory.clone();
+            let audio_dir = directory.to_path_buf();
             let vault_for_audio = vault.to_path_buf();
             let session_for_audio = session.clone();
             let validated_audio = match tokio::task::spawn_blocking(move || {
