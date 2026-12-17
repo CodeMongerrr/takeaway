@@ -1698,6 +1698,34 @@ async fn a_retried_hosted_recording_never_sends_a_segment_that_already_came_back
 }
 
 #[tokio::test]
+async fn a_signed_out_hosted_answer_says_sign_in_and_keeps_its_kind() {
+    let app = Router::new()
+        .fallback(|_body: axum::body::Bytes| async { (StatusCode::UNAUTHORIZED, "sign in again") });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    write_test_wav_samples(&audio, TARGET_SAMPLE_RATE as usize);
+    let error = run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
+        "takeaway",
+        hosted_params(format!("http://{address}/stt"), &audio),
+        speech_interface::ListenParams::default(),
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.transcription_kind(),
+        speech_client::TranscriptionErrorKind::SignedOut
+    );
+    let words = error.to_string();
+    assert!(words.contains("Sign in to continue."), "{words}");
+    assert!(!words.contains("API key"), "{words}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_retranscribe_asks_the_hosted_api_for_new_work_and_starts_from_no_kept_segments() {
     let state = KeepingProxy::default();
     let (base, server) = serve_keeping_proxy(state.clone()).await;

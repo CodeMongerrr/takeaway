@@ -88,6 +88,16 @@ impl Kept {
     }
 }
 
+/// What a person reads for a hosted failure, chosen by its kind before any rewording: the raw
+/// words of a hosted 401 would read as an API key problem to someone who has no key. None keeps
+/// the usual wording; other providers' 401s really are about their key.
+pub(super) fn message<A: BatchSttAdapter>(
+    kind: speech_client::TranscriptionErrorKind,
+) -> Option<&'static str> {
+    (A::HOSTED && kind == speech_client::TranscriptionErrorKind::SignedOut)
+        .then_some("Sign in to continue.")
+}
+
 /// The segment length to re-encode a hosted piece into mono MP3, when it must be: the hosted API
 /// takes only MP3 and WAV, and stereo is twice the upload for nothing, since the server answers
 /// every word on one channel. Soniox bills by the second, not the byte. None for other providers.
