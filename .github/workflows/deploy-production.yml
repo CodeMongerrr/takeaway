@@ -41,7 +41,7 @@ jobs:
         run: |
           printf '%s' "$WRANGLER_PRODUCTION" > wrangler.production.local.jsonc
           # Its output names the account; errors still reach the log.
-          pnpm exec wrangler deploy -c wrangler.production.local.jsonc > /dev/null
+          pnpm exec wrangler deploy -c wrangler.production.local.jsonc --var ZERO_RETENTION:1 > /dev/null
 
   mac:
     needs: api
