@@ -6,13 +6,19 @@ summary: Where Takeaway keeps your meetings on your Mac, what it shares, and how
 
 ## Where your data lives
 
-Takeaway keeps your notes, transcripts and recordings on your Mac. They sit in one folder, together with your settings and any on-device models you download.
+Takeaway keeps your notes, transcripts and recordings on your Mac. They sit in one folder, together with your settings.
 
 ```
 ~/Library/Application Support/takeaway
 ```
 
 Open **Settings**, then **General**, to see it. **Data location** shows the path and **Open folder** opens it.
+
+On-device speech models you download sit in a second folder.
+
+```
+~/Library/Caches/qwen3-speech-models
+```
 
 Provider keys you add and your sign-in are kept in the keychain of your Mac.
 
@@ -32,7 +38,9 @@ That depends on how you transcribe and summarise. See [Models and keys](models.m
 
 - With an on-device model, audio stays on your Mac.
 - With your own provider key, Takeaway works with that provider and does not need our servers.
-- When you sign in, we run the transcripts and summaries for you. After the meeting, the recording and the names of the people in it go through our servers on Cloudflare to Soniox, which writes the transcript. Soniox deletes the recording and transcript as soon as the transcription is done, usually within minutes. A regular cleanup removes anything left behind, so nothing stays there longer than about two and a half hours. The transcript then goes through OpenRouter to Anthropic's Claude, which writes the summary.
+- With your free trial or a plan, we run the transcripts and summaries for you. After the meeting, the recording and the names of the people in it go through our servers on Cloudflare to Soniox, which writes the transcript. Soniox deletes the recording and transcript as soon as the transcription is done, usually within minutes. A regular cleanup removes anything left behind, so nothing stays there longer than about two and a half hours. Our servers then send the transcript to an AI model we run through trusted cloud providers, with zero data retention. It writes the summary.
+
+**Nothing is kept.** Your notes are written by an AI model we run through trusted cloud providers. Every request asks for zero data retention, so your words are never stored by the provider or used to train any AI.
 
 Takeaway's own chat can't see a locked note, not even its title or folder, until you open it with **View note** or unlock it.
 
@@ -40,6 +48,8 @@ Takeaway needs a free account, even with an on-device model or your own key.
 
 Takeaway also connects to a few services whatever you choose.
 
+- Official builds sign in and check your account with our servers.
+- At launch, it downloads any missing speaker models from our downloads server.
 - It checks our website for updates.
 - It reads release notes from GitHub.
 - When you download an on-device model, it comes from Hugging Face, which sees your internet address.
@@ -52,3 +62,9 @@ When your free trial starts, Takeaway sends a one-way scrambled code made from y
 ## Deleting a meeting
 
 Deleting a meeting removes it, its recording and its transcript from Takeaway. Copies can remain in your Mac's backups, such as Time Machine, until those expire.
+
+## Providers we use
+
+- Cloudflare, for our servers.
+- Soniox, for transcription.
+- OpenRouter routes AI requests to Anthropic's Claude on Amazon Web Services and Google Cloud, with zero data retention.
