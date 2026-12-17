@@ -54,11 +54,10 @@ pub fn trial_hours_line(claims: &account::Claims, locale: &str) -> Option<String
 /// only a subscription has a portal to manage. A canceled plan still running is renewed in the
 /// portal, since a fresh checkout would start a second subscription.
 fn billing_buttons(claims: &account::Claims, now: i64) -> (bool, bool) {
-    let running_out = matches!(
-        claims.standing(now),
-        Some(account::Standing::Ending(_) | account::Standing::Canceled)
-    );
-    (claims.team_id.is_none() && !running_out, claims.paid())
+    (
+        claims.team_id.is_none() && !claims.renews_in_portal(now),
+        claims.paid(),
+    )
 }
 
 /// Whether Billing shows the Usage box. A trial's hours already lead its plan card.

@@ -592,8 +592,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn checkout_opens_while_the_service_lane_is_full(cx: &mut gpui::TestAppContext) {
+    fn account(cx: &mut gpui::TestAppContext) -> (super::PlatformAccount, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let (runtime, ready) = RuntimeHandle::start(Profile {
             database: directory.path().join("workspace.sqlite"),
@@ -607,12 +606,6 @@ mod tests {
                 .receive(),
         )
         .unwrap();
-        // A sign-in waiting on the browser and stuck cleanup hold every slot and the queue.
-        let mut held = Vec::new();
-        while let Ok(reply) = runtime.service(|_| futures::future::pending::<Result<()>>()) {
-            held.push(reply);
-        }
-        assert!(!held.is_empty());
         let config = platform::Config {
             issuer: "https://signin.example.com".parse().unwrap(),
             api: "https://api.example.com".parse().unwrap(),
@@ -629,6 +622,21 @@ mod tests {
             tokio,
             host,
         };
+        (account, directory)
+    }
+
+    #[gpui::test]
+    fn checkout_opens_while_the_service_lane_is_full(cx: &mut gpui::TestAppContext) {
+        let (account, _directory) = account(cx);
+        // A sign-in waiting on the browser and stuck cleanup hold every slot and the queue.
+        let mut held = Vec::new();
+        while let Ok(reply) = account
+            .runtime
+            .service(|_| futures::future::pending::<Result<()>>())
+        {
+            held.push(reply);
+        }
+        assert!(!held.is_empty());
         let open = cx.background_executor.spawn(account.billing(true));
         cx.run_until_parked();
         assert_eq!(
@@ -639,5 +647,32 @@ mod tests {
         // Reading the plan back doesn't wait for the lane either.
         futures::executor::block_on(account.refresh()).unwrap();
         futures::executor::block_on(account.recheck(std::time::Duration::ZERO)).unwrap();
+    }
+
+    #[gpui::test]
+    fn every_checkout_button_sends_a_canceled_plan_still_running_to_the_portal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::product::account;
+        let (platform_account, _directory) = account(cx);
+        let ending = account::Claims {
+            plan: "light".into(),
+            status: "canceled".into(),
+            period_end: Some(account::now() + 86_400),
+            ..account::Claims::default()
+        };
+        cx.update(|cx| {
+            cx.set_global(platform_account);
+            cx.set_global(account::Account {
+                claims: Some(ending),
+                ..account::Account::default()
+            });
+            account::open_checkout(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://signin.example.com/billing/portal?app=takeaway")
+        );
     }
 }

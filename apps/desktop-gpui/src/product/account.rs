@@ -70,19 +70,25 @@ pub fn open_checkout(cx: &mut App) {
 }
 
 /// Opens checkout like [`open_checkout`], handing a failure to `on_error` for a page that shows it.
+/// A canceled plan still running opens the billing portal instead, from every entry point.
 pub fn open_checkout_then(cx: &mut App, on_error: impl FnOnce(String, &mut App) + 'static) {
     if let Some(account) = cx
         .try_global::<crate::application_services::PlatformAccount>()
         .cloned()
     {
-        let open = account.billing(true);
+        let checkout = !current(cx)
+            .claims
+            .is_some_and(|claims| claims.renews_in_portal(now()));
+        let open = account.billing(checkout);
         let executor = cx.background_executor().clone();
         track_opening(
             async move {
                 open.await?;
-                executor
-                    .spawn(watch_checkout(account, executor.clone()))
-                    .detach();
+                if checkout {
+                    executor
+                        .spawn(watch_checkout(account, executor.clone()))
+                        .detach();
+                }
                 Ok::<_, desktop_runtime::ServiceError>(())
             },
             cx,
@@ -353,6 +359,15 @@ impl Claims {
         self.plan != NO_PLAN
             && self.team_id.is_none()
             && matches!(self.status.as_str(), "active" | "past_due" | "canceled")
+    }
+
+    /// A canceled plan still running is renewed in the billing portal, since a fresh checkout
+    /// would start a second subscription.
+    pub fn renews_in_portal(&self, now: i64) -> bool {
+        matches!(
+            self.standing(now),
+            Some(Standing::Ending(_) | Standing::Canceled)
+        )
     }
 
     pub fn standing(&self, now: i64) -> Option<Standing> {
