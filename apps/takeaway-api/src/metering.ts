@@ -25,6 +25,8 @@ export type AlertKind =
   | "rerun_not_covered"
   /** The Worker crashed, answered a 5xx it didn't plan, or its cron or kept-alive work failed. */
   | "worker_error"
+  /** Someone sent Report a problem: its id and size, never its words. */
+  | "report_received"
   /** A bill or zero report still unsent after 10 days: given up, since Platform forgets usage ids at 15. */
   | "send_given_up";
 

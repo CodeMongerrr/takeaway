@@ -4808,3 +4808,157 @@ describe("error alerts (O42, Platform's alertOnErrors pattern)", () => {
     ).toBe("/stt/jobs/:id");
   });
 });
+
+describe("Report a problem (O38)", () => {
+  // Straight to the handler, on the platform that keeps alerts, so waitUntil work is awaited.
+  const report = async (
+    body: unknown,
+    claims: Partial<AccessClaims> = {},
+    overrides: Partial<Env> = {},
+  ) => {
+    const text = JSON.stringify(body);
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/report`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${await token(claims)}`,
+          "content-type": "application/json",
+          "content-length": `${enc.encode(text).length}`,
+        },
+        body: text,
+      }),
+      { ...env, PLATFORM: env.GEN_PLATFORM, ...overrides } as unknown as Env,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    return res;
+  };
+  const kept = async (userId: string) =>
+    (
+      await env.REPORTS!.list({
+        prefix: `reports/${userId}/`,
+        include: ["customMetadata"],
+      })
+    ).objects;
+
+  it("keeps a signed-in person's report 30 days, tied to them, and tells us only its id and size", async () => {
+    await platform.alerts();
+    const before = Date.now();
+    const res = await report(
+      {
+        message: "Summary never came, sam@example.com",
+        logs: "scrubbed log text",
+        app: "1.4.0 mac",
+      },
+      { sub: "usr_report" },
+    );
+    expect(res.status).toBe(201);
+    const { id } = await res.json<{ id: string }>();
+    const [stored] = await kept("usr_report");
+    expect(stored.key).toBe(`reports/usr_report/${id}`);
+    const expires = Date.parse(stored.customMetadata!.expiresAt);
+    expect(expires - before).toBeGreaterThanOrEqual(30 * 86_400_000);
+    expect(expires - Date.now()).toBeLessThanOrEqual(30 * 86_400_000);
+    expect(await (await env.REPORTS!.get(stored.key))!.json()).toEqual({
+      message: "Summary never came, sam@example.com",
+      logs: "scrubbed log text",
+      app: "1.4.0 mac",
+    });
+    const raised = (await platform.alerts()).filter(
+      ([kind]) => kind === "report_received",
+    );
+    expect(raised).toEqual([["report_received", { id, bytes: stored.size }]]);
+    expect(JSON.stringify(raised)).not.toMatch(
+      /sam@|scrubbed|usr_report|Summary/,
+    );
+  });
+
+  it("refuses anyone not signed in, or without write scope", async () => {
+    const anon = await exports.default.fetch(
+      new Request(`${ORIGIN}/report`, {
+        method: "POST",
+        body: '{"message":"hi"}',
+      }),
+    );
+    expect(anon.status).toBe(401);
+    expect(
+      (
+        await report(
+          { message: "hi" },
+          { sub: "usr_ro", scope: "takeaway:read" },
+        )
+      ).status,
+    ).toBe(403);
+    expect(await kept("usr_ro")).toEqual([]);
+  });
+
+  it("refuses more than 5 MB, and anything but text in the report's three fields", async () => {
+    const big = await report(
+      { message: "x", logs: "a".repeat(5 * 1024 * 1024) },
+      {
+        sub: "usr_big",
+      },
+    );
+    expect(big.status).toBe(413);
+    for (const bad of [
+      { message: "x", logs: { raw: 1 } },
+      { message: "x", screenshot: "..." },
+      {
+        logs: "only logs",
+      },
+      [{ message: "x" }],
+    ])
+      expect(
+        (await report(bad, { sub: `usr_bad_${JSON.stringify(bad).length}` }))
+          .status,
+      ).toBe(400);
+    expect(await kept("usr_big")).toEqual([]);
+  });
+
+  it("caps reports a minute and reports kept per account", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 4; i++)
+      statuses.push(
+        (await report({ message: `${i}` }, { sub: "usr_rl" })).status,
+      );
+    expect(statuses).toEqual([201, 201, 201, 429]);
+    for (let i = 0; i < 10; i++)
+      await env.REPORTS!.put(`reports/usr_full/${i}`, "{}");
+    const full = await report(
+      { message: "one more" },
+      { sub: "usr_full" },
+      {
+        REPORT_LIMITER: undefined,
+      },
+    );
+    expect(full.status).toBe(429);
+    expect(await kept("usr_full")).toHaveLength(10);
+  });
+
+  it("deletes a report after 30 days, and every report with the account", async () => {
+    const { sweepReports } = await import("../src/reports");
+    await report({ message: "old" }, { sub: "usr_sweep" });
+    await report({ message: "mine" }, { sub: "usr_gone" });
+    await sweepReports(env);
+    expect(await kept("usr_sweep")).toHaveLength(1);
+    await sweepReports(env, Date.now() + 30 * 86_400_000 + 1000);
+    expect(await kept("usr_sweep")).toEqual([]);
+    expect(await kept("usr_gone")).toEqual([]);
+    await report({ message: "mine" }, { sub: "usr_gone" });
+    expect(await kept("usr_gone")).toHaveLength(1);
+    const ctx = createExecutionContext();
+    await worker.fetch(
+      new Request(`${ORIGIN}/account`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${await token({ sub: "usr_gone" })}`,
+        },
+      }),
+      env,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(await kept("usr_gone")).toEqual([]);
+  });
+});
