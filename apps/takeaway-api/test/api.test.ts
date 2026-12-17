@@ -2039,7 +2039,34 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect(await platform.asked("usr_key")).toMatchObject([{ key: KEY }]);
     expect(await usage("usr_key", 2)).toEqual([[KEY, 60, hold]]);
     const [, event] = await platform.received("usr_key");
-    expect(event.id).toBe(`${KEY}:recorded`);
+    // The recording event is the meeting's, whichever piece sends it.
+    expect(event.id).toBe(`${(event as any).subject.id}:recorded`);
+  });
+
+  it("write one meeting.recorded event per meeting, not one per piece", async () => {
+    fakeSoniox(60);
+    for (const audio of [SECOND, loud(42)])
+      expect(
+        (
+          await call("/stt/listen?meeting_id=m-one", {
+            method: "POST",
+            headers: { "content-type": "audio/mpeg" },
+            claims: { sub: "usr_one_event" },
+            body: audio,
+          })
+        ).status,
+      ).toBe(200);
+    await vi.waitFor(async () =>
+      expect(
+        (await platform.received("usr_one_event")).filter(
+          (m: any) => m.kind === "usage",
+        ),
+      ).toHaveLength(2),
+    );
+    const events = (await platform.received("usr_one_event")).filter(
+      (m: any) => m.kind === "event",
+    );
+    expect(events.map((e: any) => e.id)).toEqual(["m-one:recorded"]);
   });
 
   it("refuse a piece whose name isn't one, before holding anything", async () => {
@@ -2115,7 +2142,7 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect(await usage("usr_fetch_once", 2)).toEqual([[KEY, 60, hold]]);
   });
 
-  it("bill work Soniox finishes after the Worker gave up waiting, once, from the sweep", async () => {
+  it("bill work Soniox finishes after the Worker gave up waiting, once, from the alarm", async () => {
     const start = Date.now();
     let late = 0;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => start + late);
@@ -2126,7 +2153,9 @@ describe("billing exactly once (fixes 2 to 4)", () => {
     expect(soniox.deleted).toEqual([]);
     clock.mockRestore();
     job.processing = false;
-    await sweepSoniox(env);
+    await runDurableObjectAlarm(
+      env.USERS.get(env.USERS.idFromName("usr_timeout")) as any,
+    );
     expect(await usage("usr_timeout", 2)).toEqual([[KEY, 60, hold]]);
     // The app's retry is then a repeat, not new work.
     expect((await keyed("usr_timeout")).status).toBe(200);
@@ -2364,6 +2393,29 @@ describe("waits, cleanup and deletes", () => {
     expect(transcribeWait(60)).toBe(15 * 60_000);
     expect(transcribeWait(2 * 3600)).toBe(30 * 60_000);
     expect(transcribeWait(4 * 3600)).toBe(60 * 60_000);
+  });
+
+  it("never settle a young job from the sweep: its piece's own alarm does that", async () => {
+    const sim = sonioxSim();
+    expect(
+      (
+        await call("/stt/jobs", {
+          method: "POST",
+          headers: { "content-type": "audio/mpeg" },
+          claims: { sub: "usr_sweep_young" },
+          body: SECOND,
+        })
+      ).status,
+    ).toBe(202);
+    for (const [, job] of sim.queued()) job.status = "completed";
+    const asks = () =>
+      (vi.mocked(globalThis.fetch).mock.calls as [RequestInfo | URL][]).filter(
+        ([input]) => /\/v1\/transcriptions\/job_/.test(String(input)),
+      ).length;
+    const before = asks();
+    await sweepSoniox(env);
+    expect(asks()).toBe(before);
+    expect(await platform.sent("usr_sweep_young")).toEqual([]);
   });
 
   it("only sweep what is older than the longest request could take", () => {
@@ -2611,15 +2663,16 @@ describe("background transcription (phase 2)", () => {
     expect(await usage("usr_bg_sleep", 2)).toEqual([[PIECE, 60]]);
   });
 
-  it("settle a job whose callback was lost on the sweep, and delete its transcript once read", async () => {
+  it("settle a job whose callback was lost on the alarm, and delete its transcript once read", async () => {
     const soniox = fakeSoniox(60);
     expect((await start("usr_bg_sweep")).status).toBe(202);
-    await sweepSoniox(env);
+    const stub = env.USERS.get(env.USERS.idFromName("usr_bg_sweep")) as any;
+    await runDurableObjectAlarm(stub);
     expect(await usage("usr_bg_sweep", 2)).toEqual([[PIECE, 60]]);
     expect((await poll("usr_bg_sweep")).status).toBe(200);
     const now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now + 11 * 60_000);
-    await sweepSoniox(env);
+    await runDurableObjectAlarm(stub);
     expect(soniox.deleted).toContain("/v1/transcriptions/job_1");
   });
 

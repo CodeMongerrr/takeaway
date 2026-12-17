@@ -76,7 +76,12 @@ export function recordedMessages(
     {
       v: 1,
       kind: "event",
-      id: key ? `${key}:recorded` : crypto.randomUUID(),
+      // One per meeting, not per piece: an hour's 60 pieces are one recording to the ledger.
+      id: ref
+        ? `${ref}:recorded`
+        : key
+          ? `${key}:recorded`
+          : crypto.randomUUID(),
       app: "takeaway",
       userId,
       type: "meeting.recorded",

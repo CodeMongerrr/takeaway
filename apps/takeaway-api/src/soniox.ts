@@ -393,6 +393,8 @@ export async function sweepSoniox(env: Env) {
           continue;
         }
         if (owner) {
+          // A young one is its piece's own: the alarm, the webhook and the app's checks settle it.
+          if (Date.parse(item.created_at) >= before) continue;
           // Its piece's record settles it, bills it and drops it when it's done with it.
           const record = await user(env, owner.userId)
             .settle(pieceOf(owner.id))
