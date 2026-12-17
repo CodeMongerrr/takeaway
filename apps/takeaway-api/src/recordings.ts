@@ -372,6 +372,17 @@ export async function viewPiece(
 }
 
 /**
+ * Past Platform's free re-run ceiling: final, so the app stops sending it (410, which the contract
+ * lists as not retried). The person's Retranscribe still runs it as new work.
+ */
+const notFreeAgain = () =>
+  transcriptionError(
+    "bad_request",
+    410,
+    "This recording can't be transcribed again for free. Retranscribe runs it again.",
+  );
+
+/**
  * A named piece: claims a run from its record, or waits on the run already under way. /stt/jobs
  * answers 202 with the try's key at once; /stt/listen waits for the transcript, and runs the
  * piece itself with its own audio if the run it waited on ended without one.
@@ -412,6 +423,7 @@ export async function runPiece(
       if (claim.act === "refuse") {
         audio.body.cancel().catch(() => {});
         if (claim.why === "deleted") return signIn();
+        if (claim.why === "ceiling") return notFreeAgain();
         if (claim.why === "mismatch")
           return transcriptionError(
             "bad_request",
@@ -510,8 +522,10 @@ async function runTry(
     (admitted.ok ? !admitted.covered : admitted.reason === "not_covered");
   if (uncovered) {
     const why = admitted && !admitted.ok ? admitted.why : undefined;
-    if (await me.notCovered(claim.id, why))
+    if (await me.notCovered(claim.id, why)) {
       await alert(env, "rerun_not_covered");
+      return notFreeAgain();
+    }
     return refusedResponse({ ok: false, reason: "unavailable" });
   }
   if (admitted && !admitted.ok) {

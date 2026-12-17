@@ -45,6 +45,8 @@ export interface PieceRecord {
   retryOf?: string;
   /** The piece's size in bytes, fixed when first seen: a free re-run must send the same audio. */
   size?: number;
+  /** When Platform last refused this piece a free re-run past its ceiling. */
+  ceilingAt?: number;
   /** When Soniox last answered about this running job. */
   checkedAt?: number;
   /** The hold was assumed, not answered (the admit threw): never chain a retryOf to it. */
@@ -79,7 +81,7 @@ export type Claim =
   | {
       act: "refuse";
       id: string;
-      why: "busy" | "capped" | "mismatch" | "deleted";
+      why: "busy" | "capped" | "mismatch" | "deleted" | "ceiling";
     };
 
 /** A job Soniox hasn't finished by then is cancelled, and nothing is billed. */
@@ -320,6 +322,9 @@ export async function claim(
     case "lost":
     case "spent": {
       if (input.retranscribe) return run(await begin(last.n + 1, false));
+      // Past Platform's free re-run ceiling within the last day: only a Retranscribe runs it.
+      if (last.ceilingAt && now - last.ceilingAt < 86_400_000)
+        return { act: "refuse", id, why: "ceiling" };
       // Owed: its transcript is gone, read or not, and the person never asked for new work. Free,
       // for the same audio only, under an abuse guard no real use comes near.
       if (
@@ -383,7 +388,8 @@ export async function notCovered(
     (why === undefined &&
       Date.now() - (record.paidAt ?? record.at) <= PLATFORM_KEY_MEMORY_MS);
   if (ceiling) {
-    await fail(ctx, record);
+    // Remembered, so the app's retries are refused here, not asked of Platform and alerted again.
+    await fail(ctx, { ...record, ceilingAt: Date.now() });
     return true;
   }
   const everyone = (await ctx.storage.get<number[]>("reruns")) ?? [];

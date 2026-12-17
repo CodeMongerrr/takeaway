@@ -3780,7 +3780,7 @@ describe("the billing rules, one by one (review 3)", () => {
       .spyOn(Date, "now")
       .mockImplementation(() => start + 20 * 86_400_000);
     await platform.setAdmit("usr_why_ceiling", notCovered("ceiling"));
-    expect((await withAlerts("usr_why_ceiling")).status).toBe(503);
+    expect((await withAlerts("usr_why_ceiling")).status).toBe(410);
     clock.mockRestore();
     expect((await platform.alerts()).map(([kind]) => kind)).toContain(
       "rerun_not_covered",
@@ -4015,11 +4015,17 @@ describe("the billing rules, one by one (review 3)", () => {
     // never charged, and we hear.
     await lose("usr_rule_ceiling");
     await platform.setAdmit("usr_rule_ceiling", notCovered);
-    expect((await withAlerts("usr_rule_ceiling")).status).toBe(503);
+    expect((await withAlerts("usr_rule_ceiling")).status).toBe(410);
     expect((await platform.alerts()).map(([kind]) => kind)).toContain(
       "rerun_not_covered",
     );
+    // A day on, the piece is owed again, and asked of Platform once more.
+    const later = Date.now();
+    const dayOn = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => later + 86_400_000 + 60_000);
     expect((await withAlerts("usr_rule_ceiling")).status).toBe(202);
+    dayOn.mockRestore();
     expect((await platform.asked("usr_rule_ceiling")).at(-1)).toMatchObject({
       key,
       rerun: true,
@@ -4085,10 +4091,17 @@ describe("the billing rules, one by one (review 3)", () => {
     await platform.alerts();
     // Three covered re-runs, each failing at Soniox, then Platform's ceiling.
     for (let i = 0; i < 3; i++) expect((await go()).status).toBe(502);
-    expect((await go()).status).toBe(503);
-    expect((await platform.alerts()).map(([kind]) => kind)).toContain(
-      "rerun_not_covered",
-    );
+    const refused = await go();
+    expect(refused.status).toBe(410);
+    expect(await refused.json()).toMatchObject({ kind: "bad_request" });
+    const ceilings = (alerts: [string, unknown?][]) =>
+      alerts.filter(([kind]) => kind === "rerun_not_covered").length;
+    expect(ceilings(await platform.alerts())).toBe(1);
+    // The app's retries are refused here: Platform isn't asked again, and no alert repeats.
+    const asked = (await platform.asked("usr_rule_fourth")).length;
+    for (let i = 0; i < 3; i++) expect((await go()).status).toBe(410);
+    expect(await platform.asked("usr_rule_fourth")).toHaveLength(asked);
+    expect(ceilings(await platform.alerts())).toBe(0);
     expect(await sent("usr_rule_fourth")).toEqual([[key, 60]]);
   });
 
