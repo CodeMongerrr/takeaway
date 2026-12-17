@@ -585,7 +585,7 @@ pub(crate) async fn purge_deleted_notes(
             .await
         {
             Ok(()) => purged.push(session),
-            Err(error) => tracing::warn!(%error, "deleted note purge left its folder"),
+            Err(error) => tracing::warn!(%error, "deleted note could not be removed yet; the next sweep retries"),
         }
     }
     Ok(purged)

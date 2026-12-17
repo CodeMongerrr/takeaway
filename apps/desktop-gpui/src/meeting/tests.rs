@@ -7980,7 +7980,7 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn the_sweep_finishes_deletes_whose_undo_ended_and_purges_rows_even_if_a_folder_stays() {
+async fn the_sweep_finishes_deletes_whose_undo_ended_and_retries_a_folder_it_could_not_remove() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new().await;
     fixture
@@ -8012,14 +8012,49 @@ async fn the_sweep_finishes_deletes_whose_undo_ended_and_purges_rows_even_if_a_f
     assert!(purge().await.unwrap().is_empty(), "an open Undo and an active upload both wait");
     drop((hold, busy));
 
+    let left = || async {
+        fixture
+            .sql("SELECT id FROM sessions WHERE id IN (?, ?)", vec![json!(fixture.session), json!(second)])
+            .await
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // A file held open: its folder can't go, so its rows stay to lead the next sweep back.
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
     assert_eq!(purge().await.unwrap(), vec![second.clone()]);
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!removable.exists());
-    assert!(locked.exists(), "the folder that could not be removed is only logged");
-    let left = fixture
-        .sql("SELECT COUNT(*) AS n FROM sessions WHERE id IN (?, ?)", vec![json!(fixture.session), json!(second)])
+    assert!(locked.exists());
+    assert_eq!(left().await, [fixture.session.0.to_string()], "rows wait for their folder");
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(purge().await.unwrap(), vec![fixture.session.clone()]);
+    assert!(!locked.exists());
+    assert!(left().await.is_empty());
+    fixture.close().await;
+}
+
+/// The calendar-ignore update runs after the delete commits. Its failure reported the delete as
+/// failed, so the note left Undo while the sweep still purged it a minute later.
+#[tokio::test]
+async fn a_delete_whose_calendar_update_fails_still_reports_success() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sql(
+            r#"UPDATE sessions SET event_json = '{"tracking_id":"evt-1"}' WHERE id = ?"#,
+            vec![json!(fixture.session)],
+        )
         .await;
-    assert_eq!(left[0]["n"], 0, "rows go even when the folder stays");
+    // Any failure of the separate calendar write will do.
+    fixture.sql("DROP TABLE app_settings", vec![]).await;
+    let deleted = crate::workspace::undo_delete::soft_delete(
+        &fixture.runtime,
+        fixture.session.clone(),
+        "2026-12-18T00:00:00.000Z".into(),
+    )
+    .unwrap()
+    .receive()
+    .await;
+    assert!(matches!(deleted, Ok(Some(_))), "{deleted:?}");
     fixture.close().await;
 }
