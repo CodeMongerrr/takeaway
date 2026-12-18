@@ -307,7 +307,7 @@ pub(crate) fn palette_with(colors: Theme, dark: bool) -> Palette {
         envelope: surface.opacity(0.98),
         control: content.opacity(pick(0.10, 0.07)),
         outer: colors.app_floating_border,
-        inner: colors.border,
+        inner: colors.app_floating_border,
         dots: content.opacity(pick(0.48, 0.36)),
         chip: colors.card,
         chip_stroke: colors.border,
@@ -541,6 +541,14 @@ mod tests {
     use super::*;
     use desktop_runtime::SessionId;
     use std::sync::Arc;
+
+    #[test]
+    fn paper_fallback_draws_one_border_color() {
+        for (colors, dark) in [(Theme::light(), false), (Theme::dark(), true)] {
+            let palette = palette_with(colors, dark);
+            assert_eq!(palette.outer, palette.inner);
+        }
+    }
 
     #[test]
     fn bar_sizes_follow_the_layout() {
