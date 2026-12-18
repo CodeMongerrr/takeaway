@@ -841,7 +841,8 @@ impl ProductPane {
                     .gap_4()
                     .rounded(radius::LG)
                     .border_1()
-                    .border_color(colors.border.opacity(0.6))
+                    .border_color(colors.border)
+                    .bg(colors.card)
                     .child(match label {
                         // The plan is still loading.
                         None => div()
@@ -982,22 +983,51 @@ impl ProductPane {
         let rows = shown.into_iter().enumerate().map(|(index, (key, left))| {
             let limit = claims.limits.get(key).copied().filter(|limit| *limit > 0.);
             let left_text = amount(key, *left);
+            let remaining = limit.map(|limit| (left / limit).clamp(0., 1.) as f32);
             div()
-                .px_4()
-                .py_3()
+                .px_5()
+                .py_4()
                 .when(index + 1 < count, |view| {
-                    view.border_b_1().border_color(colors.border.opacity(0.6))
+                    view.border_b_1().border_color(colors.border)
                 })
                 .child(
                     div()
                         .flex()
-                        .items_baseline()
+                        .items_end()
                         .justify_between()
                         .gap_4()
-                        .child(text_sm(colors, false).child(usage_label(key, cx)))
                         .child(
-                            text_sm(colors, false)
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    text_sm(colors, false)
+                                        .font_weight(crate::ui::theme::MEDIUM)
+                                        .child(usage_label(key, cx)),
+                                )
+                                .when_some(limit, |view, limit| {
+                                    let total = amount(key, limit);
+                                    view.child(
+                                        div()
+                                            .text_xs()
+                                            .line_height(px(16.))
+                                            .text_color(colors.muted_foreground)
+                                            .child(crate::i18n::tf(
+                                                "of {total}",
+                                                &[("total", &total)],
+                                                cx,
+                                            )),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
                                 .flex_shrink_0()
+                                .text_lg()
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_features(crate::ui::theme::tabular_figures())
                                 .child(crate::i18n::tf(
                                     "{amount} left",
                                     &[("amount", &left_text)],
@@ -1005,29 +1035,20 @@ impl ProductPane {
                                 )),
                         ),
                 )
-                .when_some(limit, |view, limit| {
-                    let total = amount(key, limit);
+                .when_some(remaining, |view, remaining| {
                     view.child(
                         div()
-                            .mt(px(2.))
-                            .text_xs()
-                            .line_height(px(16.))
-                            .text_color(colors.muted_foreground)
-                            .child(crate::i18n::tf("of {total}", &[("total", &total)], cx)),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .h(px(6.))
+                            .mt_3()
+                            .h(px(8.))
                             .w_full()
-                            .rounded(radius::CONTROL)
+                            .rounded(radius::ROUND)
                             .overflow_hidden()
-                            .bg(colors.muted)
+                            .bg(colors.border)
                             .child(
                                 div()
                                     .h_full()
-                                    .w(gpui::relative((1. - *left / limit).clamp(0., 1.) as f32))
-                                    .rounded(radius::CONTROL)
+                                    .w(gpui::relative(remaining))
+                                    .rounded(radius::ROUND)
                                     .bg(colors.primary),
                             ),
                     )
@@ -1041,7 +1062,8 @@ impl ProductPane {
                         .rounded(radius::LG)
                         .overflow_hidden()
                         .border_1()
-                        .border_color(colors.border.opacity(0.6))
+                        .border_color(colors.border)
+                        .bg(colors.card)
                         .children(rows),
                 ),
         )
