@@ -23,6 +23,8 @@ pub struct AccountUi {
     pub signing_out: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// The Billing plan-management explanation is secondary; it opens on the info button.
+    pub plan_info_open: bool,
 }
 
 /// The plan name as the account reports it, with a capital.
@@ -314,6 +316,57 @@ fn section(
                     .a11y_text(description.text)
                     .a11y_language(description.locale)
                     .child(description.text),
+            )
+        })
+}
+
+fn plan_section(
+    title: crate::i18n::LocalizedText,
+    detail: Option<crate::i18n::LocalizedText>,
+    info_open: bool,
+    info_label: crate::i18n::LocalizedText,
+    colors: &Theme,
+    cx: &mut Context<ProductPane>,
+) -> Div {
+    let has_detail = detail.is_some();
+    let open = info_open && has_detail;
+    div()
+        .mb_2()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(controls::section_title(title.text).a11y_language(title.locale))
+                .when(has_detail, |row| {
+                    row.child(
+                        div()
+                            .id("billing-plan-info")
+                            .a11y_button(info_label.text)
+                            .a11y_language(info_label.locale)
+                            .aria_expanded(open)
+                            .flex_none()
+                            .cursor_pointer()
+                            .opacity(if open { 1. } else { 0.7 })
+                            .hover(|style| style.opacity(1.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.account_ui.plan_info_open = !this.account_ui.plan_info_open;
+                                cx.notify();
+                            }))
+                            .child(controls::icon("InfoIcon.svg", 14., colors.muted_foreground)),
+                    )
+                }),
+        )
+        .when_some(detail.filter(|_| open), |column, detail| {
+            column.child(
+                text_sm(colors, true)
+                    .id("billing-plan-info-detail")
+                    .a11y_text(detail.text)
+                    .a11y_language(detail.locale)
+                    .child(detail.text),
             )
         })
 }
@@ -925,10 +978,13 @@ impl ProductPane {
                 })
         };
         div()
-            .child(section(
+            .child(plan_section(
                 crate::i18n::t_resolved("Your plan", cx),
                 plan_note(&claims, now).map(|note| note.localized(cx)),
+                self.account_ui.plan_info_open,
+                crate::i18n::t_resolved("More about your plan", cx),
                 colors,
+                cx,
             ))
             .child(
                 div()
@@ -971,10 +1027,7 @@ impl ProductPane {
                                 row.child(
                                     pill(
                                         "billing-checkout",
-                                        crate::i18n::t_resolved(
-                                            checkout_label(&claims, opening),
-                                            cx,
-                                        ),
+                                        crate::i18n::t_resolved(checkout_label(&claims, opening), cx),
                                         !manage_primary,
                                         false,
                                         colors,
@@ -1036,7 +1089,8 @@ impl ProductPane {
                                     )
                                     .on_click(|_, _, cx| {
                                         if let Some(url) = cx
-                                            .try_global::<crate::application_services::PlatformAccount>()
+                                            .try_global::<crate::application_services::PlatformAccount>(
+                                            )
                                             .and_then(|account| account.platform.team_url().ok())
                                         {
                                             cx.open_url(url.as_str());
@@ -1086,7 +1140,7 @@ impl ProductPane {
                                     ))
                             }),
                     ),
-            )
+        )
     }
 
     /// What is left of each allowance the account reports for this period.

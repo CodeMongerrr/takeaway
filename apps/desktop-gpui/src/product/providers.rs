@@ -547,6 +547,8 @@ pub struct ProviderView {
     menu: bool,
     /// The provider list stays folded while the plan's hosted provider is in use.
     own_keys: bool,
+    /// The hosted-plan explanation is secondary; it opens on the info button.
+    hosted_info_open: bool,
     model_menu: bool,
     manual_model: bool,
     effort_menu: bool,
@@ -577,6 +579,7 @@ impl ProviderView {
             self.expanded = None;
         }
         self.menu = false;
+        self.hosted_info_open = false;
         self.model_menu = false;
         self.manual_model = false;
         self.effort_menu = false;
@@ -645,6 +648,7 @@ impl ProviderView {
             search,
             menu: false,
             own_keys: false,
+            hosted_info_open: false,
             model_menu: false,
             manual_model: false,
             effort_menu: false,
@@ -733,6 +737,11 @@ impl ProviderView {
     fn show_own_key_setup(&mut self, cx: &mut Context<Self>) {
         self.menu = false;
         self.own_keys = true;
+        cx.notify();
+    }
+
+    fn toggle_hosted_info(&mut self, cx: &mut Context<Self>) {
+        self.hosted_info_open = !self.hosted_info_open;
         cx.notify();
     }
 
@@ -947,6 +956,7 @@ impl ProviderView {
     /// without one; a language model provider waits until one is entered.
     fn pick_provider(&mut self, provider: &'static str, cx: &mut Context<Self>) {
         self.menu = false;
+        self.hosted_info_open = false;
         let current = self.current("provider");
         // While a save is in flight the stored choice is about to change, so picking it again
         // is a new choice to queue, not a no-op.
@@ -1998,6 +2008,9 @@ impl Render for ProviderView {
             })
             .collect::<Vec<_>>();
         let empty = cards.is_empty();
+        let hosted = provider == "takeaway";
+        let hosted_info_open = hosted && self.hosted_info_open;
+        let hosted_info_label = crate::i18n::t_resolved("More about Takeaway", cx);
         let heading = |text: &'static str| {
             div()
                 .text_base()
@@ -2014,7 +2027,34 @@ impl Render for ProviderView {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(heading(crate::i18n::t("Model being used", cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(heading(crate::i18n::t("Model being used", cx)))
+                            .when(hosted, |row| {
+                                row.child(
+                                    div()
+                                        .id("providers-plan-info")
+                                        .a11y_button(hosted_info_label.text)
+                                        .a11y_language(hosted_info_label.locale)
+                                        .aria_expanded(hosted_info_open)
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .opacity(if hosted_info_open { 1. } else { 0.7 })
+                                        .hover(|style| style.opacity(1.))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_hosted_info(cx);
+                                        }))
+                                        .child(controls::icon(
+                                            "InfoIcon.svg",
+                                            14.,
+                                            colors.muted_foreground,
+                                        )),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -2096,7 +2136,7 @@ impl Render for ProviderView {
                             && !matches!(provider.as_str(), "takeaway" | "apple_foundation"),
                         |view| view.child(self.reasoning_effort(&colors, window, cx)),
                     )
-                    .when(provider == "takeaway", |view| {
+                    .when(hosted_info_open, |view| {
                         view.child(controls::description(
                             "Included with your Takeaway plan. Nothing to set up.",
                             &colors,
@@ -2839,6 +2879,19 @@ mod tests {
                 "state {label}"
             );
         }
+        fixture.shutdown();
+    }
+
+    #[gpui::test]
+    fn hosted_info_resets_when_switching_provider_kind(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        fixture.view.update(cx, |view, cx| {
+            assert!(!view.hosted_info_open);
+            view.toggle_hosted_info(cx);
+            assert!(view.hosted_info_open);
+            view.select_kind(ProviderKind::Llm, cx);
+            assert!(!view.hosted_info_open);
+        });
         fixture.shutdown();
     }
 
