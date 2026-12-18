@@ -678,7 +678,7 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
             })
         })
         .child(small(i18n::t_shared(
-            "Each conversation counts once, on its first day in the selected period, in your calendar timezone.",
+            "Imported transcripts count. Each conversation counts once, on its first day in the selected period, in your calendar timezone. Deleted conversations are excluded.",
             cx,
         )))
 }
