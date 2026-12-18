@@ -470,6 +470,18 @@ fn is_on_device_provider(kind: ProviderKind, provider: &str) -> bool {
         || (kind == ProviderKind::Llm && provider == "apple_foundation")
 }
 
+/// The plan action a locked hosted provider asks for, matching Billing's checkout button.
+fn locked_provider_action(claims: Option<&super::account::Claims>) -> &'static str {
+    let change = claims.is_some_and(|claims| {
+        claims.paid() && matches!(claims.status.as_str(), "active" | "past_due")
+    });
+    if change {
+        "Change plan to use this provider."
+    } else {
+        "Choose a plan to use this provider."
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReloadRestore {
     None,
@@ -1187,7 +1199,10 @@ impl ProviderView {
                         let disabled_reason = if entry.id == "cloud"
                             && !super::account::has(self.kind.allowance(), cx)
                         {
-                            Some(SharedString::from(crate::i18n::t("Upgrade to use", cx)))
+                            Some(SharedString::from(crate::i18n::t(
+                                "Choose a plan to use this provider.",
+                                cx,
+                            )))
                         } else if is_local_stt_provider(self.kind, provider)
                             && !self.is_local_model_installed(&entry.id)
                         {
@@ -1453,6 +1468,7 @@ impl ProviderView {
     /// upgrade note or description under it.
     fn provider_menu(&self, colors: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let current = self.provider();
+        let locked_note = locked_provider_action(super::account::current(cx).claims.as_ref());
         controls::menu_panel(colors).child(
             div()
                 .id("provider-options")
@@ -1475,11 +1491,17 @@ impl ProviderView {
                     let enabled = !locked && unavailable.is_none() && !needs_download;
                     let id = info.id;
                     let note: Option<String> = if locked {
-                        Some(crate::i18n::t("Choose a plan to use this provider.", cx).into())
+                        Some(crate::i18n::t(locked_note, cx).into())
                     } else if let Some(reason) = unavailable {
                         Some(reason)
                     } else if needs_download {
-                        Some("Download a model in Manage local models to use.".into())
+                        Some(
+                            crate::i18n::t(
+                                "On device. Download a model in Manage local models to use.",
+                                cx,
+                            )
+                            .into(),
+                        )
                     } else if on_device {
                         Some(crate::i18n::t("On device", cx).into())
                     } else if self.kind == ProviderKind::Stt {
@@ -2697,6 +2719,41 @@ mod tests {
         fixture.pick("takeaway", cx);
         assert_eq!(fixture.setting("current_llm_model").unwrap(), "Auto");
         fixture.shutdown();
+    }
+
+    #[test]
+    fn locked_provider_action_matches_billing_for_paid_plans() {
+        use crate::product::account::Claims;
+        let active = Claims {
+            plan: "light".into(),
+            status: "active".into(),
+            ..Claims::default()
+        };
+        assert_eq!(
+            locked_provider_action(Some(&active)),
+            "Change plan to use this provider."
+        );
+        let past_due = Claims {
+            status: "past_due".into(),
+            ..active.clone()
+        };
+        assert_eq!(
+            locked_provider_action(Some(&past_due)),
+            "Change plan to use this provider."
+        );
+        let trial = Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            ..Claims::default()
+        };
+        assert_eq!(
+            locked_provider_action(Some(&trial)),
+            "Choose a plan to use this provider."
+        );
+        assert_eq!(
+            locked_provider_action(None),
+            "Choose a plan to use this provider."
+        );
     }
 
     #[gpui::test]

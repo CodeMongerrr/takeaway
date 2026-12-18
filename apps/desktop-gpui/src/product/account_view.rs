@@ -101,12 +101,11 @@ fn trial_ended(claims: &account::Claims) -> bool {
         && claims.no_trial().is_none()
 }
 
-/// Why a signed-in account has no hosted trial to start, in the same words as its dialog.
+/// Why a signed-in account has no hosted trial to start, in the same neutral words as its dialog.
 fn no_trial_line(claims: &account::Claims) -> Option<&'static str> {
-    match claims.no_trial()? {
-        account::NoTrial::Disposable => Some("This email can't start a hosted trial"),
-        account::NoTrial::Used => Some("This Mac or email already had a free trial"),
-    }
+    claims
+        .no_trial()
+        .map(|_| "A free trial isn't available for this account")
 }
 
 /// The line under "Your plan" explaining where this plan is managed. A ended plan has nothing
@@ -116,9 +115,8 @@ fn plan_description(claims: &account::Claims, now: i64) -> Option<&'static str> 
         return Some("Your team manages seats and billing.");
     }
     match claims.standing(now) {
-        Some(account::Standing::PastDue) => {
-            Some("Update your payment method in the billing portal.")
-        }
+        // The card's past-due status already says to update the payment method.
+        Some(account::Standing::PastDue) => None,
         Some(account::Standing::Ending(_) | account::Standing::Canceled) => {
             Some("Resume your plan in the billing portal.")
         }
@@ -1317,10 +1315,7 @@ mod tests {
             status: "past_due".into(),
             ..active.clone()
         };
-        assert_eq!(
-            plan_description(&past_due, now),
-            Some("Update your payment method in the billing portal.")
-        );
+        assert_eq!(plan_description(&past_due, now), None);
         let ending = Claims {
             status: "canceled".into(),
             period_end: Some(now + 86_400),
@@ -1365,10 +1360,7 @@ mod tests {
             ..Claims::default()
         };
         assert_eq!(no_trial_line(&no_plan), None);
-        for (why, expected) in [
-            ("disposable", "This email can't start a hosted trial"),
-            ("used", "This Mac or email already had a free trial"),
-        ] {
+        for why in ["disposable", "used"] {
             let refused = Claims {
                 tier: Some(TrialTier {
                     tier: "none".into(),
@@ -1377,7 +1369,10 @@ mod tests {
                 }),
                 ..no_plan.clone()
             };
-            assert_eq!(no_trial_line(&refused), Some(expected));
+            assert_eq!(
+                no_trial_line(&refused),
+                Some("A free trial isn't available for this account")
+            );
             assert_eq!(plan_description(&refused, now), None);
         }
     }

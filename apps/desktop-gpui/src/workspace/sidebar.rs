@@ -226,13 +226,13 @@ fn upgrade_message(
     if claims.standing(now) == Some(crate::product::account::Standing::Ended) {
         return Some((t("Your plan has ended."), "Choose a plan"));
     }
-    // A refused or disposable-email trial never started, so it says how to get
-    // transcripts rather than pretending a trial ended.
+    // A refused or disposable-email trial never started, so it uses the same neutral
+    // account-level wording as its dialog and Billing instead of pretending a trial ended.
     if claims.plan == crate::product::account::NO_PLAN
         && claims.trial_available == Some(false)
     {
         let line = if claims.no_trial().is_some() {
-            t("Choose a plan to get started")
+            t("A free trial isn't available for this account")
         } else {
             t("Your trial has ended")
         };
@@ -760,7 +760,10 @@ mod upgrade_tests {
         };
         assert_eq!(
             super::upgrade_message(&refused, now, "en"),
-            Some(("Choose a plan to get started".into(), "Choose a plan"))
+            Some((
+                "A free trial isn't available for this account".into(),
+                "Choose a plan"
+            ))
         );
         assert_eq!(super::upgrade_ends(&refused, now, "en"), None);
         let paid = Claims {
