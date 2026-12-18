@@ -101,27 +101,43 @@ fn trial_ended(claims: &account::Claims) -> bool {
         && claims.no_trial().is_none()
 }
 
-/// Why a signed-in account has no hosted trial to start, in the same neutral words as its dialog.
-fn no_trial_line(claims: &account::Claims) -> Option<&'static str> {
-    claims
-        .no_trial()
-        .map(|_| "A free trial isn't available for this account")
+/// Whether a signed-in account was refused a hosted trial, as opposed to having used one up.
+fn trial_refused(claims: &account::Claims) -> bool {
+    claims.no_trial().is_some()
 }
 
-/// The line under "Your plan" explaining where this plan is managed. A ended plan has nothing
-/// to cancel, a canceled one is resumed, and a team seat is managed on its team page.
-fn plan_description(claims: &account::Claims, now: i64) -> Option<&'static str> {
+/// The section note under "Your plan", derived from who manages the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlanNote {
+    Team,
+    EndingOrCanceled,
+    ActivePaid,
+}
+
+impl PlanNote {
+    fn localized(self, cx: &gpui::App) -> crate::i18n::LocalizedText {
+        crate::i18n::t_resolved(
+            match self {
+                Self::Team => "Your team manages seats and billing.",
+                Self::EndingOrCanceled => "Resume your plan in the billing portal.",
+                Self::ActivePaid => "Manage or cancel your subscription in the billing portal.",
+            },
+            cx,
+        )
+    }
+}
+
+fn plan_note(claims: &account::Claims, now: i64) -> Option<PlanNote> {
     if claims.team_id.is_some() {
-        return Some("Your team manages seats and billing.");
+        return Some(PlanNote::Team);
     }
     match claims.standing(now) {
-        // The card's past-due status already says to update the payment method.
-        Some(account::Standing::PastDue) => None,
         Some(account::Standing::Ending(_) | account::Standing::Canceled) => {
-            Some("Resume your plan in the billing portal.")
+            Some(PlanNote::EndingOrCanceled)
         }
-        Some(account::Standing::Ended) => None,
-        None if claims.paid() => Some("Manage or cancel your subscription in the billing portal."),
+        // The card's past-due status already says to update the payment method.
+        Some(account::Standing::PastDue | account::Standing::Ended) => None,
+        None if claims.paid() => Some(PlanNote::ActivePaid),
         None => None,
     }
 }
@@ -853,8 +869,15 @@ impl ProductPane {
             )
         } else if let Some(line) = standing {
             Some(div().child(line).into_any_element())
-        } else if let Some(line) = no_trial_line(&claims) {
-            Some(div().child(crate::i18n::t(line, cx)).into_any_element())
+        } else if trial_refused(&claims) {
+            Some(
+                div()
+                    .child(crate::i18n::t(
+                        "A free trial isn't available for this account",
+                        cx,
+                    ))
+                    .into_any_element(),
+            )
         } else if trial_ended(&claims) {
             Some(
                 div()
@@ -904,7 +927,7 @@ impl ProductPane {
         div()
             .child(section(
                 crate::i18n::t_resolved("Your plan", cx),
-                plan_description(&claims, now).map(|line| crate::i18n::t_resolved(line, cx)),
+                plan_note(&claims, now).map(|note| note.localized(cx)),
                 colors,
             ))
             .child(
@@ -1299,7 +1322,7 @@ mod tests {
     #[test]
     fn billing_explains_how_each_plan_is_managed_and_refused_trials() {
         use super::account::{Claims, TrialTier};
-        use super::{no_trial_line, plan_description};
+        use super::{PlanNote, plan_note, trial_refused};
         let now = 1_000_000;
         let active = Claims {
             plan: "light".into(),
@@ -1307,59 +1330,47 @@ mod tests {
             remaining: [(super::account::TRANSCRIPTION.to_owned(), 3600.)].into(),
             ..Claims::default()
         };
-        assert_eq!(
-            plan_description(&active, now),
-            Some("Manage or cancel your subscription in the billing portal.")
-        );
+        assert_eq!(plan_note(&active, now), Some(PlanNote::ActivePaid));
         let past_due = Claims {
             status: "past_due".into(),
             ..active.clone()
         };
-        assert_eq!(plan_description(&past_due, now), None);
+        assert_eq!(plan_note(&past_due, now), None);
         let ending = Claims {
             status: "canceled".into(),
             period_end: Some(now + 86_400),
             ..active.clone()
         };
-        assert_eq!(
-            plan_description(&ending, now),
-            Some("Resume your plan in the billing portal.")
-        );
+        assert_eq!(plan_note(&ending, now), Some(PlanNote::EndingOrCanceled));
         let canceled = Claims {
             period_end: None,
             ..ending.clone()
         };
-        assert_eq!(
-            plan_description(&canceled, now),
-            Some("Resume your plan in the billing portal.")
-        );
+        assert_eq!(plan_note(&canceled, now), Some(PlanNote::EndingOrCanceled));
         let ended = Claims {
             period_end: Some(now - 1),
             ..ending
         };
-        assert_eq!(plan_description(&ended, now), None);
+        assert_eq!(plan_note(&ended, now), None);
         let teams = Claims {
             plan: "teams".into(),
             team_id: Some("team".into()),
             ..active.clone()
         };
-        assert_eq!(
-            plan_description(&teams, now),
-            Some("Your team manages seats and billing.")
-        );
+        assert_eq!(plan_note(&teams, now), Some(PlanNote::Team));
         let trial = Claims {
             plan: "trial".into(),
             status: "trialing".into(),
             ..Claims::default()
         };
-        assert_eq!(plan_description(&trial, now), None);
+        assert_eq!(plan_note(&trial, now), None);
 
         let no_plan = Claims {
             plan: super::account::NO_PLAN.into(),
             trial_available: Some(false),
             ..Claims::default()
         };
-        assert_eq!(no_trial_line(&no_plan), None);
+        assert!(!trial_refused(&no_plan));
         for why in ["disposable", "used"] {
             let refused = Claims {
                 tier: Some(TrialTier {
@@ -1369,11 +1380,8 @@ mod tests {
                 }),
                 ..no_plan.clone()
             };
-            assert_eq!(
-                no_trial_line(&refused),
-                Some("A free trial isn't available for this account")
-            );
-            assert_eq!(plan_description(&refused, now), None);
+            assert!(trial_refused(&refused));
+            assert_eq!(plan_note(&refused, now), None);
         }
     }
 
