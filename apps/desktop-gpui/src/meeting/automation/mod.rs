@@ -31,7 +31,11 @@ use self::{
     notify::{Prefs, ReminderEvent, Reminders, Step},
 };
 use crate::{
-    meeting::{MeetingServices, capture::Phase, live::{LiveMeeting, LiveState}},
+    meeting::{
+        MeetingServices,
+        capture::Phase,
+        live::{LiveMeeting, LiveState},
+    },
     platform::notifications::{Action, NotificationAdapter, Notifications},
     product::settings::{self, Snapshot},
 };
@@ -69,10 +73,12 @@ fn record_gap(
         services
             .executor
             .execute(
-                format!("UPDATE sessions SET metadata_json = json_insert(
+                format!(
+                    "UPDATE sessions SET metadata_json = json_insert(
                     CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{{}}' END,
                     '$.{key}[#]', json_object('from', ?2, 'to', ?3))
-                 WHERE id = ?1 AND deleted_at IS NULL").into(),
+                 WHERE id = ?1 AND deleted_at IS NULL"
+                ),
                 vec![json!(session.0), json!(from), json!(to)],
             )
             .await
@@ -1096,7 +1102,10 @@ mod tests {
 
         live.paused = true;
         assert_eq!(tracker.sync(Some(&live), from), None);
-        assert_eq!(tracker.sync(None, resumed), Some((note.clone(), from, resumed)));
+        assert_eq!(
+            tracker.sync(None, resumed),
+            Some((note.clone(), from, resumed))
+        );
 
         let mut other_live = LiveMeeting::new(other.clone(), SessionMode::Active);
         live.paused = true;
@@ -1107,7 +1116,10 @@ mod tests {
             Some((note, from, resumed))
         );
         other_live.paused = false;
-        assert_eq!(tracker.sync(Some(&other_live), resumed), Some((other, resumed, resumed)));
+        assert_eq!(
+            tracker.sync(Some(&other_live), resumed),
+            Some((other, resumed, resumed))
+        );
     }
 
     #[test]

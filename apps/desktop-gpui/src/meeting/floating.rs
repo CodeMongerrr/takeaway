@@ -748,7 +748,10 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
 
-        let center = cx.debug_bounds("floating-pause").expect("pause bounds").center();
+        let center = cx
+            .debug_bounds("floating-pause")
+            .expect("pause bounds")
+            .center();
         cx.simulate_click(center, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*pauses.lock().unwrap(), vec![true], "recording pauses");
@@ -764,7 +767,11 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_click(center, gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(*pauses.lock().unwrap(), vec![true, false], "recording resumes");
+        assert_eq!(
+            *pauses.lock().unwrap(),
+            vec![true, false],
+            "recording resumes"
+        );
     }
 
     #[test]

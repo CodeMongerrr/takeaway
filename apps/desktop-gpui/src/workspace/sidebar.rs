@@ -228,9 +228,7 @@ fn upgrade_message(
     }
     // A refused or disposable-email trial never started, so it uses the same neutral
     // account-level wording as its dialog and Billing instead of pretending a trial ended.
-    if claims.plan == crate::product::account::NO_PLAN
-        && claims.trial_available == Some(false)
-    {
+    if claims.plan == crate::product::account::NO_PLAN && claims.trial_available == Some(false) {
         let line = if claims.no_trial().is_some() {
             t("A free trial isn't available for this account")
         } else {
@@ -249,8 +247,7 @@ fn upgrade_ends(
     locale: &str,
 ) -> Option<String> {
     let end = claims.period_end.filter(|_| {
-        claims.trial_days_left(now).is_some()
-            && claims.has(crate::product::account::TRANSCRIPTION)
+        claims.trial_days_left(now).is_some() && claims.has(crate::product::account::TRANSCRIPTION)
     })?;
     Some(crate::product::trial::ends_line_for(locale, end, now))
 }

@@ -483,7 +483,10 @@ async fn snapshot(
 fn recording_pauses(metadata_json: &str) -> String {
     let metadata: Value = serde_json::from_str(metadata_json).unwrap_or_default();
     let mut lines = Vec::new();
-    for (key, reason) in [("pause_gaps", "Paused by the user"), ("sleep_gaps", "Mac asleep")] {
+    for (key, reason) in [
+        ("pause_gaps", "Paused by the user"),
+        ("sleep_gaps", "Mac asleep"),
+    ] {
         for gap in metadata[key].as_array().into_iter().flatten() {
             let (Some(from), Some(to)) = (gap["from"].as_str(), gap["to"].as_str()) else {
                 continue;
@@ -927,16 +930,11 @@ mod tests {
             vec![],
         )
         .await;
-        let (_, paused_summary) = load_summary(
-            &runtime,
-            SessionId("s-pauses".into()),
-            None,
-            None,
-            false,
-        )
-        .await
-        .unwrap()
-        .expect("paused summary context");
+        let (_, paused_summary) =
+            load_summary(&runtime, SessionId("s-pauses".into()), None, None, false)
+                .await
+                .unwrap()
+                .expect("paused summary context");
         assert!(
             paused_summary
                 .user
