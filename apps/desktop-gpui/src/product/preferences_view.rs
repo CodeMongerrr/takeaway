@@ -123,7 +123,7 @@ impl PreferencesView {
         let subscription = cx.subscribe(&menu_search, |_, _, _: &InputEvent, cx| cx.notify());
         let dictionary_input = cx.new(|cx| {
             TextInput::new(
-                crate::i18n::t("Add names, jargon, or product terms to prefer", cx),
+                crate::i18n::t("Add a name, acronym, or product term", cx),
                 cx,
             )
             .inline()
@@ -144,7 +144,7 @@ impl PreferencesView {
         });
         let dictation_try = cx.new(|cx| {
             TextInput::new(
-                crate::i18n::t("Click here, then use your dictation shortcut.", cx),
+                crate::i18n::t("Click here, then press your dictation shortcut.", cx),
                 cx,
             )
             .inline()
@@ -165,12 +165,11 @@ impl PreferencesView {
             let search_placeholder = crate::i18n::t("Search...", cx);
             this.menu_search
                 .update(cx, |input, _| input.set_placeholder(search_placeholder));
-            let dictionary_placeholder =
-                crate::i18n::t("Add names, jargon, or product terms to prefer", cx);
+            let dictionary_placeholder = crate::i18n::t("Add a name, acronym, or product term", cx);
             this.dictionary_input
                 .update(cx, |input, _| input.set_placeholder(dictionary_placeholder));
             let dictation_placeholder =
-                crate::i18n::t("Click here, then use your dictation shortcut.", cx);
+                crate::i18n::t("Click here, then press your dictation shortcut.", cx);
             this.dictation_try
                 .update(cx, |input, _| input.set_placeholder(dictation_placeholder));
             let problem_placeholder = crate::i18n::t("What happened?", cx);

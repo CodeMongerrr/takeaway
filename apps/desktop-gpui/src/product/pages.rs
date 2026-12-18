@@ -1046,7 +1046,7 @@ impl PreferencesView {
                                         )
                                         .child({
                                             let enabled_label =
-                                                i18n::t_resolved("For enabled notifications", cx);
+                                                i18n::t_resolved("When notifications are on", cx);
                                             div()
                                                 .id("enabled-notifications-divider")
                                                 .a11y_text(enabled_label.text)
@@ -1468,7 +1468,7 @@ impl PreferencesView {
                     .child(self.switch_row(
                         "floating_bar_enabled",
                         i18n::t_resolved("Show the recording bar", cx),
-                        Some("A small floating bar while you record, with the timer and a stop button."),
+                        Some("A small floating bar while you record, so you can see it's listening, pause, or stop."),
                         true,
                         &colors,
                         cx,
@@ -2059,7 +2059,7 @@ impl PreferencesView {
                         div().flex().flex_wrap().gap_2().children(
                             [
                                 ("Permissions", "permissions"),
-                                ("Language & transcription", "transcription"),
+                                ("Transcription", "transcription"),
                                 ("Dictionary", "dictionary"),
                             ]
                             .map(|(label, page)| {
@@ -2141,7 +2141,7 @@ impl PreferencesView {
         let retry_label = i18n::t_resolved("Retry setup", cx);
         let cancel_label = i18n::t_resolved("Cancel dictation", cx);
         let cancel_hint = i18n::t_resolved(
-            "Keyboard cancel shortcut is not assigned by your desktop. Use the Cancel button to cancel dictation.",
+            "No keyboard shortcut is set up to cancel dictation. Use the Cancel button instead.",
             cx,
         );
         div()
@@ -2330,7 +2330,7 @@ impl PreferencesView {
                     .when(terms.is_empty(), |view| {
                         let empty_title = i18n::t_resolved("Your dictionary is empty", cx);
                         let empty_tip = i18n::t_resolved(
-                            "Add teammate names, acronyms, company jargon, and product terms.",
+                            "Takeaway uses these terms when transcribing and dictating, so names and acronyms come out right.",
                             cx,
                         );
                         view.child(

@@ -130,7 +130,7 @@ pub const PAGES: &[Page] = &[
             "Enable dictation",
             "Microphone",
             "Hands-free dictation",
-            "Click here, then use your dictation shortcut.",
+            "Click here, then press your dictation shortcut.",
             "Last dictation",
         ],
     ),
@@ -152,7 +152,7 @@ pub const PAGES: &[Page] = &[
         "AI",
         "Dictionary",
         "product/BookOpen01Icon.svg",
-        &["Add names, jargon, or product terms to prefer"],
+        &["Add a name, acronym, or product term"],
     ),
     page_entry(
         "meetings",

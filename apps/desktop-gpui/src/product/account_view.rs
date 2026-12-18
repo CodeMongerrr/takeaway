@@ -568,7 +568,7 @@ impl ProductPane {
                     .children(error);
             }
             let hover = colors.primary.opacity(0.9);
-            let get_started = crate::i18n::t_resolved("Get started", cx);
+            let sign_in = crate::i18n::t_resolved("Sign in", cx);
             return page(crate::i18n::t_resolved("Account", cx))
                 .child(
                     div()
@@ -585,15 +585,15 @@ impl ProductPane {
                                 .gap_2()
                                 .child(heading(crate::i18n::t_resolved("Sign in to Takeaway", cx)))
                                 .child(text_sm(colors, true).child(crate::i18n::t(
-                                    "Sign in and Takeaway writes your transcripts and notes.",
+                                    "Sign in to transcribe meetings and write notes.",
                                     cx,
                                 ))),
                         )
                         .child(
                             div()
-                                .id("account-get-started")
-                                .a11y_button(get_started.text)
-                                .a11y_language(get_started.locale)
+                                .id("account-sign-in")
+                                .a11y_button(sign_in.text)
+                                .a11y_language(sign_in.locale)
                                 .h(px(40.))
                                 .px_6()
                                 .flex()
@@ -615,7 +615,7 @@ impl ProductPane {
                                         cx,
                                     )
                                 }))
-                                .child(get_started.text),
+                                .child(sign_in.text),
                         )
                         .children(error),
                 )
@@ -938,43 +938,25 @@ impl ProductPane {
                     .into_any_element(),
             )
         } else {
+            // The plan name heads the card, so the status line adds the next date instead
+            // of repeating it.
             label
                 .as_ref()
                 .filter(|_| claims.plan != account::NO_PLAN)
-                .map(|label| {
-                    let renewal =
-                        claims
-                            .period_end
-                            .filter(|_| claims.status == "active")
-                            .map(|end| {
-                                let formatted = date(end);
-                                format!(
-                                    " · {}",
-                                    crate::i18n::tf(
-                                        "renews {formattedPeriodEnd}",
-                                        &[("formattedPeriodEnd", &formatted)],
-                                        cx,
-                                    )
-                                )
-                            });
-                    let plan_line = crate::i18n::tf(
-                        "You're on the <0>{planLabel}</0> plan",
-                        &[("planLabel", label)],
-                        cx,
-                    );
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .children(crate::i18n::rich_segments(&plan_line).into_iter().map(
-                            |segment| match segment {
-                                crate::i18n::RichSegment::Text(text) => div().child(text),
-                                crate::i18n::RichSegment::Tagged { text, .. } => {
-                                    div().font_weight(FontWeight::SEMIBOLD).child(text)
-                                }
-                            },
-                        ))
-                        .when_some(renewal, |view, renewal| view.child(renewal))
-                        .into_any_element()
+                .map(|_| {
+                    let status_line = claims
+                        .period_end
+                        .filter(|_| claims.status == "active")
+                        .map(|end| {
+                            let formatted = date(end);
+                            crate::i18n::tf(
+                                "Renews {formattedPeriodEnd}",
+                                &[("formattedPeriodEnd", &formatted)],
+                                cx,
+                            )
+                        })
+                        .unwrap_or_else(|| crate::i18n::t("Active", cx).to_owned());
+                    div().child(status_line).into_any_element()
                 })
         };
         div()

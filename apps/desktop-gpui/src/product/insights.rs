@@ -486,7 +486,7 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
         (
             i18n::t_shared("A little more history will help", cx),
             i18n::t_shared(
-                "Capture at least 5 conversations in this period to see patterns.",
+                "Record, dictate, or import at least 5 conversations in this period to see patterns.",
                 cx,
             ),
         )
@@ -672,13 +672,13 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
                         .child(figure(
                             i18n::t_shared("Conversations per active day", cx),
                             number(total as f64 / stats.conversation_days.max(1) as f64).into(),
-                            i18n::t_shared("Average across the capture days counted above.", cx),
+                            i18n::t_shared("Average across the active days counted above.", cx),
                         )),
                 )
             })
         })
         .child(small(i18n::t_shared(
-            "Based on captured conversations, including imported transcripts. Each conversation is counted once, on its first capture day in the selected period, using your calendar timezone. Deleted conversations are excluded.",
+            "Each conversation counts once, on its first day in the selected period, in your calendar timezone.",
             cx,
         )))
 }
