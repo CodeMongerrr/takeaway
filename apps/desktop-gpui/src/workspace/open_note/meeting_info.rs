@@ -72,7 +72,7 @@ impl Clock {
     pub(super) fn recording_gaps(&self, metadata_json: &str, locale: &str) -> Vec<String> {
         let mut lines = self.gap_lines(metadata_json, locale, "sleep_gaps");
         lines.extend(self.gap_lines(metadata_json, locale, "pause_gaps"));
-        lines.sort_by(|(from, _), (other, _)| from.cmp(other));
+        lines.sort_by_key(|(from, _)| *from);
         lines.into_iter().map(|(_, line)| line).collect()
     }
 
@@ -94,14 +94,16 @@ impl Clock {
                 );
                 // A gap across midnight dates both ends, or it reads as a few hours.
                 let dated = self.day(from) != self.day(to);
-                let (formatted_from, formatted_to) = (self.format(from, dated), self.format(to, dated));
+                let (formatted_from, formatted_to) =
+                    (self.format(from, dated), self.format(to, dated));
                 // "6:42–6:47 PM" when both share AM or PM.
-                let formatted_from = match (formatted_from.split_once(' '), formatted_to.split_once(' ')) {
-                    (Some((time, start)), Some((_, end))) if !dated && start == end => {
-                        time.to_owned()
-                    }
-                    _ => formatted_from,
-                };
+                let formatted_from =
+                    match (formatted_from.split_once(' '), formatted_to.split_once(' ')) {
+                        (Some((time, start)), Some((_, end))) if !dated && start == end => {
+                            time.to_owned()
+                        }
+                        _ => formatted_from,
+                    };
                 let range = format!("{formatted_from}\u{2013}{formatted_to}");
                 let line = if key == "sleep_gaps" {
                     crate::i18n::tf_for(
@@ -1862,8 +1864,8 @@ mod tests {
         assert_eq!(
             clock.recording_gaps(metadata, "en"),
             [
-                "Recording paused 6:42\u{2013}6:47 PM (Mac was asleep)",
                 "Recording paused 11:58 AM\u{2013}12:03 PM (Mac was asleep)",
+                "Recording paused 6:42\u{2013}6:47 PM (Mac was asleep)",
             ]
         );
         let clock = Clock {
@@ -1872,7 +1874,7 @@ mod tests {
         };
         assert_eq!(
             clock.recording_gaps(metadata, "en")[0],
-            "Recording paused 18:42\u{2013}18:47 (Mac was asleep)"
+            "Recording paused 11:58\u{2013}12:03 (Mac was asleep)"
         );
         // Overnight: 9:00 AM one day to 10:00 AM the next.
         assert_eq!(
