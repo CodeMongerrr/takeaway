@@ -147,7 +147,7 @@ pub fn nested(colors: &Theme) -> Div {
         .ml_3()
         .pl_4()
         .border_l_2()
-        .border_color(colors.muted)
+        .border_color(colors.border)
         .flex()
         .flex_col()
         .gap_4()

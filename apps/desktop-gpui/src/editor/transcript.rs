@@ -3530,7 +3530,7 @@ impl TranscriptView {
                         .border_color(gpui::transparent_black())
                         .hover(move |style| {
                             style
-                                .border_color(colors.border.opacity(0.5))
+                                .border_color(colors.border)
                                 .bg(colors.background.opacity(0.65))
                         })
                         .child({
@@ -3554,9 +3554,9 @@ impl TranscriptView {
                             div()
                                 .h(px(1.))
                                 .w_full()
-                                .bg(colors.border.opacity(0.2))
+                                .bg(colors.border)
                                 .group_hover("transcript-scroll", move |style| {
-                                    style.bg(colors.border.opacity(0.6))
+                                    style.bg(colors.border)
                                 }),
                         )
                         .child({

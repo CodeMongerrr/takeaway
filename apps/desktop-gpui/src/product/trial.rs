@@ -322,7 +322,7 @@ fn button(
     } else {
         let hover = colors.background.opacity(0.8);
         base.border_1()
-            .border_color(colors.border.opacity(0.7))
+            .border_color(colors.border)
             .bg(colors.background.opacity(0.5))
             .hover(move |style| style.bg(hover))
     }
@@ -504,7 +504,7 @@ impl Render for TrialDialogs {
                                 .gap_4()
                                 .rounded(radius::XL)
                                 .border_1()
-                                .border_color(colors.border.opacity(0.45))
+                                .border_color(colors.border)
                                 .bg(colors.card)
                                 .text_color(colors.foreground)
                                 .on_click(|_, _, cx| cx.stop_propagation())

@@ -1042,7 +1042,7 @@ impl PreferencesView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .border_t_1()
-                                                .border_color(colors.muted),
+                                                .border_color(colors.border),
                                         )
                                         .child({
                                             let enabled_label =
@@ -1062,7 +1062,7 @@ impl PreferencesView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .border_t_1()
-                                                .border_color(colors.muted),
+                                                .border_color(colors.border),
                                         ),
                                 )
                                 .child(self.switch_row(

@@ -616,7 +616,7 @@ impl Toasts {
                 .flex_col()
                 .gap(px(5.))
                 .border_t_1()
-                .border_color(colors.border.opacity(0.6))
+                .border_color(colors.border)
                 .bg(colors.muted.opacity(0.5))
                 .text_color(colors.muted_foreground)
                 .text_size(px(11.))
@@ -661,12 +661,7 @@ impl Toasts {
                                 .child(crate::i18n::t(if paused { "Resume" } else { "Pause" }, cx)),
                         ),
                 )
-                .child(progress_track(
-                    progress,
-                    2.,
-                    colors.border.opacity(0.4),
-                    bar,
-                ))
+                .child(progress_track(progress, 2., colors.border, bar))
         });
         let scale = (1. - depth as f32 * STACK_SCALE_STEP).max(0.88);
         let width = (window.viewport_size().width - px(32.)).min(px(WIDTH));
@@ -689,7 +684,7 @@ impl Toasts {
             .overflow_hidden()
             .rounded(radius::XL)
             .border_1()
-            .border_color(colors.border.opacity(0.7))
+            .border_color(colors.border)
             .bg(colors.popover)
             .text_color(colors.popover_foreground)
             .when(!behind, |card| card.on_click(toggle))

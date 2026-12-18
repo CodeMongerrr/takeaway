@@ -891,7 +891,7 @@ impl Render for NotePicker {
             .items_center()
             .gap_3()
             .border_b_1()
-            .border_color(colors.border.opacity(0.6))
+            .border_color(colors.border)
             .px_4()
             .py_3()
             .child(
@@ -1023,7 +1023,7 @@ impl Render for NotePicker {
                             .rounded(radius::XL)
                             .overflow_hidden()
                             .border_1()
-                            .border_color(colors.border.opacity(0.8))
+                            .border_color(colors.border)
                             .bg(colors.background)
                             .child(header)
                             .child(results)

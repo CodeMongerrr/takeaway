@@ -307,7 +307,7 @@ pub(crate) fn palette_with(colors: Theme, dark: bool) -> Palette {
         envelope: surface.opacity(0.98),
         control: content.opacity(pick(0.10, 0.07)),
         outer: colors.app_floating_border,
-        inner: colors.border.opacity(0.5),
+        inner: colors.border,
         dots: content.opacity(pick(0.48, 0.36)),
         chip: colors.card,
         chip_stroke: colors.border,

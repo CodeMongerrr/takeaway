@@ -429,7 +429,7 @@ impl ChatView {
             .when(!right, |view| view.h(px(44.)).items_center())
             // A hairline once there's a thread, so answers scroll cleanly under the header.
             .when(!self.entries.is_empty(), |view| {
-                view.border_b_1().border_color(colors.border.opacity(0.6))
+                view.border_b_1().border_color(colors.border)
             })
             .child(
                 div()
@@ -1497,7 +1497,7 @@ impl ChatView {
                 .pl_4()
                 .pr(px(6.))
                 .border_1()
-                .border_color(colors.border.opacity(0.7))
+                .border_color(colors.border)
                 .bg(colors.card)
                 .text_color(colors.card_foreground)
                 .child(
@@ -1677,7 +1677,7 @@ impl ChatView {
                             .overflow_hidden()
                             .rounded(radius::XL)
                             .border_1()
-                            .border_color(colors.border.opacity(0.7))
+                            .border_color(colors.border)
                             .bg(colors.popover)
                             .text_color(colors.popover_foreground)
                             .on_click(cx.listener(|this, _, _, cx| {

@@ -2,7 +2,8 @@
    popovers and floating panels sit raised in a lighter one. Night is soft dark grey, never pure
    black. Primary is the muted Ink blue in both. The desktop app compiles these (build.rs), so
    both blocks keep identical keys, and a unit test (ui/theme.rs) checks WCAG AA for the key
-   pairs: 4.5:1 for text, 3:1 for borders and controls. Scrim is used with opacity. */
+   pairs: 4.5:1 for text and 3:1 for controls; borders stand clear of their surfaces. Scrim
+   is used with opacity. */
 @layer base {
   :root {
     --background: 38.8 43.6% 92.4%;
@@ -29,12 +30,12 @@
     --warning: 36.1 86.9% 30%;
     --highlight: 47.1 85.3% 78.6%;
     --scrim: 30 21.1% 7.5%;
-    --border: 37.8 32.5% 83.7%;
+    --border: 37.8 28% 66%;
     --input: 34.7 7.7% 51.6%;
     --ring: 228 35.1% 44.7%;
     --app-floating-chrome: 38.6 43.8% 93.7%;
     --app-floating-panel: 40 52.9% 96.7%;
-    --app-floating-border: 37.9 14% 72%;
+    --app-floating-border: 37.9 24% 65%;
     --chart-1: 228 35.1% 44.7%;
     --chart-2: 173 58% 39%;
     --chart-3: 197 37% 24%;
@@ -72,12 +73,12 @@
     --warning: 38.7 77.5% 60%;
     --highlight: 44.5 52.7% 21.6%;
     --scrim: 240 5% 7.8%;
-    --border: 240 4.1% 23.7%;
+    --border: 240 5% 43%;
     --input: 0 0% 50.2%;
     --ring: 227.3 48.5% 73.3%;
     --app-floating-chrome: 240 4.1% 14.3%;
     --app-floating-panel: 240 3.4% 11.4%;
-    --app-floating-border: 240 3.9% 30.2%;
+    --app-floating-border: 240 4.5% 42%;
     --chart-1: 227.3 48.5% 73.3%;
     --chart-2: 160 60% 45%;
     --chart-3: 30 80% 55%;

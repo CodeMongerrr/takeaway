@@ -619,7 +619,7 @@ impl ProductPane {
                         .gap_4()
                         .rounded(radius::XL)
                         .border_1()
-                        .border_color(colors.border.opacity(0.45))
+                        .border_color(colors.border)
                         .bg(colors.card)
                         .child(
                             div()
@@ -653,7 +653,7 @@ impl ProductPane {
                                         .justify_center()
                                         .rounded(radius::CONTROL)
                                         .border_1()
-                                        .border_color(colors.border.opacity(0.7))
+                                        .border_color(colors.border)
                                         .bg(colors.background.opacity(0.5))
                                         .text_xs()
                                         .font_weight(crate::ui::theme::MEDIUM)
