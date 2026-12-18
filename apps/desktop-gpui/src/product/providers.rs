@@ -464,6 +464,12 @@ fn is_local_stt_provider(kind: ProviderKind, provider: &str) -> bool {
     kind == ProviderKind::Stt && matches!(provider, "soniqo" | "apple_speech")
 }
 
+/// Built-in providers that run on this Mac, so Settings can name them as their own route.
+fn is_on_device_provider(kind: ProviderKind, provider: &str) -> bool {
+    is_local_stt_provider(kind, provider)
+        || (kind == ProviderKind::Llm && provider == "apple_foundation")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReloadRestore {
     None,
@@ -687,6 +693,21 @@ impl ProviderView {
         } else {
             self.refresh_on_device(cx);
         }
+    }
+
+    /// Hosted Settings still keeps the two free routes one click away: the provider menu
+    /// names the on-device choices, while own-key setup reveals the provider cards.
+    fn open_on_device_choices(&mut self, cx: &mut Context<Self>) {
+        self.own_keys = false;
+        self.menu = true;
+        self.refresh_on_device(cx);
+        cx.notify();
+    }
+
+    fn show_own_key_setup(&mut self, cx: &mut Context<Self>) {
+        self.menu = false;
+        self.own_keys = true;
+        cx.notify();
     }
 
     fn refresh_on_device(&mut self, cx: &mut Context<Self>) {
@@ -1445,6 +1466,7 @@ impl ProviderView {
                         && info.id == "takeaway"
                         && !super::account::has(super::account::LANGUAGE, cx);
                     let unavailable = self.provider_unavailable_reason(self.kind, info);
+                    let on_device = is_on_device_provider(self.kind, info.id);
                     let needs_download = unavailable.is_none()
                         && is_local_stt_provider(self.kind, info.id)
                         && !provider_catalog::stt_models(info.id)
@@ -1458,6 +1480,8 @@ impl ProviderView {
                         Some(reason)
                     } else if needs_download {
                         Some("Download a model in Manage local models to use.".into())
+                    } else if on_device {
+                        Some(crate::i18n::t("On device", cx).into())
                     } else if self.kind == ProviderKind::Stt {
                         provider_catalog::stt_description(id).map(str::to_owned)
                     } else {
@@ -2055,16 +2079,34 @@ impl Render for ProviderView {
             .when(provider == "takeaway" && !self.own_keys, |view| {
                 view.child(
                     div()
-                        .id("providers-own-keys")
-                        .a11y_button(crate::i18n::t("Use your own key", cx))
-                        .text_sm()
-                        .text_color(colors.primary)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.own_keys = true;
-                            cx.notify();
-                        }))
-                        .child(crate::i18n::t("Use your own key", cx)),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_4()
+                        .child(
+                            div()
+                                .id("providers-on-device")
+                                .a11y_button(crate::i18n::t("Use on-device", cx))
+                                .text_sm()
+                                .text_color(colors.primary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_on_device_choices(cx);
+                                }))
+                                .child(crate::i18n::t("Use on-device", cx)),
+                        )
+                        .child(
+                            div()
+                                .id("providers-own-keys")
+                                .a11y_button(crate::i18n::t("Use your own key", cx))
+                                .text_sm()
+                                .text_color(colors.primary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_own_key_setup(cx);
+                                }))
+                                .child(crate::i18n::t("Use your own key", cx)),
+                        ),
                 )
             })
             .when(provider != "takeaway" || self.own_keys, |view| view.child(
@@ -2654,6 +2696,55 @@ mod tests {
             .update(cx, |view, cx| view.select_kind(ProviderKind::Llm, cx));
         fixture.pick("takeaway", cx);
         assert_eq!(fixture.setting("current_llm_model").unwrap(), "Auto");
+        fixture.shutdown();
+    }
+
+    #[gpui::test]
+    fn hosted_settings_keep_on_device_and_own_key_setup_one_click_away(cx: &mut TestAppContext) {
+        set_paid(cx);
+        let fixture = fixture(cx);
+        fixture.pick("takeaway", cx);
+        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "takeaway");
+
+        // "Use your own key" reveals the provider cards without leaving Settings.
+        fixture
+            .view
+            .update(cx, |view, cx| view.show_own_key_setup(cx));
+        fixture.view.read_with(cx, |view, _| {
+            assert!(view.own_keys);
+            assert!(!view.menu);
+        });
+
+        // "Use on-device" opens the provider menu, where local providers are named.
+        fixture
+            .view
+            .update(cx, |view, cx| view.open_on_device_choices(cx));
+        fixture.view.read_with(cx, |view, _| {
+            assert!(view.menu);
+            assert!(!view.own_keys);
+        });
+        let stt: Vec<&str> = catalog(ProviderKind::Stt)
+            .iter()
+            .filter(|info| is_on_device_provider(ProviderKind::Stt, info.id))
+            .map(|info| info.id)
+            .collect();
+        assert_eq!(stt, ["soniqo", "apple_speech"]);
+        assert!(is_on_device_provider(ProviderKind::Llm, "apple_foundation"));
+        assert!(!is_on_device_provider(ProviderKind::Llm, "openai"));
+
+        fixture
+            .view
+            .update(cx, |view, cx| view.select_kind(ProviderKind::Llm, cx));
+        fixture.settle(cx);
+        fixture.pick("takeaway", cx);
+        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "takeaway");
+        fixture
+            .view
+            .update(cx, |view, cx| view.open_on_device_choices(cx));
+        fixture.settle(cx);
+        fixture
+            .view
+            .read_with(cx, |view, _| assert!(view.menu && !view.own_keys));
         fixture.shutdown();
     }
 

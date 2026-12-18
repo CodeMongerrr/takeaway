@@ -357,6 +357,14 @@ fn settings_pages(
     runtime: &RuntimeHandle,
     out: &std::path::Path,
 ) {
+    // Show Settings as a hosted trial/plan user sees it: Takeaway selected, with the
+    // on-device and own-key routes still one click away.
+    sql(
+        runtime,
+        "INSERT OR REPLACE INTO app_settings (id, value_json) VALUES
+            ('current_stt_provider', '\"takeaway\"'), ('current_stt_model', '\"cloud\"'),
+            ('current_llm_provider', '\"takeaway\"'), ('current_llm_model', '\"Auto\"')",
+    );
     for page in [
         "account",
         "billing",

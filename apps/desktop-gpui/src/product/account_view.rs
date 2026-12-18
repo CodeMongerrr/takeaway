@@ -81,7 +81,7 @@ fn billing_buttons(claims: &account::Claims, now: i64) -> (bool, bool) {
 fn checkout_label(claims: &account::Claims, opening: bool) -> &'static str {
     if opening {
         "Opening plans…"
-    } else if claims.paid() && claims.status == "active" {
+    } else if claims.paid() && matches!(claims.status.as_str(), "active" | "past_due") {
         "Change plan"
     } else {
         "Choose a plan"
@@ -1290,7 +1290,7 @@ mod tests {
             status: "past_due".into(),
             ..active.clone()
         };
-        assert_eq!(checkout_label(&past_due, false), "Choose a plan");
+        assert_eq!(checkout_label(&past_due, false), "Change plan");
         assert!(manage_leads(true, true, Some(Standing::PastDue)));
         assert!(!manage_leads(true, true, Some(Standing::Ended)));
         let ending = Claims {
@@ -1299,6 +1299,11 @@ mod tests {
             ..active
         };
         assert_eq!(checkout_label(&ending, false), "Choose a plan");
+        let ended = Claims {
+            period_end: None,
+            ..ending.clone()
+        };
+        assert_eq!(checkout_label(&ended, false), "Choose a plan");
         assert!(manage_leads(true, false, Some(Standing::Ending(100))));
         assert!(!manage_leads(false, true, Some(Standing::Ended)));
         let trial = Claims {
