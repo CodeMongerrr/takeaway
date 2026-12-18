@@ -101,6 +101,33 @@ fn trial_ended(claims: &account::Claims) -> bool {
         && claims.no_trial().is_none()
 }
 
+/// Why a signed-in account has no hosted trial to start, in the same words as its dialog.
+fn no_trial_line(claims: &account::Claims) -> Option<&'static str> {
+    match claims.no_trial()? {
+        account::NoTrial::Disposable => Some("This email can't start a hosted trial"),
+        account::NoTrial::Used => Some("This Mac or email already had a free trial"),
+    }
+}
+
+/// The line under "Your plan" explaining where this plan is managed. A ended plan has nothing
+/// to cancel, a canceled one is resumed, and a team seat is managed on its team page.
+fn plan_description(claims: &account::Claims, now: i64) -> Option<&'static str> {
+    if claims.team_id.is_some() {
+        return Some("Your team manages seats and billing.");
+    }
+    match claims.standing(now) {
+        Some(account::Standing::PastDue) => {
+            Some("Update your payment method in the billing portal.")
+        }
+        Some(account::Standing::Ending(_) | account::Standing::Canceled) => {
+            Some("Resume your plan in the billing portal.")
+        }
+        Some(account::Standing::Ended) => None,
+        None if claims.paid() => Some("Manage or cancel your subscription in the billing portal."),
+        None => None,
+    }
+}
+
 /// Whether Billing shows the Usage box. A trial's hours already lead its plan card, and a
 /// plan-less account has no allowance to read.
 fn show_usage(claims: Option<&account::Claims>) -> bool {
@@ -828,6 +855,8 @@ impl ProductPane {
             )
         } else if let Some(line) = standing {
             Some(div().child(line).into_any_element())
+        } else if let Some(line) = no_trial_line(&claims) {
+            Some(div().child(crate::i18n::t(line, cx)).into_any_element())
         } else if trial_ended(&claims) {
             Some(
                 div()
@@ -877,12 +906,7 @@ impl ProductPane {
         div()
             .child(section(
                 crate::i18n::t_resolved("Your plan", cx),
-                claims.paid().then(|| {
-                    crate::i18n::t_resolved(
-                        "Manage or cancel your subscription in the billing portal.",
-                        cx,
-                    )
-                }),
+                plan_description(&claims, now).map(|line| crate::i18n::t_resolved(line, cx)),
                 colors,
             ))
             .child(
@@ -1272,6 +1296,90 @@ mod tests {
             ..Claims::default()
         };
         assert_eq!(billing_buttons(&seat, 0), (false, false));
+    }
+
+    #[test]
+    fn billing_explains_how_each_plan_is_managed_and_refused_trials() {
+        use super::account::{Claims, TrialTier};
+        use super::{no_trial_line, plan_description};
+        let now = 1_000_000;
+        let active = Claims {
+            plan: "light".into(),
+            status: "active".into(),
+            remaining: [(super::account::TRANSCRIPTION.to_owned(), 3600.)].into(),
+            ..Claims::default()
+        };
+        assert_eq!(
+            plan_description(&active, now),
+            Some("Manage or cancel your subscription in the billing portal.")
+        );
+        let past_due = Claims {
+            status: "past_due".into(),
+            ..active.clone()
+        };
+        assert_eq!(
+            plan_description(&past_due, now),
+            Some("Update your payment method in the billing portal.")
+        );
+        let ending = Claims {
+            status: "canceled".into(),
+            period_end: Some(now + 86_400),
+            ..active.clone()
+        };
+        assert_eq!(
+            plan_description(&ending, now),
+            Some("Resume your plan in the billing portal.")
+        );
+        let canceled = Claims {
+            period_end: None,
+            ..ending.clone()
+        };
+        assert_eq!(
+            plan_description(&canceled, now),
+            Some("Resume your plan in the billing portal.")
+        );
+        let ended = Claims {
+            period_end: Some(now - 1),
+            ..ending
+        };
+        assert_eq!(plan_description(&ended, now), None);
+        let teams = Claims {
+            plan: "teams".into(),
+            team_id: Some("team".into()),
+            ..active.clone()
+        };
+        assert_eq!(
+            plan_description(&teams, now),
+            Some("Your team manages seats and billing.")
+        );
+        let trial = Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            ..Claims::default()
+        };
+        assert_eq!(plan_description(&trial, now), None);
+
+        let no_plan = Claims {
+            plan: super::account::NO_PLAN.into(),
+            trial_available: Some(false),
+            ..Claims::default()
+        };
+        assert_eq!(no_trial_line(&no_plan), None);
+        for (why, expected) in [
+            ("disposable", "This email can't start a hosted trial"),
+            ("used", "This Mac or email already had a free trial"),
+        ] {
+            let refused = Claims {
+                tier: Some(TrialTier {
+                    tier: "none".into(),
+                    grow_url: None,
+                    why: Some(why.into()),
+                }),
+                ..no_plan.clone()
+            };
+            assert_eq!(no_trial_line(&refused), Some(expected));
+            assert_eq!(plan_description(&refused, now), None);
+        }
     }
 
     #[test]
