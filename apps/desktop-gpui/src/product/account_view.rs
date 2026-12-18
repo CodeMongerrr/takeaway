@@ -34,11 +34,17 @@ fn plan_label(plan: &str, cx: &gpui::App) -> String {
     }
 }
 
-/// The trial's one limit, "4 h 56 min of 5 h free". `None` off a trial or while its hours are
-/// unknown.
+/// The trial's one limit, "4 h 56 min of 5 h free", or that its hours are gone. `None` off a
+/// trial or while its limit is unknown.
 pub fn trial_hours_line(claims: &account::Claims, locale: &str) -> Option<String> {
+    if !claims.trial() {
+        return None;
+    }
     let key = account::TRANSCRIPTION;
-    let left = claims.remaining.get(key).filter(|_| claims.trial())?;
+    if !claims.has(key) {
+        return Some(crate::i18n::t_for(locale, "Free hours used up").into_owned());
+    }
+    let left = claims.remaining.get(key)?;
     let total = claims.limits.get(key).filter(|total| **total > 0.)?;
     Some(crate::i18n::tf_for(
         locale,
@@ -50,8 +56,19 @@ pub fn trial_hours_line(claims: &account::Claims, locale: &str) -> Option<String
     ))
 }
 
-/// Billing's buttons as (Choose a plan, Manage billing). A team seat is bought by the team, and
-/// only a subscription has a portal to manage. A canceled plan still running is renewed in the
+/// The trial's end date under its hours. Hours gone means its hosted use is over, so there is
+/// no end date to suggest more is coming.
+fn trial_ends_line(claims: &account::Claims, locale: &str, now: i64) -> Option<String> {
+    let end = claims
+        .period_end
+        .filter(|_| claims.trial_days_left(now).is_some())?;
+    claims
+        .has(account::TRANSCRIPTION)
+        .then(|| crate::product::trial::ends_line_for(locale, end, now))
+}
+
+/// Billing's buttons as (checkout, billing portal). A team seat is bought by the team, and only
+/// a subscription has a portal to manage. A canceled plan still running is renewed in the
 /// portal, since a fresh checkout would start a second subscription.
 fn billing_buttons(claims: &account::Claims, now: i64) -> (bool, bool) {
     (
@@ -60,9 +77,36 @@ fn billing_buttons(claims: &account::Claims, now: i64) -> (bool, bool) {
     )
 }
 
-/// Whether Billing shows the Usage box. A trial's hours already lead its plan card.
+/// Billing's checkout button: a running paid plan changes plan, while a new one is chosen.
+fn checkout_label(claims: &account::Claims, opening: bool) -> &'static str {
+    if opening {
+        "Opening plans…"
+    } else if claims.paid() && claims.status == "active" {
+        "Change plan"
+    } else {
+        "Choose a plan"
+    }
+}
+
+/// Whether the billing portal leads the plan's actions: when payment failed, or when a plan
+/// still running is canceled and the portal is the only way to resume it.
+fn manage_leads(manage: bool, checkout: bool, standing: Option<account::Standing>) -> bool {
+    manage && (!checkout || standing == Some(account::Standing::PastDue))
+}
+
+/// Whether a plan-less account's trial has ended, as the sidebar also reports it.
+fn trial_ended(claims: &account::Claims) -> bool {
+    claims.plan == account::NO_PLAN
+        && claims.trial_available == Some(false)
+        && claims.no_trial().is_none()
+}
+
+/// Whether Billing shows the Usage box. A trial's hours already lead its plan card, and a
+/// plan-less account has no allowance to read.
 fn show_usage(claims: Option<&account::Claims>) -> bool {
-    !claims.is_some_and(account::Claims::trial)
+    !claims.is_some_and(|claims| {
+        claims.trial() || claims.plan == account::NO_PLAN || claims.plan.is_empty()
+    })
 }
 
 /// An allowance amount for display. Keys ending in `_seconds` read as time.
@@ -70,7 +114,11 @@ fn amount(key: &str, value: f64) -> String {
     if !key.ends_with("_seconds") {
         return format!("{}", value.round() as i64);
     }
-    let minutes = (value / 60.).round() as i64;
+    let minutes = if value > 0. {
+        ((value / 60.).round() as i64).max(1)
+    } else {
+        0
+    };
     if minutes >= 60 {
         if minutes % 60 == 0 {
             format!("{} h", minutes / 60)
@@ -736,37 +784,35 @@ impl ProductPane {
     fn plan_card(&mut self, account: &Account, colors: &Theme, cx: &mut Context<Self>) -> Div {
         let claims = account.claims.clone().unwrap_or_default();
         let busy = self.account_ui.busy;
-        let (checkout, manage) = billing_buttons(&claims, account::now());
+        let now = account::now();
+        let standing_now = claims.standing(now);
+        let (checkout, manage) = billing_buttons(&claims, now);
         // Nothing to offer until the plan has loaded.
         let checkout = checkout && account.claims.is_some();
+        let manage_primary = manage_leads(manage, checkout, standing_now);
         let label = account
             .claims
             .as_ref()
             .map(|claims| plan_label(&claims.plan, cx));
-        let standing = claims
-            .standing(account::now())
-            .map(|standing| match standing {
-                account::Standing::PastDue => crate::i18n::t(
-                    "Your payment didn't go through. Update your card to keep your plan.",
-                    cx,
-                )
-                .to_owned(),
-                account::Standing::Ending(end) => crate::i18n::tf(
-                    "Your plan ends {formattedPeriodEnd}.",
-                    &[("formattedPeriodEnd", &date(end))],
-                    cx,
-                ),
-                account::Standing::Canceled => {
-                    crate::i18n::t("Your plan is canceled.", cx).to_owned()
-                }
-                account::Standing::Ended => crate::i18n::t("Your plan has ended.", cx).to_owned(),
-            });
-        let now = account::now();
+        let standing = standing_now.map(|standing| match standing {
+            account::Standing::PastDue => crate::i18n::t(
+                "Your payment didn't go through. Update your card to keep your plan.",
+                cx,
+            )
+            .to_owned(),
+            account::Standing::Ending(end) => crate::i18n::tf(
+                "Your plan ends {formattedPeriodEnd}.",
+                &[("formattedPeriodEnd", &date(end))],
+                cx,
+            ),
+            account::Standing::Canceled => crate::i18n::t("Your plan is canceled.", cx).to_owned(),
+            account::Standing::Ended => crate::i18n::t("Your plan has ended.", cx).to_owned(),
+        });
         let locale = crate::i18n::current_locale(cx);
         let trial_end = claims
             .period_end
             .filter(|_| claims.trial_days_left(now).is_some());
-        let status: Option<AnyElement> = if let Some(end) = trial_end {
+        let status: Option<AnyElement> = if trial_end.is_some() {
             Some(
                 div()
                     .children(trial_hours_line(&claims, locale).map(|line| {
@@ -775,11 +821,19 @@ impl ProductPane {
                             .font_weight(crate::ui::theme::MEDIUM)
                             .child(line)
                     }))
-                    .child(crate::product::trial::ends_line_for(locale, end, now))
+                    .when_some(trial_ends_line(&claims, locale, now), |view, ends| {
+                        view.child(div().child(ends))
+                    })
                     .into_any_element(),
             )
         } else if let Some(line) = standing {
             Some(div().child(line).into_any_element())
+        } else if trial_ended(&claims) {
+            Some(
+                div()
+                    .child(crate::i18n::t("Your trial has ended", cx))
+                    .into_any_element(),
+            )
         } else {
             label
                 .as_ref()
@@ -868,14 +922,15 @@ impl ProductPane {
                             .items_center()
                             .gap_2()
                             .when(checkout, |row| {
+                                let opening = account::opening_plans(cx);
                                 row.child(
                                     pill(
                                         "billing-checkout",
                                         crate::i18n::t_resolved(
-                                            account::choose_plan_label(cx),
+                                            checkout_label(&claims, opening),
                                             cx,
                                         ),
-                                        true,
+                                        !manage_primary,
                                         false,
                                         colors,
                                     )
@@ -883,7 +938,7 @@ impl ProductPane {
                                     .items_center()
                                     .gap_2()
                                     // Reversed so the spinner leads the label, as in the sidebar.
-                                    .when(account::opening_plans(cx), |view| {
+                                    .when(opening, |view| {
                                         view.flex_row_reverse().child(crate::chat::spinner(
                                             "billing-checkout-spinner",
                                             12.,
@@ -910,7 +965,7 @@ impl ProductPane {
                                     pill(
                                         "billing-manage",
                                         crate::i18n::t_resolved("Manage billing", cx),
-                                        false,
+                                        manage_primary,
                                         false,
                                         colors,
                                     )
@@ -930,7 +985,7 @@ impl ProductPane {
                                     pill(
                                         "billing-team",
                                         crate::i18n::t_resolved("Manage team", cx),
-                                        false,
+                                        !checkout,
                                         false,
                                         colors,
                                     )
@@ -944,11 +999,33 @@ impl ProductPane {
                                     }),
                                 )
                             })
-                            .child(
+                            .child({
+                                let refresh = crate::i18n::t_resolved("Refresh plan", cx);
+                                let tip_colors = *colors;
+                                let refresh_hover = colors.muted;
                                 div()
                                     .id("billing-refresh")
+                                    .a11y_button(refresh.text)
+                                    .a11y_language(refresh.locale)
+                                    .size(px(28.))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(radius::CONTROL)
+                                    .border_1()
+                                    .border_color(colors.input)
+                                    .bg(colors.background)
                                     .cursor_pointer()
+                                    .hover(move |style| style.bg(refresh_hover))
                                     .when(busy, |view| view.opacity(0.5))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| RefreshTip {
+                                            text: refresh.text.into(),
+                                            colors: tip_colors,
+                                        })
+                                        .into()
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.account_action(
                                             Surface::Account,
@@ -959,10 +1036,10 @@ impl ProductPane {
                                     }))
                                     .child(controls::icon(
                                         "product/RefreshIcon.svg",
-                                        12.,
-                                        colors.muted_foreground,
-                                    )),
-                            ),
+                                        14.,
+                                        colors.foreground,
+                                    ))
+                            }),
                     ),
             )
     }
@@ -983,6 +1060,7 @@ impl ProductPane {
         let rows = shown.into_iter().enumerate().map(|(index, (key, left))| {
             let limit = claims.limits.get(key).copied().filter(|limit| *limit > 0.);
             let left_text = amount(key, *left);
+            let filled = *left > 0.;
             let remaining = limit.map(|limit| (left / limit).clamp(0., 1.) as f32);
             div()
                 .px_5()
@@ -1048,6 +1126,7 @@ impl ProductPane {
                                 div()
                                     .h_full()
                                     .w(gpui::relative(remaining))
+                                    .when(filled, |view| view.min_w(px(8.)))
                                     .rounded(radius::ROUND)
                                     .bg(colors.primary),
                             ),
@@ -1070,6 +1149,33 @@ impl ProductPane {
     }
 }
 
+struct RefreshTip {
+    text: SharedString,
+    colors: Theme,
+}
+
+impl gpui::Render for RefreshTip {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        div()
+            .max_w(px(280.))
+            .px_3()
+            .py_2()
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(self.colors.border)
+            .bg(self.colors.popover)
+            .shadow_md()
+            .text_xs()
+            .line_height(px(16.))
+            .text_color(self.colors.popover_foreground)
+            .child(self.text.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::amount;
@@ -1079,6 +1185,8 @@ mod tests {
         assert_eq!(amount("transcribe_seconds", 7200.), "2 h");
         assert_eq!(amount("transcribe_seconds", 9000.), "2 h 30 min");
         assert_eq!(amount("transcribe_seconds", 1500.), "25 min");
+        assert_eq!(amount("transcribe_seconds", 10.), "1 min");
+        assert_eq!(amount("transcribe_seconds", 0.), "0 min");
         assert_eq!(amount("summaries", 12.4), "12");
     }
 
@@ -1093,12 +1201,23 @@ mod tests {
         let trial = Claims {
             plan: "trial".into(),
             status: "trialing".into(),
+            period_end: Some(1_000_000),
             ..hours(17_760., 18_000.)
         };
         assert_eq!(
             trial_hours_line(&trial, "en").as_deref(),
             Some("4 h 56 min of 5 h free")
         );
+        assert!(super::trial_ends_line(&trial, "en", 0).is_some());
+        let spent = Claims {
+            remaining: [(super::account::TRANSCRIPTION.to_owned(), 0.)].into(),
+            ..trial.clone()
+        };
+        assert_eq!(
+            trial_hours_line(&spent, "en").as_deref(),
+            Some("Free hours used up")
+        );
+        assert_eq!(super::trial_ends_line(&spent, "en", 0), None);
         assert_eq!(billing_buttons(&trial, 0), (true, false));
         assert!(!super::show_usage(Some(&trial)));
         // The limit is unknown until the service reports it.
@@ -1131,10 +1250,21 @@ mod tests {
         assert!(super::show_usage(Some(&paid)));
         let free = Claims {
             plan: super::account::NO_PLAN.into(),
+            trial_available: Some(false),
             ..Claims::default()
         };
         assert_eq!(billing_buttons(&free, 0), (true, false));
-        assert!(super::show_usage(Some(&free)));
+        assert!(super::trial_ended(&free));
+        assert!(!super::show_usage(Some(&free)));
+        let refused = Claims {
+            tier: Some(super::account::TrialTier {
+                tier: "none".into(),
+                grow_url: None,
+                why: Some("used".into()),
+            }),
+            ..free.clone()
+        };
+        assert!(!super::trial_ended(&refused));
         let seat = Claims {
             plan: "teams".into(),
             status: "active".into(),
@@ -1142,5 +1272,40 @@ mod tests {
             ..Claims::default()
         };
         assert_eq!(billing_buttons(&seat, 0), (false, false));
+    }
+
+    #[test]
+    fn billing_actions_read_plainly_for_each_standing() {
+        use super::account::{Claims, Standing};
+        use super::{checkout_label, manage_leads};
+        let active = Claims {
+            plan: "light".into(),
+            status: "active".into(),
+            ..Claims::default()
+        };
+        assert_eq!(checkout_label(&active, false), "Change plan");
+        assert_eq!(checkout_label(&active, true), "Opening plans…");
+        assert!(!manage_leads(true, true, None));
+        let past_due = Claims {
+            status: "past_due".into(),
+            ..active.clone()
+        };
+        assert_eq!(checkout_label(&past_due, false), "Choose a plan");
+        assert!(manage_leads(true, true, Some(Standing::PastDue)));
+        assert!(!manage_leads(true, true, Some(Standing::Ended)));
+        let ending = Claims {
+            status: "canceled".into(),
+            period_end: Some(100),
+            ..active
+        };
+        assert_eq!(checkout_label(&ending, false), "Choose a plan");
+        assert!(manage_leads(true, false, Some(Standing::Ending(100))));
+        assert!(!manage_leads(false, true, Some(Standing::Ended)));
+        let trial = Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            ..Claims::default()
+        };
+        assert_eq!(checkout_label(&trial, false), "Choose a plan");
     }
 }
