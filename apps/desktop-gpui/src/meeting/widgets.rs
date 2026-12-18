@@ -214,9 +214,25 @@ pub fn spinner(id: impl Into<ElementId>, diameter: f32, color: Hsla) -> impl Int
     )
 }
 
+/// The five capsule heights at one moment: a sine wave whose drive follows live amplitude.
+/// Pure so a test can prove louder meeting audio raises the indicator.
+fn dancing_bar_heights(time: f32, amplitude: f32) -> [f32; 5] {
+    const COUNT: usize = 5;
+    let normalized = amplitude.clamp(0., 1.) as f64;
+    let center = (COUNT as f64 - 1.) / 2.;
+    let mut heights = [0_f32; COUNT];
+    for (index, height) in heights.iter_mut().enumerate() {
+        let distance = (index as f64 - center).abs() / center.max(1.);
+        let envelope = 1. - distance * 0.42;
+        let wave = (time as f64 * 8.5 + index as f64 * 0.68).sin() * 0.5 + 0.5;
+        let drive = 0.4 + normalized * 0.9;
+        *height = (20. * drive * envelope * (0.4 + wave * 0.6)).clamp(4., 20.) as f32;
+    }
+    heights
+}
+
 /// The floating bar's dancing bars: five capsules on a sine wave driven by amplitude.
 pub fn dancing_bars(id: impl Into<ElementId>, amplitude: f32, color: Hsla) -> impl IntoElement {
-    const COUNT: usize = 5;
     clock(
         id,
         div().flex_shrink_0().w(px(26.)).h(px(20.)),
@@ -225,24 +241,17 @@ pub fn dancing_bars(id: impl Into<ElementId>, amplitude: f32, color: Hsla) -> im
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        let normalized = amplitude.clamp(0., 1.) as f64;
-                        let center = (COUNT as f64 - 1.) / 2.;
-                        let total = COUNT as f32 * 3. + (COUNT as f32 - 1.) * 2.;
+                        let heights = dancing_bar_heights(time, amplitude);
+                        let total = 5. * 3. + 4. * 2.;
                         let left = bounds.left() + (bounds.size.width - px(total)) / 2.;
-                        for index in 0..COUNT {
-                            let distance = (index as f64 - center).abs() / center.max(1.);
-                            let envelope = 1. - distance * 0.42;
-                            let wave = (time as f64 * 8.5 + index as f64 * 0.68).sin() * 0.5 + 0.5;
-                            let drive = 0.4 + normalized * 0.9;
-                            let height =
-                                (20. * drive * envelope * (0.4 + wave * 0.6)).clamp(4., 20.) as f32;
+                        for (index, height) in heights.iter().enumerate() {
                             window.paint_quad(radius::pill_fill(
                                 gpui::Bounds::new(
                                     point(
                                         left + px(index as f32 * 5.),
                                         bounds.center().y - px(height / 2.),
                                     ),
-                                    size(px(3.), px(height)),
+                                    size(px(3.), px(*height)),
                                 ),
                                 color,
                             ));
@@ -253,11 +262,28 @@ pub fn dancing_bars(id: impl Into<ElementId>, amplitude: f32, color: Hsla) -> im
             )
         },
     )
+    .into_any_element()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn louder_meeting_audio_drives_taller_listening_bars() {
+        for time in [0., 0.37, 1.25, 9.81] {
+            let quiet = dancing_bar_heights(time, 0.);
+            let loud = dancing_bar_heights(time, 1.);
+            for (quiet, loud) in quiet.iter().zip(loud) {
+                assert!(loud >= *quiet, "time {time}: loud {loud} < quiet {quiet}");
+            }
+            assert!(quiet.iter().all(|height| (4. ..=8.).contains(height)));
+            assert!(loud.iter().all(|height| (4. ..=20.).contains(height)));
+        }
+
+        // The middle capsule keeps the tallest envelope at full amplitude.
+        let loud = dancing_bar_heights(0., 1.);
+        assert!(loud[2] >= loud[0] && loud[2] >= loud[4]);
+    }
 
     #[test]
     fn sticks_follow_the_pattern_and_seeded_motion() {

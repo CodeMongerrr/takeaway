@@ -215,7 +215,7 @@ struct Details {
     participants: usize,
     is_welcome: Option<bool>,
     lock_row: Option<(&'static str, &'static str, bool)>,
-    /// The session's `metadata_json`, read for the sleep gaps it records.
+    /// The session's `metadata_json`, read for the recording gaps it records.
     metadata_json: String,
 }
 
@@ -3665,7 +3665,7 @@ impl Render for NoteView {
             )
             .children(
                 self.clock
-                    .sleep_gaps(&self.details.metadata_json, crate::i18n::current_locale(cx))
+                    .recording_gaps(&self.details.metadata_json, crate::i18n::current_locale(cx))
                     .into_iter()
                     .map(|line| {
                         div()

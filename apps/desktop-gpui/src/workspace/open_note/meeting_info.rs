@@ -68,10 +68,22 @@ impl Clock {
 }
 
 impl Clock {
-    /// One "Recording paused 6:42–6:47 PM (Mac was asleep)" per gap in the note's metadata.
-    pub(super) fn sleep_gaps(&self, metadata_json: &str, locale: &str) -> Vec<String> {
+    /// Sleep and user pauses together, in the order they happened.
+    pub(super) fn recording_gaps(&self, metadata_json: &str, locale: &str) -> Vec<String> {
+        let mut lines = self.gap_lines(metadata_json, locale, "sleep_gaps");
+        lines.extend(self.gap_lines(metadata_json, locale, "pause_gaps"));
+        lines.sort_by(|(from, _), (other, _)| from.cmp(other));
+        lines.into_iter().map(|(_, line)| line).collect()
+    }
+
+    fn gap_lines(
+        &self,
+        metadata_json: &str,
+        locale: &str,
+        key: &str,
+    ) -> Vec<(DateTime<Utc>, String)> {
         let metadata: Value = serde_json::from_str(metadata_json).unwrap_or_default();
-        metadata["sleep_gaps"]
+        metadata[key]
             .as_array()
             .into_iter()
             .flatten()
@@ -82,19 +94,25 @@ impl Clock {
                 );
                 // A gap across midnight dates both ends, or it reads as a few hours.
                 let dated = self.day(from) != self.day(to);
-                let (from, to) = (self.format(from, dated), self.format(to, dated));
+                let (formatted_from, formatted_to) = (self.format(from, dated), self.format(to, dated));
                 // "6:42–6:47 PM" when both share AM or PM.
-                let from = match (from.split_once(' '), to.split_once(' ')) {
+                let formatted_from = match (formatted_from.split_once(' '), formatted_to.split_once(' ')) {
                     (Some((time, start)), Some((_, end))) if !dated && start == end => {
                         time.to_owned()
                     }
-                    _ => from,
+                    _ => formatted_from,
                 };
-                Some(crate::i18n::tf_for(
-                    locale,
-                    "Recording paused {range} (Mac was asleep)",
-                    &[("range", &format!("{from}\u{2013}{to}"))],
-                ))
+                let range = format!("{formatted_from}\u{2013}{formatted_to}");
+                let line = if key == "sleep_gaps" {
+                    crate::i18n::tf_for(
+                        locale,
+                        "Recording paused {range} (Mac was asleep)",
+                        &[("range", &range)],
+                    )
+                } else {
+                    crate::i18n::tf_for(locale, "Recording paused {range}", &[("range", &range)])
+                };
+                Some((from, line))
             })
             .collect()
     }
@@ -1842,7 +1860,7 @@ mod tests {
             {"from":"2026-12-16T16:58:00Z","to":"2026-12-16T17:03:00Z"},
             {"from":"bad","to":"2026-12-16T17:03:00Z"}]}"#;
         assert_eq!(
-            clock.sleep_gaps(metadata, "en"),
+            clock.recording_gaps(metadata, "en"),
             [
                 "Recording paused 6:42\u{2013}6:47 PM (Mac was asleep)",
                 "Recording paused 11:58 AM\u{2013}12:03 PM (Mac was asleep)",
@@ -1853,19 +1871,40 @@ mod tests {
             ..clock
         };
         assert_eq!(
-            clock.sleep_gaps(metadata, "en")[0],
+            clock.recording_gaps(metadata, "en")[0],
             "Recording paused 18:42\u{2013}18:47 (Mac was asleep)"
         );
         // Overnight: 9:00 AM one day to 10:00 AM the next.
         assert_eq!(
-            clock.sleep_gaps(
+            clock.recording_gaps(
                 r#"{"sleep_gaps":[{"from":"2026-12-16T14:00:00Z","to":"2026-12-17T15:00:00Z"}]}"#,
                 "en"
             ),
             ["Recording paused Dec 16, 2026 09:00\u{2013}Dec 17, 2026 10:00 (Mac was asleep)"]
         );
-        assert!(clock.sleep_gaps("{}", "en").is_empty());
-        assert!(clock.sleep_gaps("not json", "en").is_empty());
+        assert!(clock.recording_gaps("{}", "en").is_empty());
+        assert!(clock.recording_gaps("not json", "en").is_empty());
+    }
+
+    #[test]
+    fn user_pauses_join_sleep_gaps_in_recording_order() {
+        let clock = Clock {
+            use_24_hour_time: false,
+            timezone: Some(chrono_tz::America::New_York),
+        };
+        let metadata = r#"{"pause_gaps":[
+            {"from":"2026-12-16T17:00:00Z","to":"2026-12-16T17:03:00Z"},
+            {"from":"2026-12-16T23:50:00Z","to":"2026-12-16T23:52:00Z"}],
+            "sleep_gaps":[{"from":"2026-12-16T23:42:00Z","to":"2026-12-16T23:47:00Z"}]}"#;
+        assert_eq!(
+            clock.recording_gaps(metadata, "en"),
+            [
+                "Recording paused 12:00\u{2013}12:03 PM",
+                "Recording paused 6:42\u{2013}6:47 PM (Mac was asleep)",
+                "Recording paused 6:50\u{2013}6:52 PM",
+            ]
+        );
+        assert!(clock.recording_gaps("not json", "en").is_empty());
     }
 
     #[test]

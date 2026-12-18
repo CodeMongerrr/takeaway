@@ -256,7 +256,10 @@ async fn load_context_opt(
             enhanced_content: content
                 .summary
                 .as_ref()
-                .map(|summary| markdown(&summary.body, &summary.body_format))
+                .map(|summary| {
+                    markdown(&summary.body, &summary.body_format)
+                        .map(|body| with_recording_pauses(body, &content.recording_pauses))
+                })
                 .transpose()?,
             meeting_chat: content.meeting_chat.clone(),
             transcript: Some(transcript.clone()),
@@ -303,6 +306,7 @@ async fn load_context_opt(
 
 struct Snapshot {
     session: Session,
+    recording_pauses: String,
     memo: String,
     pre_memo: String,
     participants: Vec<Participant>,
@@ -319,7 +323,7 @@ async fn snapshot(
     request: SummaryRequest,
 ) -> Result<Option<Snapshot>> {
     runtime.submit(move |services| async move {
-        let rows = services.executor.execute("SELECT s.title, s.created_at, s.event_json, s.series_id, COALESCE(e.recurrence_series_id, '') AS event_series_id, s.owner_user_id FROM sessions s LEFT JOIN events e ON e.id = s.event_id AND e.deleted_at IS NULL WHERE s.id = ? AND s.deleted_at IS NULL AND (s.locked = 0 OR s.id IN (SELECT value FROM json_each(?)))".into(), vec![json!(session), super::access::param()]).await.map_err(failure)?;
+        let rows = services.executor.execute("SELECT s.title, s.created_at, s.event_json, s.series_id, s.metadata_json, COALESCE(e.recurrence_series_id, '') AS event_series_id, s.owner_user_id FROM sessions s LEFT JOIN events e ON e.id = s.event_id AND e.deleted_at IS NULL WHERE s.id = ? AND s.deleted_at IS NULL AND (s.locked = 0 OR s.id IN (SELECT value FROM json_each(?)))".into(), vec![json!(session), super::access::param()]).await.map_err(failure)?;
         let row = rows.first().ok_or(ServiceError::Conflict)?;
         let title = string(row, "title")?.to_owned();
         let event: Value = serde_json::from_str(string(row, "event_json")?).unwrap_or(Value::Null);
@@ -465,11 +469,46 @@ async fn snapshot(
             if parts.is_empty() { parts.push(Part::Text { text: string(&row, "content")?.into() }); }
             history.push(Message { id: string(&row, "id")?.into(), role: serde_json::from_value(row["role"].clone()).map_err(failure)?, parts });
         }
+        let recording_pauses = recording_pauses(string(row, "metadata_json")?);
+        memo = with_recording_pauses(memo, &recording_pauses);
         Ok(Some(Snapshot {
             session: Session { title: Some(title), started_at: Some(string(row, "created_at")?.into()), ended_at: None, event: event_name.map(|name| takeaway_template_app::Event { name }) },
-            memo, pre_memo, participants, template, summary, history, meeting_chat,
+            recording_pauses, memo, pre_memo, participants, template, summary, history, meeting_chat,
         }))
     })?.receive().await
+}
+
+/// Recording gaps are meeting facts, not words the user wrote. Keeping them beside the memo
+/// and enhanced summary gives summary generation and meeting chat the same missing-audio context.
+fn recording_pauses(metadata_json: &str) -> String {
+    let metadata: Value = serde_json::from_str(metadata_json).unwrap_or_default();
+    let mut lines = Vec::new();
+    for (key, reason) in [("pause_gaps", "Paused by the user"), ("sleep_gaps", "Mac asleep")] {
+        for gap in metadata[key].as_array().into_iter().flatten() {
+            let (Some(from), Some(to)) = (gap["from"].as_str(), gap["to"].as_str()) else {
+                continue;
+            };
+            lines.push(format!("- {reason}: {from} to {to}"));
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Recording interruptions (no audio was captured; do not infer silence or inactivity):\n{}",
+        lines.join("\n")
+    )
+}
+
+fn with_recording_pauses(mut content: String, pauses: &str) -> String {
+    if pauses.is_empty() {
+        return content;
+    }
+    if !content.trim().is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(pauses);
+    content
 }
 
 pub fn markdown(body: &str, format: &str) -> Result<String> {
@@ -881,6 +920,36 @@ mod tests {
             .await
             .is_err()
         );
+
+        sql(
+            r#"INSERT INTO sessions (id,title,metadata_json) VALUES
+             ('s-pauses','Paused Weekly','{"pause_gaps":[{"from":"2026-12-16T17:00:00Z","to":"2026-12-16T17:03:00Z"}],"sleep_gaps":[{"from":"2026-12-16T18:00:00Z","to":"2026-12-16T18:02:00Z"}]}')"#,
+            vec![],
+        )
+        .await;
+        let (_, paused_summary) = load_summary(
+            &runtime,
+            SessionId("s-pauses".into()),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("paused summary context");
+        assert!(
+            paused_summary
+                .user
+                .post_meeting_memo
+                .contains("Paused by the user: 2026-12-16T17:00:00Z to 2026-12-16T17:03:00Z")
+        );
+        assert!(paused_summary.user.post_meeting_memo.contains("Mac asleep"));
+        let paused_chat = load(&runtime, SessionId("s-pauses".into())).await.unwrap();
+        let Part::Text { text } = &paused_chat.history[0].parts[0] else {
+            panic!("meeting context starts with its system prompt");
+        };
+        assert!(text.contains("Recording interruptions (no audio was captured"));
+        assert!(text.contains("Paused by the user: 2026-12-16T17:00:00Z"));
 
         runtime.shutdown().await.unwrap();
     }

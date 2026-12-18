@@ -1311,7 +1311,7 @@ fn screens_fixture_holidays_hide_under_show_only_meetings() {
 }
 
 #[test]
-fn sleep_gaps_append_to_the_note_metadata() {
+fn recording_gaps_append_to_the_note_metadata() {
     block_on(async {
         let (_directory, runtime) = start().await;
         execute(
@@ -1336,6 +1336,16 @@ fn sleep_gaps_append_to_the_note_metadata() {
             .await
             .unwrap();
         }
+        crate::meeting::automation::record_pause_gap(
+            &runtime,
+            SessionId("s".into()),
+            at("2026-12-16T18:50:00Z"),
+            at("2026-12-16T18:53:00Z"),
+        )
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
         let rows = execute(
             &runtime,
             "SELECT metadata_json FROM sessions WHERE id = 's'",
@@ -1348,7 +1358,8 @@ fn sleep_gaps_append_to_the_note_metadata() {
             metadata,
             json!({"speaker_context":{},"sleep_gaps":[
                 {"from":"2026-12-16T18:42:00Z","to":"2026-12-16T18:47:00Z"},
-                {"from":"2026-12-16T19:00:00Z","to":"2026-12-16T19:05:00Z"}]})
+                {"from":"2026-12-16T19:00:00Z","to":"2026-12-16T19:05:00Z"}],
+                "pause_gaps":[{"from":"2026-12-16T18:50:00Z","to":"2026-12-16T18:53:00Z"}]})
         );
         runtime.shutdown().await.unwrap();
     });

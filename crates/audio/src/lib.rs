@@ -137,6 +137,24 @@ impl CaptureStream {
     pub async fn next_event(&mut self) -> Option<Result<CaptureEvent, Error>> {
         self.inner.next().await
     }
+
+    /// Transforms capture events without dropping device retry or output-routing hooks. The
+    /// meeting router uses this to replace paused in-process audio with clock-padding gaps.
+    pub fn map_events(
+        self,
+        mut map: impl FnMut(CaptureEvent) -> CaptureEvent + Send + 'static,
+    ) -> Self {
+        let Self {
+            inner,
+            retry,
+            output_changed,
+        } = self;
+        Self {
+            inner: Box::pin(inner.map(move |item| item.map(&mut map))),
+            retry,
+            output_changed,
+        }
+    }
 }
 
 impl Stream for CaptureStream {
