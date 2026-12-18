@@ -471,14 +471,28 @@ fn is_on_device_provider(kind: ProviderKind, provider: &str) -> bool {
 }
 
 /// The plan action a locked hosted provider asks for, matching Billing's checkout button.
-fn locked_provider_action(claims: Option<&super::account::Claims>) -> &'static str {
-    let change = claims.is_some_and(|claims| {
-        claims.paid() && matches!(claims.status.as_str(), "active" | "past_due")
-    });
-    if change {
-        "Change plan to use this provider."
-    } else {
-        "Choose a plan to use this provider."
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlanAction {
+    Change,
+    Choose,
+}
+
+impl PlanAction {
+    fn for_locked_provider(claims: Option<&super::account::Claims>) -> Self {
+        let change = claims.is_some_and(|claims| {
+            claims.paid() && matches!(claims.status.as_str(), "active" | "past_due")
+        });
+        if change { Self::Change } else { Self::Choose }
+    }
+
+    fn note(self, cx: &gpui::App) -> &'static str {
+        crate::i18n::t(
+            match self {
+                Self::Change => "Change plan to use this provider.",
+                Self::Choose => "Choose a plan to use this provider.",
+            },
+            cx,
+        )
     }
 }
 
@@ -1180,6 +1194,9 @@ impl ProviderView {
         let signature = self.discovery_signature(provider, cx);
         match self.kind {
             ProviderKind::Stt => {
+                let locked_note =
+                    PlanAction::for_locked_provider(super::account::current(cx).claims.as_ref())
+                        .note(cx);
                 let mut entries =
                     super::provider_models::fallback_models(ProviderKind::Stt, provider);
                 if let Some(fetched) = self
@@ -1199,10 +1216,7 @@ impl ProviderView {
                         let disabled_reason = if entry.id == "cloud"
                             && !super::account::has(self.kind.allowance(), cx)
                         {
-                            Some(SharedString::from(crate::i18n::t(
-                                "Choose a plan to use this provider.",
-                                cx,
-                            )))
+                            Some(SharedString::from(locked_note))
                         } else if is_local_stt_provider(self.kind, provider)
                             && !self.is_local_model_installed(&entry.id)
                         {
@@ -1468,7 +1482,8 @@ impl ProviderView {
     /// upgrade note or description under it.
     fn provider_menu(&self, colors: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let current = self.provider();
-        let locked_note = locked_provider_action(super::account::current(cx).claims.as_ref());
+        let locked_action =
+            PlanAction::for_locked_provider(super::account::current(cx).claims.as_ref());
         controls::menu_panel(colors).child(
             div()
                 .id("provider-options")
@@ -1491,7 +1506,7 @@ impl ProviderView {
                     let enabled = !locked && unavailable.is_none() && !needs_download;
                     let id = info.id;
                     let note: Option<String> = if locked {
-                        Some(crate::i18n::t(locked_note, cx).into())
+                        Some(locked_action.note(cx).to_owned())
                     } else if let Some(reason) = unavailable {
                         Some(reason)
                     } else if needs_download {
@@ -2722,7 +2737,8 @@ mod tests {
     }
 
     #[test]
-    fn locked_provider_action_matches_billing_for_paid_plans() {
+    fn locked_plan_action_follows_account_standing() {
+        use super::PlanAction;
         use crate::product::account::Claims;
         let active = Claims {
             plan: "light".into(),
@@ -2730,16 +2746,16 @@ mod tests {
             ..Claims::default()
         };
         assert_eq!(
-            locked_provider_action(Some(&active)),
-            "Change plan to use this provider."
+            PlanAction::for_locked_provider(Some(&active)),
+            PlanAction::Change
         );
         let past_due = Claims {
             status: "past_due".into(),
             ..active.clone()
         };
         assert_eq!(
-            locked_provider_action(Some(&past_due)),
-            "Change plan to use this provider."
+            PlanAction::for_locked_provider(Some(&past_due)),
+            PlanAction::Change
         );
         let trial = Claims {
             plan: "trial".into(),
@@ -2747,13 +2763,83 @@ mod tests {
             ..Claims::default()
         };
         assert_eq!(
-            locked_provider_action(Some(&trial)),
-            "Choose a plan to use this provider."
+            PlanAction::for_locked_provider(Some(&trial)),
+            PlanAction::Choose
         );
-        assert_eq!(
-            locked_provider_action(None),
-            "Choose a plan to use this provider."
-        );
+        assert_eq!(PlanAction::for_locked_provider(None), PlanAction::Choose);
+    }
+
+    #[gpui::test]
+    fn hosted_stt_disabled_model_uses_the_shared_plan_action(cx: &mut TestAppContext) {
+        use super::PlanAction;
+        use crate::product::account::{self, Account, Claims, User};
+        let fixture = fixture(cx);
+        let signed_in = |claims: Claims| Account {
+            user: Some(User {
+                id: "user".into(),
+                email: None,
+                created_at: None,
+            }),
+            claims: Some(claims),
+            stored_sign_in: true,
+        };
+        let active = Claims {
+            plan: "light".into(),
+            status: "active".into(),
+            ..Claims::default()
+        };
+        let cases = [
+            ("active", active.clone(), PlanAction::Change),
+            (
+                "past_due",
+                Claims {
+                    status: "past_due".into(),
+                    ..active.clone()
+                },
+                PlanAction::Change,
+            ),
+            (
+                "trial",
+                Claims {
+                    plan: "trial".into(),
+                    status: "trialing".into(),
+                    ..Claims::default()
+                },
+                PlanAction::Choose,
+            ),
+            ("signed_out", Claims::default(), PlanAction::Choose),
+        ];
+        for (label, claims, action) in cases {
+            if label == "signed_out" {
+                cx.update(|cx| account::set(Account::default(), cx));
+            } else {
+                cx.update(|cx| account::set(signed_in(claims.clone()), cx));
+            }
+            let claims_for_action = (label != "signed_out").then_some(&claims);
+            assert_eq!(
+                PlanAction::for_locked_provider(claims_for_action),
+                action,
+                "state {label}"
+            );
+            let expected = cx.update(|cx| {
+                PlanAction::for_locked_provider(claims_for_action)
+                    .note(cx)
+                    .to_owned()
+            });
+            let disabled = fixture.view.read_with(cx, |view, cx| {
+                view.models("takeaway", cx)
+                    .into_iter()
+                    .find(|(id, ..)| id == "cloud")
+                    .and_then(|(_, _, reason)| reason)
+                    .map(|reason| reason.to_string())
+            });
+            assert_eq!(
+                disabled.as_deref(),
+                Some(expected.as_str()),
+                "state {label}"
+            );
+        }
+        fixture.shutdown();
     }
 
     #[gpui::test]
