@@ -32,11 +32,16 @@ pub struct AccountUi {
 
 impl AccountUi {
     /// Claims the single in-flight action slot; returns false while one is already running.
-    fn begin_action(&mut self) -> bool {
+    /// Sign-out pending starts only once the slot is claimed, so a rejected confirm cannot
+    /// leave the dialog stuck.
+    fn begin_action(&mut self, action: &Action) -> bool {
         if self.busy {
             return false;
         }
         self.busy = true;
+        if *action == Action::SignOut {
+            self.signing_out = true;
+        }
         true
     }
 }
@@ -454,7 +459,7 @@ impl ProductPane {
         fields: Vec<(&'static str, String)>,
         cx: &mut Context<Self>,
     ) {
-        if !self.account_ui.begin_action() {
+        if !self.account_ui.begin_action(&action) {
             return;
         }
         let services = self.services.clone();
@@ -997,7 +1002,6 @@ impl ProductPane {
                                                     &confirm_focus,
                                                     cx,
                                                     |this, _, cx| {
-                                                        this.account_ui.signing_out = true;
                                                         this.account_action(
                                                             Surface::Account,
                                                             Action::SignOut,
@@ -1493,14 +1497,23 @@ mod tests {
 
     #[test]
     fn account_actions_do_not_overlap() {
+        use super::Action;
         let mut ui = super::AccountUi::default();
-        assert!(ui.begin_action());
-        assert!(!ui.begin_action(), "a second action is refused while busy");
+        assert!(ui.begin_action(&Action::RefreshAccount));
+        assert!(
+            !ui.begin_action(&Action::SignOut),
+            "a second action is refused while busy"
+        );
+        assert!(
+            !ui.signing_out,
+            "a rejected sign-out confirm must not leave the dialog pending"
+        );
         ui.busy = false;
         assert!(
-            ui.begin_action(),
+            ui.begin_action(&Action::SignOut),
             "the slot frees after the action finishes"
         );
+        assert!(ui.signing_out);
     }
 
     #[test]
