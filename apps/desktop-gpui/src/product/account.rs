@@ -486,16 +486,11 @@ pub fn has_any(cx: &App) -> bool {
 /// Replaces the app-wide account; views observing `Account` re-render.
 pub fn set(account: Account, cx: &mut App) {
     if cx.try_global::<Account>() != Some(&account) {
-        if let Some(user) = &account.user {
+        if account.user.is_some() {
             let claims = account.claims.clone().unwrap_or_default();
-            crate::telemetry::identify(
-                &user.id,
-                &claims.plan,
-                claims.period_end.filter(|_| claims.trial()),
-                user.created_at.as_deref(),
-            );
+            crate::telemetry::set_plan(&claims.plan, claims.period_end.filter(|_| claims.trial()));
         } else {
-            crate::telemetry::clear_identity();
+            crate::telemetry::clear_plan();
         }
         cx.set_global(account);
     }
