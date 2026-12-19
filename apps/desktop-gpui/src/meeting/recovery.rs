@@ -2526,6 +2526,234 @@ mod tests {
         }
     }
 
+    /// A note with one transcript and one second of speech-like recovery audio.
+    async fn one_chunk(dir: &Path) -> (TranscriptStore, SessionId, Arc<str>, RecoveryAudioChunk) {
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.join("db.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let session = runtime
+            .create_note("Meeting".into())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .summary
+            .id;
+        let transcript: Arc<str> = "transcript-switch".into();
+        let (row, owner) = (transcript.clone(), session.clone());
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "INSERT INTO transcripts (id, session_id, started_at_ms) VALUES (?, ?, 1000)"
+                            .into(),
+                        vec![json!(row), json!(owner)],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(())
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let session_dir = dir.join("session");
+        std::fs::create_dir_all(session_dir.join("audio-recovery")).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let path = session_dir.join("audio-recovery").join("1000-0-1000-0.mp3");
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..16_000 {
+            let t = i as f32 / 16_000.0;
+            writer
+                .write_sample((8000.0 * (t * 220.0 * std::f32::consts::TAU).sin()) as i16)
+                .unwrap();
+        }
+        writer.finalize().unwrap();
+        let chunk = list_recovery_chunks_after(&session_dir, None)
+            .unwrap()
+            .remove(0);
+        (TranscriptStore(runtime), session, transcript, chunk)
+    }
+
+    fn params(
+        session: SessionId,
+        path: PathBuf,
+        provider: takeaway_listener2_core::BatchProvider,
+        base_url: String,
+        api_key: String,
+    ) -> BatchParams {
+        BatchParams {
+            session_id: session.0.to_string(),
+            provider,
+            file_path: path.to_string_lossy().into_owned(),
+            model: Some("nova-3".into()),
+            base_url,
+            api_key,
+            languages: Vec::new(),
+            keywords: Vec::new(),
+            num_speakers: None,
+            min_speakers: None,
+            max_speakers: None,
+            known_speakers: Vec::new(),
+        }
+    }
+
+    /// Every Authorization header a server was sent.
+    async fn auths(server: &wiremock::MockServer) -> Vec<String> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|r| {
+                r.headers
+                    .get("authorization")?
+                    .to_str()
+                    .ok()
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_switch_to_an_own_key_mid_hosted_run_never_sends_that_key_to_takeaway() {
+        use wiremock::matchers::{method, path, path_regex};
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, transcript, chunk) = one_chunk(dir.path()).await;
+        let hosted = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/stt/jobs"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(202).set_body_json(json!({ "id": "chunk_x" })),
+            )
+            .mount(&hosted)
+            .await;
+        // The account's token runs out mid-job.
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex("^/stt/jobs/.+"))
+            .respond_with(wiremock::ResponseTemplate::new(401).set_body_string("sign in again"))
+            .mount(&hosted)
+            .await;
+        // The person switches to their own provider while it runs.
+        let asked = Arc::new(AtomicU64::new(0));
+        let base = format!("{}/stt", hosted.uri());
+        let resolver: RecoveryResolver = Arc::new(move |session, path| {
+            let (base, n) = (base.clone(), asked.fetch_add(1, Ordering::SeqCst));
+            Box::pin(async move {
+                Ok(if n == 0 {
+                    params(
+                        session,
+                        path,
+                        takeaway_listener2_core::BatchProvider::Takeaway,
+                        base,
+                        "account-token".into(),
+                    )
+                } else {
+                    params(
+                        session,
+                        path,
+                        takeaway_listener2_core::BatchProvider::Deepgram,
+                        "https://api.deepgram.example/v1".into(),
+                        "sk-own-key".into(),
+                    )
+                })
+            })
+        });
+        let result = Recovery::default()
+            .repair(
+                &store,
+                session,
+                transcript,
+                chunk,
+                vec![Interval {
+                    start: 0,
+                    end: 1000,
+                }],
+                &resolver,
+            )
+            .await;
+        assert!(
+            result.is_err(),
+            "the hosted run ends; its retry starts with the new settings"
+        );
+        let sent = auths(&hosted).await;
+        assert!(!sent.is_empty());
+        assert!(
+            sent.iter().all(|auth| !auth.contains("sk-own-key")),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_switch_to_hosted_mid_own_key_run_never_sends_the_account_token_to_the_provider() {
+        use wiremock::matchers::method;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, transcript, chunk) = one_chunk(dir.path()).await;
+        let provider = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "metadata": {},
+                "results": { "channels": [{ "alternatives": [{
+                    "transcript": "own", "confidence": 1.0,
+                    "words": [{ "word": "own", "start": 0.0, "end": 0.2, "confidence": 1.0 }]
+                }] }] }
+            })))
+            .mount(&provider)
+            .await;
+        let asked = Arc::new(AtomicU64::new(0));
+        let base = format!("{}/v1", provider.uri());
+        let resolver: RecoveryResolver = Arc::new(move |session, path| {
+            let (base, n) = (base.clone(), asked.fetch_add(1, Ordering::SeqCst));
+            Box::pin(async move {
+                Ok(if n == 0 {
+                    params(
+                        session,
+                        path,
+                        takeaway_listener2_core::BatchProvider::Deepgram,
+                        base,
+                        "sk-own-key".into(),
+                    )
+                } else {
+                    params(
+                        session,
+                        path,
+                        takeaway_listener2_core::BatchProvider::Takeaway,
+                        "https://takeaway.example/stt".into(),
+                        "account-token".into(),
+                    )
+                })
+            })
+        });
+        Recovery::default()
+            .repair(
+                &store,
+                session,
+                transcript,
+                chunk,
+                vec![Interval {
+                    start: 0,
+                    end: 1000,
+                }],
+                &resolver,
+            )
+            .await
+            .unwrap();
+        let sent = auths(&provider).await;
+        assert!(!sent.is_empty());
+        assert!(
+            sent.iter().all(|auth| !auth.contains("account-token")),
+            "{sent:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_hosted_chunk_whose_token_runs_out_mid_job_asks_the_resolver_again() {
         use wiremock::matchers::{header, method, path, path_regex};
