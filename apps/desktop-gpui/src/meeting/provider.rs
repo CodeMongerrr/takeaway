@@ -819,7 +819,7 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "get_meeting_transcript",
-            "Get a bounded page of transcript words and readable text for a Takeaway meeting. Pass pagination.next_offset as offset to continue.",
+            "Get a bounded page of transcript words and readable text for a Takeaway meeting. The result includes verified transcript source objects with source_id, speaker, timestamps, and text. Cite a source with [cite:<source_id>] using only IDs returned in that result; never invent source IDs. Pass pagination.next_offset as offset to continue.",
             json!({
                 "meeting_id": string("Takeaway meeting id"),
                 "offset": {"type": "integer", "minimum": 0, "description": "Word offset; defaults to 0"},

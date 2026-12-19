@@ -683,8 +683,9 @@ impl ChatView {
         parts
     }
 
-    /// Verified transcript excerpts returned by meeting tools, or exact quotes the answer
-    /// takes from the current note's saved transcript. Paraphrases never create a source.
+    /// Verified transcript sources explicitly cited by `[cite:<source_id>]`, or exact quotes
+    /// the answer takes from the current note's saved transcript. Uncited tool results and
+    /// paraphrases never create a source card.
     fn message_sources(
         &self,
         entry: &Entry,
@@ -694,7 +695,7 @@ impl ChatView {
         if entry.message.user {
             return None;
         }
-        let mut sources: Vec<Value> = Vec::new();
+        let mut available: Vec<Value> = Vec::new();
         for part in &entry.message.parts {
             let Display::Tool(tool) = part else {
                 continue;
@@ -706,6 +707,13 @@ impl ChatView {
                 continue;
             };
             for source in list {
+                let Some(source_id) = source["source_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                else {
+                    continue;
+                };
                 let Some(session) = source["meeting_id"].as_str() else {
                     continue;
                 };
@@ -717,17 +725,37 @@ impl ChatView {
                     continue;
                 };
                 let start_ms = source["start_ms"].as_i64().unwrap_or(0);
-                let duplicate = sources.iter().any(|known| {
-                    known["meeting_id"].as_str() == Some(session)
-                        && known["start_ms"].as_i64().unwrap_or(0) == start_ms
-                        && known["text"].as_str().map(str::trim) == Some(text)
+                let duplicate = available.iter().any(|known| {
+                    known["source_id"].as_str() == Some(source_id)
+                        || (known["meeting_id"].as_str() == Some(session)
+                            && known["start_ms"].as_i64().unwrap_or(0) == start_ms
+                            && known["text"].as_str().map(str::trim) == Some(text))
                 });
-                if !duplicate && sources.len() < 6 {
-                    sources.push(source.clone());
+                if !duplicate {
+                    available.push(source.clone());
                 }
             }
         }
-        if sources.is_empty()
+        // Only source objects explicitly referenced by a verifiable [cite:<source_id>]
+        // marker in the answer qualify. Retrieved-but-unreferenced segments never appear.
+        let mut sources: Vec<Value> = Vec::new();
+        for id in super::store::source_marker_ids(&entry.message.raw_text()) {
+            let Some(source) = available.iter().find(|source| {
+                source["source_id"].as_str().map(str::trim) == Some(id.as_str())
+            }) else {
+                continue;
+            };
+            if !sources.iter().any(|known| {
+                known["source_id"].as_str() == source["source_id"].as_str()
+            }) {
+                sources.push(source.clone());
+                if sources.len() >= 6 {
+                    break;
+                }
+            }
+        }
+        let has_explicit_citations = !sources.is_empty();
+        if !has_explicit_citations
             && self.context.is_some()
             && self.context_sources_for == self.context
             && !self.context_sources.is_empty()

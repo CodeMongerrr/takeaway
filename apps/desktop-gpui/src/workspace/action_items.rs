@@ -1,10 +1,12 @@
 //! Action items inbox: follow-ups mirrored from notes and summaries into `action_items`,
 //! grouped across meetings with edit, status, assignee and a path back to the source note.
 
+use std::collections::HashMap;
+
 use desktop_runtime::{CancellationToken, RuntimeHandle, ServiceError, SessionId};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, Render, SharedString, Subscription, Window, div,
-    prelude::*, px, svg,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, Render, SharedString, Subscription,
+    Window, div, prelude::*, px, svg,
 };
 use serde_json::{Value, json};
 
@@ -64,6 +66,37 @@ struct AssigneeOption {
     name: String,
 }
 
+#[derive(Clone)]
+struct RowFocus {
+    toggle: FocusHandle,
+    open: FocusHandle,
+}
+
+impl RowFocus {
+    fn new(cx: &mut Context<ActionItemsView>) -> Self {
+        Self {
+            toggle: cx.focus_handle().tab_stop(true),
+            open: cx.focus_handle().tab_stop(true),
+        }
+    }
+}
+
+struct DetailFocus {
+    save: FocusHandle,
+    toggle: FocusHandle,
+    open: FocusHandle,
+}
+
+impl DetailFocus {
+    fn new(cx: &mut Context<ActionItemsView>) -> Self {
+        Self {
+            save: cx.focus_handle().tab_stop(true),
+            toggle: cx.focus_handle().tab_stop(true),
+            open: cx.focus_handle().tab_stop(true),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
     Open,
@@ -106,11 +139,21 @@ pub struct ActionItemsView {
     saving: bool,
     error: String,
     cancel: CancellationToken,
+    filter_focus: [FocusHandle; 3],
+    row_focus: HashMap<String, RowFocus>,
+    assignee_focus: HashMap<(String, String), FocusHandle>,
+    detail_focus: DetailFocus,
     _subscription: Subscription,
 }
 
 impl ActionItemsView {
     pub fn new(runtime: RuntimeHandle, cx: &mut Context<Self>) -> Self {
+        let filter_focus = [
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        ];
+        let detail_focus = DetailFocus::new(cx);
         let draft =
             cx.new(|cx| TextInput::new(crate::i18n::t("Edit action item", cx), cx).inline());
         let subscription = cx.subscribe(&draft, |this, _, event: &InputEvent, cx| match event {
@@ -130,6 +173,10 @@ impl ActionItemsView {
             saving: false,
             error: String::new(),
             cancel: CancellationToken::new(),
+            filter_focus,
+            row_focus: HashMap::new(),
+            assignee_focus: HashMap::new(),
+            detail_focus,
             _subscription: subscription,
         }
     }
@@ -173,6 +220,12 @@ impl ActionItemsView {
                 match result {
                     Ok(items) => {
                         this.items = items;
+                        let ids: Vec<String> = this.items.iter().map(|item| item.id.clone()).collect();
+                        for id in ids {
+                            this.row_focus
+                                .entry(id)
+                                .or_insert_with(|| RowFocus::new(cx));
+                        }
                         this.sync_selection(cx);
                     }
                     Err(error) => this.error = error.to_string(),
@@ -210,11 +263,22 @@ impl ActionItemsView {
             return;
         };
         self.selected = Some(id.clone());
-        self.draft_for = Some(id);
+        self.draft_for = Some(id.clone());
         self.draft
             .update(cx, |input, cx| input.set_text(item.text.clone(), cx));
+        self.ensure_assignee_handles(&id, cx);
         self.load_assignees(item.session_id, cx);
         cx.notify();
+    }
+
+    fn ensure_assignee_handles(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        let mut ids = vec![String::new()];
+        ids.extend(self.assignees.iter().map(|option| option.id.clone()));
+        for option_id in ids {
+            self.assignee_focus
+                .entry((item_id.to_owned(), option_id))
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
     }
 
     fn load_assignees(&mut self, session_id: String, cx: &mut Context<Self>) {
@@ -269,6 +333,9 @@ impl ActionItemsView {
                         });
                     }
                     this.assignees = options;
+                    if let Some(selected) = this.selected.clone() {
+                        this.ensure_assignee_handles(&selected, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -292,7 +359,7 @@ impl ActionItemsView {
                     Ok(()) => this.load(cx),
                     Err(error) => {
                         this.error = if matches!(error, ServiceError::Conflict) {
-                            "The source note changed while you were editing. Try again or edit it from the note.".into()
+                            "The source note changed or is locked. Reopen the note and try again.".into()
                         } else {
                             error.to_string()
                         };
@@ -334,6 +401,7 @@ impl ActionItemsView {
         label: impl Into<SharedString>,
         primary: bool,
         enabled: bool,
+        focused: bool,
         colors: &Theme,
     ) -> gpui::Stateful<gpui::Div> {
         let label = label.into();
@@ -347,6 +415,14 @@ impl ActionItemsView {
             .items_center()
             .justify_center()
             .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(if focused {
+                colors.ring
+            } else if primary {
+                colors.primary.opacity(0.)
+            } else {
+                colors.border
+            })
             .text_xs()
             .line_height(px(16.))
             .font_weight(crate::ui::theme::MEDIUM)
@@ -362,8 +438,6 @@ impl ActionItemsView {
             })
             .when(!primary, |button| {
                 button
-                    .border_1()
-                    .border_color(colors.border)
                     .bg(colors.background)
                     .text_color(colors.foreground)
                     .when(enabled, |button| {
@@ -373,15 +447,21 @@ impl ActionItemsView {
             .child(label)
     }
 
-    fn header(&self, colors: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(
+        &self,
+        colors: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let title = controls::page_title(crate::i18n::t("Action items", cx));
         let subtitle = crate::i18n::t_resolved(
             "Follow-ups from your notes and summaries. Edit, assign, or check one off; open the meeting to see its source.",
             cx,
         );
-        let filter_button = |filter: Filter, cx: &mut Context<Self>| {
+        let filter_button = |filter: Filter, index: usize, cx: &mut Context<Self>| {
             let label = crate::i18n::t_resolved(filter.label(), cx);
             let selected = self.filter == filter;
+            let focused = self.filter_focus[index].is_focused(window);
             div()
                 .id(SharedString::from(format!(
                     "action-items-filter-{}",
@@ -392,6 +472,12 @@ impl ActionItemsView {
                 .h(px(28.))
                 .px_3()
                 .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(if focused {
+                    colors.ring
+                } else {
+                    colors.background.opacity(0.)
+                })
                 .flex()
                 .items_center()
                 .cursor_pointer()
@@ -408,10 +494,10 @@ impl ActionItemsView {
                         .text_color(colors.muted_foreground)
                         .hover(|style| style.bg(colors.accent))
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .a11y_keyboard_activate(&self.filter_focus[index], cx, move |this, _, cx| {
                     this.filter = filter;
                     cx.notify();
-                }))
+                })
                 .child(label.text)
         };
         div()
@@ -437,15 +523,28 @@ impl ActionItemsView {
                     .items_center()
                     .gap_1()
                     .flex_shrink_0()
-                    .child(filter_button(Filter::Open, cx))
-                    .child(filter_button(Filter::Done, cx))
-                    .child(filter_button(Filter::All, cx)),
+                    .child(filter_button(Filter::Open, 0, cx))
+                    .child(filter_button(Filter::Done, 1, cx))
+                    .child(filter_button(Filter::All, 2, cx)),
             )
     }
 
-    fn row(&self, item: &Item, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        item: &Item,
+        colors: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let selected = self.selected.as_deref() == Some(item.id.as_str());
         let done = item.done();
+        let focus = self.row_focus.get(&item.id).cloned();
+        let toggle_focused = focus
+            .as_ref()
+            .is_some_and(|focus| focus.toggle.is_focused(window));
+        let open_focused = focus
+            .as_ref()
+            .is_some_and(|focus| focus.open.is_focused(window));
         let label = crate::i18n::t_resolved(
             if done {
                 "Mark as not done"
@@ -467,6 +566,8 @@ impl ActionItemsView {
         let meta = format!("{meeting} · {assignee}");
         let id = item.id.clone();
         let toggle_id = id.clone();
+        let toggle_focus = focus.clone();
+        let open_focus = focus;
         div()
             .id(SharedString::from(format!("action-item-row-{id}")))
             .flex()
@@ -475,7 +576,9 @@ impl ActionItemsView {
             .p_3()
             .rounded(radius::LG)
             .border_1()
-            .border_color(if selected {
+            .border_color(if toggle_focused || open_focused {
+                colors.ring
+            } else if selected {
                 colors.primary.opacity(0.5)
             } else {
                 colors.border
@@ -488,21 +591,35 @@ impl ActionItemsView {
             .child(
                 div()
                     .id(SharedString::from(format!("action-item-toggle-{id}")))
-                    .a11y_button(label.text)
-                    .a11y_language(label.locale)
+                    .a11y_pressed(label.text, done)
+                    .a11y_disabled_language(self.saving, label.locale)
                     .size(px(20.))
                     .flex_none()
                     .rounded(px(5.))
                     .border_1()
-                    .border_color(if done { colors.primary } else { colors.input })
+                    .border_color(if toggle_focused {
+                        colors.ring
+                    } else if done {
+                        colors.primary
+                    } else {
+                        colors.input
+                    })
                     .when(done, |box_| box_.bg(colors.primary))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_done(toggle_id.clone(), !done, cx)
-                    }))
+                    .when_some(toggle_focus, |box_, focus| {
+                        box_.a11y_keyboard_activate(
+                            &focus.toggle,
+                            cx,
+                            move |this, _, cx| {
+                                if !this.saving {
+                                    this.toggle_done(toggle_id.clone(), !done, cx);
+                                }
+                            },
+                        )
+                    })
                     .when(done, |box_| {
                         box_.child(
                             svg()
@@ -515,7 +632,7 @@ impl ActionItemsView {
             .child(
                 div()
                     .id(SharedString::from(format!("action-item-open-{id}")))
-                    .a11y_button(item.text.clone())
+                    .a11y_pressed(item.text.clone(), selected)
                     .aria_description(meta.clone())
                     .flex_1()
                     .min_w_0()
@@ -523,7 +640,13 @@ impl ActionItemsView {
                     .flex_col()
                     .gap(px(1.))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
+                    .when_some(open_focus, |view, focus| {
+                        view.a11y_keyboard_activate(
+                            &focus.open,
+                            cx,
+                            move |this, _, cx| this.select(id.clone(), cx),
+                        )
+                    })
                     .child(
                         div()
                             .text_sm()
@@ -552,7 +675,13 @@ impl ActionItemsView {
             .into_any_element()
     }
 
-    fn detail(&self, item: &Item, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn detail(
+        &self,
+        item: &Item,
+        colors: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let done = item.done();
         let save = crate::i18n::t_resolved("Save", cx);
         let toggle = crate::i18n::t_resolved(if done { "Mark as open" } else { "Mark done" }, cx);
@@ -571,17 +700,25 @@ impl ActionItemsView {
             let selected = selected_assignee == option.id;
             let id = item.id.clone();
             let value = option.id.clone();
+            let focus = self
+                .assignee_focus
+                .get(&(item.id.clone(), option.id.clone()))
+                .cloned();
+            let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
             div()
                 .id(SharedString::from(format!(
                     "action-item-assignee-{}-{}",
                     item.id, option.id
                 )))
                 .a11y_pressed(option.name.clone(), selected)
+                .a11y_disabled(self.saving)
                 .px_2()
                 .py_1()
                 .rounded(radius::CONTROL)
                 .border_1()
-                .border_color(if selected {
+                .border_color(if focused {
+                    colors.ring
+                } else if selected {
                     colors.primary
                 } else {
                     colors.border
@@ -591,9 +728,13 @@ impl ActionItemsView {
                 .line_height(px(16.))
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.accent))
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.assign(id.clone(), value.clone(), cx)),
-                )
+                .when_some(focus, |pill, focus| {
+                    pill.a11y_keyboard_activate(&focus, cx, move |this, _, cx| {
+                        if !this.saving {
+                            this.assign(id.clone(), value.clone(), cx);
+                        }
+                    })
+                })
                 .child(SharedString::from(option.name))
         };
         let session_id = item.session_id.clone();
@@ -647,10 +788,19 @@ impl ActionItemsView {
                             save.text,
                             true,
                             !self.saving,
+                            self.detail_focus.save.is_focused(window),
                             colors,
                         )
                         .when(!self.saving, |button| {
-                            button.on_click(cx.listener(|this, _, _, cx| this.save_text(cx)))
+                            button.a11y_keyboard_activate(
+                                &self.detail_focus.save,
+                                cx,
+                                |this, _, cx| {
+                                    if !this.saving {
+                                        this.save_text(cx);
+                                    }
+                                },
+                            )
                         }),
                     )
                     .child(
@@ -659,12 +809,19 @@ impl ActionItemsView {
                             toggle.text,
                             false,
                             !self.saving,
+                            self.detail_focus.toggle.is_focused(window),
                             colors,
                         )
                         .when(!self.saving, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_done(id.clone(), !done, cx)
-                            }))
+                            button.a11y_keyboard_activate(
+                                &self.detail_focus.toggle,
+                                cx,
+                                move |this, _, cx| {
+                                    if !this.saving {
+                                        this.toggle_done(id.clone(), !done, cx);
+                                    }
+                                },
+                            )
                         }),
                     ),
             )
@@ -732,15 +889,22 @@ impl ActionItemsView {
                             open.text,
                             false,
                             !session_id.is_empty(),
+                            self.detail_focus.open.is_focused(window),
                             colors,
                         )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            if !session_id.is_empty() {
-                                cx.emit(ActionItemsEvent::OpenSession(SessionId(
-                                    session_id.clone().into(),
-                                )));
-                            }
-                        })),
+                        .when(!session_id.is_empty(), |button| {
+                            button.a11y_keyboard_activate(
+                                &self.detail_focus.open,
+                                cx,
+                                move |_, _, cx| {
+                                    if !session_id.is_empty() {
+                                        cx.emit(ActionItemsEvent::OpenSession(SessionId(
+                                            session_id.clone().into(),
+                                        )));
+                                    }
+                                },
+                            )
+                        }),
                     ),
             )
             .into_any_element()
@@ -807,7 +971,7 @@ impl Render for ActionItemsView {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .children(visible.iter().map(|item| self.row(item, &colors, cx)))
+                .children(visible.iter().map(|item| self.row(item, &colors, window, cx)))
                 .into_any_element()
         };
         div()
@@ -828,7 +992,7 @@ impl Render for ActionItemsView {
                         .child(SharedString::from(self.error.clone())),
                 )
             })
-            .child(self.header(&colors, cx))
+            .child(self.header(&colors, window, cx))
             .child(
                 div()
                     .flex()
@@ -838,7 +1002,7 @@ impl Render for ActionItemsView {
                     .items_start()
                     .child(div().flex_1().min_w_0().h_full().flex().child(list))
                     .when_some(selected, |row, item| {
-                        row.child(self.detail(&item, &colors, cx))
+                        row.child(self.detail(&item, &colors, window, cx))
                     }),
             )
     }

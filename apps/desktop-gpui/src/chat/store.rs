@@ -91,8 +91,57 @@ pub struct ChatMessage {
     pub refs: Vec<ContextRef>,
 }
 
+/// Remove `[cite:<source_id>]` tokens the model uses to reference verified transcript sources.
+pub(crate) fn strip_source_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[cite:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "[cite:".len()..];
+        if let Some(end) = after.find(']') {
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The source IDs explicitly cited by `[cite:<source_id>]` tokens in model text.
+pub(crate) fn source_marker_ids(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[cite:") {
+        let after = &rest[start + "[cite:".len()..];
+        let Some(end) = after.find(']') else {
+            break;
+        };
+        let id = after[..end].trim();
+        if !id.is_empty() && !ids.iter().any(|known| known == id) {
+            ids.push(id.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    ids
+}
+
 impl ChatMessage {
     pub fn text(&self) -> String {
+        let raw = self
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Display::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        strip_source_markers(&raw)
+    }
+
+    pub fn raw_text(&self) -> String {
         self.parts
             .iter()
             .filter_map(|part| match part {

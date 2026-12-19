@@ -53,7 +53,7 @@ impl Entry {
             .parts
             .iter()
             .filter_map(|part| match part {
-                Display::Text(text) => Some(markdown::parse(text)),
+                Display::Text(text) => Some(markdown::parse(&store::strip_source_markers(text))),
                 _ => None,
             })
             .collect();
@@ -1160,7 +1160,8 @@ impl ChatView {
                         this.stream_text.push_str(&text);
                         this.stream_reasoning.push_str(&reasoning);
                         if !text.is_empty() {
-                            this.stream_blocks = markdown::parse(&this.stream_text);
+                            this.stream_blocks =
+                                markdown::parse(&store::strip_source_markers(&this.stream_text));
                         }
                         cx.notify();
                     }
@@ -1208,7 +1209,7 @@ impl ChatView {
         self.phase = Phase::Busy;
         self.stream_reasoning = reasoning.into();
         self.stream_text = text.into();
-        self.stream_blocks = markdown::parse(text);
+        self.stream_blocks = markdown::parse(&store::strip_source_markers(text));
         self.scroll.scroll_to_bottom();
         let group = self.group.clone().unwrap_or_else(|| "".into());
         match outcome {

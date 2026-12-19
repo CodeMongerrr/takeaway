@@ -331,7 +331,20 @@ async fn execute(
                     if !overlaps {
                         continue;
                     }
+                    let key = if segment.id.trim().is_empty() {
+                        sources.len().to_string()
+                    } else {
+                        segment.id.clone()
+                    };
+                    let source_id: String = format!(
+                        "{}:{}:{}",
+                        session_id, key, segment.start_ms
+                    )
+                    .chars()
+                    .filter(|ch| !ch.is_whitespace() && *ch != '[' && *ch != ']')
+                    .collect();
                     sources.push(json!({
+                        "source_id": source_id,
                         "meeting_id": session_id.clone(),
                         "meeting_title": title.clone(),
                         "speaker": segment.speaker_label,

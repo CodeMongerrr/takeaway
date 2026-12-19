@@ -164,9 +164,11 @@ fn update_action_item_sql(edit: &InboxEdit) -> (&'static str, Vec<Value>) {
     }
 }
 
-/// Applies an inbox edit. Text and done update the canonical task node in the source memo or
-/// summary (through the normal document CAS), then update the mirrored `action_items` row.
-/// Assignment is an inbox-owned field preserved by `sync`. Docless items update in place.
+/// Applies an inbox edit after rechecking the source meeting's current access and lock state.
+/// Text and done update the canonical task node in the source memo or summary (through the
+/// normal document CAS), then update the mirrored `action_items` row. A document-backed item
+/// whose source document/task node is missing returns a recoverable conflict rather than
+/// silently editing only the mirror. Assignment is an inbox-owned field preserved by `sync`.
 pub async fn apply_inbox_edit(
     runtime: &RuntimeHandle,
     item_id: String,
@@ -176,24 +178,42 @@ pub async fn apply_inbox_edit(
         .read(CancellationToken::new(), {
             let id = item_id.clone();
             move |services| async move {
-                services
+                let rows = services
                     .executor
                     .execute(
-                        "SELECT source_type, source_id FROM action_items WHERE id = ? AND deleted_at IS NULL LIMIT 1"
+                        "SELECT a.source_type, a.source_id, COALESCE(NULLIF(CASE WHEN a.source_type = 'session_raw_note' THEN a.source_id END, ''), NULLIF(CASE WHEN a.source_type = 'enhanced_note' THEN (SELECT sd.session_id FROM session_documents sd WHERE sd.id = a.source_id AND sd.deleted_at IS NULL) END, ''), NULLIF(a.session_id, ''), NULLIF(a.source_id, '')) AS resolved_session FROM action_items a WHERE a.id = ? AND a.deleted_at IS NULL LIMIT 1"
                             .into(),
                         vec![json!(id)],
                     )
                     .await
-                    .map_err(failure)
+                    .map_err(failure)?;
+                let row = rows.into_iter().next().ok_or_else(|| failure("Action item not found."))?;
+                let resolved_session = row["resolved_session"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                let open = crate::meeting::access::param();
+                match takeaway_agent_access::readable(
+                    services.db.pool(),
+                    &resolved_session,
+                    open.as_str().unwrap_or("[]"),
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(takeaway_agent_access::Error::NotFound(_)) => {
+                        return Err(ServiceError::Conflict);
+                    }
+                    Err(error) => return Err(failure(error)),
+                }
+                Ok(row)
             }
         })?
         .receive()
         .await?;
-    let row = rows
-        .first()
-        .ok_or_else(|| failure("Action item not found."))?;
-    let source_type = row["source_type"].as_str().unwrap_or_default().to_owned();
-    let source_id = row["source_id"].as_str().unwrap_or_default().to_owned();
+    let source_type = rows["source_type"].as_str().unwrap_or_default().to_owned();
+    let source_id = rows["source_id"].as_str().unwrap_or_default().to_owned();
 
     if matches!(edit, InboxEdit::Assignee(_)) {
         let (sql, mut params) = update_action_item_sql(&edit);
@@ -212,95 +232,86 @@ pub async fn apply_inbox_edit(
         return Ok(());
     }
 
-    let snapshot = match source_type.as_str() {
-        "enhanced_note" => {
-            let id = source_id.clone();
-            runtime
-                .read(CancellationToken::new(), move |services| async move {
-                    let rows = services
-                        .executor
-                        .execute(
-                            "SELECT id, session_id, body_format, body, updated_at FROM session_documents WHERE id = ? AND deleted_at IS NULL LIMIT 1"
-                                .into(),
-                            vec![json!(id)],
-                        )
-                        .await
-                        .map_err(failure)?;
-                    Ok(rows.into_iter().next())
-                })?
-                .receive()
-                .await?
-        }
-        "session_raw_note" => {
-            let session = source_id.clone();
-            runtime
-                .read(CancellationToken::new(), move |services| async move {
-                    let rows = services
-                        .executor
-                        .execute(
-                            "SELECT id, session_id, body_format, body, updated_at FROM session_documents WHERE session_id = ? AND kind = 'note' AND deleted_at IS NULL ORDER BY id = session_id DESC, created_at, id LIMIT 1"
-                                .into(),
-                            vec![json!(session)],
-                        )
-                        .await
-                        .map_err(failure)?;
-                    Ok(rows.into_iter().next())
-                })?
-                .receive()
-                .await?
-        }
-        _ => None,
-    };
-
-    if let Some(row) = snapshot {
-        let snapshot: DocumentSnapshot = serde_json::from_value(row).map_err(failure)?;
-        if let Ok(mut doc) = serde_json::from_str::<Value>(snapshot.body.as_ref()) {
-            if edit_task_node(&mut doc, &item_id, &edit) {
-                let new_body = serde_json::to_string(&doc).map_err(failure)?;
-                let saved = runtime
-                    .save_document(SaveDocument {
-                        base: snapshot,
-                        body: new_body.clone().into(),
+    let document_backed = matches!(source_type.as_str(), "session_raw_note" | "enhanced_note");
+    if document_backed {
+        let snapshot = match source_type.as_str() {
+            "enhanced_note" => {
+                let id = source_id.clone();
+                runtime
+                    .read(CancellationToken::new(), move |services| async move {
+                        let rows = services
+                            .executor
+                            .execute(
+                                "SELECT id, session_id, body_format, body, updated_at FROM session_documents WHERE id = ? AND deleted_at IS NULL LIMIT 1"
+                                    .into(),
+                                vec![json!(id)],
+                            )
+                            .await
+                            .map_err(failure)?;
+                        Ok(rows.into_iter().next())
                     })?
                     .receive()
-                    .await?;
-                let task = extract(&doc).into_iter().find(|task| task.id == item_id);
-                let (sql, mut params, status) = match (&edit, task) {
-                    (InboxEdit::Text(text), Some(task)) => (
-                        "UPDATE action_items SET text = ?1, body_json = ?2, status = ?3, completed_at = CASE WHEN ?3 IN ('done', 'completed') THEN COALESCE(completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4 AND deleted_at IS NULL",
-                        vec![json!(text), json!(task.body), json!(task.status)],
-                        true,
-                    ),
-                    (InboxEdit::Done(_), Some(task)) => (
-                        "UPDATE action_items SET text = ?1, body_json = ?2, status = ?3, completed_at = CASE WHEN ?3 IN ('done', 'completed') THEN COALESCE(completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4 AND deleted_at IS NULL",
-                        vec![json!(task.text), json!(task.body), json!(task.status)],
-                        true,
-                    ),
-                    (_, Some(task)) => (
-                        "UPDATE action_items SET text = ?1, body_json = ?2, status = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4 AND deleted_at IS NULL",
-                        vec![json!(task.text), json!(task.body), json!(task.status)],
-                        false,
-                    ),
-                    _ => ("", Vec::new(), false),
-                };
-                if !sql.is_empty() {
-                    params.push(json!(item_id));
-                    runtime
-                        .submit(move |services| async move {
-                            services
-                                .executor
-                                .execute(sql.into(), params)
-                                .await
-                                .map(|_| ())
-                                .map_err(failure)
-                        })?
-                        .receive()
-                        .await?;
-                }
-                let _ = (saved, status);
-                return Ok(());
+                    .await?
             }
+            "session_raw_note" => {
+                let session = source_id.clone();
+                runtime
+                    .read(CancellationToken::new(), move |services| async move {
+                        let rows = services
+                            .executor
+                            .execute(
+                                "SELECT id, session_id, body_format, body, updated_at FROM session_documents WHERE session_id = ? AND kind = 'note' AND deleted_at IS NULL ORDER BY id = session_id DESC, created_at, id LIMIT 1"
+                                    .into(),
+                                vec![json!(session)],
+                            )
+                            .await
+                            .map_err(failure)?;
+                        Ok(rows.into_iter().next())
+                    })?
+                    .receive()
+                    .await?
+            }
+            _ => None,
+        };
+        let Some(row) = snapshot else {
+            return Err(ServiceError::Conflict);
+        };
+        let snapshot: DocumentSnapshot = serde_json::from_value(row).map_err(failure)?;
+        let mut doc: Value = serde_json::from_str(snapshot.body.as_ref())
+            .map_err(|_| ServiceError::Conflict)?;
+        if !edit_task_node(&mut doc, &item_id, &edit) {
+            return Err(ServiceError::Conflict);
         }
+        let task = extract(&doc)
+            .into_iter()
+            .find(|task| task.id == item_id)
+            .ok_or(ServiceError::Conflict)?;
+        let new_body = serde_json::to_string(&doc).map_err(failure)?;
+        runtime
+            .save_document(SaveDocument {
+                base: snapshot,
+                body: new_body.into(),
+            })?
+            .receive()
+            .await?;
+        let sql = match &edit {
+            InboxEdit::Text(_) => "UPDATE action_items SET text = ?1, body_json = ?2, status = ?3, completed_at = CASE WHEN ?3 IN ('done', 'completed') THEN COALESCE(completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4 AND deleted_at IS NULL",
+            InboxEdit::Done(_) => "UPDATE action_items SET text = ?1, body_json = ?2, status = ?3, completed_at = CASE WHEN ?3 IN ('done', 'completed') THEN COALESCE(completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4 AND deleted_at IS NULL",
+            InboxEdit::Assignee(_) => unreachable!(),
+        };
+        let params = vec![json!(task.text), json!(task.body), json!(task.status), json!(item_id)];
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(sql.into(), params)
+                    .await
+                    .map(|_| ())
+                    .map_err(failure)
+            })?
+            .receive()
+            .await?;
+        return Ok(());
     }
 
     let (sql, mut params) = update_action_item_sql(&edit);
