@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use desktop_runtime::{
-    CancellationToken, DocumentSnapshot, Result, RuntimeHandle, SaveDocument, ServiceError,
+    CancellationToken, DocumentSnapshot, MAX_DOCUMENT_BYTES, Result, RuntimeHandle, ServiceError,
 };
 use serde_json::{Value, json};
 use takeaway_db_execute::TransactionStatement;
@@ -164,6 +164,131 @@ fn update_action_item_sql(edit: &InboxEdit) -> (&'static str, Vec<Value>) {
     }
 }
 
+fn map_edit_transaction_error(error: takeaway_db_execute::Error) -> ServiceError {
+    match error {
+        takeaway_db_execute::Error::UnexpectedRowsAffected { .. } => ServiceError::Conflict,
+        error => failure(error),
+    }
+}
+
+async fn commit_action_item_edit(
+    runtime: &RuntimeHandle,
+    item_id: String,
+    source_type: String,
+    source_id: String,
+    session_id: String,
+    edit: InboxEdit,
+) -> Result<()> {
+    let (sql, mut params) = update_action_item_sql(&edit);
+    let sql = format!(
+        "{sql} AND source_type = ?3 AND source_id = ?4 AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = ?5 AND s.deleted_at IS NULL AND (s.locked = 0 OR s.id IN (SELECT value FROM json_each(?6))))"
+    );
+    params.push(json!(item_id));
+    params.push(json!(source_type));
+    params.push(json!(source_id));
+    params.push(json!(session_id));
+    let reply = runtime.submit(move |services| async move {
+        let (_permit, open) = crate::meeting::access::write_access(&session_id);
+        params.push(open);
+        services
+            .executor
+            .execute_transaction(vec![TransactionStatement {
+                sql,
+                params,
+                expected_rows_affected: Some(1),
+            }])
+            .await
+            .map(|_| ())
+            .map_err(map_edit_transaction_error)
+    })?;
+    reply.receive().await
+}
+
+async fn commit_document_task_edit(
+    runtime: &RuntimeHandle,
+    snapshot: DocumentSnapshot,
+    body: String,
+    task: Task,
+    item_id: String,
+    source_type: String,
+    source_id: String,
+) -> Result<()> {
+    if body.len() > MAX_DOCUMENT_BYTES {
+        return Err(ServiceError::Unsupported(
+            "Document exceeds the 16 MiB save limit; original preserved.".into(),
+        ));
+    }
+    if !matches!(
+        snapshot.body_format.as_ref(),
+        "prosemirror_json" | "markdown"
+    ) {
+        return Err(ServiceError::Unsupported(
+            "Document format is read-only.".into(),
+        ));
+    }
+    if serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|document| {
+            document
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .as_deref()
+        != Some("doc")
+    {
+        return Err(ServiceError::Unsupported(
+            "Expected a ProseMirror doc root.".into(),
+        ));
+    }
+    let document_id = snapshot.id.0.to_string();
+    let session_id = snapshot.session_id.0.to_string();
+    let base_body = snapshot.body.to_string();
+    let body_format = snapshot.body_format.to_string();
+    let updated_at = snapshot.updated_at.to_string();
+    let reply = runtime.submit(move |services| async move {
+        // Revealed locked notes hold a short-lived permit until both writes commit. Durable
+        // lock changes are checked by the document CAS inside the same immediate transaction.
+        let (_permit, open) = crate::meeting::access::write_access(&session_id);
+        let statements = vec![
+            TransactionStatement {
+                sql: "UPDATE session_documents SET body = ?1, body_format = 'prosemirror_json', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?2 AND session_id = ?3 AND body = ?4 AND body_format = ?5 AND updated_at = ?6 AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = session_documents.session_id AND s.id = ?7 AND s.deleted_at IS NULL AND (s.locked = 0 OR s.id IN (SELECT value FROM json_each(?8))))".into(),
+                params: vec![
+                    json!(body),
+                    json!(document_id),
+                    json!(session_id),
+                    json!(base_body),
+                    json!(body_format),
+                    json!(updated_at),
+                    json!(snapshot.session_id.0.to_string()),
+                    open,
+                ],
+                expected_rows_affected: Some(1),
+            },
+            TransactionStatement {
+                sql: "UPDATE action_items SET text = ?1, body_json = ?2, status = ?3, completed_at = CASE WHEN ?3 IN ('done', 'completed') THEN COALESCE(completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4 AND source_type = ?5 AND source_id = ?6 AND deleted_at IS NULL".into(),
+                params: vec![
+                    json!(task.text),
+                    json!(task.body),
+                    json!(task.status),
+                    json!(item_id),
+                    json!(source_type),
+                    json!(source_id),
+                ],
+                expected_rows_affected: Some(1),
+            },
+        ];
+        services
+            .executor
+            .execute_transaction(statements)
+            .await
+            .map_err(map_edit_transaction_error)?;
+        services.observe_document(&snapshot.id, &snapshot.session_id);
+        Ok(())
+    })?;
+    reply.receive().await
+}
+
 /// Applies an inbox edit after rechecking the source meeting's current access and lock state.
 /// Text and done update the canonical task node in the source memo or summary (through the
 /// normal document CAS), then update the mirrored `action_items` row. A document-backed item
@@ -214,22 +339,14 @@ pub async fn apply_inbox_edit(
         .await?;
     let source_type = rows["source_type"].as_str().unwrap_or_default().to_owned();
     let source_id = rows["source_id"].as_str().unwrap_or_default().to_owned();
+    let session_id = rows["resolved_session"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
 
     if matches!(edit, InboxEdit::Assignee(_)) {
-        let (sql, mut params) = update_action_item_sql(&edit);
-        params.push(json!(item_id));
-        runtime
-            .submit(move |services| async move {
-                services
-                    .executor
-                    .execute(sql.into(), params)
-                    .await
-                    .map(|_| ())
-                    .map_err(failure)
-            })?
-            .receive()
-            .await?;
-        return Ok(());
+        return commit_action_item_edit(runtime, item_id, source_type, source_id, session_id, edit)
+            .await;
     }
 
     let document_backed = matches!(source_type.as_str(), "session_raw_note" | "enhanced_note");
@@ -277,8 +394,8 @@ pub async fn apply_inbox_edit(
             return Err(ServiceError::Conflict);
         };
         let snapshot: DocumentSnapshot = serde_json::from_value(row).map_err(failure)?;
-        let mut doc: Value = serde_json::from_str(snapshot.body.as_ref())
-            .map_err(|_| ServiceError::Conflict)?;
+        let mut doc: Value =
+            serde_json::from_str(snapshot.body.as_ref()).map_err(|_| ServiceError::Conflict)?;
         if !edit_task_node(&mut doc, &item_id, &edit) {
             return Err(ServiceError::Conflict);
         }
@@ -287,47 +404,19 @@ pub async fn apply_inbox_edit(
             .find(|task| task.id == item_id)
             .ok_or(ServiceError::Conflict)?;
         let new_body = serde_json::to_string(&doc).map_err(failure)?;
-        runtime
-            .save_document(SaveDocument {
-                base: snapshot,
-                body: new_body.into(),
-            })?
-            .receive()
-            .await?;
-        let sql = match &edit {
-            InboxEdit::Text(_) => "UPDATE action_items SET text = ?1, body_json = ?2, status = ?3, completed_at = CASE WHEN ?3 IN ('done', 'completed') THEN COALESCE(completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4 AND deleted_at IS NULL",
-            InboxEdit::Done(_) => "UPDATE action_items SET text = ?1, body_json = ?2, status = ?3, completed_at = CASE WHEN ?3 IN ('done', 'completed') THEN COALESCE(completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4 AND deleted_at IS NULL",
-            InboxEdit::Assignee(_) => unreachable!(),
-        };
-        let params = vec![json!(task.text), json!(task.body), json!(task.status), json!(item_id)];
-        runtime
-            .submit(move |services| async move {
-                services
-                    .executor
-                    .execute(sql.into(), params)
-                    .await
-                    .map(|_| ())
-                    .map_err(failure)
-            })?
-            .receive()
-            .await?;
-        return Ok(());
+        return commit_document_task_edit(
+            runtime,
+            snapshot,
+            new_body,
+            task,
+            item_id,
+            source_type,
+            source_id,
+        )
+        .await;
     }
 
-    let (sql, mut params) = update_action_item_sql(&edit);
-    params.push(json!(item_id));
-    runtime
-        .submit(move |services| async move {
-            services
-                .executor
-                .execute(sql.into(), params)
-                .await
-                .map(|_| ())
-                .map_err(failure)
-        })?
-        .receive()
-        .await?;
-    Ok(())
+    commit_action_item_edit(runtime, item_id, source_type, source_id, session_id, edit).await
 }
 
 /// Mirrors the tasks of a saved memo (`session_raw_note`) or summary (`enhanced_note`) into
@@ -524,6 +613,141 @@ mod tests {
         );
         assert_eq!(last[1]["deleted"], 1);
         drop(journal);
+        block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn inbox_edit_conflicts_if_its_meeting_locks_after_the_snapshot_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("locked-task-edit.db"),
+        })
+        .unwrap();
+        block_on(ready.receive()).unwrap();
+        let session_id = format!("session-{}", uuid::Uuid::new_v4());
+        let document_id = format!("document-{}", uuid::Uuid::new_v4());
+        let body = json!({"type":"doc","content":[{"type":"taskList","content":[
+            item("task-1", json!({"status":"todo"}), &["Original text"])
+        ]}]})
+        .to_string();
+        block_on(
+            runtime
+                .submit({
+                    let session_id = session_id.clone();
+                    let document_id = document_id.clone();
+                    let body = body.clone();
+                    move |services| async move {
+                        services
+                            .executor
+                            .execute_transaction(vec![
+                                TransactionStatement {
+                                    sql: "INSERT INTO sessions (id, title, locked) VALUES (?, 'Fixture', 0)".into(),
+                                    params: vec![json!(session_id)],
+                                    expected_rows_affected: Some(1),
+                                },
+                                TransactionStatement {
+                                    sql: "INSERT INTO session_documents (id, session_id, body) VALUES (?, ?, ?)".into(),
+                                    params: vec![json!(document_id), json!(session_id), json!(body)],
+                                    expected_rows_affected: Some(1),
+                                },
+                                TransactionStatement {
+                                    sql: "INSERT INTO action_items (id, source_type, source_id, text, body_json) VALUES ('task-1', 'session_raw_note', ?, 'Original text', '[]')".into(),
+                                    params: vec![json!(session_id)],
+                                    expected_rows_affected: Some(1),
+                                },
+                            ])
+                            .await
+                            .map(|_| ())
+                            .map_err(failure)
+                    }
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+
+        let snapshot = block_on(
+            runtime
+                .load_document(document_id.clone().into(), None, CancellationToken::new())
+                .unwrap()
+                .receive(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut edited: Value = serde_json::from_str(&snapshot.body).unwrap();
+        assert!(edit_task_node(
+            &mut edited,
+            "task-1",
+            &InboxEdit::Text("Edited text".into())
+        ));
+        let task = extract(&edited).pop().unwrap();
+        let edited = serde_json::to_string(&edited).unwrap();
+
+        block_on(
+            runtime
+                .submit({
+                    let session_id = session_id.clone();
+                    move |services| async move {
+                        services
+                            .executor
+                            .execute(
+                                "UPDATE sessions SET locked = 1 WHERE id = ?".into(),
+                                vec![json!(session_id)],
+                            )
+                            .await
+                            .map(|_| ())
+                            .map_err(failure)
+                    }
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            block_on(commit_document_task_edit(
+                &runtime,
+                snapshot,
+                edited,
+                task,
+                "task-1".into(),
+                "session_raw_note".into(),
+                session_id.clone(),
+            )),
+            Err(ServiceError::Conflict)
+        ));
+
+        let rows = block_on(
+            runtime
+                .submit({
+                    let session_id = session_id.clone();
+                    let document_id = document_id.clone();
+                    move |services| async move {
+                        let docs = services
+                            .executor
+                            .execute(
+                                "SELECT body FROM session_documents WHERE id = ?".into(),
+                                vec![json!(document_id)],
+                            )
+                            .await
+                            .map_err(failure)?;
+                        let task = services
+                            .executor
+                            .execute(
+                                "SELECT text FROM action_items WHERE id = 'task-1' AND source_id = ?".into(),
+                                vec![json!(session_id)],
+                            )
+                            .await
+                            .map_err(failure)?;
+                        Ok((docs, task))
+                    }
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        assert_eq!(rows.0[0]["body"], body);
+        assert_eq!(rows.1[0]["text"], "Original text");
         block_on(runtime.shutdown()).unwrap();
     }
 }

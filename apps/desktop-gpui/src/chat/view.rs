@@ -740,14 +740,16 @@ impl ChatView {
         // marker in the answer qualify. Retrieved-but-unreferenced segments never appear.
         let mut sources: Vec<Value> = Vec::new();
         for id in super::store::source_marker_ids(&entry.message.raw_text()) {
-            let Some(source) = available.iter().find(|source| {
-                source["source_id"].as_str().map(str::trim) == Some(id.as_str())
-            }) else {
+            let Some(source) = available
+                .iter()
+                .find(|source| source["source_id"].as_str().map(str::trim) == Some(id.as_str()))
+            else {
                 continue;
             };
-            if !sources.iter().any(|known| {
-                known["source_id"].as_str() == source["source_id"].as_str()
-            }) {
+            if !sources
+                .iter()
+                .any(|known| known["source_id"].as_str() == source["source_id"].as_str())
+            {
                 sources.push(source.clone());
                 if sources.len() >= 6 {
                     break;
