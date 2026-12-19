@@ -18,6 +18,44 @@ pub fn failure(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::Failed(error.to_string().into())
 }
 
+/// Why a model reply failed, decided where the answer arrives (its status, a timeout, the input's
+/// size), so views show a sentence by what happened, never by searching the error's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelFailure {
+    TooLong,
+    KeyRefused,
+    Busy,
+    Unreachable,
+}
+
+impl ModelFailure {
+    const ALL: [Self; 4] = [
+        Self::TooLong,
+        Self::KeyRefused,
+        Self::Busy,
+        Self::Unreachable,
+    ];
+
+    /// What people read.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::TooLong => "This conversation is too long for the model. Start a new chat.",
+            Self::KeyRefused => crate::chat::KEY_ERROR,
+            Self::Busy => "The model is busy right now. Try again in a moment.",
+            Self::Unreachable => "Couldn't reach the model. Check your connection and try again.",
+        }
+    }
+
+    pub fn error(self) -> ServiceError {
+        failure(self.sentence())
+    }
+
+    /// The failure an error carries: its sentence exactly, never a word inside some other text.
+    pub fn of(error: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.sentence() == error)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Word {
     pub id: String,

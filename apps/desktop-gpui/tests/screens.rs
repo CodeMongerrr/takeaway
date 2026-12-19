@@ -2546,8 +2546,7 @@ fn chat_composer(
             "",
             "",
             Some(Err(
-                "Request failed: the prompt (5120 tokens) exceeds the context length of 4096"
-                    .into(),
+                "This conversation is too long for the model. Start a new chat.".into(),
             )),
             cx,
         );

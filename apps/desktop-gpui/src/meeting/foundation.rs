@@ -155,7 +155,7 @@ mod platform {
         let payload = json!({"requestId":id,"instructions":instructions.join("\n\n"),"prompt":prompt.join("\n\n"),
             "maximumResponseTokens":4096,"useGreedySampling":false}).to_string();
         if payload.len() > MAX_TEXT {
-            return Err(failure("Foundation Model input exceeds context limit."));
+            return Err(super::model::ModelFailure::TooLong.error());
         }
         let generate = tokio::task::spawn_blocking(move || {
             let response = unsafe { _foundation_model_generate(&SRString::from(payload.as_str())) };
