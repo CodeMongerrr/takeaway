@@ -128,19 +128,18 @@ pub(crate) fn source_marker_ids(text: &str) -> Vec<String> {
 }
 
 impl ChatMessage {
+    /// User-entered text is preserved exactly; assistant citation markers are hidden from
+    /// display, copying and provider history.
     pub fn text(&self) -> String {
-        let raw = self
-            .parts
-            .iter()
-            .filter_map(|part| match part {
-                Display::Text(text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        strip_source_markers(&raw)
+        let raw = self.raw_text();
+        if self.user {
+            raw
+        } else {
+            strip_source_markers(&raw)
+        }
     }
 
+    /// The stored text, including assistant citation markers for source-card validation.
     pub fn raw_text(&self) -> String {
         self.parts
             .iter()

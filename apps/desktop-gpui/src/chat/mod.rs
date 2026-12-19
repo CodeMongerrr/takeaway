@@ -49,11 +49,19 @@ struct Entry {
 
 impl Entry {
     fn new(message: ChatMessage) -> Self {
+        let user = message.user;
         let blocks = message
             .parts
             .iter()
             .filter_map(|part| match part {
-                Display::Text(text) => Some(markdown::parse(&store::strip_source_markers(text))),
+                Display::Text(text) => {
+                    let visible = if user {
+                        text.clone()
+                    } else {
+                        store::strip_source_markers(text)
+                    };
+                    Some(markdown::parse(&visible))
+                }
                 _ => None,
             })
             .collect();
