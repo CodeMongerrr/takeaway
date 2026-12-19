@@ -307,6 +307,7 @@ fn upgrade_card(colors: Theme, cx: &mut Context<WorkspaceView>) -> Option<gpui::
                         .id("sidebar-upgrade")
                         .a11y_button(action.text)
                         .a11y_language(action.locale)
+                        .a11y_disabled(opening)
                         .h(px(30.))
                         .flex()
                         .items_center()

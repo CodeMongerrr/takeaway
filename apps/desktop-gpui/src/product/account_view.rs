@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use chrono::{Local, TimeZone};
 use desktop_runtime::CancellationToken;
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, FocusHandle, FontWeight, SharedString, Stateful, Window, div,
+    prelude::*, px,
+};
 
 use super::{
     ProductPane,
@@ -27,6 +30,55 @@ pub struct AccountUi {
     pub plan_info_open: bool,
 }
 
+impl AccountUi {
+    /// Claims the single in-flight action slot; returns false while one is already running.
+    fn begin_action(&mut self) -> bool {
+        if self.busy {
+            return false;
+        }
+        self.busy = true;
+        true
+    }
+}
+
+/// Focus handles for the keyboard-operable Account and Billing controls.
+pub(super) struct AccountFocus {
+    pub(super) sign_in: FocusHandle,
+    pub(super) plan_info: FocusHandle,
+    pub(super) checkout: FocusHandle,
+    pub(super) manage: FocusHandle,
+    pub(super) team: FocusHandle,
+    pub(super) refresh: FocusHandle,
+    pub(super) sign_out: FocusHandle,
+    pub(super) cancel_sign_out: FocusHandle,
+    pub(super) confirm_sign_out: FocusHandle,
+}
+
+impl AccountFocus {
+    pub(super) fn new(cx: &gpui::App) -> Self {
+        let handle = |index| cx.focus_handle().tab_stop(true).tab_index(index);
+        Self {
+            sign_in: handle(0),
+            plan_info: handle(1),
+            checkout: handle(2),
+            manage: handle(3),
+            team: handle(4),
+            refresh: handle(5),
+            sign_out: handle(0),
+            cancel_sign_out: handle(0),
+            confirm_sign_out: handle(1),
+        }
+    }
+}
+
+fn focus_border(focused: bool, colors: &Theme) -> gpui::Hsla {
+    if focused {
+        colors.ring
+    } else {
+        colors.background.opacity(0.)
+    }
+}
+
 /// The plan name as the account reports it, with a capital.
 fn plan_label(plan: &str, cx: &gpui::App) -> String {
     let mut letters = plan.chars();
@@ -43,16 +95,16 @@ pub fn trial_hours_line(claims: &account::Claims, locale: &str) -> Option<String
         return None;
     }
     let key = account::TRANSCRIPTION;
-    if !claims.has(key) {
+    let left = *claims.remaining.get(key)?;
+    if left <= 0. {
         return Some(crate::i18n::t_for(locale, "Free hours used up").into_owned());
     }
-    let left = claims.remaining.get(key)?;
     let total = claims.limits.get(key).filter(|total| **total > 0.)?;
     Some(crate::i18n::tf_for(
         locale,
         "{left} of {total} free",
         &[
-            ("left", &amount(key, *left)),
+            ("left", &amount(key, left)),
             ("total", &amount(key, *total)),
         ],
     ))
@@ -221,6 +273,7 @@ fn pill(
     label: crate::i18n::LocalizedText,
     primary: bool,
     chip: bool,
+    focused: bool,
     colors: &Theme,
 ) -> Stateful<Div> {
     let hover = if primary {
@@ -245,6 +298,14 @@ fn pill(
         })
         .font_weight(crate::ui::theme::MEDIUM)
         .cursor_pointer()
+        .border_1()
+        .border_color(if focused {
+            colors.ring
+        } else if primary {
+            colors.primary
+        } else {
+            colors.input
+        })
         .when(primary, |view| {
             view.bg(colors.primary)
                 .text_color(colors.primary_foreground)
@@ -252,9 +313,7 @@ fn pill(
         })
         // Secondary is outlined; a filled grey with grey text read as disabled.
         .when(!primary, |view| {
-            view.border_1()
-                .border_color(colors.input)
-                .bg(colors.background)
+            view.bg(colors.background)
                 .text_color(foreground)
                 .hover(move |style| style.bg(hover))
         })
@@ -321,15 +380,18 @@ fn section(
 }
 
 fn plan_section(
-    title: crate::i18n::LocalizedText,
     detail: Option<crate::i18n::LocalizedText>,
     info_open: bool,
-    info_label: crate::i18n::LocalizedText,
+    info_focus: &FocusHandle,
+    window: &Window,
     colors: &Theme,
     cx: &mut Context<ProductPane>,
 ) -> Div {
+    let title = crate::i18n::t_resolved("Your plan", cx);
+    let info_label = crate::i18n::t_resolved("More about your plan", cx);
     let has_detail = detail.is_some();
     let open = info_open && has_detail;
+    let info_focused = info_focus.is_focused(window);
     div()
         .mb_2()
         .flex()
@@ -350,12 +412,16 @@ fn plan_section(
                             .aria_expanded(open)
                             .flex_none()
                             .cursor_pointer()
+                            .rounded(radius::SM)
+                            .border_1()
+                            .border_color(focus_border(info_focused, colors))
+                            .p(px(2.))
                             .opacity(if open { 1. } else { 0.7 })
                             .hover(|style| style.opacity(1.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .a11y_keyboard_activate(info_focus, cx, |this, _, cx| {
                                 this.account_ui.plan_info_open = !this.account_ui.plan_info_open;
                                 cx.notify();
-                            }))
+                            })
                             .child(controls::icon("InfoIcon.svg", 14., colors.muted_foreground)),
                     )
                 }),
@@ -388,6 +454,9 @@ impl ProductPane {
         fields: Vec<(&'static str, String)>,
         cx: &mut Context<Self>,
     ) {
+        if !self.account_ui.begin_action() {
+            return;
+        }
         let services = self.services.clone();
         let request = self.request();
         let mutation = Mutation {
@@ -413,7 +482,6 @@ impl ProductPane {
                 ],
             );
         }
-        self.account_ui.busy = true;
         self.account_ui.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -490,19 +558,28 @@ impl ProductPane {
 
     fn error_notice(&self, colors: &Theme) -> Option<Div> {
         self.account_ui.error.as_ref().map(|error| {
-            div()
-                .text_sm()
-                .text_color(colors.destructive)
-                .child(error.clone())
+            div().child(
+                div()
+                    .id("account-error")
+                    .a11y_status(error.clone(), true)
+                    .text_sm()
+                    .text_color(colors.destructive)
+                    .child(error.clone()),
+            )
         })
     }
 
     /// Pages whose content depends on the Takeaway account.
-    pub(super) fn account_page(&mut self, colors: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn account_page(
+        &mut self,
+        colors: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let account = account::current(cx);
         Some(match self.active.id {
-            "account" => self.account(&account, colors, cx),
-            "billing" => self.billing(&account, colors, cx),
+            "account" => self.account(&account, colors, window, cx),
+            "billing" => self.billing(&account, colors, window, cx),
             "imports" => {
                 if self.imports.is_none() {
                     let runtime = self.context.runtime.clone();
@@ -531,7 +608,13 @@ impl ProductPane {
         })
     }
 
-    fn account(&mut self, account: &Account, colors: &Theme, cx: &mut Context<Self>) -> Div {
+    fn account(
+        &mut self,
+        account: &Account,
+        colors: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let profile = self.profile_card(account, cx);
         let error = self.error_notice(colors);
         let Some(user) = account.user.clone() else {
@@ -569,6 +652,8 @@ impl ProductPane {
             }
             let hover = colors.primary.opacity(0.9);
             let sign_in = crate::i18n::t_resolved("Sign in", cx);
+            let sign_in_focused = self.account_focus.sign_in.is_focused(window);
+            let busy = self.account_ui.busy;
             return page(crate::i18n::t_resolved("Account", cx))
                 .child(
                     div()
@@ -594,27 +679,48 @@ impl ProductPane {
                                 .id("account-sign-in")
                                 .a11y_button(sign_in.text)
                                 .a11y_language(sign_in.locale)
+                                .a11y_disabled(busy)
                                 .h(px(40.))
                                 .px_6()
                                 .flex()
                                 .items_center()
+                                .gap_2()
                                 .rounded(radius::CONTROL)
                                 .border_2()
-                                .border_color(colors.primary)
+                                .border_color(if sign_in_focused {
+                                    colors.ring
+                                } else {
+                                    colors.primary
+                                })
                                 .bg(colors.primary)
                                 .text_color(colors.primary_foreground)
                                 .text_sm()
                                 .font_weight(crate::ui::theme::MEDIUM)
-                                .cursor_pointer()
-                                .hover(move |style| style.bg(hover))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.account_action(
-                                        Surface::Account,
-                                        Action::SignIn,
-                                        vec![],
-                                        cx,
-                                    )
-                                }))
+                                .when(busy, |view| {
+                                    view.opacity(0.6)
+                                        .cursor_default()
+                                        .child(crate::chat::spinner(
+                                            "account-sign-in-spinner",
+                                            14.,
+                                            colors.primary_foreground,
+                                        ))
+                                })
+                                .when(!busy, |view| {
+                                    view.cursor_pointer()
+                                        .hover(move |style| style.bg(hover))
+                                        .a11y_keyboard_activate(
+                                            &self.account_focus.sign_in,
+                                            cx,
+                                            |this, _, cx| {
+                                                this.account_action(
+                                                    Surface::Account,
+                                                    Action::SignIn,
+                                                    vec![],
+                                                    cx,
+                                                )
+                                            },
+                                        )
+                                })
                                 .child(sign_in.text),
                         )
                         .children(error),
@@ -629,6 +735,8 @@ impl ProductPane {
             },
             cx,
         );
+        let signing_out = self.account_ui.signing_out;
+        let sign_out_focused = self.account_focus.sign_out.is_focused(window);
         page(crate::i18n::t_resolved("Account", cx))
             .child(container(
                 crate::i18n::t_resolved("Your account", cx),
@@ -641,17 +749,43 @@ impl ProductPane {
                         .into_any_element(),
                 }),
                 Some(
-                    controls::outline_button(
-                        "account-sign-out",
-                        sign_out_label.text,
-                        !self.account_ui.signing_out,
-                        colors,
-                        Some(Box::new(cx.listener(|this, _, _, cx| {
-                            this.account_ui.confirm_sign_out = true;
-                            cx.notify();
-                        }))),
-                    )
-                    .into_any_element(),
+                    div()
+                        .id("account-sign-out")
+                        .a11y_button(sign_out_label.text)
+                        .a11y_language(sign_out_label.locale)
+                        .a11y_disabled(signing_out)
+                        .h(px(36.))
+                        .px_4()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(if sign_out_focused {
+                            colors.ring
+                        } else {
+                            colors.input
+                        })
+                        .bg(colors.background)
+                        .text_sm()
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .when(signing_out, |view| view.opacity(0.5).cursor_default())
+                        .when(!signing_out, |view| {
+                            view.cursor_pointer()
+                                .hover(|style| style.bg(colors.accent))
+                                .a11y_keyboard_activate(
+                                    &self.account_focus.sign_out,
+                                    cx,
+                                    |this, _, cx| {
+                                        this.account_ui.confirm_sign_out = true;
+                                        cx.notify();
+                                    },
+                                )
+                        })
+                        .child(sign_out_label.text)
+                        .into_any_element(),
                 ),
             ))
             // Another email on this account. Today it grows a small trial.
@@ -715,11 +849,23 @@ impl ProductPane {
     }
 
     /// The sign-out confirmation, drawn over the whole pane.
-    pub(super) fn sign_out_dialog(&self, colors: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn sign_out_dialog(
+        &self,
+        colors: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if !self.account_ui.confirm_sign_out {
             return None;
         }
         let pending = self.account_ui.signing_out;
+        let cancel_focus = self.account_focus.cancel_sign_out.clone();
+        let confirm_focus = self.account_focus.confirm_sign_out.clone();
+        if !cancel_focus.is_focused(window) && !confirm_focus.is_focused(window) {
+            cancel_focus.focus(window, cx);
+        }
+        let cancel_focused = cancel_focus.is_focused(window);
+        let confirm_focused = confirm_focus.is_focused(window);
         let cancel_hover = colors.background.opacity(0.8);
         let confirm_hover = colors.destructive.opacity(0.9);
         let title = crate::i18n::t_resolved("Sign out of Takeaway?", cx);
@@ -789,13 +935,18 @@ impl ProductPane {
                                         .id("sign-out-cancel")
                                         .a11y_button(cancel_label.text)
                                         .a11y_language(cancel_label.locale)
+                                        .a11y_disabled(pending)
                                         .h(px(32.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .rounded(radius::CONTROL)
                                         .border_1()
-                                        .border_color(colors.border)
+                                        .border_color(if cancel_focused {
+                                            colors.ring
+                                        } else {
+                                            colors.border
+                                        })
                                         .bg(colors.background.opacity(0.5))
                                         .text_xs()
                                         .font_weight(crate::ui::theme::MEDIUM)
@@ -803,10 +954,17 @@ impl ProductPane {
                                         .when(!pending, |view| {
                                             view.cursor_pointer()
                                                 .hover(move |style| style.bg(cancel_hover))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.account_ui.confirm_sign_out = false;
-                                                    cx.notify();
-                                                }))
+                                                .a11y_keyboard_activate(
+                                                    &cancel_focus,
+                                                    cx,
+                                                    move |this, window, cx| {
+                                                        this.account_ui.confirm_sign_out = false;
+                                                        this.account_focus
+                                                            .sign_out
+                                                            .focus(window, cx);
+                                                        cx.notify();
+                                                    },
+                                                )
                                         })
                                         .child(cancel_label.text),
                                 )
@@ -815,11 +973,18 @@ impl ProductPane {
                                         .id("sign-out-confirm")
                                         .a11y_button(confirm_label.text)
                                         .a11y_language(confirm_label.locale)
+                                        .a11y_disabled(pending)
                                         .h(px(32.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .rounded(radius::CONTROL)
+                                        .border_1()
+                                        .border_color(if confirm_focused {
+                                            colors.ring
+                                        } else {
+                                            colors.destructive
+                                        })
                                         .bg(colors.destructive)
                                         .text_color(colors.destructive_foreground)
                                         .text_xs()
@@ -828,15 +993,19 @@ impl ProductPane {
                                         .when(!pending, |view| {
                                             view.cursor_pointer()
                                                 .hover(move |style| style.bg(confirm_hover))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.account_ui.signing_out = true;
-                                                    this.account_action(
-                                                        Surface::Account,
-                                                        Action::SignOut,
-                                                        vec![],
-                                                        cx,
-                                                    );
-                                                }))
+                                                .a11y_keyboard_activate(
+                                                    &confirm_focus,
+                                                    cx,
+                                                    |this, _, cx| {
+                                                        this.account_ui.signing_out = true;
+                                                        this.account_action(
+                                                            Surface::Account,
+                                                            Action::SignOut,
+                                                            vec![],
+                                                            cx,
+                                                        );
+                                                    },
+                                                )
                                         })
                                         .child(confirm_label.text),
                                 ),
@@ -845,7 +1014,13 @@ impl ProductPane {
         )
     }
 
-    fn billing(&mut self, account: &Account, colors: &Theme, cx: &mut Context<Self>) -> Div {
+    fn billing(
+        &mut self,
+        account: &Account,
+        colors: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if !account.signed_in() {
             return page(crate::i18n::t_resolved("Billing", cx)).child(container(
                 crate::i18n::t_resolved("Sign in to see your plan", cx),
@@ -865,7 +1040,7 @@ impl ProductPane {
             ));
         }
         page(crate::i18n::t_resolved("Billing", cx))
-            .child(self.plan_card(account, colors, cx))
+            .child(self.plan_card(account, colors, window, cx))
             .when_some(
                 self.plan_usage(account, colors, cx)
                     .filter(|_| show_usage(account.claims.as_ref())),
@@ -875,7 +1050,13 @@ impl ProductPane {
     }
 
     /// The plan the account reports, its state, and the way to the hosted billing page.
-    fn plan_card(&mut self, account: &Account, colors: &Theme, cx: &mut Context<Self>) -> Div {
+    fn plan_card(
+        &mut self,
+        account: &Account,
+        colors: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let claims = account.claims.clone().unwrap_or_default();
         let busy = self.account_ui.busy;
         let now = account::now();
@@ -961,10 +1142,10 @@ impl ProductPane {
         };
         div()
             .child(plan_section(
-                crate::i18n::t_resolved("Your plan", cx),
                 plan_note(&claims, now).map(|note| note.localized(cx)),
                 self.account_ui.plan_info_open,
-                crate::i18n::t_resolved("More about your plan", cx),
+                &self.account_focus.plan_info,
+                window,
                 colors,
                 cx,
             ))
@@ -1006,12 +1187,14 @@ impl ProductPane {
                             .gap_2()
                             .when(checkout, |row| {
                                 let opening = account::opening_plans(cx);
+                                let disabled = busy || opening;
                                 row.child(
                                     pill(
                                         "billing-checkout",
                                         crate::i18n::t_resolved(checkout_label(&claims, opening), cx),
                                         !manage_primary,
                                         false,
+                                        self.account_focus.checkout.is_focused(window),
                                         colors,
                                     )
                                     .flex()
@@ -1025,19 +1208,28 @@ impl ProductPane {
                                             colors.primary_foreground,
                                         ))
                                     })
+                                    .a11y_disabled(disabled)
+                                    .when(disabled, |view| {
+                                        view.opacity(0.5).cursor_default()
+                                    })
                                     // Shares the upgrade flow so every surface shows it opening.
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.account_ui.error = None;
-                                        cx.notify();
-                                        let pane = cx.weak_entity();
-                                        account::open_checkout_then(cx, move |error, cx| {
-                                            let _ = pane.update(cx, |this, cx| {
-                                                this.account_ui.error = Some(error);
+                                    .when(!disabled, |view| {
+                                        view.a11y_keyboard_activate(
+                                            &self.account_focus.checkout,
+                                            cx,
+                                            |this, _, cx| {
+                                                this.account_ui.error = None;
                                                 cx.notify();
-                                            });
-                                        });
-                                    }))
-                                    .when(busy, |view| view.opacity(0.5)),
+                                                let pane = cx.weak_entity();
+                                                account::open_checkout_then(cx, move |error, cx| {
+                                                    let _ = pane.update(cx, |this, cx| {
+                                                        this.account_ui.error = Some(error);
+                                                        cx.notify();
+                                                    });
+                                                });
+                                            },
+                                        )
+                                    }),
                                 )
                             })
                             .when(manage, |row| {
@@ -1047,17 +1239,25 @@ impl ProductPane {
                                         crate::i18n::t_resolved("Manage billing", cx),
                                         manage_primary,
                                         false,
+                                        self.account_focus.manage.is_focused(window),
                                         colors,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.account_action(
-                                            Surface::Account,
-                                            Action::BillingPortal,
-                                            vec![],
+                                    .a11y_disabled(busy)
+                                    .when(busy, |view| view.opacity(0.5).cursor_default())
+                                    .when(!busy, |view| {
+                                        view.a11y_keyboard_activate(
+                                            &self.account_focus.manage,
                                             cx,
+                                            |this, _, cx| {
+                                                this.account_action(
+                                                    Surface::Account,
+                                                    Action::BillingPortal,
+                                                    vec![],
+                                                    cx,
+                                                )
+                                            },
                                         )
-                                    }))
-                                    .when(busy, |view| view.opacity(0.5)),
+                                    }),
                                 )
                             })
                             .when(claims.team_id.is_some(), |row| {
@@ -1067,23 +1267,30 @@ impl ProductPane {
                                         crate::i18n::t_resolved("Manage team", cx),
                                         !checkout,
                                         false,
+                                        self.account_focus.team.is_focused(window),
                                         colors,
                                     )
-                                    .on_click(|_, _, cx| {
-                                        if let Some(url) = cx
-                                            .try_global::<crate::application_services::PlatformAccount>(
-                                            )
-                                            .and_then(|account| account.platform.team_url().ok())
-                                        {
-                                            cx.open_url(url.as_str());
-                                        }
-                                    }),
+                                    .a11y_keyboard_activate(
+                                        &self.account_focus.team,
+                                        cx,
+                                        |_, _, cx| {
+                                            if let Some(url) = cx
+                                                .try_global::<crate::application_services::PlatformAccount>(
+                                                )
+                                                .and_then(|account| account.platform.team_url().ok())
+                                            {
+                                                cx.open_url(url.as_str());
+                                            }
+                                        },
+                                    ),
                                 )
                             })
                             .child({
                                 let refresh = crate::i18n::t_resolved("Refresh plan", cx);
                                 let tip_colors = *colors;
                                 let refresh_hover = colors.muted;
+                                let refresh_focused =
+                                    self.account_focus.refresh.is_focused(window);
                                 div()
                                     .id("billing-refresh")
                                     .a11y_button(refresh.text)
@@ -1095,26 +1302,39 @@ impl ProductPane {
                                     .justify_center()
                                     .rounded(radius::CONTROL)
                                     .border_1()
-                                    .border_color(colors.input)
-                                    .bg(colors.background)
-                                    .cursor_pointer()
-                                    .hover(move |style| style.bg(refresh_hover))
-                                    .when(busy, |view| view.opacity(0.5))
-                                    .tooltip(move |_, cx| {
-                                        cx.new(|_| RefreshTip {
-                                            text: refresh.text.into(),
-                                            colors: tip_colors,
-                                        })
-                                        .into()
+                                    .border_color(if refresh_focused {
+                                        colors.ring
+                                    } else {
+                                        colors.input
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.account_action(
-                                            Surface::Account,
-                                            Action::RefreshAccount,
-                                            vec![],
-                                            cx,
-                                        )
-                                    }))
+                                    .bg(colors.background)
+                                    .a11y_disabled(busy)
+                                    .when(busy, |view| {
+                                        view.opacity(0.5).cursor_default()
+                                    })
+                                    .when(!busy, |view| {
+                                        view.cursor_pointer()
+                                            .hover(move |style| style.bg(refresh_hover))
+                                            .tooltip(move |_, cx| {
+                                                cx.new(|_| RefreshTip {
+                                                    text: refresh.text.into(),
+                                                    colors: tip_colors,
+                                                })
+                                                .into()
+                                            })
+                                            .a11y_keyboard_activate(
+                                                &self.account_focus.refresh,
+                                                cx,
+                                                |this, _, cx| {
+                                                    this.account_action(
+                                                        Surface::Account,
+                                                        Action::RefreshAccount,
+                                                        vec![],
+                                                        cx,
+                                                    )
+                                                },
+                                            )
+                                    })
                                     .child(controls::icon(
                                         "product/RefreshIcon.svg",
                                         14.,
@@ -1272,6 +1492,18 @@ mod tests {
     }
 
     #[test]
+    fn account_actions_do_not_overlap() {
+        let mut ui = super::AccountUi::default();
+        assert!(ui.begin_action());
+        assert!(!ui.begin_action(), "a second action is refused while busy");
+        ui.busy = false;
+        assert!(
+            ui.begin_action(),
+            "the slot frees after the action finishes"
+        );
+    }
+
+    #[test]
     fn billing_shows_one_trial_limit_and_the_right_buttons() {
         use super::{account::Claims, billing_buttons, trial_hours_line};
         let hours = |left: f64, total: f64| Claims {
@@ -1307,6 +1539,21 @@ mod tests {
             ..trial.clone()
         };
         assert_eq!(trial_hours_line(&unknown, "en"), None);
+        // A partial allowance payload is unknown, not exhausted.
+        let missing_remaining = Claims {
+            remaining: Default::default(),
+            ..trial.clone()
+        };
+        assert_eq!(trial_hours_line(&missing_remaining, "en"), None);
+        // An explicit zero is exhausted even without a limit.
+        let spent_without_limit = Claims {
+            limits: Default::default(),
+            ..spent.clone()
+        };
+        assert_eq!(
+            trial_hours_line(&spent_without_limit, "en").as_deref(),
+            Some("Free hours used up")
+        );
         let paid = Claims {
             plan: "light".into(),
             status: "active".into(),

@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use desktop_runtime::{CancellationToken, Result, ServiceError};
 use gpui::{
-    Context, Div, Entity, FontWeight, Render, SharedString, Stateful, Subscription, Window, div,
-    prelude::*, px,
+    Context, Div, Entity, FocusHandle, FontWeight, Render, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use takeaway_db_execute::TransactionStatement;
@@ -453,6 +453,14 @@ pub(super) fn provider_logo(info: &ProviderInfo, size: f32, colors: &Theme) -> g
         .into_any_element()
 }
 
+fn focus_border(focused: bool, colors: &Theme) -> gpui::Hsla {
+    if focused {
+        colors.ring
+    } else {
+        colors.background.opacity(0.)
+    }
+}
+
 fn catalog(kind: ProviderKind) -> &'static [ProviderInfo] {
     match kind {
         ProviderKind::Stt => provider_catalog::STT,
@@ -549,6 +557,13 @@ pub struct ProviderView {
     own_keys: bool,
     /// The hosted-plan explanation is secondary; it opens on the info button.
     hosted_info_open: bool,
+    hosted_info_focus: FocusHandle,
+    on_device_focus: FocusHandle,
+    own_keys_focus: FocusHandle,
+    hide_keys_focus: FocusHandle,
+    retry_focus: FocusHandle,
+    /// The last settings load failed; the status row offers Retry.
+    load_failed: bool,
     model_menu: bool,
     manual_model: bool,
     effort_menu: bool,
@@ -649,6 +664,12 @@ impl ProviderView {
             menu: false,
             own_keys: false,
             hosted_info_open: false,
+            hosted_info_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            on_device_focus: cx.focus_handle().tab_stop(true).tab_index(1),
+            own_keys_focus: cx.focus_handle().tab_stop(true).tab_index(2),
+            hide_keys_focus: cx.focus_handle().tab_stop(true).tab_index(3),
+            retry_focus: cx.focus_handle().tab_stop(true).tab_index(4),
+            load_failed: false,
             model_menu: false,
             manual_model: false,
             effort_menu: false,
@@ -772,6 +793,7 @@ impl ProviderView {
             return;
         }
         self.operation = Some(Operation::Loading);
+        self.load_failed = false;
         self.on_device_loading = true;
         let generation = self.generation;
         let runtime = self.services.runtime.clone();
@@ -816,6 +838,7 @@ impl ProviderView {
                         let choice_dirty =
                             this.dirty_choice || this.model.read(cx).buffer.marked.is_some();
                         this.snapshot = Some(snapshot);
+                        this.load_failed = false;
                         match restore {
                             ReloadRestore::None => {}
                             ReloadRestore::All => {
@@ -850,7 +873,10 @@ impl ProviderView {
                             }
                         }
                     }
-                    Err(error) => this.status = error.to_string(),
+                    Err(error) => {
+                        this.status = error.to_string();
+                        this.load_failed = true;
+                    }
                 }
                 this.drain_pending_work(cx);
                 cx.notify();
@@ -2011,6 +2037,11 @@ impl Render for ProviderView {
         let hosted = provider == "takeaway";
         let hosted_info_open = hosted && self.hosted_info_open;
         let hosted_info_label = crate::i18n::t_resolved("More about Takeaway", cx);
+        let hosted_info_focused = self.hosted_info_focus.is_focused(window);
+        let on_device_focused = self.on_device_focus.is_focused(window);
+        let own_keys_focused = self.own_keys_focus.is_focused(window);
+        let hide_keys_focused = self.hide_keys_focus.is_focused(window);
+        let retry_focused = self.retry_focus.is_focused(window);
         let heading = |text: &'static str| {
             div()
                 .text_base()
@@ -2042,11 +2073,19 @@ impl Render for ProviderView {
                                         .aria_expanded(hosted_info_open)
                                         .flex_none()
                                         .cursor_pointer()
+                                        .rounded(radius::SM)
+                                        .border_1()
+                                        .border_color(focus_border(hosted_info_focused, &colors))
+                                        .p(px(2.))
                                         .opacity(if hosted_info_open { 1. } else { 0.7 })
                                         .hover(|style| style.opacity(1.))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_hosted_info(cx);
-                                        }))
+                                        .a11y_keyboard_activate(
+                                            &self.hosted_info_focus,
+                                            cx,
+                                            |this, _, cx| {
+                                                this.toggle_hosted_info(cx);
+                                            },
+                                        )
                                         .child(controls::icon(
                                             "InfoIcon.svg",
                                             14.,
@@ -2167,9 +2206,18 @@ impl Render for ProviderView {
                                 .text_sm()
                                 .text_color(colors.primary)
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_on_device_choices(cx);
-                                }))
+                                .rounded(radius::SM)
+                                .border_1()
+                                .border_color(focus_border(on_device_focused, &colors))
+                                .px_1()
+                                .py(px(2.))
+                                .a11y_keyboard_activate(
+                                    &self.on_device_focus,
+                                    cx,
+                                    |this, _, cx| {
+                                        this.open_on_device_choices(cx);
+                                    },
+                                )
                                 .child(crate::i18n::t("Use on-device", cx)),
                         )
                         .child(
@@ -2179,9 +2227,18 @@ impl Render for ProviderView {
                                 .text_sm()
                                 .text_color(colors.primary)
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_own_key_setup(cx);
-                                }))
+                                .rounded(radius::SM)
+                                .border_1()
+                                .border_color(focus_border(own_keys_focused, &colors))
+                                .px_1()
+                                .py(px(2.))
+                                .a11y_keyboard_activate(
+                                    &self.own_keys_focus,
+                                    cx,
+                                    |this, _, cx| {
+                                        this.show_own_key_setup(cx);
+                                    },
+                                )
                                 .child(crate::i18n::t("Use your own key", cx)),
                         ),
                 )
@@ -2212,11 +2269,20 @@ impl Render for ProviderView {
                                                 .text_sm()
                                                 .text_color(colors.muted_foreground)
                                                 .cursor_pointer()
+                                                .rounded(radius::SM)
+                                                .border_1()
+                                                .border_color(focus_border(hide_keys_focused, &colors))
+                                                .px_1()
+                                                .py(px(2.))
                                                 .hover(|style| style.text_color(colors.foreground))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.own_keys = false;
-                                                    cx.notify();
-                                                }))
+                                                .a11y_keyboard_activate(
+                                                    &self.hide_keys_focus,
+                                                    cx,
+                                                    |this, _, cx| {
+                                                        this.own_keys = false;
+                                                        cx.notify();
+                                                    },
+                                                )
                                                 .child(crate::i18n::t("Hide", cx)),
                                         )
                                     }),
@@ -2250,7 +2316,60 @@ impl Render for ProviderView {
                             ),
                     )
                     .when(!self.status.is_empty(), |view| {
-                        view.child(controls::description(self.status.clone(), &colors))
+                        let retry = crate::i18n::t_resolved("Retry", cx);
+                        view.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .id("provider-status")
+                                        .a11y_status(self.status.clone(), self.load_failed)
+                                        .text_xs()
+                                        .line_height(px(16.))
+                                        .text_color(if self.load_failed {
+                                            colors.destructive
+                                        } else {
+                                            colors.muted_foreground
+                                        })
+                                        .child(self.status.clone()),
+                                )
+                                .when(self.load_failed, |row| {
+                                    row.child(
+                                        div()
+                                            .id("providers-retry")
+                                            .a11y_button(retry.text)
+                                            .a11y_language(retry.locale)
+                                            .h(px(28.))
+                                            .px_3()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(radius::CONTROL)
+                                            .border_1()
+                                            .border_color(if retry_focused {
+                                                colors.ring
+                                            } else {
+                                                colors.input
+                                            })
+                                            .bg(colors.background)
+                                            .text_xs()
+                                            .font_weight(crate::ui::theme::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(colors.accent))
+                                            .a11y_keyboard_activate(
+                                                &self.retry_focus,
+                                                cx,
+                                                |this, _, cx| {
+                                                    this.reload(ReloadRestore::All, cx);
+                                                },
+                                            )
+                                            .child(retry.text),
+                                    )
+                                }),
+                        )
                     })
                     .children(cards.into_iter().map(|info| self.card(info, &colors, cx)))
                     .when(empty, |view| {

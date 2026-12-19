@@ -391,6 +391,10 @@ impl Render for FloatingBar {
         // The indicator is state, not a control: it answers "is it listening?" while the pause
         // button beside it stays an explicit, discoverable action.
         let listening = div()
+            .id("floating-listening")
+            .when_some(live.warning.clone(), |indicator, warning| {
+                indicator.a11y_status(warning, true)
+            })
             .w(px(LISTENING_WIDTH))
             .h(px(ICON_SIZE))
             .flex()
@@ -608,6 +612,34 @@ mod tests {
         assert_eq!(container_size(false, true), size(px(108.), px(67.)));
         assert_eq!(container_size(false, false), size(px(118.), px(67.)));
         assert_eq!(container_size(true, true), size(px(368.), px(459.)));
+    }
+
+    #[test]
+    fn floating_bar_exposes_capture_warning_as_live_status() {
+        use gpui::Role;
+
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            container_size(false, false),
+            |cx| cx.set_global(crate::i18n::LocaleState::default()),
+            |_, cx| {
+                let live = LiveState::install(cx);
+                let mut meeting = LiveMeeting::new(
+                    SessionId("live-warning".into()),
+                    super::super::live::SessionMode::Active,
+                );
+                meeting.warning = Some("Microphone unavailable".into());
+                live.update(cx, |state, cx| state.set(Some(meeting), cx));
+                FloatingBar::new(live, cx)
+            },
+        );
+
+        let tree = window.draw_tree();
+        let outline = tree.outline();
+        assert!(
+            tree.try_find(Role::Alert, "Microphone unavailable")
+                .is_some(),
+            "the warning indicator is announced as a live status:\n{outline}"
+        );
     }
 
     #[test]
