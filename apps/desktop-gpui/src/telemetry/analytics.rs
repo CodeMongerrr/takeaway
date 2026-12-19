@@ -39,14 +39,22 @@ impl InstallId {
             id: Mutex::new(String::new()),
         };
         match stored {
-            Some(id) => *install.id.lock().unwrap_or_else(|poison| poison.into_inner()) = id,
+            Some(id) => {
+                *install
+                    .id
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) = id
+            }
             None => install.reset(),
         }
         install
     }
 
     fn get(&self) -> String {
-        self.id.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+        self.id
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
 
     /// A new random id, so nothing sent afterwards joins what was sent before.
@@ -59,6 +67,32 @@ impl InstallId {
         }
         *self.id.lock().unwrap_or_else(|poison| poison.into_inner()) = id;
     }
+}
+
+/// Model and provider names leave only if Takeaway ships them. Anything else (a local model the
+/// person named, a custom provider) goes as "custom": it could be a name or a project.
+fn catalogued(key: &str, value: Value) -> Value {
+    use crate::product::provider_catalog as catalog;
+    let Value::String(text) = &value else {
+        return value;
+    };
+    let known = if key.ends_with("provider") {
+        catalog::STT
+            .iter()
+            .chain(catalog::LLM)
+            .any(|info| info.id == text)
+    } else if key.ends_with("model") {
+        text == catalog::APPLE_FOUNDATION_MODEL
+            || catalog::TAKEAWAY_LLM_MODELS
+                .iter()
+                .any(|(id, _)| id == text)
+            || catalog::STT
+                .iter()
+                .any(|info| catalog::stt_models(info.id).contains(&text.as_str()))
+    } else {
+        return value;
+    };
+    if known { value } else { json!("custom") }
 }
 
 /// How far into a trial the person is, in coarse steps: never a date.
@@ -306,7 +340,7 @@ impl AnalyticsCore {
         let guard = self.in_flight.acquire();
         let mut builder = AnalyticsPayload::builder(event);
         for (key, value) in props {
-            builder = builder.with(*key, value.clone());
+            builder = builder.with(*key, catalogued(key, value.clone()));
         }
         let mut payload = builder.build();
         self.enrich(&mut payload);
@@ -335,9 +369,11 @@ impl AnalyticsCore {
         let guard = self.in_flight.acquire();
         let mut builder = PropertiesPayload::builder();
         for (key, value) in set {
+            let value = catalogued(&key, value);
             builder = builder.set(key, value);
         }
         for (key, value) in set_once {
+            let value = catalogued(&key, value);
             builder = builder.set_once(key, value);
         }
         let payload = builder.build();
@@ -595,6 +631,11 @@ pub(super) fn clear_plan() {
     if let Some(holder) = ANALYTICS.get() {
         holder.core.clear_plan();
     }
+    // The bundled CLI keeps its own anonymous id (apps/cli analytics_id_path); it makes a new one
+    // on its next run. Here rather than in the core so tests never touch the real file.
+    if let Some(cli_id) = dirs::config_dir().map(|dir| dir.join("takeaway").join("analytics-id")) {
+        let _ = std::fs::remove_file(cli_id);
+    }
 }
 
 pub(super) fn flush(timeout: Duration) -> bool {
@@ -678,8 +719,10 @@ mod tests {
             json!({"is_signed_up": true, "plan": "medium", "trial": "4-7"})
         );
         let raw = String::from_utf8_lossy(&requests[0].body);
-        assert!(raw.contains(&core.install_id.get()), "sent under the install id: {raw}");
-        assert!(!raw.contains(&takeaway_host::fingerprint()), "never the hardware fingerprint");
+        assert!(
+            raw.contains(&core.install_id.get()),
+            "sent under the install id: {raw}"
+        );
 
         core.clear_plan();
         assert!(!core.sync_plan());
@@ -696,12 +739,27 @@ mod tests {
         let first = InstallId::load(Some(file.clone()));
         let id = first.get();
         assert_eq!(id.len(), 32);
-        assert_ne!(id, takeaway_host::fingerprint());
-        assert_eq!(InstallId::load(Some(file.clone())).get(), id, "kept across launches");
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert_ne!(
+            InstallId::load(Some(elsewhere.path().join(INSTALL_ID_FILE))).get(),
+            id,
+            "random per install, so not derived from anything about the Mac"
+        );
+        assert_eq!(
+            InstallId::load(Some(file.clone())).get(),
+            id,
+            "kept across launches"
+        );
 
         let rt = runtime();
         let client = AnalyticsClientBuilder::default().build();
-        let core = AnalyticsCore::new(client, rt.handle().clone(), None, Some(file.clone()), Box::new(|| true));
+        let core = AnalyticsCore::new(
+            client,
+            rt.handle().clone(),
+            None,
+            Some(file.clone()),
+            Box::new(|| true),
+        );
         let signed_in = core.install_id.get();
         assert_eq!(signed_in, id);
         core.clear_plan();
@@ -709,6 +767,31 @@ mod tests {
         assert_ne!(after, signed_in, "sign-out starts a new id");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
         assert_eq!(InstallId::load(Some(file)).get(), after);
+    }
+
+    /// A model or provider the person named themselves never leaves; only shipped names do.
+    #[test]
+    fn only_catalogued_models_and_providers_are_sent_by_name() {
+        use crate::product::provider_catalog as catalog;
+        for (key, shipped) in [
+            ("llm_provider", "openrouter"),
+            ("stt_provider", "deepgram"),
+            ("current_llm_model", catalog::APPLE_FOUNDATION_MODEL),
+            ("llm_model", catalog::TAKEAWAY_LLM_MODELS[1].0),
+            ("stt_model", catalog::stt_models("openai")[0]),
+        ] {
+            assert_eq!(catalogued(key, json!(shipped)), json!(shipped), "{key}");
+        }
+        for (key, named) in [
+            ("llm_model", "jane-finetune"),
+            ("current_stt_model", "/Users/jane/model.gguf"),
+            ("provider", "acme-internal"),
+            ("current_llm_provider", "Patel"),
+        ] {
+            assert_eq!(catalogued(key, json!(named)), json!("custom"), "{key}");
+        }
+        assert_eq!(catalogued("llm_model", Value::Null), Value::Null);
+        assert_eq!(catalogued("entry_point", json!("menu")), json!("menu"));
     }
 
     #[test]

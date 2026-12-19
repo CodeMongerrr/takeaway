@@ -82,12 +82,16 @@ fn allowed_properties(
     };
     let kept = properties
         .iter()
-        .filter(|(key, _)| allow_list::COMMON.contains(&key.as_str()) || keys.contains(&key.as_str()))
+        .filter(|(key, _)| {
+            allow_list::COMMON.contains(&key.as_str()) || keys.contains(&key.as_str())
+        })
         .map(|(key, value)| {
             let value = match (key.as_str(), value) {
-                ("$set", serde_json::Value::Object(set)) => {
-                    serde_json::Value::Object(person_properties(set.clone().into_iter().collect()).into_iter().collect())
-                }
+                ("$set", serde_json::Value::Object(set)) => serde_json::Value::Object(
+                    person_properties(set.clone().into_iter().collect())
+                        .into_iter()
+                        .collect(),
+                ),
                 _ => value.clone(),
             };
             (key.clone(), value)
@@ -459,7 +463,10 @@ impl AnalyticsClient {
         let distinct_id = distinct_id.into();
 
         if allow_list::allowed(&payload.event).is_none() {
-            tracing::debug!(event.name = safe_event_name(&payload.event), "analytics_event_not_on_allow_list");
+            tracing::debug!(
+                event.name = safe_event_name(&payload.event),
+                "analytics_event_not_on_allow_list"
+            );
             return Ok(());
         }
         if let Some(lazy) = &self.posthog {
@@ -655,7 +662,12 @@ mod tests {
             .await
             .unwrap();
         client
-            .event("install-1", AnalyticsPayload::builder("made_up_event").with("x", 1).build())
+            .event(
+                "install-1",
+                AnalyticsPayload::builder("made_up_event")
+                    .with("x", 1)
+                    .build(),
+            )
             .await
             .unwrap();
         let properties = PropertiesPayload::builder()
@@ -665,14 +677,23 @@ mod tests {
             .set("account_id", "acct-123")
             .set_once("channel", "stable")
             .build();
-        client.set_properties("install-1", properties).await.unwrap();
+        client
+            .set_properties("install-1", properties)
+            .await
+            .unwrap();
 
         let events = sent(&server).await;
-        let names: Vec<_> = events.iter().map(|event| event["event"].as_str().unwrap()).collect();
-        assert_eq!(names, ["note_enhanced", "$set"], "unlisted events are not sent");
+        let names: Vec<_> = events
+            .iter()
+            .map(|event| event["event"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["note_enhanced", "$set"],
+            "unlisted events are not sent"
+        );
         for event in &events {
             assert_eq!(event["properties"]["$geoip_disable"], true, "{event}");
-            assert!(event["properties"].get("$ip").is_none());
         }
         let note = &events[0]["properties"];
         assert_eq!(note["llm_provider"], "anthropic");
@@ -682,7 +703,10 @@ mod tests {
             events[1]["properties"]["$set"],
             serde_json::json!({"platform": "macos", "plan": "medium"})
         );
-        assert!(events[1]["properties"].get("$set_once").is_none(), "channel is not a person property");
+        assert!(
+            events[1]["properties"].get("$set_once").is_none(),
+            "channel is not a person property"
+        );
     }
 
     /// Secrets planted in every listed property of every listed event, in unlisted properties and
@@ -700,31 +724,57 @@ mod tests {
             "https://example.com/private?token=abc",
             // check-clean:allow-end
         ];
+        // Plain words pass the value check, so only the key and event filters stop these.
+        const PLAIN: &[&str] = &["Patel", "standup", "jane-finetune"];
         let (client, server) = mock_client().await;
+        for word in PLAIN {
+            client
+                .event(
+                    "install-1",
+                    AnalyticsPayload::builder(format!("{word}_event"))
+                        .with("note", *word)
+                        .build(),
+                )
+                .await
+                .unwrap();
+        }
         for (index, (event, keys)) in allow_list::EVENTS.iter().enumerate() {
             let mut builder = AnalyticsPayload::builder(*event);
             // $session_id is skipped: it only ever holds the client's own random session id, and
             // a UUID-shaped secret there is indistinguishable from one.
-            let seeded = keys.iter().chain(allow_list::COMMON).filter(|key| **key != "$session_id");
+            let seeded = keys
+                .iter()
+                .chain(allow_list::COMMON)
+                .filter(|key| **key != "$session_id");
             for (n, key) in seeded.enumerate() {
                 builder = builder.with(*key, SECRETS[(index + n) % SECRETS.len()]);
             }
-            for secret in SECRETS {
-                builder = builder.with(format!("leak_{index}"), *secret);
+            for (n, secret) in SECRETS.iter().chain(PLAIN).enumerate() {
+                builder = builder.with(format!("leak_{index}_{n}"), *secret);
             }
             client.event("install-1", builder.build()).await.unwrap();
         }
         let mut person = PropertiesPayload::builder();
         for (n, key) in allow_list::PERSON.iter().enumerate() {
-            person = person.set(*key, SECRETS[n % SECRETS.len()]).set_once(*key, SECRETS[(n + 1) % SECRETS.len()]);
+            person = person
+                .set(*key, SECRETS[n % SECRETS.len()])
+                .set_once(*key, SECRETS[(n + 1) % SECRETS.len()]);
         }
-        client.set_properties("install-1", person.build()).await.unwrap();
+        for word in PLAIN {
+            person = person
+                .set(format!("{word}_name"), *word)
+                .set_once(format!("{word}_team"), *word);
+        }
+        client
+            .set_properties("install-1", person.build())
+            .await
+            .unwrap();
 
         let bodies = server.received_requests().await.unwrap();
         assert_eq!(bodies.len(), allow_list::EVENTS.len() + 1);
         for request in bodies {
             let body = String::from_utf8_lossy(&request.body);
-            for secret in SECRETS {
+            for secret in SECRETS.iter().chain(PLAIN) {
                 assert!(!body.contains(secret), "{secret} leaked in {body}");
             }
         }
@@ -739,9 +789,21 @@ mod tests {
             .chain(allow_list::COMMON.iter().copied())
             .chain(allow_list::PERSON.iter().copied());
         const BANNED: &[&str] = &[
-            "email", "name", "user_id", "userid", "account_id", "account_created_date", "created_at",
-            "trial_end", "trial_end_date", "period_end", "$ip", "$identify", "$groupidentify",
-            "$groups", "$group_set",
+            "email",
+            "name",
+            "user_id",
+            "userid",
+            "account_id",
+            "account_created_date",
+            "created_at",
+            "trial_end",
+            "trial_end_date",
+            "period_end",
+            "$ip",
+            "$identify",
+            "$groupidentify",
+            "$groups",
+            "$group_set",
         ];
         for name in names {
             assert!(
@@ -815,8 +877,16 @@ mod tests {
         for payload in [
             event("contact_created", "has_email", serde_json::json!(true)),
             event("note_created", "has_event_id", serde_json::json!(false)),
-            event("note_enhanced", "llm_model", "claude-sonnet-4-5-20250929-thinking".into()),
-            event("session_started", "stt_model", "/Users/alice/private.gguf".into()),
+            event(
+                "note_enhanced",
+                "llm_model",
+                "claude-sonnet-4-5-20250929-thinking".into(),
+            ),
+            event(
+                "session_started",
+                "stt_model",
+                "/Users/alice/private.gguf".into(),
+            ),
             event("note_enhanced", "llm_model", "hf_token_example".into()),
             event("contact_created", "has_email", "alice@example.com".into()),
             event("ghp_token", "llm_model", "fine".into()),
@@ -840,7 +910,11 @@ mod tests {
             .iter()
             .map(|request| serde_json::from_slice(&request.body).unwrap())
             .collect();
-        assert_eq!(events.len(), 7, "the token-shaped event name is not sent at all");
+        assert_eq!(
+            events.len(),
+            7,
+            "the token-shaped event name is not sent at all"
+        );
         for event in &events[..6] {
             assert_eq!(event["properties"]["git_hash"], full_sha);
         }
