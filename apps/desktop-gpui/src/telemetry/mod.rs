@@ -404,7 +404,15 @@ pub fn track_first_open_if_needed() {
 
 /// Signed out: usage continues under a new random install id.
 pub fn clear_plan() {
+    #[cfg(test)]
+    CLEAR_PLAN_CALLS.with(|calls| calls.set(calls.get() + 1));
     analytics::clear_plan();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Resets of the usage id on this thread, for tests of the paths that must reset it.
+    pub(crate) static CLEAR_PLAN_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub fn flush(timeout: Duration) -> bool {
@@ -606,7 +614,11 @@ mod allow_list_tests {
         let mut checked = 0;
         while let Some(path) = files.pop() {
             if path.is_dir() {
-                files.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+                files.extend(
+                    std::fs::read_dir(&path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
                 continue;
             }
             if path.extension().is_none_or(|ext| ext != "rs") {
@@ -616,20 +628,34 @@ mod allow_list_tests {
             for (start, _) in text.match_indices("telemetry::track(") {
                 let call = &text[start + "telemetry::track(".len()..];
                 let call = &call[..call.find(");").unwrap_or(call.len()).min(1500)];
-                let Some(name) = call.trim_start().strip_prefix('"').and_then(|rest| rest.split('"').next()) else {
+                let Some(name) = call
+                    .trim_start()
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.split('"').next())
+                else {
                     continue;
                 };
-                let keys = listed(name).unwrap_or_else(|| panic!("{name} in {} is not on the allow-list", path.display()));
+                let keys = listed(name).unwrap_or_else(|| {
+                    panic!("{name} in {} is not on the allow-list", path.display())
+                });
                 for pair in call.split("(\"").skip(1) {
                     let key = pair.split('"').next().unwrap();
-                    assert!(keys.contains(&key), "{name}.{key} in {} is not on the allow-list", path.display());
+                    assert!(
+                        keys.contains(&key),
+                        "{name}.{key} in {} is not on the allow-list",
+                        path.display()
+                    );
                 }
                 checked += 1;
             }
         }
         assert!(checked > 50, "only {checked} track calls were found");
         // The two built from variables.
-        for step in ["onboarding_step_viewed", "onboarding_step_completed", "onboarding_step_skipped"] {
+        for step in [
+            "onboarding_step_viewed",
+            "onboarding_step_completed",
+            "onboarding_step_skipped",
+        ] {
             assert_eq!(listed(step), Some(&["step", "platform"][..]));
         }
         assert_eq!(listed("settings_changed").map(<[_]>::len), Some(12));

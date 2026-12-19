@@ -560,10 +560,7 @@ impl ProductPane {
                                 true,
                                 colors,
                                 Some(Box::new(move |_, _, cx: &mut gpui::App| {
-                                    // Usage after this starts under a new anonymous id, even if
-                                    // the deletion finishes in the browser while still signed in.
-                                    crate::telemetry::clear_plan();
-                                    cx.open_url(url.as_str())
+                                    delete_account(url.as_str(), cx)
                                 })),
                             )
                             .into_any_element(),
@@ -1051,9 +1048,24 @@ impl ProductPane {
     }
 }
 
+/// Delete account: usage after this starts under a new anonymous id, even if the deletion
+/// finishes in the browser while the app is still signed in.
+fn delete_account(url: &str, cx: &mut gpui::App) {
+    crate::telemetry::clear_plan();
+    cx.open_url(url);
+}
+
 #[cfg(test)]
 mod tests {
     use super::amount;
+
+    #[gpui::test]
+    fn delete_account_starts_a_new_usage_id(cx: &mut gpui::TestAppContext) {
+        let calls = || crate::telemetry::CLEAR_PLAN_CALLS.with(|calls| calls.get());
+        let before = calls();
+        cx.update(|cx| super::delete_account("https://example.com/delete", cx));
+        assert_eq!(calls(), before + 1);
+    }
 
     #[test]
     fn allowance_amounts_read_as_time_or_counts() {
