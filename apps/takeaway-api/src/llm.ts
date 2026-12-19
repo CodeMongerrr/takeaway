@@ -165,7 +165,7 @@ export async function generate(
       waiting: true,
       messages: body.messages as unknown[],
       system: body.system,
-      // The brief's own budget, whichever route it goes by.
+      // The brief's own budget: Platform's registry caps it too, where it has the entry.
       maxTokens: outputBudget(featureOf(req), body),
       tools: body.tools as unknown[] | undefined,
       toolChoice: body.tool_choice,
@@ -180,13 +180,6 @@ export async function generate(
       await new Promise((done) => setTimeout(done, wait));
       answer = await ask(featureOf(req));
     }
-    // A Platform without the brief's route yet (production until launch): as a summary.
-    if (
-      !answer.ok &&
-      answer.reason === "no_route" &&
-      featureOf(req) === "meeting_brief"
-    )
-      answer = await ask("meeting_summary");
   } catch (e) {
     // A missing method means an older Platform. Platform failing to answer at all is an outage,
     // which this deployment's own key covers when it has one.
