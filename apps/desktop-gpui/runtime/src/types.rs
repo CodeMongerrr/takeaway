@@ -67,6 +67,9 @@ pub enum TranscriptionErrorKind {
     RateLimited,
     /// No model route serves transcription right now.
     NoRoute,
+    /// The server won't take this request as sent, such as a fourth free re-run: trying the same
+    /// again won't change its answer.
+    BadRequest,
     Other,
 }
 
@@ -106,6 +109,7 @@ mod transcription_error_tests {
             (TranscriptionErrorKind::ProviderDown, "provider_down"),
             (TranscriptionErrorKind::RateLimited, "rate_limited"),
             (TranscriptionErrorKind::NoRoute, "no_route"),
+            (TranscriptionErrorKind::BadRequest, "bad_request"),
             (TranscriptionErrorKind::Other, "other"),
         ];
         for (kind, name) in names {
@@ -122,10 +126,7 @@ mod transcription_error_tests {
         .unwrap();
         for listed in contract["errors"].as_array().unwrap() {
             let kind = listed["kind"].as_str().unwrap();
-            // bad_request is the server's own fault or a client bug: nothing to act on but show it.
-            if kind != "bad_request" {
-                assert!(names.iter().any(|(_, name)| *name == kind), "{kind}");
-            }
+            assert!(names.iter().any(|(_, name)| *name == kind), "{kind}");
         }
     }
 

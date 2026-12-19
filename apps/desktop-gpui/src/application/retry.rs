@@ -157,10 +157,12 @@ impl Tries {
                         ) => {
                             failing.busy_since.get_or_insert(now);
                         }
-                        // A format or length the service refuses won't change by trying again.
+                        // A format, length or request the service refuses won't change by trying
+                        // again, so the note says why on the first pass.
                         Some(
                             TranscriptionErrorKind::RejectedFormat
-                            | TranscriptionErrorKind::TooLong,
+                            | TranscriptionErrorKind::TooLong
+                            | TranscriptionErrorKind::BadRequest,
                         ) => failing.tries = MAX_TRIES,
                         _ => failing.tries += 1,
                     }
@@ -479,6 +481,25 @@ mod tests {
         assert!(waiting.retry(&session));
         assert_eq!(waiting.gave_up_on(&session), None);
         assert!(!waiting.retry(&session));
+    }
+
+    #[test]
+    fn the_free_rerun_ceiling_says_why_on_the_first_pass() {
+        // The Worker's 410 for a fourth free re-run (kind bad_request), as the hosted path types it.
+        let ceiling = crate::meeting::hosted::transcription_failure(
+            takeaway_listener2_core::Error::from(takeaway_listener2_core::BatchFailure::Rejected {
+                provider: "takeaway".into(),
+                message: "This recording can't be transcribed again for free. Retranscribe runs it again.".into(),
+                kind: speech_client::TranscriptionErrorKind::BadRequest,
+            }),
+        );
+        let mut tries = Tries::default();
+        let now = std::time::Instant::now();
+        tries.record(&[report("s", Err(ceiling))], now);
+        assert_eq!(
+            tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
+            Some("This recording can't be transcribed again for free. Retranscribe runs it again.")
+        );
     }
 
     #[test]

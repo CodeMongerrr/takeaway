@@ -39,7 +39,8 @@ pub(crate) fn transcription_failure(error: takeaway_listener2_core::Error) -> Se
         Wire::ProviderDown => Kind::ProviderDown,
         Wire::RateLimited => Kind::RateLimited,
         Wire::NoRoute => Kind::NoRoute,
-        Wire::BadRequest | Wire::Other => Kind::Other,
+        Wire::BadRequest => Kind::BadRequest,
+        Wire::Other => Kind::Other,
     };
     ServiceError::Transcription {
         kind,
