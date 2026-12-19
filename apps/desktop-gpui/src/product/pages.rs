@@ -1799,6 +1799,30 @@ impl PreferencesView {
                         .collect::<Vec<_>>(),
                     ),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(controls::section_title(
+                        i18n::t_resolved("Recording and sharing", cx).text,
+                    ))
+                    .child(controls::description(
+                        format!(
+                            "{} {} {}",
+                            i18n::t(
+                                "Takeaway keeps your notes, transcripts and recordings on this Mac.",
+                                cx,
+                            ),
+                            i18n::t(crate::product::account::HOSTED_AUDIO_COPY, cx),
+                            i18n::t(
+                                "Locked notes are hidden from chat, search, CLI, MCP, and webhooks; a connected app or webhook only receives what you send it.",
+                                cx,
+                            ),
+                        ),
+                        &colors,
+                    )),
+            )
             .child(self.report_a_problem(&colors, cx))
             .into_any_element()
     }

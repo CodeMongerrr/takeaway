@@ -54,6 +54,13 @@ pub trait Accessible: StatefulInteractiveElement {
         self.role(Role::Link).aria_label(label)
     }
 
+    /// A button that toggles on or off, exposing its pressed state.
+    fn a11y_pressed(self, label: impl Into<SharedString>, pressed: bool) -> Self {
+        self.role(Role::Button)
+            .aria_label(label)
+            .aria_toggled(toggled(pressed))
+    }
+
     /// A switch with its on or off state.
     fn a11y_switch(self, label: impl Into<SharedString>, on: bool) -> Self {
         self.role(Role::Switch)

@@ -192,9 +192,14 @@ pub(super) fn floating_panel_body(colors: Theme) -> gpui::Div {
 }
 
 /// Every part of the app is one click from the sidebar: sections at the top, settings below.
-const NAV: [(&str, &str, &str); 4] = [
+const NAV: [(&str, &str, &str); 5] = [
     ("home", "Home", "workspace/Home01Icon.svg"),
     ("calendar", "Calendar", "workspace/Calendar04Icon.svg"),
+    (
+        "action-items",
+        "Action items",
+        "product/CheckmarkCircle02Icon.svg",
+    ),
     ("folders", "Folders", "workspace/Folder01Icon.svg"),
     ("templates", "Templates", "workspace/FileTextIcon.svg"),
 ];
@@ -340,6 +345,7 @@ fn nav_route(section: &str) -> Route {
     match section {
         "home" => Route::Empty,
         "calendar" => Route::Calendar,
+        "action-items" => Route::ActionItems,
         "folders" => Route::Folders,
         "templates" => Route::Templates,
         other => Route::settings(other),

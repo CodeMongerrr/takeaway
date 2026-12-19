@@ -37,8 +37,6 @@ pub enum Choice {
     AddWorkEmail,
     KeepGoing,
     SeePlans,
-    OnDevice,
-    OwnKey,
 }
 
 impl Choice {
@@ -47,8 +45,6 @@ impl Choice {
             Self::AddWorkEmail => "trial-add-work-email",
             Self::KeepGoing => "trial-keep-going",
             Self::SeePlans => "trial-see-plans",
-            Self::OnDevice => "trial-on-device",
-            Self::OwnKey => "trial-own-key",
         }
     }
 
@@ -57,13 +53,11 @@ impl Choice {
             Self::AddWorkEmail => "Add work or school email",
             Self::KeepGoing => "Keep going",
             Self::SeePlans => "See plans",
-            Self::OnDevice => "Use on-device",
-            Self::OwnKey => "Use your own key",
         }
     }
 }
 
-const NO_TRIAL_LINE: &str = "Your account works. Use on-device or your own key, or pick a plan.";
+const NO_TRIAL_LINE: &str = "Your account works. Pick a plan for hosted transcription and notes.";
 
 /// The title, the line under it and the buttons of the screens a trial's tier decides.
 pub fn tier_screen(dialog: &Dialog) -> Option<(&'static str, &'static str, &'static [Choice])> {
@@ -77,17 +71,17 @@ pub fn tier_screen(dialog: &Dialog) -> Option<(&'static str, &'static str, &'sta
         Dialog::NoTrial(NoTrial::Disposable) => (
             "This email can't start a hosted trial",
             NO_TRIAL_LINE,
-            &[OnDevice, OwnKey, SeePlans],
+            &[SeePlans, KeepGoing],
         ),
         Dialog::NoTrial(NoTrial::Used) => (
             "This Mac or email already had a free trial",
             NO_TRIAL_LINE,
-            &[OnDevice, OwnKey, SeePlans],
+            &[SeePlans, KeepGoing],
         ),
         Dialog::Ended => (
             "Your free hours are used up",
-            "Add a work or school email for more. Or pick a plan.",
-            &[AddWorkEmail, SeePlans, OnDevice, OwnKey],
+            "Pick a plan to keep transcripts and notes coming, or add a work or school email for more.",
+            &[SeePlans, AddWorkEmail, KeepGoing],
         ),
         Dialog::Started { .. } | Dialog::Reminder { .. } => return None,
     })
@@ -274,8 +268,6 @@ impl TrialDialogs {
                 }
                 account::open_checkout(cx)
             }
-            Choice::OnDevice => cx.emit(super::OpenWorkspaceSection("transcription")),
-            Choice::OwnKey => cx.emit(super::OpenWorkspaceSection("intelligence")),
             Choice::KeepGoing => {}
         }
         self.close(cx);
@@ -460,19 +452,6 @@ impl Render for TrialDialogs {
                         .w_full()
                         .on_click(cx.listener(move |this, _, _, cx| this.choose(choice, cx)))
                     }))
-                    .when(screen == Dialog::Small, |footer| {
-                        footer.child(
-                            div()
-                                .pt_1()
-                                .text_center()
-                                .text_xs()
-                                .text_color(colors.muted_foreground)
-                                .child(crate::i18n::t(
-                                    "On-device and your own key are always free.",
-                                    cx,
-                                )),
-                        )
-                    })
             }
         };
         let size = window.viewport_size();
@@ -715,13 +694,13 @@ mod tests {
                 &[AddWorkEmail, KeepGoing][..]
             )
         );
-        let line = "Your account works. Use on-device or your own key, or pick a plan.";
+        let line = "Your account works. Pick a plan for hosted transcription and notes.";
         assert_eq!(
             screen(Dialog::NoTrial(NoTrial::Disposable)),
             (
                 "This email can't start a hosted trial",
                 line,
-                &[OnDevice, OwnKey, SeePlans][..]
+                &[SeePlans, KeepGoing][..]
             )
         );
         assert_eq!(
@@ -729,26 +708,20 @@ mod tests {
             (
                 "This Mac or email already had a free trial",
                 line,
-                &[OnDevice, OwnKey, SeePlans][..]
+                &[SeePlans, KeepGoing][..]
             )
         );
         assert_eq!(
             screen(Dialog::Ended),
             (
                 "Your free hours are used up",
-                "Add a work or school email for more. Or pick a plan.",
-                &[AddWorkEmail, SeePlans, OnDevice, OwnKey][..]
+                "Pick a plan to keep transcripts and notes coming, or add a work or school email for more.",
+                &[SeePlans, AddWorkEmail, KeepGoing][..]
             )
         );
         assert_eq!(
-            [AddWorkEmail, KeepGoing, SeePlans, OnDevice, OwnKey].map(Choice::label),
-            [
-                "Add work or school email",
-                "Keep going",
-                "See plans",
-                "Use on-device",
-                "Use your own key"
-            ]
+            [AddWorkEmail, KeepGoing, SeePlans].map(Choice::label),
+            ["Add work or school email", "Keep going", "See plans"]
         );
         for dialog in [
             Dialog::Small,

@@ -8,6 +8,7 @@ const NOTE_SURFACE_MIN_WIDTH: f32 = 500.;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Route {
+    ActionItems,
     Session(SessionId),
     Templates,
     Folders,
@@ -60,6 +61,7 @@ impl Route {
 
     pub fn label(&self) -> &'static str {
         match self {
+            Self::ActionItems => "Action items",
             Self::Session(_) => "Note",
             Self::Templates => "Templates",
             Self::Folders => "Folders",
@@ -85,7 +87,8 @@ impl Route {
                     resolved
                 }
             }
-            Self::Templates
+            Self::ActionItems
+            | Self::Templates
             | Self::Folders
             | Self::Folder(_)
             | Self::Calendar
@@ -101,6 +104,7 @@ impl Route {
 
     pub fn analytics_view(&self) -> Option<&'static str> {
         Some(match self {
+            Self::ActionItems => "action_items",
             Self::Session(_) => "sessions",
             Self::Templates => "templates",
             Self::Folders | Self::Folder(_) => "folders",

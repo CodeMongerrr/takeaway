@@ -72,6 +72,17 @@ enum Phase {
     Failed(String),
 }
 
+/// A verified transcript segment of the current note, for matching quoted answers.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ContextSource {
+    pub session_id: String,
+    pub meeting_title: String,
+    pub speaker: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+}
+
 /// Shown when the model refused the key, with a button to AI settings.
 pub(super) const KEY_ERROR: &str = "The model didn't accept your API key. Check it in AI settings.";
 
@@ -183,6 +194,12 @@ pub struct ChatView {
     pending_suggestion: Option<String>,
     /// The chosen model is Takeaway's hosted one, which needs a paid plan.
     hosted_model: bool,
+    /// A direct sign-in from the setup prompt is waiting for the browser.
+    signing_in: bool,
+    /// Why the last sign-in from the setup prompt did not finish.
+    sign_in_error: Option<String>,
+    /// The last saved language provider and model, to refresh the setup prompt when they change.
+    llm_preference: Option<(String, String)>,
     composer: Entity<Composer>,
     sent: SentHistory,
     phase: Phase,
@@ -204,6 +221,9 @@ pub struct ChatView {
     expanded: HashSet<String>,
     /// The first visible result of each search card's carousel.
     carousels: std::collections::HashMap<String, usize>,
+    /// Verified transcript segments of the current note, loaded when its route opens.
+    context_sources: Vec<ContextSource>,
+    context_sources_for: Option<SessionId>,
     copied: Option<String>,
     pub(crate) markdown: markdown::Interaction,
     right_fraction: f32,
@@ -229,6 +249,7 @@ pub struct ChatView {
     _poll: Option<Task<()>>,
     _reviews: Task<()>,
     _subscription: Subscription,
+    _account: Subscription,
 }
 
 impl ChatView {
@@ -246,6 +267,7 @@ impl ChatView {
             }
             ComposerEvent::Recall(previous) => this.recall(*previous, cx),
         });
+        let account = cx.observe_global::<crate::product::account::Account>(|_, cx| cx.notify());
         let (reviews, mut opened) = futures::channel::mpsc::unbounded::<Arc<str>>();
         let review_workspace = workspace.clone();
         let review_task = cx.spawn(async move |_, cx| {
@@ -278,6 +300,9 @@ impl ChatView {
             model_configured: None,
             pending_suggestion: None,
             hosted_model: false,
+            signing_in: false,
+            sign_in_error: None,
+            llm_preference: None,
             composer,
             sent: SentHistory::default(),
             phase: Phase::Ready,
@@ -295,6 +320,8 @@ impl ChatView {
             reviews,
             expanded: HashSet::new(),
             carousels: Default::default(),
+            context_sources: Vec::new(),
+            context_sources_for: None,
             copied: None,
             markdown: markdown::Interaction::default(),
             right_fraction: 0.3,
@@ -313,6 +340,7 @@ impl ChatView {
             _poll: None,
             _reviews: review_task,
             _subscription: subscription,
+            _account: account,
         }
     }
 
@@ -404,10 +432,76 @@ impl ChatView {
     /// Called after each workspace navigation.
     pub fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
         let mode = self.mode.after_navigation(&self.route, &route);
+        let previous_context = self.context.clone();
         self.context = state::context_session(self.context.take(), &route);
+        if self.context != previous_context {
+            self.context_sources.clear();
+            self.context_sources_for = self.context.clone();
+            if let Some(session) = self.context.clone() {
+                self.spawn_context_sources(session, cx);
+            }
+        }
         self.route = route;
         self.set_mode(mode, cx);
         cx.notify();
+    }
+
+    /// Loads the current note's saved transcript segments with real speaker labels and times.
+    fn spawn_context_sources(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let runtime = self.runtime.clone();
+        let title_runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let transcript = match crate::meeting::store::TranscriptStore(runtime)
+                .load(session.clone(), CancellationToken::new())
+            {
+                Ok(reply) => reply.receive().await.ok(),
+                Err(_) => None,
+            };
+            let Some(transcript) = transcript else {
+                return;
+            };
+            let title = match title_runtime.read(CancellationToken::new(), {
+                let id = session.0.to_string();
+                move |services| async move {
+                    let rows = services
+                        .executor
+                        .execute(
+                            "SELECT title FROM sessions WHERE id = ? AND deleted_at IS NULL LIMIT 1"
+                                .into(),
+                            vec![serde_json::json!(id)],
+                        )
+                        .await
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+                    Ok(rows
+                        .first()
+                        .and_then(|row| row["title"].as_str())
+                        .unwrap_or_default()
+                        .to_owned())
+                }
+            }) {
+                Ok(reply) => reply.receive().await.unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            let sources = transcript
+                .segments
+                .iter()
+                .map(|segment| ContextSource {
+                    session_id: session.0.to_string(),
+                    meeting_title: title.clone(),
+                    speaker: segment.speaker_label.clone(),
+                    start_ms: segment.start_ms,
+                    end_ms: segment.end_ms,
+                    text: segment.text.clone(),
+                })
+                .collect::<Vec<_>>();
+            let _ = this.update(cx, |this, cx| {
+                if this.context_sources_for.as_ref() == Some(&session) {
+                    this.context_sources = sources;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Keeps the current draft for this chat and shows the draft saved for `key`.
@@ -581,6 +675,55 @@ impl ChatView {
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.open_route(Route::settings("intelligence"), cx);
+    }
+
+    /// Refreshes the setup prompt when the saved language provider or model changes.
+    pub fn set_llm_preference(&mut self, provider: &str, model: &str, cx: &mut Context<Self>) {
+        let next = (provider.to_owned(), model.to_owned());
+        if self.llm_preference.as_ref() != Some(&next) {
+            self.llm_preference = Some(next);
+            if self.mode.is_open() {
+                self.refresh_model(cx);
+            }
+        }
+    }
+
+    /// Opens a verified transcript source at its meeting and timestamp.
+    fn open_source(&mut self, session: SessionId, start_ms: i64, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.open_transcript_at(session, start_ms, cx)
+            });
+        });
+    }
+
+    /// Starts the same browser sign-in the rest of the app uses, directly from the setup prompt.
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.signing_in {
+            return;
+        }
+        let Some(account) = cx
+            .try_global::<crate::application_services::PlatformAccount>()
+            .cloned()
+        else {
+            return;
+        };
+        self.signing_in = true;
+        self.sign_in_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = account.sign_in().await;
+            let _ = this.update(cx, |this, cx| {
+                this.signing_in = false;
+                match result {
+                    Ok(()) => this.refresh_model(cx),
+                    Err(error) => this.sign_in_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Workspace navigation updates this chat, so it waits until the chat's own update ends.
