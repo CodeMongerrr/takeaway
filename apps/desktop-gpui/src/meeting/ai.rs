@@ -425,9 +425,11 @@ pub(super) fn summary_document(markdown: &str) -> Result<Value> {
 
 impl AiServices {
     /// One system and user prompt without tools, streaming text to
-    /// `observe`. A structured reply returns its JSON text.
+    /// `observe`. A structured reply returns its JSON text. `feature` names the work, as the
+    /// hosted service meters and caps it (a brief is not a summary).
     pub async fn generate(
         &self,
+        feature: &'static str,
         session: SessionId,
         system: String,
         prompt: String,
@@ -453,7 +455,7 @@ impl AiServices {
                 },
             ],
             tools_allowed: false,
-            feature: "meeting_summary",
+            feature,
             structured,
             cancellation: cancellation.clone(),
         };

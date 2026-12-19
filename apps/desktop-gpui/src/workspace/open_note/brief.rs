@@ -1022,6 +1022,7 @@ pub(super) async fn generate(
     let reply = tokio::time::timeout(
         BRIEF_TIMEOUT,
         ai.generate(
+            "meeting_brief",
             session,
             system_prompt(&language),
             user_prompt(event, notes),
@@ -1456,7 +1457,7 @@ mod tests {
         assert_eq!(final_brief("Confirm pricing\n- One\n- Two"), None);
     }
 
-    struct Fake(Arc<std::sync::Mutex<Option<(String, bool)>>>);
+    struct Fake(Arc<std::sync::Mutex<Option<(String, bool, &'static str)>>>);
 
     impl crate::meeting::ai::ProviderAdapter for Fake {
         fn stream(
@@ -1477,7 +1478,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            *self.0.lock().unwrap() = Some((prompt, request.structured.is_some()));
+            *self.0.lock().unwrap() = Some((prompt, request.structured.is_some(), request.feature));
             Box::pin(async move {
                 let reply = r#"{"opener": "Confirm who signs off on pricing", "bullets": ["Ana owns the SKU list", "Legal review is open", "Listen for the budget owner"]}"#;
                 let chunks: Vec<Result<ProviderEvent>> = reply
@@ -1569,8 +1570,10 @@ mod tests {
         let expected = "**Confirm who signs off on pricing**\n\n- Ana owns the SKU list\n- Legal review is open\n- Listen for the budget owner";
         assert_eq!(markdown, expected);
         assert_eq!(streamed_brief(&streamed.lock().unwrap()), expected);
-        let (prompt, structured) = seen.lock().unwrap().clone().unwrap();
+        let (prompt, structured, feature) = seen.lock().unwrap().clone().unwrap();
         assert!(structured);
+        // Metered and capped as a brief, never billed as a summary (O12).
+        assert_eq!(feature, "meeting_brief");
         // The matching-title note leads with its key facts, whose saved hash matches; the
         // stale facts fall back to the summary, and the later note is left out.
         assert!(prompt.contains("## Pricing sync (Mar 10, 2026)\n\nParticipants: Ana Lima\n\nAna owns the SKU list\nLegal review closes Friday\n\n"));
