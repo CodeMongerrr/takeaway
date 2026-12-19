@@ -62,7 +62,7 @@ const DEFAULT_HOST: &str = "https://us.i.posthog.com";
 /// Built by our publish scripts, which set TAKEAWAY_CHANNEL (staging or production) before
 /// building the CLI that ships inside the app. A build from source has no channel.
 pub(crate) fn official_build() -> bool {
-    option_env!("TAKEAWAY_CHANNEL").is_some_and(|channel| !channel.is_empty())
+    takeaway_cli::CHANNEL.is_some()
 }
 
 /// Where events go. An official build uses only its compiled-in key and our host, or sends

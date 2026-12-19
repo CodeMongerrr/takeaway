@@ -7,7 +7,7 @@ use takeaway_agent_access::{DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT};
 #[derive(Debug, Parser)]
 #[command(
     name = "takeaway",
-    version = crate::VERSION,
+    version = crate::version_line(),
     about = "Access Takeaway from the command line"
 )]
 pub struct Args {
