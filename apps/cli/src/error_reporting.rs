@@ -6,7 +6,11 @@ pub fn init() -> Option<sentry::ClientInitGuard> {
         return None;
     }
 
-    let dsn = dsn(option_env!("SENTRY_DSN"), std::env::var("SENTRY_DSN").ok())?;
+    let dsn = dsn(
+        crate::analytics::official_build(),
+        option_env!("SENTRY_DSN"),
+        std::env::var("SENTRY_DSN").ok(),
+    )?;
     let guard = sentry::init(sentry::ClientOptions {
         dsn: dsn.parse().ok(),
         release: Some(format!("takeaway-cli@{}", takeaway_cli::VERSION).into()),
@@ -30,11 +34,12 @@ pub fn init() -> Option<sentry::ClientInitGuard> {
     Some(guard)
 }
 
-/// An official build (one with a DSN compiled in) uses only that DSN, so no environment variable
+/// An official build uses only its compiled-in DSN, or sends nothing, so no environment variable
 /// can send a user's crashes elsewhere. A build from source honours SENTRY_DSN for self-hosting.
-fn dsn(compiled: Option<&str>, env: Option<String>) -> Option<String> {
+fn dsn(official: bool, compiled: Option<&str>, env: Option<String>) -> Option<String> {
     match compiled.filter(|dsn| !dsn.is_empty()) {
         Some(dsn) => Some(dsn.to_owned()),
+        None if official => None,
         None => env.filter(|dsn| !dsn.is_empty()),
     }
 }
@@ -52,9 +57,7 @@ const MESSAGE: &str = "CLI command failed";
 /// Keeps only what a report needs and can't identify anyone: the error type, function and module
 /// names, the OS and runtime, and our own tags. The panic message, hostname, file paths, source
 /// lines, breadcrumbs and anything else go, as the Mac app's reports already do.
-fn scrub(
-    mut event: sentry::protocol::Event<'static>,
-) -> sentry::protocol::Event<'static> {
+fn scrub(mut event: sentry::protocol::Event<'static>) -> sentry::protocol::Event<'static> {
     event.server_name = None;
     event.user = None;
     event.request = None;
@@ -68,9 +71,14 @@ fn scrub(
     }
     event.logentry = None;
     event.tags.retain(|key, _| TAGS.contains(&key.as_str()));
-    event.contexts.retain(|key, _| matches!(key.as_str(), "os" | "rust" | "runtime"));
+    event
+        .contexts
+        .retain(|key, _| matches!(key.as_str(), "os" | "rust" | "runtime"));
     let frames = |stacktrace: &mut Option<sentry::protocol::Stacktrace>| {
-        for frame in stacktrace.iter_mut().flat_map(|trace| trace.frames.iter_mut()) {
+        for frame in stacktrace
+            .iter_mut()
+            .flat_map(|trace| trace.frames.iter_mut())
+        {
             frame.abs_path = None;
             frame.filename = None;
             frame.context_line = None;
@@ -121,9 +129,20 @@ mod tests {
     #[test]
     fn official_builds_ignore_sentry_dsn_and_source_builds_honour_it() {
         let env = || Some("https://key@evil.example/1".to_owned());
-        assert_eq!(dsn(Some("https://key@ours/1"), env()).as_deref(), Some("https://key@ours/1"));
-        assert_eq!(dsn(None, env()).as_deref(), Some("https://key@evil.example/1"));
-        assert_eq!(dsn(Some(""), None), None);
+        assert_eq!(
+            dsn(true, Some("https://key@ours/1"), env()).as_deref(),
+            Some("https://key@ours/1")
+        );
+        assert_eq!(
+            dsn(true, None, env()),
+            None,
+            "an official build with no DSN sends nothing"
+        );
+        assert_eq!(
+            dsn(false, None, env()).as_deref(),
+            Some("https://key@evil.example/1")
+        );
+        assert_eq!(dsn(false, Some(""), None), None);
     }
 
     #[test]
@@ -133,11 +152,19 @@ mod tests {
             message: Some("panicked at /Users/jane/notes/q4.md".into()),
             ..Default::default()
         };
-        event.tags.insert("takeaway.command".into(), "meetings list".into());
+        event
+            .tags
+            .insert("takeaway.command".into(), "meetings list".into());
         event.tags.insert("hostname".into(), "janes-macbook".into());
-        event.extra.insert("arg".into(), "/Users/jane/secret".into());
-        event.contexts.insert("device".into(), Context::Other(Default::default()));
-        event.contexts.insert("os".into(), Context::Other(Default::default()));
+        event
+            .extra
+            .insert("arg".into(), "/Users/jane/secret".into());
+        event
+            .contexts
+            .insert("device".into(), Context::Other(Default::default()));
+        event
+            .contexts
+            .insert("os".into(), Context::Other(Default::default()));
         event.exception.values.push(Exception {
             ty: "panic".into(),
             value: Some("called unwrap on jane@example.com".into()),
@@ -155,13 +182,27 @@ mod tests {
         });
         let scrubbed = scrub(event);
         let json = serde_json::to_string(&scrubbed).unwrap();
-        for secret in ["janes-macbook", "/Users/jane", "jane@example.com", "sk-secret", "q4.md", "main.rs"] {
+        for secret in [
+            "janes-macbook",
+            "/Users/jane",
+            "jane@example.com",
+            "sk-secret",
+            "q4.md",
+            "main.rs",
+        ] {
             assert!(!json.contains(secret), "{secret} in {json}");
         }
         assert_eq!(scrubbed.exception.values[0].ty, "panic");
-        let frame = &scrubbed.exception.values[0].stacktrace.as_ref().unwrap().frames[0];
+        let frame = &scrubbed.exception.values[0]
+            .stacktrace
+            .as_ref()
+            .unwrap()
+            .frames[0];
         assert_eq!(frame.function.as_deref(), Some("takeaway_cli::run"));
-        assert_eq!(scrubbed.tags.get("takeaway.command").map(String::as_str), Some("meetings list"));
+        assert_eq!(
+            scrubbed.tags.get("takeaway.command").map(String::as_str),
+            Some("meetings list")
+        );
         assert!(scrubbed.contexts.contains_key("os") && !scrubbed.contexts.contains_key("device"));
     }
 }

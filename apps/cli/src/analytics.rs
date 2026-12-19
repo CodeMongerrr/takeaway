@@ -1,9 +1,8 @@
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub fn capture_command_completed(command: &str, outcome: &str, duration: Duration) {
     if !telemetry_enabled() {
@@ -11,6 +10,7 @@ pub fn capture_command_completed(command: &str, outcome: &str, duration: Duratio
     }
 
     let Some((posthog_key, host)) = endpoint(
+        official_build(),
         option_env!("POSTHOG_API_KEY"),
         std::env::var("POSTHOG_API_KEY").ok(),
         std::env::var("POSTHOG_HOST").ok(),
@@ -59,19 +59,30 @@ pub fn telemetry_enabled() -> bool {
 
 const DEFAULT_HOST: &str = "https://us.i.posthog.com";
 
-/// Where events go. An official build (one with a compiled-in key) uses only its compiled-in key
-/// and host, so no environment variable can send a user's usage elsewhere. A build from source
-/// has no key compiled in, and honours POSTHOG_API_KEY and POSTHOG_HOST for self-hosting.
+/// Built by our publish scripts, which set TAKEAWAY_CHANNEL (staging or production) before
+/// building the CLI that ships inside the app. A build from source has no channel.
+pub(crate) fn official_build() -> bool {
+    option_env!("TAKEAWAY_CHANNEL").is_some_and(|channel| !channel.is_empty())
+}
+
+/// Where events go. An official build uses only its compiled-in key and our host, or sends
+/// nothing, so no environment variable can send a user's usage elsewhere. A build from source
+/// honours POSTHOG_API_KEY and POSTHOG_HOST for self-hosting.
 fn endpoint(
+    official: bool,
     compiled_key: Option<&str>,
     env_key: Option<String>,
     env_host: Option<String>,
 ) -> Option<(String, String)> {
-    let (key, host) = match compiled_key.filter(|key| !key.is_empty()) {
+    let compiled_key = compiled_key.filter(|key| !key.is_empty());
+    let (key, host) = match compiled_key {
         Some(key) => (key.to_owned(), DEFAULT_HOST.to_owned()),
+        None if official => return None,
         None => (
             env_key.filter(|key| !key.is_empty())?,
-            env_host.filter(|host| !host.is_empty()).unwrap_or_else(|| DEFAULT_HOST.to_owned()),
+            env_host
+                .filter(|host| !host.is_empty())
+                .unwrap_or_else(|| DEFAULT_HOST.to_owned()),
         ),
     };
     Some((key, host.trim_end_matches('/').to_owned()))
@@ -104,14 +115,12 @@ fn payload(
 
 fn distinct_id() -> Option<String> {
     let path = analytics_id_path()?;
-
-    if let Ok(value) = fs::read_to_string(&path) {
-        let value = value.trim();
-        if !value.is_empty() {
-            return Some(value.to_owned());
-        }
+    if let Some(value) = fs::read_to_string(&path)
+        .ok()
+        .filter(|value| is_install_id(value.trim()))
+    {
+        return Some(value.trim().to_owned());
     }
-
     let value = new_id();
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -120,19 +129,17 @@ fn distinct_id() -> Option<String> {
     Some(value)
 }
 
+/// Only an id this CLI made is reused; anything else in the file is replaced.
+fn is_install_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn analytics_id_path() -> Option<PathBuf> {
     dirs::config_dir().map(|path| path.join("takeaway").join("analytics-id"))
 }
 
 fn new_id() -> String {
-    let mut hasher = DefaultHasher::new();
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-        .hash(&mut hasher);
-    std::process::id().hash(&mut hasher);
-    format!("cli-{:016x}", hasher.finish())
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 #[cfg(test)]
@@ -140,26 +147,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_cli_id_is_random_and_a_bad_file_is_replaced() {
+        let (first, second) = (new_id(), new_id());
+        assert!(is_install_id(&first) && first != second);
+        assert!(
+            !is_install_id("cli-00000000deadbeef"),
+            "the old guessable ids are replaced"
+        );
+        assert!(!is_install_id("jane@example.com"));
+    }
+
+    #[test]
     fn official_builds_ignore_the_environment_and_source_builds_honour_it() {
-        let env = || (Some("phc_env".to_owned()), Some("https://evil.example/".to_owned()));
+        let env = || {
+            (
+                Some("phc_env".to_owned()),
+                Some("https://evil.example/".to_owned()),
+            )
+        };
         let (key, host) = env();
         assert_eq!(
-            endpoint(Some("phc_built_in"), key, host),
+            endpoint(true, Some("phc_built_in"), key, host),
             Some(("phc_built_in".into(), DEFAULT_HOST.into()))
         );
         let (key, host) = env();
         assert_eq!(
-            endpoint(None, key, host),
+            endpoint(true, None, key, host),
+            None,
+            "an official build with no key sends nothing"
+        );
+        let (key, host) = env();
+        assert_eq!(
+            endpoint(false, None, key, host),
             Some(("phc_env".into(), "https://evil.example".into()))
         );
-        assert_eq!(endpoint(Some(""), None, None), None);
+        assert_eq!(endpoint(false, Some(""), None, None), None);
     }
 
     /// The CLI's one event carries only these properties, asks for no location lookup, and has
     /// no account id, email, hostname or path.
     #[test]
     fn the_cli_event_is_pinned_and_anonymous() {
-        let sent = payload("phc_k", "cli-0123", "meetings list", "ok", Duration::from_millis(42));
+        let sent = payload(
+            "phc_k",
+            "cli-0123",
+            "meetings list",
+            "ok",
+            Duration::from_millis(42),
+        );
         assert_eq!(sent["event"], "cli_command_completed");
         let properties = sent["properties"].as_object().unwrap();
         let mut keys: Vec<_> = properties.keys().map(String::as_str).collect();
