@@ -16,13 +16,12 @@ static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(false);
 static TELEMETRY_REVOKED: AtomicBool = AtomicBool::new(false);
 static CRASH_REPORTING_REVOKED: AtomicBool = AtomicBool::new(false);
 /// Dev, staging and nightly builds send error reports without asking. Stable builds ask.
-static TEST_BUILD: AtomicBool = AtomicBool::new(false);
 static CHANNEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 pub fn set_telemetry_enabled(enabled: bool) {
     TELEMETRY_ENABLED.store(enabled, Ordering::SeqCst);
     if enabled {
-        analytics::sync_identity();
+        analytics::sync_plan();
         analytics::sync_settings_properties_if_pending();
     }
 }
@@ -100,13 +99,10 @@ pub fn crash_reporting_enabled() -> bool {
     CRASH_REPORTING_ENABLED.load(Ordering::SeqCst)
 }
 
-/// Whether error reports go out without asking: the person opted in, or this is a test build.
+/// Whether error reports go out without asking: only when the person opted in, on every
+/// channel. Test builds used to send regardless of the tick box.
 pub fn error_reports_on() -> bool {
-    crash_reporting_enabled() || is_test_build()
-}
-
-pub fn is_test_build() -> bool {
-    TEST_BUILD.load(Ordering::SeqCst)
+    crash_reporting_enabled()
 }
 
 /// A crash kept while error reports were off. Taking it removes it, so the person is asked once.
@@ -354,10 +350,6 @@ pub fn init_sentry(
     channel: Option<Channel>,
     data_dir: Option<&Path>,
 ) -> Option<::sentry::ClientInitGuard> {
-    TEST_BUILD.store(
-        channel.is_some_and(|channel| channel != Channel::Stable),
-        Ordering::SeqCst,
-    );
     let _ = CHANNEL.set(channel.map_or("local", Channel::name));
     sentry::init(channel, data_dir)
 }
@@ -395,8 +387,11 @@ pub fn set_properties(set: Map<String, Value>, set_once: Map<String, Value>) {
     analytics::set_properties(set, set_once);
 }
 
-pub fn identify(user_id: &str, plan: &str, trial_end: Option<i64>, created_at: Option<&str>) {
-    analytics::identify(user_id, plan, trial_end, created_at);
+/// The signed-in plan and how far into a trial, as anonymous person properties. No account id,
+/// email or date is sent (owner, 18 Dec: "Keep usage events anonymous, with no account ID
+/// attached").
+pub fn set_plan(plan: &str, trial_ends_at: Option<i64>) {
+    analytics::set_plan(plan, trial_ends_at);
 }
 
 pub fn sync_settings_properties(snapshot: &Snapshot) {
@@ -407,8 +402,9 @@ pub fn track_first_open_if_needed() {
     analytics::track_first_open_if_needed();
 }
 
-pub fn clear_identity() {
-    analytics::clear_identity();
+/// Signed out: usage continues under a new random install id.
+pub fn clear_plan() {
+    analytics::clear_plan();
 }
 
 pub fn flush(timeout: Duration) -> bool {
@@ -589,5 +585,53 @@ mod tests {
             .unwrap();
         });
         assert_eq!(load_startup_consent(&db_path), (false, false));
+    }
+}
+
+#[cfg(test)]
+mod allow_list_tests {
+    /// Every event the app tracks, and every literal property key it passes, is on the
+    /// allow-list. An unlisted event would be dropped silently at the sink, so a new event must
+    /// be added to the list (and so to the owner-reviewed event list) to be sent at all.
+    #[test]
+    fn every_tracked_event_and_key_is_on_the_allow_list() {
+        let listed = |event: &str| {
+            takeaway_analytics::EVENTS
+                .iter()
+                .find(|(name, _)| *name == event)
+                .map(|(_, keys)| *keys)
+        };
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![source];
+        let mut checked = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (start, _) in text.match_indices("telemetry::track(") {
+                let call = &text[start + "telemetry::track(".len()..];
+                let call = &call[..call.find(");").unwrap_or(call.len()).min(1500)];
+                let Some(name) = call.trim_start().strip_prefix('"').and_then(|rest| rest.split('"').next()) else {
+                    continue;
+                };
+                let keys = listed(name).unwrap_or_else(|| panic!("{name} in {} is not on the allow-list", path.display()));
+                for pair in call.split("(\"").skip(1) {
+                    let key = pair.split('"').next().unwrap();
+                    assert!(keys.contains(&key), "{name}.{key} in {} is not on the allow-list", path.display());
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 50, "only {checked} track calls were found");
+        // The two built from variables.
+        for step in ["onboarding_step_viewed", "onboarding_step_completed", "onboarding_step_skipped"] {
+            assert_eq!(listed(step), Some(&["step", "platform"][..]));
+        }
+        assert_eq!(listed("settings_changed").map(<[_]>::len), Some(12));
     }
 }

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -6,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 use takeaway_analytics::{
-    AnalyticsClient, AnalyticsClientBuilder, AnalyticsGroup, AnalyticsPayload, PropertiesPayload,
+    AnalyticsClient, AnalyticsClientBuilder, AnalyticsPayload, PropertiesPayload,
 };
 use takeaway_desktop_identity::Channel;
 use tokio::sync::Semaphore;
@@ -18,6 +17,61 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
 /// An empty file in the data folder once `app_first_opened` is delivered.
 const FIRST_OPENED_MARKER: &str = "app-first-opened";
+const INSTALL_ID_FILE: &str = "analytics-install-id";
+
+/// The anonymous id usage events are sent under: random, made once per install and kept in the
+/// app's folder, replaced on sign-out. Never the hardware fingerprint, which follows a Mac across
+/// reinstalls and accounts.
+struct InstallId {
+    path: Option<PathBuf>,
+    id: Mutex<String>,
+}
+
+impl InstallId {
+    fn load(path: Option<PathBuf>) -> Self {
+        let stored = path
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|id| id.trim().to_owned())
+            .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let install = Self {
+            path,
+            id: Mutex::new(String::new()),
+        };
+        match stored {
+            Some(id) => *install.id.lock().unwrap_or_else(|poison| poison.into_inner()) = id,
+            None => install.reset(),
+        }
+        install
+    }
+
+    fn get(&self) -> String {
+        self.id.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+    }
+
+    /// A new random id, so nothing sent afterwards joins what was sent before.
+    fn reset(&self) {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        if let Some(path) = &self.path
+            && let Err(error) = std::fs::write(path, &id)
+        {
+            tracing::debug!(%error, "analytics install id was not saved");
+        }
+        *self.id.lock().unwrap_or_else(|poison| poison.into_inner()) = id;
+    }
+}
+
+/// How far into a trial the person is, in coarse steps: never a date.
+fn trial_bucket(trial_ends_at: Option<i64>, now: i64) -> &'static str {
+    match trial_ends_at.map(|end| (end - now).div_euclid(86_400)) {
+        None => "none",
+        Some(days) if days < 0 => "ended",
+        Some(0..=3) => "0-3",
+        Some(4..=7) => "4-7",
+        Some(8..=14) => "8-14",
+        Some(_) => "15+",
+    }
+}
 
 struct SessionTracker {
     id: uuid::Uuid,
@@ -99,12 +153,10 @@ impl Drop for InFlightGuard {
     }
 }
 
-#[derive(Clone)]
-struct PendingIdentity {
-    user_id: String,
+#[derive(Clone, PartialEq)]
+struct Plan {
     plan: String,
-    trial_end: Option<i64>,
-    created_at: Option<String>,
+    trial: &'static str,
 }
 
 struct AnalyticsCore {
@@ -114,10 +166,10 @@ struct AnalyticsCore {
     first_open_marker: Option<PathBuf>,
     first_open_recorded: Arc<AtomicBool>,
     first_open_claimed: Arc<AtomicBool>,
-    groups: Mutex<HashMap<String, String>>,
+    install_id: InstallId,
     session: Mutex<SessionTracker>,
-    last_identify: Mutex<Option<String>>,
-    pending_identity: Mutex<Option<PendingIdentity>>,
+    last_plan: Mutex<Option<Plan>>,
+    pending_plan: Mutex<Option<Plan>>,
     last_settings: Mutex<Option<Map<String, Value>>>,
     pending_settings: Mutex<Option<Map<String, Value>>>,
     runtime: tokio::runtime::Handle,
@@ -152,6 +204,7 @@ pub(super) fn init(channel: Option<Channel>, root: &Path) {
         builder.build(),
         runtime.handle().clone(),
         Some(root.join(FIRST_OPENED_MARKER)),
+        Some(root.join(INSTALL_ID_FILE)),
         Box::new(super::telemetry_enabled),
     );
     let _ = ANALYTICS.set(AnalyticsHolder {
@@ -165,6 +218,7 @@ impl AnalyticsCore {
         client: AnalyticsClient,
         runtime: tokio::runtime::Handle,
         first_open_marker: Option<PathBuf>,
+        install_id: Option<PathBuf>,
         enabled: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         Self {
@@ -174,10 +228,10 @@ impl AnalyticsCore {
             first_open_marker,
             first_open_recorded: Arc::new(AtomicBool::new(false)),
             first_open_claimed: Arc::new(AtomicBool::new(false)),
-            groups: Mutex::new(HashMap::new()),
+            install_id: InstallId::load(install_id),
             session: Mutex::new(SessionTracker::new(SystemTime::now())),
-            last_identify: Mutex::new(None),
-            pending_identity: Mutex::new(None),
+            last_plan: Mutex::new(None),
+            pending_plan: Mutex::new(None),
             last_settings: Mutex::new(None),
             pending_settings: Mutex::new(None),
             runtime,
@@ -193,22 +247,9 @@ impl AnalyticsCore {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .session_id(SystemTime::now());
-        let groups = self
-            .groups
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-
         payload
             .props
             .insert("$session_id".into(), session_id.into());
-        for (group_type, group_key) in groups {
-            payload
-                .groups
-                .get_or_insert_default()
-                .entry(group_type)
-                .or_insert(group_key);
-        }
         payload
             .props
             .entry("app_version".into())
@@ -270,11 +311,11 @@ impl AnalyticsCore {
         let mut payload = builder.build();
         self.enrich(&mut payload);
         let client = self.client.clone();
-        let machine_id = takeaway_host::fingerprint();
+        let install_id = self.install_id.get();
         self.runtime.spawn(async move {
             let _permit = permit;
             let _guard = guard;
-            if let Err(error) = client.event(machine_id, payload).await {
+            if let Err(error) = client.event(install_id, payload).await {
                 tracing::debug!(%error, "analytics event delivery failed");
             }
         });
@@ -301,117 +342,60 @@ impl AnalyticsCore {
         }
         let payload = builder.build();
         let client = self.client.clone();
-        let machine_id = takeaway_host::fingerprint();
+        let install_id = self.install_id.get();
         self.runtime.spawn(async move {
             let _permit = permit;
             let _guard = guard;
-            if let Err(error) = client.set_properties(machine_id, payload).await {
+            if let Err(error) = client.set_properties(install_id, payload).await {
                 tracing::debug!(%error, "analytics properties delivery failed");
             }
         });
         true
     }
 
-    fn identify(
-        &self,
-        user_id: &str,
-        plan: &str,
-        trial_end: Option<i64>,
-        created_at: Option<&str>,
-    ) -> bool {
-        if user_id.is_empty() {
-            return false;
-        }
-        let created_at = created_at
-            .map(str::trim)
-            .filter(|ts| !ts.is_empty())
-            .map(str::to_owned);
-        *self
-            .pending_identity
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(PendingIdentity {
-            user_id: user_id.to_owned(),
+    /// The plan and a coarse trial step, as person properties on the install id. No account id,
+    /// email or date goes with them.
+    fn set_plan(&self, plan: &str, trial_ends_at: Option<i64>) -> bool {
+        let next = Plan {
             plan: plan.to_owned(),
-            trial_end,
-            created_at: created_at.clone(),
-        });
-        if !(self.enabled)() {
-            return false;
-        }
-        let app_version = crate::platform::package::VERSION;
-        let signature = format!("{user_id}:{plan}:{trial_end:?}:{created_at:?}:{app_version}");
-        {
-            let mut last = self
-                .last_identify
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            if last.as_deref() == Some(signature.as_str()) {
-                return false;
-            }
-            let Ok(permit) = self.permits.clone().try_acquire_owned() else {
-                return false;
-            };
-            let guard = self.in_flight.acquire();
-            *last = Some(signature);
-            self.groups
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .insert("account".into(), user_id.into());
-
-            let trial_end_date = trial_end
-                .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
-                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
-            let mut set_props = PropertiesPayload::builder()
-                .set("is_signed_up", true)
-                .set("app_version", app_version)
-                .set("app_shell", "gpui")
-                .set("platform", std::env::consts::OS)
-                .set("os_version", takeaway_host::os_version())
-                .set("plan", plan);
-            let mut group_props = HashMap::from([("plan".to_owned(), json!(plan))]);
-            if let Some(date) = created_at {
-                set_props = set_props.set("account_created_date", date.clone());
-                group_props.insert("created_at".into(), json!(date));
-            }
-            if let Some(date) = trial_end_date {
-                set_props = set_props.set("trial_end_date", date.clone());
-                group_props.insert("trial_end_date".into(), json!(date));
-            }
-            let mut payload = set_props.build();
-            payload.group = Some(AnalyticsGroup {
-                r#type: "account".into(),
-                key: user_id.into(),
-                properties: group_props,
-            });
-            let client = self.client.clone();
-            let user_id = user_id.to_owned();
-            let machine_id = takeaway_host::fingerprint();
-            self.runtime.spawn(async move {
-                let _permit = permit;
-                let _guard = guard;
-                if let Err(error) = client.identify(user_id, machine_id, payload).await {
-                    tracing::debug!(%error, "analytics identify delivery failed");
-                }
-            });
-            true
-        }
+            trial: trial_bucket(trial_ends_at, chrono::Utc::now().timestamp()),
+        };
+        *self
+            .pending_plan
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(next.clone());
+        self.send_plan(next)
     }
 
-    fn sync_identity(&self) -> bool {
+    fn sync_plan(&self) -> bool {
         let pending = self
-            .pending_identity
+            .pending_plan
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
-        let Some(pending) = pending else {
+        pending.is_some_and(|plan| self.send_plan(plan))
+    }
+
+    fn send_plan(&self, next: Plan) -> bool {
+        if !(self.enabled)() {
             return false;
-        };
-        self.identify(
-            &pending.user_id,
-            &pending.plan,
-            pending.trial_end,
-            pending.created_at.as_deref(),
-        )
+        }
+        let mut last = self
+            .last_plan
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if last.as_ref() == Some(&next) {
+            return false;
+        }
+        let mut set = Map::new();
+        set.insert("is_signed_up".into(), json!(true));
+        set.insert("plan".into(), json!(next.plan));
+        set.insert("trial".into(), json!(next.trial));
+        if !self.set_properties(set, Map::new()) {
+            return false;
+        }
+        *last = Some(next);
+        true
     }
 
     fn sync_settings_properties(&self, snapshot: &Snapshot) -> bool {
@@ -483,11 +467,11 @@ impl AnalyticsCore {
         let client = self.client.clone();
         let recorded = self.first_open_recorded.clone();
         let claimed = self.first_open_claimed.clone();
-        let machine_id = takeaway_host::fingerprint();
+        let install_id = self.install_id.get();
         self.runtime.spawn(async move {
             let _permit = permit;
             let _guard = guard;
-            match client.event(machine_id, payload).await {
+            match client.event(install_id, payload).await {
                 Ok(()) => {
                     recorded.store(true, Ordering::Release);
                     let persisted =
@@ -505,19 +489,17 @@ impl AnalyticsCore {
         true
     }
 
-    fn clear_identity(&self) {
-        self.groups
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clear();
+    /// Signed out: a new install id, so the signed-out device starts a history of its own.
+    fn clear_plan(&self) {
         *self
-            .last_identify
+            .last_plan
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = None;
         *self
-            .pending_identity
+            .pending_plan
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = None;
+        self.install_id.reset();
     }
 
     fn flush(&self, timeout: Duration) -> bool {
@@ -579,20 +561,15 @@ pub(super) fn set_properties(set: Map<String, Value>, set_once: Map<String, Valu
     }
 }
 
-pub(super) fn identify(
-    user_id: &str,
-    plan: &str,
-    trial_end: Option<i64>,
-    created_at: Option<&str>,
-) {
+pub(super) fn set_plan(plan: &str, trial_ends_at: Option<i64>) {
     if let Some(holder) = ANALYTICS.get() {
-        let _ = holder.core.identify(user_id, plan, trial_end, created_at);
+        let _ = holder.core.set_plan(plan, trial_ends_at);
     }
 }
 
-pub(super) fn sync_identity() {
+pub(super) fn sync_plan() {
     if let Some(holder) = ANALYTICS.get() {
-        let _ = holder.core.sync_identity();
+        let _ = holder.core.sync_plan();
     }
 }
 
@@ -614,9 +591,9 @@ pub(super) fn track_first_open_if_needed() {
     }
 }
 
-pub(super) fn clear_identity() {
+pub(super) fn clear_plan() {
     if let Some(holder) = ANALYTICS.get() {
-        holder.core.clear_identity();
+        holder.core.clear_plan();
     }
 }
 
@@ -678,48 +655,71 @@ mod tests {
             client,
             rt.handle().clone(),
             None,
+            None,
             Box::new(move || toggle.load(Ordering::SeqCst)),
         );
         assert!(!core.track("app_opened".into(), &[]));
-        assert!(!core.identify("user-1", "sample", None, Some("2026-01-01T00:00:00Z")));
-        assert!(core.groups.lock().unwrap().is_empty());
-        assert!(core.last_identify.lock().unwrap().is_none());
+        assert!(!core.set_plan("medium", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
+        assert!(core.last_plan.lock().unwrap().is_none());
         assert_eq!(core.permits.available_permits(), MAX_CONCURRENT_EVENTS);
         assert_eq!(rt.block_on(server.received_requests()).unwrap().len(), 0);
 
         enabled.store(true, Ordering::SeqCst);
-        assert!(core.sync_identity());
+        assert!(core.sync_plan());
         assert!(core.flush(Duration::from_secs(5)));
-        assert_eq!(
-            core.groups
-                .lock()
-                .unwrap()
-                .get("account")
-                .map(String::as_str),
-            Some("user-1")
-        );
-        assert!(core.last_identify.lock().unwrap().is_some());
-        assert!(!core.sync_identity());
+        assert!(!core.sync_plan(), "the same plan is sent once");
 
         let requests = rt.block_on(server.received_requests()).unwrap();
-        assert_eq!(requests.len(), 2);
-        let identify_body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(identify_body["event"], "$identify");
+        assert_eq!(requests.len(), 1);
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["event"], "$set");
         assert_eq!(
-            identify_body["properties"]["$set"]["account_created_date"],
-            "2026-01-01T00:00:00Z"
+            body["properties"]["$set"],
+            json!({"is_signed_up": true, "plan": "medium", "trial": "4-7"})
         );
-        let group_body: Value = serde_json::from_slice(&requests[1].body).unwrap();
-        assert_eq!(group_body["event"], "$groupidentify");
-        assert_eq!(
-            group_body["properties"]["$group_set"]["created_at"],
-            "2026-01-01T00:00:00Z"
-        );
+        let raw = String::from_utf8_lossy(&requests[0].body);
+        assert!(raw.contains(&core.install_id.get()), "sent under the install id: {raw}");
+        assert!(!raw.contains(&takeaway_host::fingerprint()), "never the hardware fingerprint");
 
-        core.clear_identity();
-        assert!(!core.sync_identity());
-        assert!(core.groups.lock().unwrap().is_empty());
-        assert!(core.last_identify.lock().unwrap().is_none());
+        core.clear_plan();
+        assert!(!core.sync_plan());
+        assert!(core.last_plan.lock().unwrap().is_none());
+    }
+
+    /// Usage goes out under a random install id, kept across launches, never the hardware
+    /// fingerprint, and replaced on sign-out so the signed-out device's history doesn't join the
+    /// account's.
+    #[test]
+    fn the_install_id_is_random_kept_and_replaced_on_sign_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(INSTALL_ID_FILE);
+        let first = InstallId::load(Some(file.clone()));
+        let id = first.get();
+        assert_eq!(id.len(), 32);
+        assert_ne!(id, takeaway_host::fingerprint());
+        assert_eq!(InstallId::load(Some(file.clone())).get(), id, "kept across launches");
+
+        let rt = runtime();
+        let client = AnalyticsClientBuilder::default().build();
+        let core = AnalyticsCore::new(client, rt.handle().clone(), None, Some(file.clone()), Box::new(|| true));
+        let signed_in = core.install_id.get();
+        assert_eq!(signed_in, id);
+        core.clear_plan();
+        let after = core.install_id.get();
+        assert_ne!(after, signed_in, "sign-out starts a new id");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        assert_eq!(InstallId::load(Some(file)).get(), after);
+    }
+
+    #[test]
+    fn trial_steps_are_coarse_and_never_a_date() {
+        let now = 1_000_000;
+        assert_eq!(trial_bucket(None, now), "none");
+        assert_eq!(trial_bucket(Some(now - 1), now), "ended");
+        assert_eq!(trial_bucket(Some(now + 3 * 86_400), now), "0-3");
+        assert_eq!(trial_bucket(Some(now + 6 * 86_400), now), "4-7");
+        assert_eq!(trial_bucket(Some(now + 10 * 86_400), now), "8-14");
+        assert_eq!(trial_bucket(Some(now + 40 * 86_400), now), "15+");
     }
 
     #[test]
@@ -740,6 +740,7 @@ mod tests {
         let core = AnalyticsCore::new(
             client,
             rt.handle().clone(),
+            None,
             None,
             Box::new(super::super::telemetry_enabled),
         );
@@ -809,6 +810,7 @@ mod tests {
             client,
             rt.handle().clone(),
             Some(marker.clone()),
+            None,
             Box::new(|| true),
         );
 
@@ -924,6 +926,7 @@ mod tests {
             client,
             rt.handle().clone(),
             Some(marker.clone()),
+            None,
             Box::new(|| true),
         );
 
