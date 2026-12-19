@@ -483,13 +483,20 @@ pub fn has_any(cx: &App) -> bool {
     cx.try_global::<Account>().is_some_and(Account::has_any)
 }
 
+/// A real sign-out, which starts a new anonymous usage id. Launch begins with no user, and
+/// resetting there would make every launch a new install.
+fn signed_out(previous: Option<&Account>, next: &Account) -> bool {
+    next.user.is_none() && previous.is_some_and(|previous| previous.user.is_some())
+}
+
 /// Replaces the app-wide account; views observing `Account` re-render.
 pub fn set(account: Account, cx: &mut App) {
-    if cx.try_global::<Account>() != Some(&account) {
+    let previous = cx.try_global::<Account>();
+    if previous != Some(&account) {
         if account.user.is_some() {
             let claims = account.claims.clone().unwrap_or_default();
             crate::telemetry::set_plan(&claims.plan, claims.period_end.filter(|_| claims.trial()));
-        } else {
+        } else if signed_out(previous, &account) {
             crate::telemetry::clear_plan();
         }
         cx.set_global(account);
@@ -663,6 +670,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_a_real_sign_out_starts_a_new_usage_id() {
+        let signed_in = Account {
+            user: Some(User {
+                id: "u".into(),
+                email: None,
+                created_at: None,
+            }),
+            ..Default::default()
+        };
+        let signed_out_now = Account::default();
+        assert!(
+            !signed_out(None, &signed_out_now),
+            "launch starts with no user"
+        );
+        assert!(!signed_out(Some(&signed_out_now), &signed_out_now));
+        assert!(
+            !signed_out(Some(&signed_out_now), &signed_in),
+            "signing in keeps the id"
+        );
+        assert!(signed_out(Some(&signed_in), &signed_out_now));
+    }
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;

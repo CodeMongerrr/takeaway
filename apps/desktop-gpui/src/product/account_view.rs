@@ -560,6 +560,9 @@ impl ProductPane {
                                 true,
                                 colors,
                                 Some(Box::new(move |_, _, cx: &mut gpui::App| {
+                                    // Usage after this starts under a new anonymous id, even if
+                                    // the deletion finishes in the browser while still signed in.
+                                    crate::telemetry::clear_plan();
                                     cx.open_url(url.as_str())
                                 })),
                             )
