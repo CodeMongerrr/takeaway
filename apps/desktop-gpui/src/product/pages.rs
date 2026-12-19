@@ -2564,7 +2564,7 @@ impl PreferencesView {
     }
 }
 
-/// Privacy's consent switches as (setting, label, note). Each shows only when this build can act
+/// Privacy's consent switches as (setting, label). Each shows only when this build can act
 /// on it: usage data needs a PostHog key, error reports a reporting address.
 fn consent_rows(usage: bool, reports: bool) -> Vec<(&'static str, &'static str)> {
     let mut rows = Vec::new();
