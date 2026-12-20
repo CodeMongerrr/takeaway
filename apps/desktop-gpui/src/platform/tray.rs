@@ -25,6 +25,7 @@ static VISIBLE: AtomicBool = AtomicBool::new(true);
 
 pub fn set_visible(visible: bool) {
     VISIBLE.store(visible, Ordering::Relaxed);
+    crate::platform::wake::wake();
 }
 
 const AGENDA_PREFIX: &str = "takeaway_tray_agenda_";
@@ -86,8 +87,6 @@ impl UpdateMenu {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrayState {
     pub recording: bool,
-    /// Capture is running with a degraded transcription source.
-    pub degraded: bool,
     pub update: UpdateMenu,
     pub show_events: bool,
     pub schedule: Arc<[ScheduleEvent]>,
@@ -97,7 +96,6 @@ pub struct TrayState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayIcon {
     Default,
-    Degraded,
     UpdateAvailable,
     Recording(usize),
 }
@@ -126,6 +124,15 @@ pub struct TrayModel {
 }
 
 const RECORDING_FRAME_MS: f64 = 250.0;
+
+type MenuEvents = (
+    std::sync::mpsc::Sender<tray_icon::menu::MenuEvent>,
+    std::sync::Mutex<std::sync::mpsc::Receiver<tray_icon::menu::MenuEvent>>,
+);
+static MENU_EVENTS: std::sync::LazyLock<MenuEvents> = std::sync::LazyLock::new(|| {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    (sender, std::sync::Mutex::new(receiver))
+});
 
 pub fn version_label() -> String {
     use crate::platform::package;
@@ -186,12 +193,10 @@ impl TrayModel {
             item("takeaway_tray_hide", tr("Hide"), true),
             item("takeaway_tray_quit", tr("Quit"), true),
         ]);
-        let icon = if state.recording && !state.degraded {
+        let icon = if state.recording {
             TrayIcon::Recording((now_ms / RECORDING_FRAME_MS) as usize % RECORDING_FRAMES.len())
         } else if state.update.available() {
             TrayIcon::UpdateAvailable
-        } else if state.degraded {
-            TrayIcon::Degraded
         } else {
             TrayIcon::Default
         };
@@ -245,17 +250,9 @@ const RECORDING_FRAMES: [&[u8]; 3] = [
 fn icon_bytes(icon: TrayIcon) -> &'static [u8] {
     match icon {
         TrayIcon::Default => include_bytes!("../../assets/tray/tray_default.png"),
-        TrayIcon::Degraded => include_bytes!("../../assets/tray/tray_degraded.png"),
         TrayIcon::UpdateAvailable => include_bytes!("../../assets/tray/tray_update.png"),
         TrayIcon::Recording(frame) => RECORDING_FRAMES[frame % RECORDING_FRAMES.len()],
     }
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn icon_as_template(icon: TrayIcon) -> bool {
-    // Only `tray_degraded.png` uses explicit amber pixels to signal degraded capture;
-    // the remaining icons are monochrome white and require template tinting on light menu bars.
-    !matches!(icon, TrayIcon::Degraded)
 }
 
 fn failure(error: impl std::fmt::Display) -> ServiceError {
@@ -395,11 +392,18 @@ impl NativeTray {
             .with_tooltip("Takeaway")
             .with_menu_on_left_click(!cfg!(target_os = "windows"));
         #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_as_template(icon_as_template(TrayIcon::Default));
+        let builder = builder.with_icon_as_template(true);
         #[cfg(target_os = "linux")]
         // AppIndicator may not render an icon until a menu is attached.
         let builder = builder.with_menu(Box::new(tray_icon::menu::Menu::new()));
         let icon = builder.build().map_err(failure)?;
+        // A click wakes the native tick, which sleeps while the app is idle.
+        // shortcut: the Windows double-click still waits for the tick's 1 s fallback; route
+        // TrayIconEvent through a handler too if that lag shows.
+        tray_icon::menu::MenuEvent::set_event_handler(Some(|event| {
+            let _ = MENU_EVENTS.0.send(event);
+            crate::platform::wake::wake();
+        }));
         #[cfg(target_os = "macos")]
         restore_position(&icon);
         #[cfg(target_os = "macos")]
@@ -443,9 +447,12 @@ impl NativeTray {
             return actions;
         };
         actions.extend(
-            tray_icon::menu::MenuEvent::receiver()
-                .try_iter()
-                .take(64)
+            MENU_EVENTS
+                .1
+                .lock()
+                .map(|events| events.try_iter().take(64).collect::<Vec<_>>())
+                .unwrap_or_default()
+                .into_iter()
                 .filter_map(|event| action_for(model, &event.id.0)),
         );
         actions
@@ -490,7 +497,7 @@ impl TrayAdapter for NativeTray {
                 // tray-icon's set_icon resets icon_is_template to false on macOS,
                 // turning monochrome white icons invisible on light menu bars.
                 self.icon
-                    .set_icon_with_as_template(Some(icon), icon_as_template(model.icon))
+                    .set_icon_with_as_template(Some(icon), true)
                     .map_err(failure)?;
             }
             #[cfg(not(target_os = "macos"))]
@@ -541,15 +548,6 @@ mod tests {
         assert_eq!(model.icon, TrayIcon::Recording(2));
         assert_eq!(action_for(&model, "takeaway_tray_start"), None);
 
-        let degraded_update = TrayState {
-            degraded: true,
-            update: UpdateMenu::RestartToApply("1.2.3".into()),
-            ..recording
-        };
-        assert_eq!(
-            TrayModel::new(&degraded_update, 0.).icon,
-            TrayIcon::UpdateAvailable
-        );
         let downloading = TrayState {
             update: UpdateMenu::Downloading("1.2.3".into(), Some(40)),
             ..idle.clone()
@@ -663,7 +661,6 @@ mod tests {
     fn macos_template_mode_matches_tray_icon_assets() {
         let icons = [
             TrayIcon::Default,
-            TrayIcon::Degraded,
             TrayIcon::UpdateAvailable,
             TrayIcon::Recording(0),
             TrayIcon::Recording(1),
@@ -677,16 +674,12 @@ mod tests {
                 let [r, g, b, a] = pixel.0;
                 a > 0 && r.max(g).max(b) - r.min(g).min(b) > 5
             });
-            assert_eq!(
-                icon_as_template(icon),
+            // Every icon is tinted as a template, so each asset must be monochrome.
+            assert!(
                 !has_color,
-                "macOS template mode for {icon:?} should match whether its asset is monochrome"
+                "{icon:?} must be monochrome for template tinting"
             );
             assert!(native_icon(icon).is_ok());
         }
-        assert!(icon_as_template(TrayIcon::Default));
-        assert!(icon_as_template(TrayIcon::UpdateAvailable));
-        assert!(icon_as_template(TrayIcon::Recording(0)));
-        assert!(!icon_as_template(TrayIcon::Degraded));
     }
 }

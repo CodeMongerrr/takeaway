@@ -1,8 +1,13 @@
 packages:
   - apps/takeaway-api
-  - packages/design-system
 
 allowBuilds:
   dprint: true
   esbuild: true
   workerd: true
+
+# Security fixes: the formatter pins an affected tinypool release;
+# vitest's vite 8.1.6 has a dev-server flaw (GHSA-p4f5-76q4-ffq7).
+overrides:
+  tinypool: 2.1.2
+  vite: 8.1.7

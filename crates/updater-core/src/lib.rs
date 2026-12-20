@@ -66,6 +66,8 @@ pub enum Error {
     Base64Decode(#[from] base64::DecodeError),
     #[error(transparent)]
     Utf8(#[from] std::str::Utf8Error),
+    #[error("the update's signature does not cover version {0}")]
+    UnsignedVersion(Version),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -119,6 +121,9 @@ pub enum RemoteReleaseInner {
     },
 }
 
+/// Feed key suffix for a platform's zstd archive.
+pub const ZSTD_SUFFIX: &str = "-zst";
+
 #[derive(Debug, Clone)]
 pub struct RemoteRelease {
     pub version: Version,
@@ -136,6 +141,16 @@ impl RemoteRelease {
                 || Err(Error::TargetNotFound(target.to_string())),
                 |p| Ok(&p.url),
             ),
+        }
+    }
+
+    /// `<target>-zst` when the feed has it: the zstd archive, about 28% smaller than the gzip one.
+    /// Builds from before zstd read only `<target>`, so both stay published.
+    pub fn preferred_target(&self, target: &str) -> String {
+        let zst = format!("{target}{ZSTD_SUFFIX}");
+        match &self.data {
+            RemoteReleaseInner::Static { platforms } if platforms.contains_key(&zst) => zst,
+            _ => target.to_string(),
         }
     }
 
@@ -233,8 +248,9 @@ impl UpdateChecker {
             return Ok(None);
         }
 
-        let download_url = release.download_url(&self.config.target)?.clone();
-        let signature = release.signature(&self.config.target)?.to_string();
+        let target = release.preferred_target(&self.config.target);
+        let download_url = release.download_url(&target)?.clone();
+        let signature = release.signature(&target)?.to_string();
 
         Ok(Some(ResolvedRelease {
             version: release.version,
@@ -282,7 +298,12 @@ impl UpdateChecker {
             bytes.extend(chunk);
         }
 
-        verify_signature(&bytes, &release.signature, &self.config.pubkey)?;
+        verify_release(
+            &bytes,
+            &release.signature,
+            &self.config.pubkey,
+            &release.version,
+        )?;
 
         Ok(bytes)
     }
@@ -354,13 +375,45 @@ fn replace_url_tokens(
     Ok(replaced.parse()?)
 }
 
+/// The updater's public key from its config form, base64 of a minisign `.pub` file.
+pub fn decode_pubkey(pubkey: &str) -> Result<PublicKey> {
+    Ok(PublicKey::decode(&base64_to_utf8(pubkey)?)?)
+}
+
 pub fn verify_signature(data: &[u8], release_signature: &str, pubkey: &str) -> Result<()> {
-    let pubkey_decoded = base64_to_utf8(pubkey)?;
-    let public_key = PublicKey::decode(&pubkey_decoded)?;
+    let public_key = decode_pubkey(pubkey)?;
     let signature_decoded = base64_to_utf8(release_signature)?;
     let signature = Signature::decode(&signature_decoded)?;
     public_key.verify(data, &signature, true)?;
     Ok(())
+}
+
+/// Verifies the artifact like [`verify_signature`] and that the signed trusted comment names
+/// `version`. The feed's version field is not signed itself, so without this an older signed
+/// build could be served as a newer one.
+pub fn verify_release(
+    data: &[u8],
+    release_signature: &str,
+    pubkey: &str,
+    version: &Version,
+) -> Result<()> {
+    verify_signature(data, release_signature, pubkey)?;
+    let signature = Signature::decode(&base64_to_utf8(release_signature)?)?;
+    let signed = signature
+        .trusted_comment()
+        .split('\t')
+        .filter_map(|field| field.strip_prefix("version:"))
+        .any(|signed| {
+            Version::from_str(signed.trim_start_matches('v'))
+                .ok()
+                .as_ref()
+                == Some(version)
+        });
+    if signed {
+        Ok(())
+    } else {
+        Err(Error::UnsignedVersion(version.clone()))
+    }
 }
 
 fn base64_to_utf8(value: &str) -> Result<String> {
@@ -450,6 +503,35 @@ mod tests {
     }
 
     #[test]
+    fn a_release_verifies_only_for_the_version_it_signs() {
+        let minisign::KeyPair { pk, sk } =
+            minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pubkey =
+            base64::engine::general_purpose::STANDARD.encode(pk.to_box().unwrap().to_string());
+        let secret = sk.to_box(None).unwrap().to_string();
+        let artifact = b"archive";
+        let version = |v: &str| Version::from_str(v).unwrap();
+
+        let signed = sign_artifact_with_filename(
+            artifact,
+            Some("Takeaway.app.tar.gz"),
+            Some("1.2.3"),
+            &secret,
+            None,
+        )
+        .unwrap();
+        // Clients that predate the version check still verify it.
+        verify_signature(artifact, &signed, &pubkey).unwrap();
+        verify_release(artifact, &signed, &pubkey, &version("1.2.3")).unwrap();
+        assert!(verify_release(artifact, &signed, &pubkey, &version("9.9.9")).is_err());
+
+        let unversioned =
+            sign_artifact_with_filename(artifact, Some("Takeaway.app.tar.gz"), None, &secret, None)
+                .unwrap();
+        assert!(verify_release(artifact, &unversioned, &pubkey, &version("1.2.3")).is_err());
+    }
+
+    #[test]
     fn deserializes_dynamic_release_shape() {
         let json = serde_json::json!({
             "version": "v1.2.3",
@@ -462,5 +544,37 @@ mod tests {
         let release = serde_json::from_value::<RemoteRelease>(json).unwrap();
         assert_eq!(release.version, Version::from_str("1.2.3").unwrap());
         assert!(matches!(release.data, RemoteReleaseInner::Dynamic(_)));
+    }
+    #[test]
+    fn new_builds_prefer_the_zstd_archive_and_fall_back_to_gzip() {
+        let entry = |url: &str| serde_json::json!({"url": url, "signature": "Zm9v"});
+        let both: RemoteRelease = serde_json::from_value(serde_json::json!({
+            "version": "1.2.3",
+            "platforms": {
+                "darwin-aarch64": entry("https://example.com/a.tar.gz"),
+                "darwin-aarch64-zst": entry("https://example.com/a.tar.zst"),
+            }
+        }))
+        .unwrap();
+        let target = both.preferred_target("darwin-aarch64");
+        assert_eq!(
+            both.download_url(&target).unwrap().as_str(),
+            "https://example.com/a.tar.zst"
+        );
+        // What a build from before zstd reads is unchanged.
+        assert_eq!(
+            both.download_url("darwin-aarch64").unwrap().as_str(),
+            "https://example.com/a.tar.gz"
+        );
+
+        let gzip_only: RemoteRelease = serde_json::from_value(serde_json::json!({
+            "version": "1.2.3",
+            "platforms": {"darwin-aarch64": entry("https://example.com/a.tar.gz")}
+        }))
+        .unwrap();
+        assert_eq!(
+            gzip_only.preferred_target("darwin-aarch64"),
+            "darwin-aarch64"
+        );
     }
 }

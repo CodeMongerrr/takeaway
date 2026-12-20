@@ -12,6 +12,7 @@ from `apps/desktop-gpui/packaging/`.
 """
 
 import argparse
+import hashlib
 import glob
 import json
 import os
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -36,6 +38,8 @@ MEETING_HELPERS_DIR = REPO / "target/meeting-helpers"
 
 APP_STORE_IDENTIFIER = "ai.theconveniencestore.takeaway.desktop"
 MEETING_CAPTURE_BIN = "takeaway-meeting-capture"
+# Login Keychain item holding a channel's update signing key, with the channel as its account.
+UPDATER_KEYCHAIN_SERVICE = "takeaway-updater-signing"
 
 # Sidecars staged per platform (`<path>-<target><exe>` -> `<file name>` beside the main binary).
 EXTERNAL_BIN = {
@@ -56,13 +60,22 @@ VERIFIED_BUNDLES = {
     "windows": ["nsis"],
 }
 
-# Developer ID designated requirement (see `codesign -d -r-` on a release).
+# Developer ID designated requirement (see `codesign -d -r-` on a release). codesign quotes the
+# team only when it starts with a digit, so the check drops those quotes before comparing.
 DESIGNATED_REQUIREMENT = (
     'identifier "{identifier}" and anchor apple generic and '
     "certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and "
     "certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and "
-    'certificate leaf[subject.OU] = "{team}"'
+    "certificate leaf[subject.OU] = {team}"
 )
+
+RELEASE_SECRETS = {
+    "APPLE_ID",
+    "APPLE_PASSWORD",
+    "UPDATER_SIGNING_PRIVATE_KEY",
+    "UPDATER_SIGNING_PRIVATE_KEY_PASSWORD",
+    "CLOUDFLARE_API_TOKEN",
+}
 
 BUNDLE_TYPE_PREFIX = b"__TAKEAWAY_BUNDLE_TYPE_VAR_"
 BUNDLE_TYPE_CODES = {
@@ -133,10 +146,33 @@ LINUX_APPIMAGE_EXCLUDED_LIB_PATTERNS = [
     ]
 ]
 
-APPIMAGETOOL_URLS = {
-    "x86_64": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage",
-    "aarch64": "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-aarch64.AppImage",
+# A tagged release, checked against the SHA-256 GitHub publishes for it, so the packaging run
+# never executes whatever the upstream "continuous" build happens to be that day.
+APPIMAGETOOL_VERSION = "1.9.1"
+APPIMAGETOOL = {
+    "x86_64": (
+        f"https://github.com/AppImage/appimagetool/releases/download/{APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage",
+        "ed4ce84f0d9caff6"
+        "6f50bcca6ff6f35a"
+        "ae54ce8135408b3f"
+        "a33abfc3cb384eb0",
+    ),
+    "aarch64": (
+        f"https://github.com/AppImage/appimagetool/releases/download/{APPIMAGETOOL_VERSION}/appimagetool-aarch64.AppImage",
+        "f0837e7448a0c1e4"
+        "e650a93bb3e85802"
+        "546e60654ef28757"
+        "6f46c71c126a9158",
+    ),
 }
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(1 << 16), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def platform_of(target):
@@ -196,8 +232,6 @@ def config_files(channel, target, config_dir=CONFIG_DIR):
         macos_channel = config_dir / f"desktop.conf.{channel}-macos.json"
         if macos_channel.is_file():
             files.append(macos_channel)
-    if target == "x86_64-apple-darwin":
-        files.append(config_dir / "desktop.conf.macos-intel.json")
     return files
 
 
@@ -280,14 +314,10 @@ def resolve_sidecar(sidecar, target, exe, search_dirs=None):
     return None
 
 
-def resolve_macos_file(src_rel, binary_path, packaging_dir=PACKAGING):
+def resolve_macos_file(src_rel, packaging_dir=PACKAGING):
     direct = (Path(packaging_dir) / src_rel).resolve()
     if direct.exists():
         return direct
-    if Path(src_rel).name == "mlx.metallib":
-        candidate = Path(binary_path).resolve().parent / "mlx.metallib"
-        if candidate.is_file():
-            return candidate
     return None
 
 
@@ -313,9 +343,13 @@ def patch_bundle_type_marker(binary_path: Path, bundle_kind: str) -> bool:
     return True
 
 
-def sign_updater_artifact(artifact_path: Path, env=None) -> Path:
-    """Creates `<artifact>.sig` using `UPDATER_SIGNER` or `updater-core`'s `sign-updater-artifact`."""
+def sign_updater_artifact(artifact_path: Path, version=None, env=None) -> Path:
+    """Creates `<artifact>.sig` using `UPDATER_SIGNER` or `updater-core`'s `sign-updater-artifact`.
+    The signature covers `version` too (passed as `UPDATER_RELEASE_VERSION`); the updater refuses
+    an archive whose signature names a different version than its feed."""
     run_env = dict(os.environ if env is None else env)
+    if version:
+        run_env["UPDATER_RELEASE_VERSION"] = version
     sig_path = artifact_path.with_name(artifact_path.name + ".sig")
     sig_path.unlink(missing_ok=True)
     custom_signer = run_env.get("UPDATER_SIGNER")
@@ -345,6 +379,74 @@ def sign_updater_artifact(artifact_path: Path, env=None) -> Path:
     if not sig_path.is_file() or sig_path.stat().st_size == 0:
         sys.exit(f"Updater signer did not produce a non-empty signature at {sig_path}")
     return sig_path
+
+
+def keychain_signing_key(channel):
+    """The channel's update signing key from the login Keychain, or None when it holds none."""
+    if not shutil.which("security"):
+        return None
+    result = subprocess.run(
+        [
+            "security",
+            "find-generic-password",
+            "-s",
+            UPDATER_KEYCHAIN_SERVICE,
+            "-a",
+            channel,
+            "-w",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def write_macos_update_feed(
+    config, target, version, archive: Path, out_dir: Path, versioned=False
+):
+    """Writes the channel's feed and a copy of the signed archive into `out_dir`, under the names
+    the feed's URLs use. Returns the feed path, or None when the channel has no feed. A
+    `versioned` feed points at releases/<version>/ beside the feed, which never changes, so an
+    update found just before the next publish still downloads the archive it was signed for."""
+    updater = config.get("updater", {})
+    endpoints = updater.get("endpoints", [])
+    # shortcut: one fixed feed URL and one architecture per feed; merge platforms when a
+    # channel ships more than one Mac architecture.
+    if not updater.get("active") or len(endpoints) != 1 or "{{" in endpoints[0]:
+        return None
+    feed_url = endpoints[0]
+    name = config["productName"].replace(" ", "-") + ".app.tar.gz"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    platforms = {}
+    # The zstd archive gets its own "-zst" key: builds that only read gzip never look for it.
+    for key, source, published in [
+        (f"darwin-{target_arch(target)}", archive, name),
+        (
+            f"darwin-{target_arch(target)}-zst",
+            zstd_archive_path(archive),
+            name.removesuffix(".gz") + ".zst",
+        ),
+    ]:
+        signature = source.with_name(source.name + ".sig")
+        if source is not archive and not (source.is_file() and signature.is_file()):
+            continue
+        shutil.copy2(source, out_dir / published)
+        platforms[key] = {
+            "url": urllib.parse.urljoin(
+                feed_url, f"releases/{version}/{published}" if versioned else published
+            ),
+            "signature": signature.read_text().strip(),
+        }
+    feed = {
+        "version": version,
+        "pub_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "platforms": platforms,
+    }
+    feed_path = out_dir / urllib.parse.urlparse(feed_url).path.rsplit("/", 1)[-1]
+    feed_path.write_text(json.dumps(feed, indent=2) + "\n")
+    return feed_path
 
 
 def copy_entry(src: Path, dst: Path):
@@ -390,6 +492,9 @@ def build_macos_info_plist(config, version, packaging_dir=PACKAGING):
     return info
 
 
+HELPER_ENTITLEMENTS = "HelperEntitlements.plist"
+
+
 def codesign_target(path: Path, identity: str, entitlements: Path | None = None):
     command = ["codesign", "--force", "--sign", identity]
     if identity != "-":
@@ -402,35 +507,46 @@ def codesign_target(path: Path, identity: str, entitlements: Path | None = None)
     subprocess.run(command, check=True)
 
 
-def notarize_macos_app(app: Path, env: dict):
+def notarize_macos_app(app: Path, env: dict, required=False):
     apple_id = env.get("APPLE_ID")
     apple_password = env.get("APPLE_PASSWORD")
     apple_team_id = env.get("APPLE_TEAM_ID")
-    if not (apple_id and apple_password and apple_team_id):
+    # On a Mac, `xcrun notarytool store-credentials` keeps the password in the keychain.
+    profile = env.get("APPLE_NOTARY_PROFILE")
+    if profile:
+        auth = ["--keychain-profile", profile]
+    elif apple_id and apple_password and apple_team_id:
+        auth = [
+            "--apple-id",
+            apple_id,
+            "--password",
+            apple_password,
+            "--team-id",
+            apple_team_id,
+        ]
+    elif required:
+        sys.exit(
+            f"{app.name} must be notarised: set APPLE_NOTARY_PROFILE, "
+            "or APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID"
+        )
+    else:
         return
-    auth = [
-        "--apple-id",
-        apple_id,
-        "--password",
-        apple_password,
-        "--team-id",
-        apple_team_id,
-        "--output-format",
-        "json",
-        "--no-progress",
-    ]
+    auth += ["--output-format", "json", "--no-progress"]
     transient_re = re.compile(
         r"NSURLErrorDomain\s+Code=-(?:1001|1005|1009)\b|"
         r"HTTPError\(statusCode:\s*(?:Optional\()?(?:429|500|502|503|504)\b|"
-        r"Timeout reached|timed out while waiting",
+        # notarytool says "Timeout of 600 second(s) was reached" when Apple is just slow.
+        r"Timeout reached|Timeout of \d+ second\(s\) was reached|timed out while waiting",
         re.IGNORECASE,
     )
     with tempfile.TemporaryDirectory(prefix="takeaway-notarize-") as tmp:
-        archive = Path(tmp) / f"{app.name}.zip"
-        subprocess.run(
-            ["ditto", "-c", "-k", "--keepParent", str(app), str(archive)],
-            check=True,
-        )
+        # A disk image is submitted as it is; an app goes up zipped.
+        archive = app if app.suffix == ".dmg" else Path(tmp) / f"{app.name}.zip"
+        if archive != app:
+            subprocess.run(
+                ["ditto", "-c", "-k", "--keepParent", str(app), str(archive)],
+                check=True,
+            )
         submitted = subprocess.run(
             ["xcrun", "notarytool", "submit", str(archive), *auth, "--no-wait"],
             capture_output=True,
@@ -487,6 +603,27 @@ def create_macos_updater_tarball(app: Path, output_path: Path):
         env=env,
         check=True,
     )
+    # The same tree as zstd, 28% smaller (75.0 -> 53.9 MB measured). Builds that read only gzip
+    # keep the .tar.gz; newer ones take this one through the feed's "-zst" entry.
+    zst = zstd_archive_path(output_path)
+    zst.unlink(missing_ok=True)
+    if not shutil.which("zstd"):
+        print("warning: zstd not found; publishing the gzip update archive only")
+        return None
+    tar = subprocess.Popen(
+        ["tar", "-cf", "-", "-C", str(app.parent), app.name], env=env, stdout=subprocess.PIPE
+    )
+    subprocess.run(
+        ["zstd", "-q", "-19", "--long=27", "-T0", "-o", str(zst)], stdin=tar.stdout, check=True
+    )
+    tar.stdout.close()
+    if tar.wait() != 0:
+        raise SystemExit("tar failed while writing the zstd update archive")
+    return zst
+
+
+def zstd_archive_path(gzip_archive: Path) -> Path:
+    return gzip_archive.with_name(gzip_archive.name.removesuffix(".gz") + ".zst")
 
 
 def style_dmg_window(
@@ -537,7 +674,7 @@ def staged_dmg_size_mb(stage: Path) -> int:
                 total_bytes += entry.lstat().st_size
     stage_mb = (total_bytes + (1024 * 1024) - 1) // (1024 * 1024)
     # Pad the writable image so hdiutil and Finder (.DS_Store) never hit ENOSPC on
-    # large bundles; the final UDZO conversion compresses unused blocks away.
+    # large bundles; the final ULMO conversion compresses unused blocks away.
     return max(stage_mb + 64, int(stage_mb * 1.25) + 16)
 
 
@@ -643,10 +780,9 @@ def create_macos_dmg(
                 "hdiutil",
                 "convert",
                 str(rw_dmg),
+                # LZMA: 75.0 -> 54.6 MB against zlib-9; opens on macOS 10.15+, we need 15.
                 "-format",
-                "UDZO",
-                "-imagekey",
-                "zlib-level=9",
+                "ULMO",
                 "-ov",
                 "-o",
                 str(final_dmg),
@@ -661,6 +797,9 @@ def create_macos_dmg(
             command.append("--timestamp")
         command.append(str(final_dmg))
         subprocess.run(command, check=True)
+        # A notarised image opens without a warning once downloaded.
+        if identity != "-":
+            notarize_macos_app(final_dmg, run_env, required=args.channel == "stable")
     return final_dmg
 
 
@@ -729,7 +868,7 @@ def bundle_macos(
     for dest_rel, src_rel in config["bundle"]["macOS"].get("files", {}).items():
         if src_rel is None:
             continue
-        src = resolve_macos_file(src_rel, args.binary, packaging_dir=packaging_path)
+        src = resolve_macos_file(src_rel, packaging_dir=packaging_path)
         if src is None:
             sys.exit(f"Missing macOS bundle file {src_rel} for {dest_rel}")
         copy_entry(src, contents / dest_rel)
@@ -772,19 +911,36 @@ def bundle_macos(
         for sidecar_path in sidecars:
             codesign_target(sidecar_path, identity)
         if capture_dest is not None:
-            codesign_target(capture_dest, identity, entitlements=entitlements)
+            # The recorder only needs the microphone: no calendars and no W^X exceptions.
+            codesign_target(
+                capture_dest,
+                identity,
+                entitlements=(packaging_path / HELPER_ENTITLEMENTS).resolve(),
+            )
         codesign_target(app, identity, entitlements=entitlements)
         if identity != "-":
-            notarize_macos_app(app, run_env)
+            # A stable build reaches the public, and Gatekeeper blocks it unless notarised.
+            notarize_macos_app(app, run_env, required=args.channel == "stable")
 
     # 9. Updater tarball + signature.
     updater = macos_dir / f"{product}.app.tar.gz"
-    create_macos_updater_tarball(app, updater)
+    zst = create_macos_updater_tarball(app, updater)
     # The update archive is signed only when a signing key is supplied.
     if not args.no_sign and (
         run_env.get("UPDATER_SIGNER") or run_env.get("UPDATER_SIGNING_PRIVATE_KEY")
     ):
-        sign_updater_artifact(updater, env=run_env)
+        sign_updater_artifact(updater, version=args.version, env=run_env)
+        if zst:
+            sign_updater_artifact(zst, version=args.version, env=run_env)
+        # Production keeps every release under releases/<version>/ (publish-production.sh).
+        write_macos_update_feed(
+            config,
+            args.target,
+            args.version,
+            updater,
+            bundle_dir / "update",
+            versioned=args.channel == "stable",
+        )
 
     # 10. DMG.
     if "dmg" in bundles:
@@ -828,7 +984,7 @@ def render_linux_desktop_entry(config, bundle_kind: str):
 def render_deb_control(config, version, deb_arch, installed_size_kb):
     product = config["productName"]
     exe = config["mainBinaryName"]
-    publisher = config["bundle"].get("publisher", "Jino Labs")
+    publisher = config["bundle"].get("publisher", "The Convenience Store")
     deb_config = config["bundle"]["linux"]["deb"]
     lines = [
         f"Package: {exe}",
@@ -975,16 +1131,20 @@ def find_or_fetch_appimagetool(arch: str, env=None) -> Path:
     if found:
         return Path(found)
     cache_home = Path(run_env.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    cached = cache_home / "takeaway" / f"appimagetool-{arch}.AppImage"
-    if cached.is_file() and cached.stat().st_size > 0:
+    pinned = APPIMAGETOOL.get(arch)
+    if not pinned:
+        sys.exit(f"No appimagetool download configured for architecture {arch}")
+    url, sha256 = pinned
+    cached = cache_home / "takeaway" / f"appimagetool-{APPIMAGETOOL_VERSION}-{arch}.AppImage"
+    if cached.is_file() and sha256_of(cached) == sha256:
         cached.chmod(cached.stat().st_mode | 0o755)
         return cached
-    url = APPIMAGETOOL_URLS.get(arch)
-    if not url:
-        sys.exit(f"No appimagetool download configured for architecture {arch}")
     cached.parent.mkdir(parents=True, exist_ok=True)
     tmp = cached.with_suffix(".tmp")
     urllib.request.urlretrieve(url, tmp)
+    if sha256_of(tmp) != sha256:
+        tmp.unlink(missing_ok=True)
+        sys.exit(f"appimagetool {APPIMAGETOOL_VERSION} from {url} doesn't match its pinned SHA-256")
     tmp.chmod(0o755)
     tmp.replace(cached)
     return cached
@@ -1047,7 +1207,7 @@ def bundle_linux(
             elif result.returncode != 0:
                 sys.exit(f"dpkg-deb failed: {result.stderr.strip()}")
         if not args.no_sign:
-            sign_updater_artifact(deb_path, env=run_env)
+            sign_updater_artifact(deb_path, version=args.version, env=run_env)
 
     if "appimage" in bundles:
         appimage_dir = bundle_dir / "appimage"
@@ -1119,7 +1279,7 @@ def bundle_linux(
         )
         appimage_path.chmod(appimage_path.stat().st_mode | 0o755)
         if not args.no_sign:
-            sign_updater_artifact(appimage_path, env=run_env)
+            sign_updater_artifact(appimage_path, version=args.version, env=run_env)
 
 
 def nsis_escape(value: str) -> str:
@@ -1136,7 +1296,7 @@ def render_nsis_script(
     product = config["productName"]
     exe = config["mainBinaryName"]
     identifier = config["identifier"]
-    publisher = config["bundle"].get("publisher", "Jino Labs")
+    publisher = config["bundle"].get("publisher", "The Convenience Store")
     schemes = deep_link_schemes(config)
     uninstall_key = (
         f"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{identifier}"
@@ -1158,7 +1318,7 @@ def render_nsis_script(
                 f'  WriteRegStr HKCU "Software\\Classes\\{esc}" "" "URL:{nsis_escape(product)}"',
                 f'  WriteRegStr HKCU "Software\\Classes\\{esc}" "URL Protocol" ""',
                 f'  WriteRegStr HKCU "Software\\Classes\\{esc}\\DefaultIcon" "" "$INSTDIR\\{nsis_escape(exe)}.exe,0"',
-                f'  WriteRegStr HKCU "Software\\Classes\\{esc}\\shell\\open\\command" "" \'"$INSTDIR\\{nsis_escape(exe)}.exe" "%1"\'',
+                f'  WriteRegStr HKCU "Software\\Classes\\{esc}\\shell\\open\\command" "" \'"$INSTDIR\\{nsis_escape(exe)}.exe" -- "%1"\'',
             ]
         )
         scheme_uninstall.append(f'  DeleteRegKey HKCU "Software\\Classes\\{esc}"')
@@ -1323,7 +1483,7 @@ def bundle_windows(
         subprocess.run([makensis, "/NOCD", str(nsi)], env=run_env, check=True)
 
     if not args.no_sign:
-        sign_updater_artifact(output_exe, env=run_env)
+        sign_updater_artifact(output_exe, version=args.version, env=run_env)
 
 
 def bundle(args):
@@ -1333,6 +1493,13 @@ def bundle(args):
     out = args.out.resolve()
     release = out / args.target / "release"
     release.mkdir(parents=True, exist_ok=True)
+    signer = os.environ.get("UPDATER_SIGNER") or os.environ.get(
+        "UPDATER_SIGNING_PRIVATE_KEY"
+    )
+    if not args.no_sign and not signer:
+        key = keychain_signing_key(args.channel)
+        if key:
+            os.environ["UPDATER_SIGNING_PRIVATE_KEY"] = key
 
     if plat == "macos":
         bundle_macos(config, args, release, bundles)
@@ -1382,10 +1549,14 @@ def check_binary(binary, expected, args, checks, extra_env=None):
             False, f"{binary.name} can't report its package (--print-package)"
         )
         return
+    # The app runs every third-party crate it links, so its env drops the release secrets.
+    # shortcut: on macOS it can still read the env bundle.py started with (`ps eww`); run this
+    # check from a step without secrets if the dependency tree stops being trusted.
     env = {
         key: value
         for key, value in os.environ.items()
         if key not in ("TAKEAWAY_NATIVE_RESOURCES", "APPDIR", "APPIMAGE")
+        and key not in RELEASE_SECRETS
     }
     if extra_env:
         env.update(extra_env)
@@ -1548,7 +1719,9 @@ def verify_macos_signature(config, args, app, checks, *, packaging_dir=PACKAGING
     if args.team_id:
         requirement = run("codesign", "-d", "-r-", str(app)).stdout.strip()
         checks.equal(
-            requirement.removeprefix("designated => "),
+            requirement.removeprefix("designated => ").replace(
+                f'"{args.team_id}"', args.team_id
+            ),
             DESIGNATED_REQUIREMENT.format(
                 identifier=config["identifier"], team=args.team_id
             ),

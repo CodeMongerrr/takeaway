@@ -1,12 +1,13 @@
-//! Cleaned transcripts: filler sounds are removed and nothing else is rewritten.
+//! Cleaned transcripts: filler sounds and cut-off false starts are removed and nothing else is
+//! rewritten.
 //!
 //! shortcut: Deepgram is asked with `filler_words=false`, so its transcripts arrive with most
 //! fillers already gone; request them for meetings only (dictation shares the adapters) when the
 //! full transcript has to be verbatim.
 
-const TERMINATORS: [char; 6] = ['.', '?', '!', '。', '？', '！'];
-const PUNCTUATION: [char; 15] = [
-    ',', '.', '?', '!', ';', ':', '…', '-', '–', '—', '。', '，', '？', '！', '、',
+const TERMINATORS: [char; 8] = ['.', '?', '!', '。', '？', '！', '।', '॥'];
+const PUNCTUATION: [char; 17] = [
+    ',', '.', '?', '!', ';', ':', '…', '-', '–', '—', '。', '，', '？', '！', '、', '।', '॥',
 ];
 const ENGLISH: [&str; 16] = [
     "the", "and", "you", "that", "this", "with", "have", "what", "they", "there", "would", "about",
@@ -34,13 +35,15 @@ pub fn remove_filler_words(words: &[&str], english: bool) -> Vec<Option<String>>
     let mut cleaned: Vec<Option<String>> = Vec::with_capacity(words.len());
     let mut previous: Option<usize> = None;
     let mut capitalize = false;
-    for word in words {
+    for (index, word) in words.iter().enumerate() {
         let token = word.trim();
         let core = token.trim_matches(PUNCTUATION);
         let before = previous.and_then(|index| cleaned[index].as_deref());
         let millimetres = core.starts_with("mm")
             && before.is_some_and(|text| text.trim_end().ends_with(|c: char| c.is_ascii_digit()));
-        if is_filler(core, english) && !millimetres {
+        if (is_filler(core, english) && !millimetres)
+            || is_cut_off(token, core, words.get(index + 1))
+        {
             let sentence_start = before.is_none_or(|text| text.trim_end().ends_with(TERMINATORS));
             capitalize |= sentence_start && core.starts_with(char::is_uppercase);
             let tail = &token[token.find(core).unwrap_or(0) + core.len()..];
@@ -91,10 +94,27 @@ pub fn remove_filler_text(text: &str, english: bool) -> String {
         .join("\n")
 }
 
+/// A false start: "wa-" right before "want". Only a plain hyphen; "no— nobody" is an
+/// interruption after a whole word.
+fn is_cut_off(token: &str, core: &str, next: Option<&&str>) -> bool {
+    let next = next.map_or("", |next| next.trim().trim_matches(PUNCTUATION));
+    !core.is_empty()
+        && token.ends_with('-')
+        && core.chars().count() < next.chars().count()
+        && next.to_lowercase().starts_with(&core.to_lowercase())
+}
+
 fn is_filler(core: &str, english: bool) -> bool {
     // All caps is an acronym ("UM", "MM"), not a sound.
     if core.chars().count() < 2 || core.chars().skip(1).any(char::is_uppercase) {
         return false;
+    }
+    // Hindi sounds; never plain "हम", which means "we".
+    if matches!(
+        core,
+        "उह" | "उम" | "उम्म" | "अम्म" | "अं" | "ऊं" | "हम्म" | "हम्मम"
+    ) {
+        return true;
     }
     // Stretched sounds ("ummm", "hmm") compare with repeated letters collapsed.
     let mut letters: Vec<char> = core.to_lowercase().chars().collect();
@@ -160,6 +180,34 @@ mod tests {
             remove_filler_text("今日は会議です。", false),
             "今日は会議です。"
         );
+    }
+
+    #[test]
+    fn removes_hindi_filler_sounds() {
+        assert_eq!(remove_filler_text("उह, मैं कल आऊंगा", false), "मैं कल आऊंगा");
+        assert_eq!(remove_filler_text("हम्म, ठीक है", false), "ठीक है");
+        assert_eq!(remove_filler_text("ठीक है हम्म।", false), "ठीक है।");
+        assert_eq!(remove_filler_text("उम्म मैं आऊंगा", false), "मैं आऊंगा");
+        let we = "हम कल मिलेंगे";
+        assert_eq!(remove_filler_text(we, false), we);
+    }
+
+    #[test]
+    fn drops_cut_off_false_starts() {
+        assert_eq!(
+            remove_filler_text("I wa- want the build", true),
+            "I want the build"
+        );
+        assert_eq!(remove_filler_text("Wa- want it", true), "Want it");
+        for kept in [
+            "Mm-hmm, Wi-Fi",
+            "a well- known x-ray",
+            "Pre- and post-launch",
+            "He said no— nobody came",
+            "so – sorry",
+        ] {
+            assert_eq!(remove_filler_text(kept, true), kept);
+        }
     }
 
     #[test]

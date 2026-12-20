@@ -17,33 +17,24 @@ pub use model::{
     LOCAL_BASE_URL, SoniqoModel, is_local_base_url, is_loopback_http_base_url,
     local_model_from_request,
 };
-pub use responses::{
-    batch_response_from_channels, batch_response_from_text, stream_response_from_text,
-};
-pub use types::{
-    DiarizationSegment, FileTranscript, FileTranscriptChunk, LivePartial, ModelDownloadState,
-    TranscriptSource,
-};
+pub use responses::{batch_response_from_channels, batch_response_from_text};
+pub use types::{DiarizationSegment, FileTranscript, FileTranscriptChunk, ModelDownloadState};
 
-fn ensure_supported_platform(model: SoniqoModel) -> Result<()> {
+fn ensure_supported_platform() -> Result<()> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err(Error::UnsupportedPlatform);
-    }
-
-    if model.requires_macos_15() {
-        return Err(Error::RequiresMacOs15(model));
     }
 
     Ok(())
 }
 
 pub fn model_cache_dir(model: SoniqoModel) -> Result<PathBuf> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     platform::model_cache_dir(model)
 }
 
 pub fn model_download_state(model: SoniqoModel) -> Result<ModelDownloadState> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     let mut state = platform::model_download_state(model)?;
     state.error = state
         .error
@@ -53,12 +44,12 @@ pub fn model_download_state(model: SoniqoModel) -> Result<ModelDownloadState> {
 }
 
 pub fn start_model_download(model: SoniqoModel) -> Result<()> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     platform::start_model_download(model)
 }
 
 pub fn reset_model(model: SoniqoModel) -> Result<()> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     platform::reset_model(model)
 }
 
@@ -92,7 +83,7 @@ pub fn transcribe_file(
     path: impl AsRef<Path>,
     language: Option<&str>,
 ) -> Result<FileTranscript> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
 
     let path = path.as_ref();
     let language = language.unwrap_or_default();
@@ -148,7 +139,7 @@ pub fn diarize_samples(
     samples: &[f32],
     exact_speakers: usize,
 ) -> Result<Vec<DiarizationSegment>> {
-    ensure_supported_platform(model)?;
+    ensure_supported_platform()?;
     if model.batch_model() != SoniqoModel::ParakeetBatch {
         return Err(Error::Bridge(format!(
             "{} does not support speaker diarization",
@@ -162,69 +153,6 @@ pub fn diarize_samples(
     }
 
     platform::diarize_samples(model.batch_model(), samples, exact_speakers)
-}
-
-pub struct LiveTranscriptionSession {
-    model: SoniqoModel,
-    session_token: String,
-    stopped: bool,
-}
-
-impl LiveTranscriptionSession {
-    pub fn start(model: SoniqoModel) -> Result<Self> {
-        ensure_supported_platform(model)?;
-
-        if !model.supports_live() {
-            return Err(Error::Bridge(format!(
-                "{} does not support realtime transcription",
-                model.display_name()
-            )));
-        }
-
-        let session_token = platform::live_start(model).map_err(|error| {
-            tracing::error!(
-                takeaway.stt.provider.name = "soniqo",
-                takeaway.stt.model = %model,
-                error = %error,
-                "soniqo_native_live_start_failed"
-            );
-            error
-        })?;
-        Ok(Self {
-            model,
-            session_token,
-            stopped: false,
-        })
-    }
-
-    pub fn append(
-        &mut self,
-        source: TranscriptSource,
-        samples: &[f32],
-    ) -> Result<Vec<LivePartial>> {
-        platform::live_append(&self.session_token, source, samples)
-    }
-
-    pub fn finalize(&mut self, source: TranscriptSource) -> Result<Vec<LivePartial>> {
-        platform::live_finalize(&self.session_token, source)
-    }
-
-    pub fn model(&self) -> SoniqoModel {
-        self.model
-    }
-
-    pub fn stop(mut self) -> Result<()> {
-        self.stopped = true;
-        platform::live_stop(&self.session_token)
-    }
-}
-
-impl Drop for LiveTranscriptionSession {
-    fn drop(&mut self) {
-        if !self.stopped {
-            let _ = platform::live_stop(&self.session_token);
-        }
-    }
 }
 
 #[cfg(test)]

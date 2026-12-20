@@ -417,7 +417,7 @@ impl Render for AiPane {
                                         .cursor_pointer()
                                         .child("Apply")
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.services.approvals.decide(&approve, true);
+                                            this.services.approvals.resolve(&approve, true);
                                             cx.notify();
                                         })),
                                 )
@@ -430,7 +430,7 @@ impl Render for AiPane {
                                         .cursor_pointer()
                                         .child(cancel.text)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.services.approvals.decide(&reject, false);
+                                            this.services.approvals.resolve(&reject, false);
                                             cx.notify();
                                         }))
                                 }),
@@ -447,7 +447,7 @@ impl Render for AiPane {
                     .gap_3()
                     .when(!self.busy && self.chat.is_some(), |view| {
                         let send = crate::i18n::t_resolved("Send", cx);
-                        let summarize = crate::i18n::t_resolved("Generate summary", cx);
+                        let summarize = crate::i18n::t_resolved("Write my notes", cx);
                         view.child(
                             div()
                                 .id("send-chat")

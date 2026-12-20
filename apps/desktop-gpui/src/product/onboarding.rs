@@ -110,17 +110,48 @@ pub fn permissions_complete(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrialPhase {
     AlreadyPaid,
-    Started { days: Option<u32> },
+    Started {
+        days: Option<u32>,
+    },
+    /// A personal email's five-hour trial: the step offers thirty and waits.
+    Small,
+    /// Platform refused a hosted trial: the step says why and waits.
+    NoTrial(crate::product::account::NoTrial),
+    /// No plan and the trial was used: checkout instead, and the step waits.
+    Checkout,
     NotEligible,
 }
 
 impl TrialPhase {
-    /// How long the result stays on screen before the step continues.
-    pub fn continue_after_ms(&self) -> u64 {
+    /// The step for a signed-in account. Keyed off the trial tier first, never the period, since
+    /// a refused trial reports the calendar month with nothing left.
+    pub fn of(account: &crate::product::account::Account, now: i64) -> Self {
+        let claims = account.claims.clone().unwrap_or_default();
+        let trial_days = claims.trial_days_left(now);
+        if let Some(why) = claims.no_trial() {
+            Self::NoTrial(why)
+        } else if trial_days.is_some() && claims.small_trial() {
+            Self::Small
+        } else if trial_days.is_some() {
+            Self::Started {
+                days: trial_days.map(|days| days as u32),
+            }
+        } else if account.has_any() {
+            Self::AlreadyPaid
+        } else if claims.offer() == Some(crate::product::account::Offer::Checkout) {
+            Self::Checkout
+        } else {
+            Self::NotEligible
+        }
+    }
+
+    /// How long the result stays on screen before the step continues, if it does by itself.
+    pub fn continue_after_ms(&self) -> Option<u64> {
         match self {
-            Self::Started { .. } => 2500,
-            Self::AlreadyPaid => 1500,
-            Self::NotEligible => 0,
+            Self::Started { .. } => Some(2500),
+            Self::AlreadyPaid => Some(1500),
+            Self::Small | Self::NoTrial(_) | Self::Checkout => None,
+            Self::NotEligible => Some(0),
         }
     }
 }

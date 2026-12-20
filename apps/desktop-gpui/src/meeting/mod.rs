@@ -11,6 +11,7 @@ pub mod floating;
 pub mod foundation;
 pub mod hooks;
 pub mod host;
+pub mod hosted;
 pub mod icons;
 pub mod live;
 pub mod model;
@@ -18,6 +19,7 @@ pub mod persistence;
 pub mod playback;
 pub mod player_view;
 pub mod provider;
+pub mod recording_import;
 pub mod recovery;
 pub mod retention;
 pub mod schedule;
@@ -84,7 +86,6 @@ pub struct MeetingPane {
     status: Arc<str>,
     error: Option<ServiceError>,
     phase: Phase,
-    capture_revision: u64,
     generation: Generation,
     cancellation: CancellationToken,
     editor: Option<Editor>,
@@ -152,7 +153,6 @@ impl MeetingPane {
             status: "Loading transcript…".into(),
             error: None,
             phase: Phase::Idle,
-            capture_revision: 0,
             generation: Generation::default(),
             cancellation: CancellationToken::new(),
             editor: None,
@@ -197,7 +197,6 @@ impl MeetingPane {
                     Ok(snapshot) => {
                         this.transcripts = snapshot.transcripts;
                         this.transcript.update(cx, |view, cx| {
-                            view.set_self_identity(snapshot.self_identity);
                             view.replace(snapshot.segments, cx);
                         });
                         this.status = "Transcript".into();
@@ -257,17 +256,9 @@ impl MeetingPane {
         let Some(services) = &self.services else {
             return;
         };
-        let update = services.capture.take_update(self.capture_revision);
-        self.capture_revision = update.revision;
+        let update = services.capture.take_update();
         let playback = services.playback.snapshot();
         if update.session == self.session {
-            if update.resync {
-                self.reload(cx);
-            }
-            for (id, segment) in update.changes {
-                self.transcript
-                    .update(cx, |view, cx| view.live(id, segment, cx));
-            }
             if self.phase != update.phase {
                 let was_recording = matches!(self.phase, Phase::Listening | Phase::Finalizing);
                 self.phase = update.phase;
@@ -673,7 +664,10 @@ impl Render for MeetingPane {
                     div()
                         .p_3()
                         .text_color(colors.destructive)
-                        .child(error.to_string()),
+                        .child({
+                            let raw = error.to_string();
+                            crate::product::account::limit_message(&raw).unwrap_or(raw)
+                        }),
                 )
             })
             .when_some(self.devices.as_ref(), |view, devices| {

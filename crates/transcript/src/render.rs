@@ -5,7 +5,7 @@ use crate::{
     SpeakerLabeler, WordState, build_segments, render_speaker_label,
 };
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RenderTranscriptWordInput {
     pub id: String,
     pub text: String,
@@ -18,26 +18,26 @@ pub struct RenderTranscriptWordInput {
     pub synthetic_timing: Option<SyntheticTiming>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SyntheticTiming {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunk_start_ms: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RenderTranscriptHuman {
     pub human_id: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RenderTranscriptInput {
     pub started_at: Option<i64>,
     pub words: Vec<RenderTranscriptWordInput>,
     pub assignments: Vec<IdentityAssignment>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RenderTranscriptRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker_context: Option<crate::SpeakerContext>,
@@ -49,7 +49,7 @@ pub struct RenderTranscriptRequest {
     pub humans: Vec<RenderTranscriptHuman>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RenderedTranscriptSegment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisional_speaker: Option<crate::ProvisionalSpeakerLabel>,
@@ -315,6 +315,12 @@ pub fn stable_segment_id(key: &SegmentKey, words: &[SegmentWord]) -> String {
 }
 
 fn normalized_rendered_word_text(text: &str, is_first_word: bool) -> String {
+    // Spacing rides on the start of each word; file transcripts can also end words with a
+    // space, which would double it.
+    let text = match text.trim_end() {
+        "" => text,
+        trimmed => trimmed,
+    };
     let trimmed_start = text.trim_start();
     if trimmed_start.is_empty() {
         return text.to_string();
@@ -614,6 +620,26 @@ mod tests {
         assert_eq!(words[0].text, "What");
         assert_eq!(words[1].text, " do");
         assert_eq!(words[2].text, "'s");
+    }
+
+    #[test]
+    fn file_transcript_words_join_with_single_spaces() {
+        let word = |text: &str, id: &str| SegmentWord {
+            text: text.to_string(),
+            start_ms: 0,
+            end_ms: 100,
+            channel: crate::ChannelProfile::DirectMic,
+            is_final: true,
+            id: Some(id.to_string()),
+        };
+        let words = normalize_rendered_segment_words(vec![
+            word("We ", "w1"),
+            word(" agreed ", "w2"),
+            word("to ", "w3"),
+            word(" ", "w4"),
+        ]);
+        let text: String = words.iter().map(|word| word.text.as_str()).collect();
+        assert_eq!(text.trim(), "We agreed to");
     }
 
     #[test]

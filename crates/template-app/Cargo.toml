@@ -2,12 +2,13 @@
 name = "template-app"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+publish = false
 
 [dependencies]
 askama = { workspace = true }
 minijinja = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-specta = { workspace = true, features = ["derive"] }
 takeaway-askama-utils = { workspace = true }
 thiserror = { workspace = true }
 

@@ -1,0 +1,519 @@
+{
+  "contract": "v0.30",
+  "call": "admitWork",
+  "how": "env.PLATFORM.admitWork(accessToken, work), or POST <issuer>/tenant/v1/admitWork with { accessToken, work } and the app key. accessToken is the person's current token from the app's own client. Values that change each run read <iso> or <issuer>.",
+  "cases": [
+    {
+      "name": "new key",
+      "says": "A piece of work with a key Platform has not seen. Needs a plan. The hold is named from the key, hold_k_<key>.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": true,
+        "allowance": {
+          "plan": "light",
+          "status": "active",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "hold": "hold_k_chunk_rec1_0"
+      }
+    },
+    {
+      "name": "retry of a known key",
+      "says": "The same key again, before or after its report. Same hold, nothing held or charged twice.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": true,
+        "allowance": {
+          "plan": "light",
+          "status": "active",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "hold": "hold_k_chunk_rec1_0"
+      }
+    },
+    {
+      "name": "retry of a known key after the plan ended",
+      "says": "A known key skips the plan and allowance checks (v0.26), so a meeting recorded at the end of a trial still transcribes. The allowance shows plan none.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": true,
+        "allowance": {
+          "plan": "none",
+          "status": "none",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "hold": "hold_k_chunk_rec1_0"
+      }
+    },
+    {
+      "name": "new try of a failed piece, after the plan ended",
+      "says": "A try failed (its 0 report sent), and the app starts a new try with a new key and retryOf naming the failed one. It is checked like a retry of a known key: signed in, not paused, within the rate, no plan or allowance room needed. It is held afresh under its own key. Only for a key admitted for this person, once per try (so each new try names the one before it), and at most 10 new tries per original piece; otherwise it is new work. Retranscribe tries never send retryOf.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0.r1",
+          "retryOf": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": true,
+        "allowance": {
+          "plan": "none",
+          "status": "none",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "hold": "hold_k_chunk_rec1_0.r1"
+      }
+    },
+    {
+      "name": "a second new try of the same failed try",
+      "says": "Each try can be named by retryOf once. A second new try of the same one is new work, so with no plan it is refused no_plan.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0.rr",
+          "retryOf": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "no_plan",
+        "allowance": {
+          "plan": "none",
+          "status": "none",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "checkoutUrl": "<issuer>/billing/checkout?app=takeaway"
+      }
+    },
+    {
+      "name": "free re-run, covered",
+      "says": "rerun: true for a key Platform already billed. Same hold, covered: true, never on the person’s hours. Send no usage for it. Its provider cost is held on the spend ceilings (paused past one), and a person gets 60 free re-run pieces in 30 days; past that a new piece answers not_covered, and the app decides what to do (v0.29).",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0",
+          "rerun": true
+        }
+      },
+      "response": {
+        "ok": true,
+        "allowance": {
+          "plan": "light",
+          "status": "active",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "used": {
+            "transcribe_seconds": 60,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 53940,
+            "ai_tokens": 1000000
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "hold": "hold_k_chunk_rec1_0",
+        "covered": true
+      }
+    },
+    {
+      "name": "free re-run of a piece never billed",
+      "says": "rerun: true for a key Platform doesn’t hold: never billed, or past the 15 days a key is remembered. why: forgotten (v0.30). Run it as a normal paid try.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_never",
+          "rerun": true
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "not_covered",
+        "allowance": {
+          "plan": "light",
+          "status": "active",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "why": "forgotten"
+      }
+    },
+    {
+      "name": "free re-run past the ceiling",
+      "says": "The person has had 60 free re-run pieces in 30 days. why: ceiling (v0.30). Don’t charge them again; Takeaway refuses and alerts.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0",
+          "rerun": true
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "not_covered",
+        "allowance": {
+          "plan": "light",
+          "status": "active",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "used": {
+            "transcribe_seconds": 61,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 53939,
+            "ai_tokens": 1000000
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        },
+        "why": "ceiling"
+      }
+    },
+    {
+      "name": "new key with no plan",
+      "says": "A new key always needs a plan. checkoutUrl is where a person can buy one.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "no_plan",
+        "allowance": {
+          "plan": "none",
+          "status": "none",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "trialAvailable": true,
+          "asOf": "<iso>"
+        },
+        "checkoutUrl": "<issuer>/billing/checkout?app=takeaway"
+      }
+    },
+    {
+      "name": "too many calls",
+      "says": "Over the per-person rate for this app. Try again in a minute. No allowance is sent.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "rate_limited"
+      }
+    },
+    {
+      "name": "no route for the model",
+      "says": "Platform has no price for this provider and model, so it cannot hold money for it.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "no-such-model",
+          "key": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "no_route",
+        "allowance": {
+          "plan": "light",
+          "status": "active",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        }
+      }
+    },
+    {
+      "name": "paused at the spend ceiling",
+      "says": "This person is over their spend ceiling for today. Paused, not out of hours.",
+      "request": {
+        "accessToken": "<access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "paused",
+        "allowance": {
+          "plan": "light",
+          "status": "active",
+          "period": {
+            "start": "<iso>",
+            "end": "<iso>"
+          },
+          "limits": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "used": {
+            "transcribe_seconds": 0,
+            "ai_tokens": 0
+          },
+          "remaining": {
+            "transcribe_seconds": 54000,
+            "ai_tokens": 1000000
+          },
+          "trialAvailable": false,
+          "asOf": "<iso>"
+        }
+      }
+    },
+    {
+      "name": "signed out",
+      "says": "The access token is not a live sign-in for this app. No allowance is sent.",
+      "request": {
+        "accessToken": "<a signed-out access token>",
+        "work": {
+          "feature": "recorded_transcript",
+          "waiting": false,
+          "limit": "transcribe_seconds",
+          "quantity": 60,
+          "provider": "soniox",
+          "model": "stt-async-v6",
+          "key": "chunk_rec1_0"
+        }
+      },
+      "response": {
+        "ok": false,
+        "reason": "signed_out"
+      }
+    }
+  ]
+}

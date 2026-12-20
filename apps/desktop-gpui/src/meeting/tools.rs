@@ -20,6 +20,10 @@ pub enum EditTarget {
     Summary(Arc<str>),
 }
 
+/// The source of a tool action under review: it has no stored proposal and the waiting tool
+/// commits it once approved.
+pub const ACTION_SOURCE: &str = "chat-action";
+
 /// A chat edit waiting for review.
 #[derive(Clone, Debug)]
 pub struct PendingEdit {
@@ -85,10 +89,6 @@ impl Approvals {
         })
     }
 
-    pub fn decide(&self, id: &str, approved: bool) {
-        self.resolve(id, approved);
-    }
-
     /// Registers the edit, opens its review and waits. A stopped chat forgets the edit; its
     /// proposal stays pending for the note's banner.
     async fn wait(
@@ -121,6 +121,15 @@ pub fn executor(runtime: RuntimeHandle, approvals: Approvals) -> ToolExecutor {
     })
 }
 
+/// The two edits that rebuild a note through markdown stay refused until they edit the document
+/// itself: tables, attachments and task ids are lost, and a move leaves attachments behind.
+fn switched_off(tool: &MeetingTool) -> bool {
+    matches!(
+        tool,
+        MeetingTool::ApplySessionCorrection { .. } | MeetingTool::MoveMeetingContents { .. }
+    )
+}
+
 async fn execute(
     runtime: &RuntimeHandle,
     approvals: &Approvals,
@@ -130,6 +139,12 @@ async fn execute(
 ) -> Result<Value> {
     if cancellation.is_cancelled() {
         return Err(ServiceError::Cancelled);
+    }
+    if switched_off(&tool) {
+        return Ok(json!({
+            "status": "error",
+            "message": "This action is switched off for now. Nothing was changed.",
+        }));
     }
     match tool {
         MeetingTool::EditMemo {
@@ -246,7 +261,8 @@ async fn execute(
             )
             .await
         }
-        MeetingTool::ListMeetings(input) => {
+        MeetingTool::ListMeetings(mut input) => {
+            input.open_locked = crate::meeting::access::param().as_str().map(str::to_owned);
             pooled(runtime, cancellation, |pool| async move {
                 takeaway_agent_access::list_meetings(&pool, input)
                     .await
@@ -256,6 +272,7 @@ async fn execute(
         }
         MeetingTool::GetMeeting(input) => {
             pooled(runtime, cancellation, |pool| async move {
+                readable(&pool, &input.meeting_id).await.map_err(failure)?;
                 takeaway_agent_access::get_meeting(&pool, input)
                     .await
                     .map_err(failure)
@@ -263,15 +280,105 @@ async fn execute(
             .await
         }
         MeetingTool::GetMeetingTranscript(input) => {
-            pooled(runtime, cancellation, |pool| async move {
+            let session_id = input.meeting_id.clone();
+            let mut page = pooled(runtime, cancellation.clone(), |pool| async move {
+                readable(&pool, &input.meeting_id).await.map_err(failure)?;
                 takeaway_agent_access::get_meeting_transcript(&pool, input)
                     .await
                     .map_err(failure)
             })
-            .await
+            .await?;
+            let title = match runtime.read(cancellation.clone(), {
+                let id = session_id.clone();
+                move |services| async move {
+                    let rows = services
+                        .executor
+                        .execute(
+                            "SELECT title FROM sessions WHERE id = ? AND deleted_at IS NULL LIMIT 1"
+                                .into(),
+                            vec![json!(id)],
+                        )
+                        .await
+                        .map_err(failure)?;
+                    Ok(rows
+                        .first()
+                        .and_then(|row| row["title"].as_str())
+                        .unwrap_or_default()
+                        .to_owned())
+                }
+            }) {
+                Ok(reply) => reply.receive().await.unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            let transcript = match super::store::TranscriptStore(runtime.clone()).load(
+                desktop_runtime::SessionId(session_id.clone().into()),
+                cancellation.clone(),
+            ) {
+                Ok(reply) => reply.receive().await.ok(),
+                Err(_) => None,
+            };
+            let (first_ms, last_ms) = page["words"].as_array().into_iter().flatten().fold(
+                (None::<i64>, None::<i64>),
+                |(first, last), word| {
+                    let start = word["start_ms"].as_i64();
+                    let end = word["end_ms"].as_i64().or(start);
+                    (
+                        match (first, start) {
+                            (Some(first), Some(start)) => Some(first.min(start)),
+                            (first, start) => first.or(start),
+                        },
+                        match (last, end) {
+                            (Some(last), Some(end)) => Some(last.max(end)),
+                            (last, end) => last.or(end),
+                        },
+                    )
+                },
+            );
+            let mut sources = Vec::new();
+            if let Some(transcript) = transcript {
+                for segment in transcript.segments {
+                    let overlaps = match (first_ms, last_ms) {
+                        (Some(first), Some(last)) => {
+                            segment.end_ms >= first && segment.start_ms <= last
+                        }
+                        _ => true,
+                    };
+                    if !overlaps {
+                        continue;
+                    }
+                    let key = if segment.id.trim().is_empty() {
+                        sources.len().to_string()
+                    } else {
+                        segment.id.clone()
+                    };
+                    let source_id: String = format!("{}:{}:{}", session_id, key, segment.start_ms)
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace() && *ch != '[' && *ch != ']')
+                        .collect();
+                    sources.push(json!({
+                        "source_id": source_id,
+                        "meeting_id": session_id.clone(),
+                        "meeting_title": title.clone(),
+                        "speaker": segment.speaker_label,
+                        "start_ms": segment.start_ms,
+                        "end_ms": segment.end_ms,
+                        "text": segment.text,
+                    }));
+                    if sources.len() >= 24 {
+                        break;
+                    }
+                }
+            }
+            if let Some(object) = page.as_object_mut() {
+                object.insert("title".into(), json!(title));
+                object.insert("sources".into(), Value::Array(sources));
+            }
+            Ok(page)
         }
-        MeetingTool::GetRecurringMeetingHistory(input) => {
+        MeetingTool::GetRecurringMeetingHistory(mut input) => {
+            input.open_locked = crate::meeting::access::param().as_str().map(str::to_owned);
             pooled(runtime, cancellation, |pool| async move {
+                readable(&pool, &input.meeting_id).await.map_err(failure)?;
                 takeaway_agent_access::get_recurring_meeting_history(&pool, input)
                     .await
                     .map_err(failure)
@@ -339,17 +446,44 @@ async fn execute(
             .await
         }
         MeetingTool::CreateFolder { folder_path } => {
+            let edit = action(
+                &context,
+                String::new(),
+                "No new folder".into(),
+                format!("Create folder {folder_path}"),
+            );
+            if !approvals
+                .wait(edit, context.review.as_ref(), &cancellation)
+                .await?
+            {
+                return Ok(super::correction::declined(json!({})));
+            }
             crate::workspace::chat_folders::create(runtime, folder_path).await
         }
         MeetingTool::MoveMeetingsToFolder {
             meeting_ids,
             folder_path,
         } => {
+            let destination = if folder_path.trim().is_empty() {
+                "Move out of folders".to_owned()
+            } else {
+                format!("Move to {}", folder_path.trim())
+            };
+            let confirm = |first: String, titles: Vec<String>| {
+                let edit = action(
+                    &context,
+                    first,
+                    format!("{}\nStay where they are", titles.join("\n")),
+                    format!("{}\n{destination}", titles.join("\n")),
+                );
+                approvals.wait(edit, context.review.as_ref(), &cancellation)
+            };
             crate::workspace::chat_folders::move_meetings(
                 runtime,
                 meeting_ids,
                 folder_path,
-                cancellation,
+                cancellation.clone(),
+                confirm,
             )
             .await
         }
@@ -373,6 +507,11 @@ async fn execute(
             new_text,
             dictionary_terms,
         } => {
+            let confirm = |session: String, title: String, old: String, new: String| {
+                let (before, after) = (format!("{title}\n{old}"), format!("{title}\n{new}"));
+                let edit = action(&context, session, before, after);
+                approvals.wait(edit, context.review.as_ref(), &cancellation)
+            };
             super::correction::apply(
                 runtime,
                 super::correction::Request {
@@ -385,6 +524,7 @@ async fn execute(
                     new_text,
                     dictionary_terms,
                 },
+                confirm,
             )
             .await
         }
@@ -397,7 +537,17 @@ async fn execute(
                     json!({"status": "error", "message": "No source meeting selected. Provide sourceMeetingId explicitly when calling move_meeting_contents."}),
                 );
             };
-            super::correction::move_contents(runtime, source, target_meeting_id).await
+            let confirm = |from: String, to: String| {
+                let edit = action(
+                    &context,
+                    target_meeting_id.clone(),
+                    format!("Contents stay in {from}"),
+                    format!("Move contents of {from} to {to}"),
+                );
+                approvals.wait(edit, context.review.as_ref(), &cancellation)
+            };
+            super::correction::move_contents(runtime, source, target_meeting_id.clone(), confirm)
+                .await
         }
     }
 }
@@ -407,6 +557,23 @@ fn proposal_id(context: &ToolContext) -> Arc<str> {
         uuid::Uuid::new_v4().to_string().into()
     } else {
         context.call_id.as_str().into()
+    }
+}
+
+/// A pending review for a tool that writes on its own once approved.
+fn action(
+    context: &ToolContext,
+    session: String,
+    current: String,
+    proposed: String,
+) -> PendingEdit {
+    PendingEdit {
+        id: proposal_id(context),
+        session_id: session.into(),
+        target: EditTarget::Memo,
+        current: current.into(),
+        proposed: proposed.into(),
+        source: ACTION_SOURCE.into(),
     }
 }
 
@@ -430,6 +597,15 @@ where
         .await
 }
 
+/// Fails with "not found", as for a missing note, unless the note is live and unlocked or revealed.
+pub(super) async fn readable(
+    pool: &SqlitePool,
+    session: &str,
+) -> std::result::Result<(), takeaway_agent_access::Error> {
+    let open = crate::meeting::access::param();
+    takeaway_agent_access::readable(pool, session, open.as_str().unwrap_or("[]")).await
+}
+
 pub(super) async fn load_meeting(
     runtime: &RuntimeHandle,
     session: &str,
@@ -438,12 +614,17 @@ pub(super) async fn load_meeting(
     let meeting_id = session.to_owned();
     runtime
         .read(cancellation.clone(), move |services| async move {
-            match takeaway_agent_access::get_meeting(
-                services.db.pool(),
-                takeaway_agent_access::GetMeetingInput { meeting_id },
-            )
-            .await
-            {
+            let meeting = match readable(services.db.pool(), &meeting_id).await {
+                Ok(()) => {
+                    takeaway_agent_access::get_meeting(
+                        services.db.pool(),
+                        takeaway_agent_access::GetMeetingInput { meeting_id },
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            match meeting {
                 Ok(meeting) => Ok(Some(meeting)),
                 Err(takeaway_agent_access::Error::NotFound(_)) => Ok(None),
                 Err(error) => Err(failure(error)),

@@ -1,5 +1,3 @@
-use speech_interface::stream;
-
 use super::*;
 use crate::responses::SYNTHETIC_BATCH_WORD_SECONDS;
 
@@ -9,13 +7,27 @@ fn parses_model_ids_and_repo_aliases() {
         "soniqo-parakeet-streaming".parse::<SoniqoModel>().unwrap(),
         SoniqoModel::ParakeetStreaming
     );
+    // Qwen3 (MLX) is gone; anyone who stored it lands on Parakeet Batch instead of a dead engine.
+    for stored in [
+        "soniqo-qwen3-small",
+        "soniqo-qwen3-large",
+        "aufklarer/Qwen3-ASR-0.6B-MLX-4bit",
+        "aufklarer/Qwen3-ASR-1.7B-MLX-8bit",
+    ] {
+        assert_eq!(
+            stored.parse::<SoniqoModel>().unwrap(),
+            SoniqoModel::ParakeetBatch
+        );
+    }
+    for stored in ["\"soniqo-qwen3-small\"", "\"soniqo-qwen3-large\""] {
+        assert_eq!(
+            serde_json::from_str::<SoniqoModel>(stored).unwrap(),
+            SoniqoModel::ParakeetBatch
+        );
+    }
     assert_eq!(
-        "soniqo-qwen3-small".parse::<SoniqoModel>().unwrap(),
-        SoniqoModel::Qwen3Small
-    );
-    assert_eq!(
-        "soniqo-qwen3-large".parse::<SoniqoModel>().unwrap(),
-        SoniqoModel::Qwen3Large
+        serde_json::to_string(&SoniqoModel::ParakeetBatch).unwrap(),
+        "\"soniqo-parakeet-batch\""
     );
 
     assert_eq!(
@@ -49,17 +61,6 @@ fn language_support_per_model() {
     assert!(!SoniqoModel::ParakeetStreaming.supports_language(&korean));
     assert!(!SoniqoModel::ParakeetBatch.supports_language(&korean));
     assert!(SoniqoModel::Omnilingual.supports_language(&french));
-    assert!(SoniqoModel::Qwen3Small.supports_language(&french));
-    assert!(SoniqoModel::Qwen3Large.supports_language(&french));
-}
-
-#[test]
-fn live_support_is_gated_by_platform() {
-    assert_eq!(
-        SoniqoModel::ParakeetStreaming.supports_live_on_current_platform(),
-        cfg!(all(target_os = "macos", target_arch = "aarch64")),
-    );
-    assert!(!SoniqoModel::ParakeetBatch.supports_live_on_current_platform());
 }
 
 #[test]
@@ -311,20 +312,4 @@ fn batch_response_aligns_words_to_diarized_speech() {
     assert!(words[3].start >= 6.0);
     assert_eq!(response.metadata["timing_source"], "diarized_speech");
     assert!(response.metadata.get("synthetic_chunks").is_none());
-}
-
-#[test]
-fn live_response_keeps_source_channel() {
-    let partial = LivePartial {
-        source: "system".to_string(),
-        text: "hello".to_string(),
-        is_final: true,
-    };
-
-    let response = partial.into_stream_response(SoniqoModel::ParakeetStreaming, 0.0, 0.5);
-    let stream::StreamResponse::TranscriptResponse { channel_index, .. } = response else {
-        panic!("expected transcript response");
-    };
-
-    assert_eq!(channel_index, vec![1, 2]);
 }

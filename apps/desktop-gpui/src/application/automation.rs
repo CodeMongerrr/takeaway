@@ -3,7 +3,10 @@ use gpui::{Context, Window};
 use super::ApplicationView;
 use crate::{
     contracts::{MeetingIntent, ProductRoute},
-    meeting::automation::{Observed, Request},
+    meeting::{
+        automation::{Observed, Request},
+        capture::Phase,
+    },
     workspace::navigation::Route,
 };
 
@@ -57,7 +60,19 @@ impl ApplicationView {
             Observed::Notification { key, action, .. } => {
                 self.schedule_notification_action(key, *action, cx);
             }
-            Observed::Sleep(_) => {}
+            // Automation stops exactly this recording for sleep.
+            Observed::Sleep(true) => {
+                if let (Phase::Listening | Phase::Loading, Some(session)) = self.live_phase() {
+                    crate::meeting::upload::Uploads::global(cx)
+                        .update(cx, |uploads, _| uploads.mark_auto_notes(session));
+                }
+            }
+            // Waking: a plan changed while the Mac slept shows at once if it's on screen.
+            Observed::Sleep(false) => {
+                if self.plan_shown(cx) {
+                    super::reread_plan(std::time::Duration::ZERO, cx);
+                }
+            }
         }
     }
 }

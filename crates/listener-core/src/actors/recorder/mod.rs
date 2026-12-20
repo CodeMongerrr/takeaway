@@ -1,12 +1,14 @@
 mod chunks;
 mod disk;
+mod speech;
 pub(crate) use chunks::recover_interrupted_captures_except;
 pub use chunks::{
     DELETE_ON_STOP, RecoveryAudioChunk, acknowledge_recovery_chunk, delete_capture_audio,
     delete_transcribed_capture_audio, delete_transcribed_capture_audio_with, list_recovery_chunks,
     list_recovery_chunks_after, recover_interrupted_captures,
-    recover_interrupted_captures_protected,
+    recover_interrupted_captures_protected, write_gap_audio,
 };
+pub use speech::{Speech, SpeechMap, trim_silence};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

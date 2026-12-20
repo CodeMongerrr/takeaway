@@ -39,7 +39,10 @@ where
     }
 
     pub fn put(&mut self, event: T) {
-        let now = Instant::now();
+        self.put_at(event, Instant::now());
+    }
+
+    fn put_at(&mut self, event: T, now: Instant) {
         let key = (self.key_fn)(&event);
 
         self.events.retain(|e| e.release_at > now && e.key != key);
@@ -52,7 +55,10 @@ where
     }
 
     pub fn get(&mut self) -> State<T> {
-        let now = Instant::now();
+        self.get_at(Instant::now())
+    }
+
+    fn get_at(&mut self, now: Instant) -> State<T> {
         match self.events.front() {
             None => State::Empty,
             Some(e) if e.release_at > now => State::Wait(e.release_at - now),
@@ -166,7 +172,8 @@ pub(crate) fn spawn_device_event_debouncer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread;
+
+    const RECV_BOUND: Duration = Duration::from_secs(10);
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum TestEvent {
@@ -181,28 +188,33 @@ mod tests {
         }
     }
 
+    fn at(start: Instant, millis: u64) -> Instant {
+        start + Duration::from_millis(millis)
+    }
+
     #[test]
     fn test_event_buffer_wait() {
+        let start = Instant::now();
         let mut buffer = EventBuffer::new(Duration::from_millis(20), test_event_key);
-        buffer.put(TestEvent::Simple);
-        assert!(matches!(buffer.get(), State::Wait(_)));
-        thread::sleep(Duration::from_millis(10));
-        assert!(matches!(buffer.get(), State::Wait(_)));
-        thread::sleep(Duration::from_millis(15));
-        assert!(matches!(buffer.get(), State::Ready(_)));
+        buffer.put_at(TestEvent::Simple, start);
+        assert!(matches!(buffer.get_at(start), State::Wait(_)));
+        let State::Wait(left) = buffer.get_at(at(start, 10)) else {
+            panic!("released before its delay");
+        };
+        assert_eq!(left, Duration::from_millis(10));
+        assert!(matches!(buffer.get_at(at(start, 25)), State::Ready(_)));
     }
 
     #[test]
     fn test_event_buffer_deduplication_by_key() {
+        let start = Instant::now();
         let mut buffer = EventBuffer::new(Duration::from_millis(20), test_event_key);
-        buffer.put(TestEvent::Simple);
-        buffer.put(TestEvent::WithPayload { value: 1 });
-        thread::sleep(Duration::from_millis(10));
-        buffer.put(TestEvent::Simple);
-        thread::sleep(Duration::from_millis(25));
+        buffer.put_at(TestEvent::Simple, start);
+        buffer.put_at(TestEvent::WithPayload { value: 1 }, start);
+        buffer.put_at(TestEvent::Simple, at(start, 10));
 
         let mut results = Vec::new();
-        while let State::Ready(event) = buffer.get() {
+        while let State::Ready(event) = buffer.get_at(at(start, 35)) {
             results.push(event);
         }
 
@@ -213,14 +225,14 @@ mod tests {
 
     #[test]
     fn test_event_buffer_preserves_latest_payload() {
+        let start = Instant::now();
         let mut buffer = EventBuffer::new(Duration::from_millis(20), test_event_key);
-        buffer.put(TestEvent::WithPayload { value: 1 });
-        buffer.put(TestEvent::WithPayload { value: 2 });
-        buffer.put(TestEvent::WithPayload { value: 3 });
-        thread::sleep(Duration::from_millis(25));
+        buffer.put_at(TestEvent::WithPayload { value: 1 }, start);
+        buffer.put_at(TestEvent::WithPayload { value: 2 }, start);
+        buffer.put_at(TestEvent::WithPayload { value: 3 }, start);
 
         let mut results = Vec::new();
-        while let State::Ready(event) = buffer.get() {
+        while let State::Ready(event) = buffer.get_at(at(start, 25)) {
             results.push(event);
         }
 
@@ -232,22 +244,22 @@ mod tests {
     fn test_spawn_debounced_by_key_preserves_latest_payload() {
         let (raw_tx, raw_rx) = mpsc::channel();
         let (debounced_tx, debounced_rx) = mpsc::channel();
+        // Queued before the thread starts, so it reads both back to back, well inside the delay.
+        raw_tx.send(TestEvent::WithPayload { value: 1 }).unwrap();
+        raw_tx.send(TestEvent::WithPayload { value: 2 }).unwrap();
 
         spawn_debounced_by_key(
-            Duration::from_millis(50),
+            Duration::from_millis(500),
             raw_rx,
             debounced_tx,
             test_event_key,
         );
 
-        raw_tx.send(TestEvent::WithPayload { value: 1 }).unwrap();
-        raw_tx.send(TestEvent::WithPayload { value: 2 }).unwrap();
-
-        thread::sleep(Duration::from_millis(100));
-
-        let results: Vec<_> = debounced_rx.try_iter().collect();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0], TestEvent::WithPayload { value: 2 });
+        // Had the first event survived, it would arrive before the second.
+        assert_eq!(
+            debounced_rx.recv_timeout(RECV_BOUND).unwrap(),
+            TestEvent::WithPayload { value: 2 }
+        );
     }
 
     #[test]
@@ -265,9 +277,14 @@ mod tests {
         raw_tx.send(TestEvent::WithPayload { value: 1 }).unwrap();
         raw_tx.send(TestEvent::WithPayload { value: 2 }).unwrap();
 
-        thread::sleep(Duration::from_millis(100));
-
-        let results: Vec<_> = debounced_rx.try_iter().collect();
-        assert_eq!(results.len(), 2);
+        let first = debounced_rx.recv_timeout(RECV_BOUND).unwrap();
+        let second = debounced_rx.recv_timeout(RECV_BOUND).unwrap();
+        assert_eq!(
+            [first, second],
+            [
+                TestEvent::WithPayload { value: 1 },
+                TestEvent::WithPayload { value: 2 }
+            ]
+        );
     }
 }

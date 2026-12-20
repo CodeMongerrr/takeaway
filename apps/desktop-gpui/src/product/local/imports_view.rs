@@ -397,7 +397,7 @@ impl Render for ImportsView {
                     .font_weight(MEDIUM)
                     .cursor_pointer()
                     .hover(move |style| style.bg(ghost_hover))
-                    .on_click(|_, _, cx| cx.open_url(imports::DOCUMENTATION_URL))
+                    .on_click(|_, _, cx| cx.open_url(crate::platform::package::DOCS_URL))
                     .child(documentation.text)
                     .child(icon("product/ExternalLinkIcon.svg", 14., colors.foreground)),
             );

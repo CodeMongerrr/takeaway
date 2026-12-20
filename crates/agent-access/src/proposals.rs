@@ -1,6 +1,5 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use specta::Type;
 use sqlx::SqlitePool;
 
 use crate::{DEFAULT_LIST_LIMIT, Error, MAX_LIST_LIMIT, Pagination, Result, pagination};
@@ -14,7 +13,7 @@ const STATUS_PENDING: &str = "pending";
 const STATUS_DECLINED: &str = "declined";
 
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub struct CreateProposalInput {
@@ -31,7 +30,7 @@ pub struct CreateProposalInput {
 }
 
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub struct ListProposalsInput {
@@ -46,27 +45,21 @@ pub struct ListProposalsInput {
     pub offset: Option<u32>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct GetProposalInput {
     #[schemars(description = "Proposal id")]
     pub proposal_id: String,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct DeclineProposalInput {
     #[schemars(description = "Proposal id")]
     pub proposal_id: String,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Proposal {
     pub id: String,
@@ -83,14 +76,15 @@ pub struct Proposal {
     pub diff: String,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct ProposalPage {
     pub proposals: Vec<Proposal>,
     pub pagination: Pagination,
 }
+
+/// Matches the desktop chat's text cap.
+const MAX_CONTENT_BYTES: usize = 1_000_000;
 
 pub async fn create_proposal(pool: &SqlitePool, input: CreateProposalInput) -> Result<Proposal> {
     let kind = normalize_kind(&input.kind)?;
@@ -98,7 +92,13 @@ pub async fn create_proposal(pool: &SqlitePool, input: CreateProposalInput) -> R
     if content.is_empty() {
         return Err(Error::Invalid("proposal content is empty".to_string()));
     }
+    if content.len() > MAX_CONTENT_BYTES {
+        return Err(Error::Invalid(format!(
+            "proposal content is over {MAX_CONTENT_BYTES} bytes"
+        )));
+    }
     let source = normalize_source(input.source.as_deref());
+    crate::readable(pool, &input.meeting_id, "[]").await?;
     let session = takeaway_db_app::get_session(pool, &input.meeting_id)
         .await
         .map_err(|source| Error::Database {
@@ -133,16 +133,7 @@ pub async fn create_proposal(pool: &SqlitePool, input: CreateProposalInput) -> R
 
 pub async fn list_proposals(pool: &SqlitePool, input: ListProposalsInput) -> Result<ProposalPage> {
     if let Some(meeting_id) = input.meeting_id.as_deref() {
-        let exists = takeaway_db_app::get_session(pool, meeting_id)
-            .await
-            .map_err(|source| Error::Database {
-                action: "load meeting",
-                source,
-            })?
-            .is_some();
-        if !exists {
-            return Err(Error::NotFound(format!("meeting '{meeting_id}'")));
-        }
+        crate::readable(pool, meeting_id, "[]").await?;
     }
 
     let status = match input
@@ -322,14 +313,19 @@ async fn resolve_target(
 }
 
 async fn load_proposal(pool: &SqlitePool, proposal_id: &str) -> Result<Proposal> {
-    takeaway_db_app::get_session_proposal(pool, proposal_id)
+    let not_found = || Error::NotFound(format!("proposal '{proposal_id}'"));
+    let proposal = takeaway_db_app::get_session_proposal(pool, proposal_id)
         .await
         .map_err(|source| Error::Database {
             action: "load proposal",
             source,
         })?
         .map(Proposal::from)
-        .ok_or_else(|| Error::NotFound(format!("proposal '{proposal_id}'")))
+        .ok_or_else(not_found)?;
+    match crate::readable(pool, &proposal.meeting_id, "[]").await {
+        Err(Error::NotFound(_)) => Err(not_found()),
+        result => result.map(|()| proposal),
+    }
 }
 
 fn normalize_kind(kind: &str) -> Result<&'static str> {
@@ -496,6 +492,20 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(empty, Error::Invalid(_)));
+
+        let oversized = create_proposal(
+            db.pool(),
+            CreateProposalInput {
+                meeting_id: "meeting-1".to_string(),
+                kind: "memo".to_string(),
+                target_id: None,
+                content: "a".repeat(MAX_CONTENT_BYTES + 1),
+                source: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(oversized, Error::Invalid(_)));
 
         let missing = create_proposal(
             db.pool(),

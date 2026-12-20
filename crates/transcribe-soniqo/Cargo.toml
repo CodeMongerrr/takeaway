@@ -2,13 +2,14 @@
 name = "transcribe-soniqo"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+publish = false
 
 [build-dependencies]
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-specta = { workspace = true }
 speech-interface = { workspace = true }
 takeaway-language = { workspace = true }
 thiserror = { workspace = true }

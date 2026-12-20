@@ -31,10 +31,103 @@ use self::{
     notify::{Prefs, ReminderEvent, Reminders, Step},
 };
 use crate::{
-    meeting::{MeetingServices, capture::Phase, live::LiveState},
+    meeting::{
+        MeetingServices,
+        capture::Phase,
+        live::{LiveMeeting, LiveState},
+    },
     platform::notifications::{Action, NotificationAdapter, Notifications},
     product::settings::{self, Snapshot},
 };
+
+/// Appends `{from, to}` to the note's `sleep_gaps`, which the note shows as a paused line.
+pub fn record_sleep_gap(
+    runtime: &RuntimeHandle,
+    session: SessionId,
+    from: chrono::DateTime<Utc>,
+    to: chrono::DateTime<Utc>,
+) -> Result<desktop_runtime::Reply<()>> {
+    record_gap(runtime, session, from, to, "sleep_gaps")
+}
+
+/// Appends a user pause to the note, for its paused line and the summary/chat recording context.
+pub fn record_pause_gap(
+    runtime: &RuntimeHandle,
+    session: SessionId,
+    from: chrono::DateTime<Utc>,
+    to: chrono::DateTime<Utc>,
+) -> Result<desktop_runtime::Reply<()>> {
+    record_gap(runtime, session, from, to, "pause_gaps")
+}
+
+fn record_gap(
+    runtime: &RuntimeHandle,
+    session: SessionId,
+    from: chrono::DateTime<Utc>,
+    to: chrono::DateTime<Utc>,
+    key: &'static str,
+) -> Result<desktop_runtime::Reply<()>> {
+    let at = |time: chrono::DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (from, to) = (at(from), at(to));
+    runtime.submit(move |services| async move {
+        services
+            .executor
+            .execute(
+                format!(
+                    "UPDATE sessions SET metadata_json = json_insert(
+                    CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{{}}' END,
+                    '$.{key}[#]', json_object('from', ?2, 'to', ?3))
+                 WHERE id = ?1 AND deleted_at IS NULL"
+                ),
+                vec![json!(session.0), json!(from), json!(to)],
+            )
+            .await
+            .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+        Ok(())
+    })
+}
+
+/// Tracks a user's pause across live-state polls. Resuming, stopping or replacing the recording
+/// closes the interval once, including a stop while the recording is still paused.
+#[derive(Default)]
+struct PauseTracker {
+    since: Option<(SessionId, chrono::DateTime<Utc>)>,
+}
+
+impl PauseTracker {
+    fn sync(
+        &mut self,
+        live: Option<&LiveMeeting>,
+        now: chrono::DateTime<Utc>,
+    ) -> Option<(SessionId, chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
+        match live {
+            Some(live) if live.paused && live.mode == super::live::SessionMode::Active => {
+                if self
+                    .since
+                    .as_ref()
+                    .is_some_and(|(session, _)| session == &live.session)
+                {
+                    return None;
+                }
+                let previous = self.since.replace((live.session.clone(), now));
+                previous.map(|(session, from)| (session, from, now))
+            }
+            _ => self
+                .since
+                .take()
+                .map(|(session, from)| (session, from, now)),
+        }
+    }
+}
+
+/// When a capture starts after a sleep stop: the sleep's start if it records into the same
+/// note. Either way the pause is over, so a later recording never marks it.
+fn resumed_after_sleep(
+    paused: &mut Option<(SessionId, chrono::DateTime<Utc>)>,
+    live: &SessionId,
+) -> Option<(SessionId, chrono::DateTime<Utc>)> {
+    paused.take().filter(|(session, _)| session == live)
+}
 
 const REMINDER_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -53,6 +146,7 @@ pub trait Platform: Send + Sync {
     /// Starts microphone, sleep and notification-button callbacks; called once.
     fn start(&self, sink: Sink);
     fn show(&self, notification: &Notification) -> Result<()>;
+    fn dismiss(&self, key: &str);
     fn clear(&self);
     fn do_not_disturb(&self) -> bool;
     fn play(&self, sound: &'static str);
@@ -119,6 +213,12 @@ pub struct MeetingAutomation {
     detection_timer: Option<Task<()>>,
     reminders: Reminders,
     prompting: bool,
+    /// The recording sleep stopped and when, to mention on wake.
+    stopped_for_sleep: Option<(SessionId, chrono::DateTime<Utc>)>,
+    /// After wake, until the next capture: a capture of the same note marks the gap in it.
+    paused_by_sleep: Option<(SessionId, chrono::DateTime<Utc>)>,
+    /// The current user pause, closed on resume or when this recording leaves live state.
+    manual_pause: PauseTracker,
     triggers: Vec<String>,
     live: bool,
     window_active: bool,
@@ -131,7 +231,13 @@ impl EventEmitter<Observed> for MeetingAutomation {}
 impl EventEmitter<Request> for MeetingAutomation {}
 
 impl MeetingAutomation {
-    pub fn new(runtime: RuntimeHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `reminders` is the profile file that remembers which event reminders were shown.
+    pub fn new(
+        runtime: RuntimeHandle,
+        reminders: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let platform = cx
             .try_global::<Installed>()
             .map(|installed| installed.0.clone());
@@ -142,7 +248,21 @@ impl MeetingAutomation {
         })];
         if let Some(live) = LiveState::global(cx) {
             subscriptions.push(cx.observe(&live, |this, live, cx| {
-                let live = live.read(cx).current().is_some_and(|live| live.live());
+                let current = live.read(cx).current().filter(|live| live.live());
+                let live = current.is_some();
+                if let Some((session, from, to)) = this.manual_pause.sync(current, Utc::now())
+                    && let Err(error) = record_pause_gap(&this.runtime, session, from, to)
+                {
+                    tracing::warn!(%error, "recording pause not recorded");
+                }
+                if let Some(current) = current
+                    && !this.live
+                    && let Some((session, slept)) =
+                        resumed_after_sleep(&mut this.paused_by_sleep, &current.session)
+                    && let Err(error) = record_sleep_gap(&this.runtime, session, slept, Utc::now())
+                {
+                    tracing::warn!(%error, "sleep gap not recorded");
+                }
                 if live && !this.live {
                     // A capture that starts answers every pending prompt.
                     if let Some(platform) = &this.platform {
@@ -194,8 +314,11 @@ impl MeetingAutomation {
             preferences: None,
             detection: Detection::default(),
             detection_timer: None,
-            reminders: Reminders::default(),
+            reminders: Reminders::load(reminders),
             prompting: false,
+            stopped_for_sleep: None,
+            paused_by_sleep: None,
+            manual_pause: PauseTracker::default(),
             triggers: Vec::new(),
             live: false,
             window_active: window.is_window_active(),
@@ -258,6 +381,12 @@ impl MeetingAutomation {
         Ok(shown)
     }
 
+    pub fn dismiss(&self, key: &str) {
+        if let Some(platform) = &self.platform {
+            platform.dismiss(key);
+        }
+    }
+
     pub fn clear_notifications(&self) {
         if let Some(platform) = &self.platform {
             platform.clear();
@@ -291,7 +420,15 @@ impl MeetingAutomation {
             Signal::Sleep(asleep) => {
                 cx.emit(Observed::Sleep(asleep));
                 if asleep && self.capturing(cx) {
+                    self.stopped_for_sleep = Self::capture(cx)
+                        .and_then(|(_, session)| session)
+                        .map(|session| (session, Utc::now()));
+                    // Rejoining the call after wake must raise the detection prompt again.
+                    self.detection.forget_cooldowns();
                     cx.emit(Request::Stop);
+                } else if !asleep && let Some(stopped) = self.stopped_for_sleep.take() {
+                    self.post(notify::stopped_for_sleep(&stopped.0));
+                    self.paused_by_sleep = Some(stopped);
                 }
             }
             Signal::Notification(key, action) => self.notification_action(key, action, cx),
@@ -329,10 +466,7 @@ impl MeetingAutomation {
     }
 
     fn capture(cx: &App) -> Option<(Phase, Option<SessionId>)> {
-        let update = cx
-            .try_global::<MeetingServices>()?
-            .capture
-            .take_update(u64::MAX);
+        let update = cx.try_global::<MeetingServices>()?.capture.take_update();
         Some((update.phase, update.session))
     }
 
@@ -415,7 +549,8 @@ impl MeetingAutomation {
         if !self.prefs().allows("notification_event") {
             return;
         }
-        for notification in self.reminders.due(events, Utc::now()) {
+        let clock_24 = self.prefs().flag("use_24_hour_time");
+        for notification in self.reminders.due(events, Utc::now(), clock_24) {
             self.post(notification);
         }
     }
@@ -526,6 +661,11 @@ impl MeetingAutomation {
             Step::OpenSession(session) => cx.emit(Request::OpenSession {
                 session,
                 listen: false,
+            }),
+            // Recording into the same note appends to its audio and transcript.
+            Step::Resume(session) => cx.emit(Request::OpenSession {
+                session,
+                listen: true,
             }),
             Step::Ignore(ids) => self.ignore_apps(ids, cx),
             Step::OpenMeeting(event) => self.open_meeting(event, cx),
@@ -720,7 +860,8 @@ fn reminder_events(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Vec
             .executor
             .execute(
                 format!(
-                    "SELECT e.id, substr(e.title,1,4096) AS title, e.started_at, substr(e.meeting_link,1,4096) AS meeting_link
+                    "SELECT e.id, substr(e.title,1,4096) AS title, e.started_at, e.ended_at,
+                        substr(e.meeting_link,1,4096) AS meeting_link
                      FROM events e
                      WHERE e.deleted_at IS NULL AND e.started_at <> '' AND e.is_all_day = 0
                         AND julianday(e.started_at) BETWEEN julianday('now','-1 day') AND julianday('now','+1 day')
@@ -738,6 +879,7 @@ fn reminder_events(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Vec
                     id: text(row, "id"),
                     title: text(row, "title"),
                     start: crate::workspace::calendar::parse_instant(&text(row, "started_at"))?,
+                    end: crate::workspace::calendar::parse_instant(&text(row, "ended_at")),
                     meeting_link: text(row, "meeting_link"),
                 })
             })
@@ -782,7 +924,7 @@ fn nearby_event(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Option
             NearbyEvent {
                 id: text(row, "id"),
                 title: if title.is_empty() {
-                    "Untitled Event".into()
+                    "Untitled event".into()
                 } else {
                     title
                 },
@@ -825,10 +967,10 @@ fn meeting_link(
             )
             .await
             .map_err(failure)?;
+        // Rows synced before the allowlist covered provider links may still hold any URL.
         Ok(rows
             .first()
-            .map(|row| text(row, "meeting_link").trim().to_owned())
-            .filter(|link| !link.is_empty()))
+            .and_then(|row| notify::safe_meeting_link(&text(row, "meeting_link"))))
     })
 }
 
@@ -859,6 +1001,12 @@ impl crate::meeting::schedule::Notices for AutomationNotices {
         MeetingAutomation::global(cx)
             .ok_or_else(|| ServiceError::Unsupported("Notifications are not installed".into()))?
             .update(cx, |automation, _| automation.show(notification))
+    }
+
+    fn dismiss(&self, key: &str, cx: &mut App) {
+        if let Some(automation) = MeetingAutomation::global(cx) {
+            automation.read(cx).dismiss(key);
+        }
     }
 }
 
@@ -896,6 +1044,10 @@ impl Platform for NativePlatform {
         crate::platform::notifications::NativeNotifications.show(notification)
     }
 
+    fn dismiss(&self, key: &str) {
+        crate::platform::notifications::dismiss(key);
+    }
+
     fn clear(&self) {
         crate::platform::notifications::dismiss_all();
     }
@@ -921,5 +1073,68 @@ impl Platform for NativePlatform {
             .into_iter()
             .map(|app| MicApp::new(app.id, app.name))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_pauses_close_on_resume_stop_or_a_new_recording() {
+        use crate::meeting::live::SessionMode;
+
+        let note = SessionId("s1".into());
+        let other = SessionId("s2".into());
+        let from = Utc::now();
+        let resumed = from + chrono::Duration::minutes(2);
+        let mut live = LiveMeeting::new(note.clone(), SessionMode::Active);
+        live.paused = true;
+        let mut tracker = PauseTracker::default();
+        assert_eq!(tracker.sync(Some(&live), from), None);
+        assert_eq!(tracker.sync(Some(&live), resumed), None);
+        live.paused = false;
+        assert_eq!(
+            tracker.sync(Some(&live), resumed),
+            Some((note.clone(), from, resumed))
+        );
+        assert_eq!(tracker.sync(Some(&live), resumed), None);
+
+        live.paused = true;
+        assert_eq!(tracker.sync(Some(&live), from), None);
+        assert_eq!(
+            tracker.sync(None, resumed),
+            Some((note.clone(), from, resumed))
+        );
+
+        let mut other_live = LiveMeeting::new(other.clone(), SessionMode::Active);
+        live.paused = true;
+        other_live.paused = true;
+        assert_eq!(tracker.sync(Some(&live), from), None);
+        assert_eq!(
+            tracker.sync(Some(&other_live), resumed),
+            Some((note, from, resumed))
+        );
+        other_live.paused = false;
+        assert_eq!(
+            tracker.sync(Some(&other_live), resumed),
+            Some((other, resumed, resumed))
+        );
+    }
+
+    #[test]
+    fn only_resuming_the_same_note_marks_the_sleep_gap() {
+        let slept = Utc::now();
+        let note = SessionId("s1".into());
+        let mut paused = Some((note.clone(), slept));
+        assert_eq!(
+            resumed_after_sleep(&mut paused, &SessionId("s2".into())),
+            None
+        );
+        // A different recording ends the pause, so resuming later marks nothing.
+        assert_eq!(resumed_after_sleep(&mut paused, &note), None);
+        let mut paused = Some((note.clone(), slept));
+        assert_eq!(resumed_after_sleep(&mut paused, &note), Some((note, slept)));
+        assert!(paused.is_none());
     }
 }

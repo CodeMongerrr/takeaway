@@ -92,7 +92,7 @@ impl ProfileCard {
                 (*key, *label, input)
             })
             .collect();
-        let notes_label = crate::i18n::t("Notes", cx);
+        let notes_label = crate::i18n::t("About you", cx);
         let memo = cx.new(|cx| {
             TextInput::new("", cx)
                 .multiline()
@@ -282,6 +282,16 @@ fn failure(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::Failed(error.to_string().into())
 }
 
+/// The initials of the name, else the email. Neither leaves it empty, and the avatar shows a
+/// person instead of an id's first digit.
+fn avatar_initials(name: &str, email: &str) -> String {
+    [name, email]
+        .into_iter()
+        .find(|value| !value.trim().is_empty())
+        .map(initials)
+        .unwrap_or_default()
+}
+
 /// The first letter or digit of up to two words.
 fn initials(label: &str) -> String {
     label
@@ -326,13 +336,7 @@ impl Render for ProfileCard {
             }
             Load::Ready => {}
         }
-        // The avatar is labelled with the name, else the email, else the contact id.
-        let label = [self.value("name", cx), self.value("email", cx)]
-            .into_iter()
-            .find(|value| !value.trim().is_empty())
-            .or_else(|| self.human_id.as_deref().map(str::to_owned))
-            .unwrap_or_default();
-        let initials = initials(&label);
+        let initials = avatar_initials(&self.value("name", cx), &self.value("email", cx));
         let field = |label: &'static str, control: gpui::AnyElement| {
             div()
                 .flex()
@@ -466,7 +470,17 @@ impl Render for ProfileCard {
                                 .text_color(colors.muted_foreground)
                                 .text_size(px(24.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(initials),
+                                .map(|tile| {
+                                    if initials.is_empty() {
+                                        tile.child(controls::icon(
+                                            "product/UserIcon.svg",
+                                            28.,
+                                            colors.muted_foreground,
+                                        ))
+                                    } else {
+                                        tile.child(initials)
+                                    }
+                                }),
                         ),
                     )
                     .children(self.inputs.iter().map(|(_, label, input)| {
@@ -474,8 +488,23 @@ impl Render for ProfileCard {
                     }))
                     .child(field(company_label.text, company.into_any_element()))
                     .child(field(
-                        crate::i18n::t("Notes", cx),
-                        input_box(self.memo.clone(), true),
+                        crate::i18n::t("About you", cx),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(input_box(self.memo.clone(), true))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .text_color(colors.muted_foreground)
+                                    .child(crate::i18n::t(
+                                        "Takeaway's AI sees this when you mention yourself in chat.",
+                                        cx,
+                                    )),
+                            )
+                            .into_any_element(),
                     )),
             )
             .when(self.save == Save::Failed, |view| {
@@ -529,6 +558,13 @@ mod tests {
     use gpui::{AppContext, TestAppContext};
 
     use super::*;
+
+    #[test]
+    fn the_avatar_never_shows_an_id_or_a_bare_zero() {
+        assert_eq!(avatar_initials("ada lovelace", "ada@example.com"), "AL");
+        assert_eq!(avatar_initials("  ", "ada@example.com"), "A");
+        assert_eq!(avatar_initials("", ""), "");
+    }
 
     #[gpui::test]
     fn an_edit_still_in_its_debounce_is_saved_when_settings_close(cx: &mut TestAppContext) {

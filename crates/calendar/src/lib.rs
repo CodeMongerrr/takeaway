@@ -1,6 +1,8 @@
 mod apple_identity;
 mod convert;
 mod error;
+pub mod google;
+pub mod outlook;
 pub mod runtime;
 
 pub use error::Error;
@@ -25,7 +27,6 @@ pub fn start(runtime: impl runtime::CalendarRuntime) {
 use chrono::{DateTime, Utc};
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ProviderConnectionIds {
     pub provider: CalendarProviderType,
     pub connection_ids: Vec<String>,
@@ -39,27 +40,14 @@ pub fn available_providers() -> Vec<CalendarProviderType> {
     }
 }
 
-/// The calendars this computer can read. An empty list means the provider is available but
-/// not authorized.
-pub fn list_connection_ids(apple_authorized: bool) -> Vec<ProviderConnectionIds> {
-    available_providers()
-        .into_iter()
-        .map(|provider| ProviderConnectionIds {
-            provider,
-            connection_ids: if apple_authorized {
-                vec!["apple".to_string()]
-            } else {
-                Vec::new()
-            },
-        })
-        .collect()
-}
-
 pub fn list_calendars(provider: CalendarProviderType) -> Result<Vec<CalendarListItem>, Error> {
     match provider {
         CalendarProviderType::Apple => {
             let calendars = list_apple_calendars()?;
             Ok(convert::convert_apple_calendars(calendars))
+        }
+        CalendarProviderType::Google | CalendarProviderType::Outlook => {
+            Err(Error::ProviderUnavailable { provider })
         }
     }
 }
@@ -73,12 +61,18 @@ pub fn list_events(
             let events = list_apple_events(filter)?;
             Ok(convert::convert_apple_events(events))
         }
+        CalendarProviderType::Google | CalendarProviderType::Outlook => {
+            Err(Error::ProviderUnavailable { provider })
+        }
     }
 }
 
 pub fn open_calendar(provider: CalendarProviderType) -> Result<(), Error> {
     match provider {
         CalendarProviderType::Apple => open_apple_calendar(),
+        CalendarProviderType::Google | CalendarProviderType::Outlook => {
+            Err(Error::ProviderUnavailable { provider })
+        }
     }
 }
 
@@ -88,6 +82,9 @@ pub fn create_event(
 ) -> Result<String, Error> {
     match provider {
         CalendarProviderType::Apple => create_apple_event(input),
+        CalendarProviderType::Google | CalendarProviderType::Outlook => {
+            Err(Error::ProviderUnavailable { provider })
+        }
     }
 }
 

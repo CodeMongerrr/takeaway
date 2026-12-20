@@ -168,6 +168,7 @@ async fn isolated_runtime_distribution() {
                         query: None,
                         series_id: None,
                         folder_path: None,
+                        open_locked: None,
                         limit: 101,
                         offset: (index * 31 % count) as u32,
                     },

@@ -1,5 +1,5 @@
 //! Delete with undo: a note is
-//! tombstoned at once, an Undo toast restores it for five seconds, then its folder is removed.
+//! tombstoned at once, an Undo toast restores it for five seconds, then it is purged with its files.
 
 use std::{
     sync::Arc,
@@ -65,9 +65,11 @@ pub fn soft_delete(
         if deleted != 1 {
             return Ok(None);
         }
+        // The delete is committed: a failure here must not report it as failed, or the note
+        // drops out of Undo while the sweep still purges it. The event just stays on the calendar.
         if let Some(tracking) = tracking.filter(|tracking| !tracking.is_empty()) {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            takeaway_db_app::update_ignored_calendar_item(
+            if let Err(error) = takeaway_db_app::update_ignored_calendar_item(
                 pool,
                 IgnoredCalendarItemKind::Events,
                 &tracking,
@@ -75,7 +77,9 @@ pub fn soft_delete(
                 &now,
             )
             .await
-            .map_err(failure)?;
+            {
+                tracing::warn!(%error, "deleted note's calendar event was not hidden");
+            }
         }
         Ok(Some(row.title.into()))
     })
@@ -123,8 +127,11 @@ async fn tombstone_rows(
 }
 
 /// Once undo has expired, removes the deleted note's folder and any
-/// orphaned interrupted-capture marker.
-fn finalize(
+/// orphaned interrupted-capture marker, then every row tied to the note with the purge
+/// `takeaway meetings delete` uses. A note still recording keeps its tombstoned rows, and so does
+/// one whose folder could not be removed (a file held open by a player or antivirus): the rows
+/// are what lead the retention sweep back to retry, so they go only once the folder is gone.
+pub(crate) fn finalize(
     runtime: &RuntimeHandle,
     id: SessionId,
     clear_recovery_marker: bool,
@@ -150,6 +157,7 @@ fn finalize(
         .await
         .map_err(failure)??;
         if clear_recovery_marker {
+            purge(services.db.pool(), &id.0).await?;
             services
                 .executor
                 .execute(
@@ -164,6 +172,32 @@ fn finalize(
         }
         Ok(())
     })
+}
+
+async fn purge(pool: &sqlx::SqlitePool, id: &str) -> Result<()> {
+    use sqlx::Connection as _;
+    let mut connection = pool.acquire().await.map_err(failure)?;
+    sqlx::query("PRAGMA secure_delete=ON")
+        .execute(&mut *connection)
+        .await
+        .map_err(failure)?;
+    let mut tx = connection
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(failure)?;
+    let deleted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ? AND deleted_at IS NOT NULL)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(failure)?;
+    if deleted {
+        takeaway_db_app::purge_local_session(&mut tx, id)
+            .await
+            .map_err(failure)?;
+    }
+    tx.commit().await.map_err(failure)
 }
 
 /// Notes deleted together, restored together by one Undo.
@@ -209,7 +243,7 @@ impl Pending {
 }
 
 impl WorkspaceView {
-    /// The single delete: no confirmation, an Undo toast instead. Edits still waiting
+    /// The single delete, once the person confirms, with a short Undo after. Edits still waiting
     /// on the save debounce are saved first, with every note in the deletion read-only
     /// meanwhile: the tombstone rejects later saves, and Undo would restore the older body.
     pub(super) fn delete_notes(&mut self, ids: &[SessionId], batch: bool, cx: &mut Context<Self>) {
@@ -382,7 +416,7 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn note_title(&self, id: &SessionId) -> Option<Arc<str>> {
+    pub(super) fn note_title(&self, id: &SessionId) -> Option<Arc<str>> {
         self.page
             .as_ref()
             .and_then(|page| page.items.iter().find(|item| &item.id == id))
@@ -672,7 +706,8 @@ mod tests {
                     )
                     .await
                     .map_err(failure)?;
-                Ok(!rows[0]["deleted_at"].is_null())
+                // A finalized deletion leaves no row at all.
+                Ok(rows.first().is_none_or(|row| !row["deleted_at"].is_null()))
             })
             .unwrap();
         block_on(reply.receive()).unwrap()
@@ -766,6 +801,128 @@ mod tests {
             editor.replace_content(&body.to_string(), cx)
         });
         editor
+    }
+
+    #[gpui::test]
+    fn deleting_a_note_asks_first(cx: &mut gpui::TestAppContext) {
+        let (_directory, runtime, workspace, cx) = workspace(cx);
+        let open = block_on(runtime.create_note("Draft".into()).unwrap().receive()).unwrap();
+        let session = open.summary.id.clone();
+        // Locked notes are known, none locked: a delete asks only to confirm.
+        cx.update(|_, cx| {
+            crate::application::lock::install_for_test(runtime.clone(), Default::default(), cx)
+        });
+        let request = super::super::library::OpenNote::Delete(vec![session.clone()].into());
+        workspace.update(cx, |workspace, cx| workspace.handle_note(&request, cx));
+        cx.run_until_parked();
+        assert!(
+            !deleted(&runtime, &session),
+            "nothing is deleted before the person confirms"
+        );
+        workspace.update(cx, |workspace, cx| workspace.confirm_delete_selected(cx));
+        settle(cx, |_| deleted(&runtime, &session));
+        shut_down(&runtime, cx);
+    }
+
+    fn note_count(runtime: &RuntimeHandle) -> usize {
+        let reply = runtime
+            .submit(|services| async move {
+                let rows = services
+                    .executor
+                    .execute(
+                        "SELECT id FROM sessions WHERE deleted_at IS NULL".into(),
+                        vec![],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(rows.len())
+            })
+            .unwrap();
+        block_on(reply.receive()).unwrap()
+    }
+
+    /// Record pressed during a calendar meeting made an "Untitled note" with nobody in it, so
+    /// the summary could not name anyone.
+    #[gpui::test]
+    fn record_during_a_calendar_meeting_uses_its_note_and_people(cx: &mut gpui::TestAppContext) {
+        let (_directory, runtime, workspace, cx) = workspace(cx);
+        let seed = runtime
+            .submit(|services| async move {
+                services.executor.execute(
+                    r#"INSERT INTO events(id,title,started_at,ended_at,meeting_link,participants_json)
+                    VALUES ('standup','Standup',strftime('%Y-%m-%dT%H:%M:%SZ','now','-2 minutes'),
+                        strftime('%Y-%m-%dT%H:%M:%SZ','now','+13 minutes'),'https://meet.example/x',
+                        '[{"name":"Maya","email":"maya@example.com","is_organizer":true},{"name":"Jordan","email":"jordan@example.com"},{"name":"Ana","email":"ana@example.com"},{"name":"Li","email":"li@example.com"}]')"#
+                        .into(),
+                    vec![],
+                ).await.map_err(failure)
+            })
+            .unwrap();
+        block_on(seed.receive()).unwrap();
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let starts = starts.clone();
+            cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+                if matches!(event, WorkspaceEvent::Meeting(MeetingIntent::Start { .. })) {
+                    starts.set(starts.get() + 1);
+                }
+            })
+        });
+        workspace.update(cx, |workspace, cx| workspace.create(true, cx));
+        settle(cx, |_| starts.get() == 1);
+        // Record again with the meeting's note already showing: it starts once more, at once,
+        // and leaves nothing armed to start on the next open.
+        workspace.update(cx, |workspace, cx| workspace.create(true, cx));
+        settle(cx, |_| starts.get() == 2);
+        workspace.read_with(cx, |workspace, _| assert!(workspace.auto_start.is_none()));
+        let reply = runtime
+            .submit(|services| async move {
+                let rows = services
+                    .executor
+                    .execute(
+                        "SELECT s.title, s.event_id, (SELECT COUNT(*) FROM session_participants p
+                            WHERE p.session_id = s.id AND p.deleted_at IS NULL) AS people
+                        FROM sessions s WHERE s.deleted_at IS NULL"
+                            .into(),
+                        vec![],
+                    )
+                    .await
+                    .map_err(failure)?;
+                Ok(rows)
+            })
+            .unwrap();
+        let rows = block_on(reply.receive()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["event_id"], "standup");
+        assert_eq!(rows[0]["title"], "Standup");
+        assert_eq!(rows[0]["people"], 4);
+        shut_down(&runtime, cx);
+    }
+
+    /// File > New note while signed out on an official build wrote an unseen empty note.
+    #[gpui::test]
+    fn new_note_does_nothing_while_sign_in_is_required(cx: &mut gpui::TestAppContext) {
+        let (_directory, runtime, workspace, cx) = workspace(cx);
+        cx.update(|_, cx| {
+            cx.set_global(crate::product::account::Required);
+            crate::product::account::set(crate::product::account::Account::default(), cx);
+        });
+        workspace.update(cx, |workspace, cx| workspace.create(false, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            crate::product::account::set(
+                crate::product::account::Account {
+                    stored_sign_in: true,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        workspace.update(cx, |workspace, cx| workspace.create(false, cx));
+        // The runtime runs writes in order, so a gated note would already be there.
+        settle(cx, |_| note_count(&runtime) > 0);
+        assert_eq!(note_count(&runtime), 1);
+        shut_down(&runtime, cx);
     }
 
     /// Deleting a note within the save debounce of an edit lost the edit: its save ran after
@@ -1382,6 +1539,7 @@ mod tests {
             runtime
                 .submit({
                     let marker_key = marker_key.clone();
+                    let session_id = session.0.clone();
                     move |services| async move {
                         services
                             .executor
@@ -1391,6 +1549,18 @@ mod tests {
                             )
                             .await
                             .map_err(failure)?;
+                        sqlx::query("INSERT INTO chat_groups (id) VALUES (?)")
+                            .bind(session_id.as_ref())
+                            .execute(services.db.pool())
+                            .await
+                            .map_err(failure)?;
+                        sqlx::query(
+                            "INSERT INTO chat_messages (id, chat_group_id, content) VALUES ('m1', ?, 'Private answer')",
+                        )
+                        .bind(session_id.as_ref())
+                        .execute(services.db.pool())
+                        .await
+                        .map_err(failure)?;
                         Ok(services.vault.clone())
                     }
                 })
@@ -1490,6 +1660,27 @@ mod tests {
             !session_dir.exists(),
             "finalizing deletion must remove the session directory alongside the marker"
         );
+        let left = block_on(
+            runtime
+                .submit({
+                    let session_id = session.0.clone();
+                    move |services| async move {
+                        sqlx::query_scalar::<_, i64>(
+                            "SELECT (SELECT count(*) FROM sessions WHERE id = ?1)
+                                  + (SELECT count(*) FROM chat_groups WHERE id = ?1)
+                                  + (SELECT count(*) FROM chat_messages WHERE chat_group_id = ?1)",
+                        )
+                        .bind(session_id.as_ref())
+                        .fetch_one(services.db.pool())
+                        .await
+                        .map_err(failure)
+                    }
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        assert_eq!(left, 0, "finalizing deletion purges the note and its chat");
         shut_down(&runtime, cx);
     }
 
@@ -1914,7 +2105,6 @@ mod tests {
         let providers = ProviderServices {
             runtime: runtime.clone(),
             api_url: "http://127.0.0.1:1".into(),
-            device_fingerprint: "fixture-device".into(),
             cloud: Arc::new(|| {
                 Box::pin(async {
                     Ok(CloudAccess {
@@ -1941,7 +2131,6 @@ mod tests {
                             retain_audio: Some(true),
                             languages: Vec::new(),
                             onboarding: false,
-                            transcription_mode: takeaway_listener_core::TranscriptionMode::Batch,
                             model: "fixture-batch".into(),
                             base_url: "http://127.0.0.1:1".into(),
                             api_key: String::new(),
@@ -1982,10 +2171,7 @@ mod tests {
         let stop_capture = || {
             let _ = block_on(capture.stop().unwrap());
             for _ in 0..200 {
-                if matches!(
-                    capture.take_update(u64::MAX).phase,
-                    Phase::Idle | Phase::Failed
-                ) {
+                if matches!(capture.take_update().phase, Phase::Idle | Phase::Failed) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -1999,8 +2185,8 @@ mod tests {
             .expect("recording must succeed after queued Undo recovery completes");
         stop_capture();
 
-        // The unrecoverable unlocked note gets a non-dismissible Discard toast; discarding clears
-        // its marker and unblocks recording.
+        // The unrecoverable unlocked note gets a Discard toast; discarding clears its marker and
+        // unblocks recording.
         wait_until(&|| {
             window
                 .draw_tree()
@@ -2008,7 +2194,6 @@ mod tests {
                 .is_some()
         });
         let tree = window.draw_tree();
-        assert!(tree.try_find(Role::Button, "Dismiss").is_none());
         let discard_buttons: Vec<_> = tree
             .all()
             .into_iter()

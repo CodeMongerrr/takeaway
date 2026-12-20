@@ -1,7 +1,6 @@
 //! The open note's Transcript view: its screens (listening,
 //! finalizing, batch, empty) and the segment list (speaker label in its segment color, then the
-//! words), rendered by the same `takeaway_transcript` segmenter. While a meeting is live, stored
-//! segments merge with the live ones and partial words show faded and italic. Uploads and
+//! words), rendered by the same `takeaway_transcript` segmenter. Uploads and
 //! re-transcription run through `meeting::upload`; the view also owns the Transcript tab's
 //! right-click menu, Space playback and segment selection (⌘⇧↑/↓).
 
@@ -18,13 +17,12 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontStyle, FontWeight, HighlightStyle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, StyledText,
-    Subscription, Task, Window, div, prelude::*, px, rgb, svg,
+    Subscription, Task, Window, div, prelude::*, px, svg,
 };
 use serde_json::{Value, json};
-use takeaway_listener_core::LiveTranscriptSegment;
 use takeaway_transcript::{
     ChannelProfile, RenderTranscriptHuman, RenderedTranscriptSegment, SegmentKey, SegmentWord,
-    SpeakerLabeler, reads_as_english, remove_filler_text,
+    reads_as_english, remove_filler_text,
 };
 
 use super::find::FindOptions;
@@ -32,7 +30,7 @@ use crate::ui::a11y::Accessible;
 use crate::{
     meeting::{
         MeetingServices,
-        live::{CaptureMode, LiveMeeting, LiveState, SessionMode},
+        live::{LiveMeeting, LiveState, SessionMode},
         model::Transcript,
         playback::{Command, State},
         speaker::{self, SelfIdentity},
@@ -67,7 +65,6 @@ pub struct TranscriptView {
     /// The newest transcript row for this session, used to target live journaled words
     /// before they are folded into `transcripts.words_json`.
     latest_transcript: Option<Arc<str>>,
-    self_identity: SelfIdentity,
     loaded: bool,
     audio: Option<PathBuf>,
     error: Option<String>,
@@ -87,6 +84,11 @@ pub struct TranscriptView {
     hovered: Option<(usize, usize)>,
     /// Playback position in this session's audio, for the current-line highlight.
     playing_ms: Option<i64>,
+    /// A timestamp to reveal once segments and audio are loaded.
+    pending_reveal: Option<i64>,
+    /// Whether the current reveal has scrolled; transcript updates and late audio load must not
+    /// scroll again for the same click.
+    reveal_scrolled: bool,
     picker: Option<speakers::SpeakerPicker>,
     /// Monotonic token per opened `SpeakerPicker` so an older assignment reply cannot clear
     /// a newer picker or split preview.
@@ -124,8 +126,10 @@ pub struct TranscriptView {
 }
 
 pub enum TranscriptEvent {
-    /// The Transcript tab menu's "Resume listening".
+    /// The Transcript tab menu's "Resume recording".
     ResumeListening,
+    /// A failed transcription's "Open transcription settings".
+    OpenSettings,
 }
 
 impl EventEmitter<TranscriptEvent> for TranscriptView {}
@@ -361,10 +365,10 @@ impl TranscriptView {
                                 this.word_sources = rendered.word_sources;
                                 this.latest_transcript = rendered.latest_transcript;
                                 this.transcript_revisions = rendered.transcript_revisions;
-                                this.self_identity = rendered.self_identity;
                                 this.clear_refreshed_splits();
                                 this.hovered = None;
                                 this.sync_editors(cx);
+                                this.apply_pending_reveal(cx);
                             }
                             Err(error) => this.error = Some(error),
                         }
@@ -403,7 +407,6 @@ impl TranscriptView {
             word_sources: HashMap::new(),
             transcript_revisions: HashMap::new(),
             latest_transcript: None,
-            self_identity: SelfIdentity::default(),
             loaded: false,
             audio: None,
             error: None,
@@ -417,6 +420,8 @@ impl TranscriptView {
             pending_splits: HashMap::new(),
             hovered: None,
             playing_ms: None,
+            pending_reveal: None,
+            reveal_scrolled: false,
             picker: None,
             next_picker_id: 0,
             find: None,
@@ -474,6 +479,45 @@ impl TranscriptView {
                 }
             }))
         });
+        self.apply_pending_reveal(cx);
+        cx.notify();
+    }
+
+    /// Scrolls to a verified source timestamp and plays from it when saved audio is ready.
+    pub fn reveal_at(&mut self, start_ms: i64, cx: &mut Context<Self>) {
+        self.pending_reveal = Some(start_ms.max(0));
+        self.reveal_scrolled = false;
+        self.apply_pending_reveal(cx);
+    }
+
+    fn apply_pending_reveal(&mut self, cx: &mut Context<Self>) {
+        if self.segments.is_empty() {
+            return;
+        }
+        let Some(start_ms) = self.pending_reveal else {
+            return;
+        };
+        if !self.reveal_scrolled {
+            let index = self
+                .segments
+                .iter()
+                .position(|segment| segment.end_ms >= start_ms)
+                .unwrap_or(self.segments.len().saturating_sub(1));
+            let item =
+                index + usize::from(self.error.is_some()) + usize::from(self.has_detached_drafts());
+            if self.scroll.scroll_to_item(item) {
+                self.user_scrolled_away = true;
+            }
+            self.reveal_scrolled = true;
+        }
+        if self.audio.is_some() && self.live(cx).is_none() {
+            self.pending_reveal = None;
+            self.reveal_scrolled = false;
+            if !self.edit_mode {
+                self.playing_ms = Some(start_ms);
+                self.seek(start_ms, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -1181,9 +1225,7 @@ enum Screen {
     Listening {
         finalizing: bool,
     },
-    Batch {
-        requested_live: bool,
-    },
+    Batch,
     Empty {
         audio: bool,
         error: Option<SharedString>,
@@ -1191,24 +1233,22 @@ enum Screen {
     Ready,
 }
 
-fn screen(job: Option<&Job>, live: Option<&LiveMeeting>, has_words: bool, audio: bool) -> Screen {
+fn screen(
+    job: Option<&Job>,
+    live: Option<&LiveMeeting>,
+    has_words: bool,
+    audio: bool,
+    gave_up: Option<SharedString>,
+) -> Screen {
     if let Some(Job::Running { phase, percentage }) = job {
         return Screen::RunningBatch {
             phase: *phase,
             percentage: *percentage,
         };
     }
-    let visible = has_words || live.is_some_and(|live| !live.segments.is_empty());
-    let active = live.is_some_and(|live| live.mode == SessionMode::Active);
-    if active && live.is_some_and(|live| live.capture == CaptureMode::RecordOnly) {
-        return Screen::Batch {
-            requested_live: false,
-        };
-    }
-    if !visible && live.is_some_and(|live| live.paused.is_some()) {
-        return Screen::Batch {
-            requested_live: true,
-        };
+    let visible = has_words;
+    if live.is_some_and(|live| live.mode == SessionMode::Active) {
+        return Screen::Batch;
     }
     if !visible && let Some(live) = live {
         return Screen::Listening {
@@ -1216,10 +1256,11 @@ fn screen(job: Option<&Job>, live: Option<&LiveMeeting>, has_words: bool, audio:
         };
     }
     if !visible {
-        // A failed run's error stays on the empty screen.
+        // A failed run's error stays on the empty screen, as does a recording that ran out of
+        // tries in the background, so its Retranscribe is right there.
         let error = match job {
             Some(Job::Failed(error)) => Some(error.clone()),
-            _ => None,
+            _ => gave_up,
         };
         return Screen::Empty { audio, error };
     }
@@ -1232,7 +1273,6 @@ struct RenderedTranscripts {
     word_sources: HashMap<String, crate::meeting::store::SplitSourceWord>,
     latest_transcript: Option<Arc<str>>,
     transcript_revisions: HashMap<Arc<str>, i64>,
-    self_identity: SelfIdentity,
 }
 
 fn segments(rows: &[Value]) -> Result<RenderedTranscripts, String> {
@@ -1332,7 +1372,6 @@ fn segments(rows: &[Value]) -> Result<RenderedTranscripts, String> {
         word_sources,
         latest_transcript,
         transcript_revisions,
-        self_identity,
     })
 }
 
@@ -1373,7 +1412,6 @@ fn split_range(text: &str, selection: Range<usize>) -> Option<Range<usize>> {
 #[derive(Debug)]
 struct Row {
     id: String,
-    transcript: Option<Arc<str>>,
     key: SegmentKey,
     label: SharedString,
     start_ms: i64,
@@ -1381,199 +1419,19 @@ struct Row {
     text: String,
 }
 
-fn row_transcript(
-    words: &[SegmentWord],
-    word_transcripts: &HashMap<String, Arc<str>>,
-    fallback: Option<&Arc<str>>,
-) -> Option<Arc<str>> {
-    words
+/// One row per stored segment.
+fn merge(stored: &[RenderedTranscriptSegment]) -> Vec<Row> {
+    stored
         .iter()
-        .filter_map(|word| word.id.as_deref())
-        .find_map(|id| word_transcripts.get(id))
-        .or(fallback)
-        .cloned()
-}
-
-/// Merges rendered and live segments, then adjacent speaker segments: stored words
-/// the live stream still carries come from the live side (inheriting persisted speaker
-/// assignments so live edits show immediately), and consecutive segments from one speaker within
-/// the same transcript join.
-fn merge(
-    stored: &[RenderedTranscriptSegment],
-    live: &[Arc<LiveTranscriptSegment>],
-    word_transcripts: &HashMap<String, Arc<str>>,
-    live_transcript: Option<&Arc<str>>,
-    self_identity: Option<&SelfIdentity>,
-) -> Vec<Row> {
-    let live_ids: HashSet<&str> = live.iter().map(|segment| segment.id.as_str()).collect();
-    let live_words: HashSet<&str> = live
-        .iter()
-        .flat_map(|segment| segment.words.iter().filter_map(|word| word.id.as_deref()))
-        .collect();
-    let mut stored_word_speakers: HashMap<&str, (&SegmentKey, &str)> = HashMap::new();
-    for segment in stored {
-        if segment.key.speaker_human_id.is_some() {
-            for word in &segment.words {
-                if let Some(id) = word.id.as_deref() {
-                    stored_word_speakers.insert(id, (&segment.key, segment.speaker_label.as_str()));
-                }
-            }
-        }
-    }
-    let mut labeler = SpeakerLabeler::new();
-    let mut rows: Vec<Row> = Vec::new();
-    for segment in stored {
-        if segment.key.speaker_human_id.is_none() && segment.provisional_speaker.is_none() {
-            labeler.unknown_speaker_number(&segment.key);
-        }
-        if live_ids.contains(segment.id.as_str()) {
-            continue;
-        }
-        let words: Vec<SegmentWord> = segment
-            .words
-            .iter()
-            .filter(|word| !word.id.as_deref().is_some_and(|id| live_words.contains(id)))
-            .cloned()
-            .collect();
-        if words.is_empty() && !segment.words.is_empty() {
-            continue;
-        }
-        let transcript = row_transcript(&words, word_transcripts, None);
-        rows.push(Row {
+        .map(|segment| Row {
             id: segment.id.clone(),
-            transcript,
             key: segment.key.clone(),
             label: segment.speaker_label.clone().into(),
             start_ms: segment.start_ms,
-            words,
+            words: segment.words.clone(),
             text: segment.text.clone(),
-        });
-    }
-    for segment in live {
-        let fallback_label = |rows: &[Row], labeler: &mut SpeakerLabeler| -> SharedString {
-            if segment.key.channel == ChannelProfile::DirectMic
-                && segment.key.speaker_human_id.is_none()
-                && let Some(identity) = self_identity
-            {
-                return SharedString::from(identity.label().to_owned());
-            }
-            if let Some(human_id) = segment.key.speaker_human_id.as_deref()
-                && let Some(identity) = self_identity
-                && identity.human_id.as_deref() == Some(human_id)
-            {
-                return SharedString::from(identity.label().to_owned());
-            }
-            rows.iter()
-                .find(|row| row.key == segment.key)
-                .map(|row| row.label.clone())
-                .unwrap_or_else(|| {
-                    format!("Speaker {}", labeler.unknown_speaker_number(&segment.key)).into()
-                })
-        };
-        let transcript = row_transcript(&segment.words, word_transcripts, live_transcript);
-        if segment.words.is_empty() {
-            let label = fallback_label(&rows, &mut labeler);
-            rows.push(Row {
-                id: segment.id.clone(),
-                transcript,
-                key: segment.key.clone(),
-                label,
-                start_ms: segment.start_ms,
-                words: Vec::new(),
-                text: segment.text.clone(),
-            });
-            continue;
-        }
-        let mut runs: Vec<(SegmentKey, SharedString, Vec<SegmentWord>)> = Vec::new();
-        let mut cached_fallback: Option<SharedString> = None;
-        for word in &segment.words {
-            let resolved = word
-                .id
-                .as_deref()
-                .and_then(|id| stored_word_speakers.get(id))
-                .map(|(key, label)| ((*key).clone(), SharedString::from((*label).to_owned())));
-            let (key, label) = match resolved {
-                Some(found) => found,
-                None if !word.is_final => runs
-                    .last()
-                    .map(|(key, label, _)| (key.clone(), label.clone()))
-                    .unwrap_or_else(|| {
-                        let label = cached_fallback
-                            .get_or_insert_with(|| fallback_label(&rows, &mut labeler))
-                            .clone();
-                        (segment.key.clone(), label)
-                    }),
-                None => {
-                    let label = cached_fallback
-                        .get_or_insert_with(|| fallback_label(&rows, &mut labeler))
-                        .clone();
-                    (segment.key.clone(), label)
-                }
-            };
-            match runs.last_mut() {
-                Some((last_key, last_label, words)) if *last_key == key && *last_label == label => {
-                    words.push(word.clone());
-                }
-                _ => runs.push((key, label, vec![word.clone()])),
-            }
-        }
-        if runs.len() == 1 {
-            let (key, label, words) = runs.into_iter().next().unwrap();
-            rows.push(Row {
-                id: segment.id.clone(),
-                transcript,
-                key,
-                label,
-                start_ms: segment.start_ms,
-                words,
-                text: segment.text.clone(),
-            });
-        } else {
-            for (index, (key, label, words)) in runs.into_iter().enumerate() {
-                let start_ms = words.first().map_or(segment.start_ms, |w| w.start_ms);
-                let text = words
-                    .iter()
-                    .map(|word| word.text.trim())
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let run_transcript = row_transcript(&words, word_transcripts, live_transcript);
-                rows.push(Row {
-                    id: if index == 0 {
-                        segment.id.clone()
-                    } else {
-                        format!("{}:{index}", segment.id)
-                    },
-                    transcript: run_transcript,
-                    key,
-                    label,
-                    start_ms,
-                    words,
-                    text,
-                });
-            }
-        }
-    }
-    if live.is_empty() {
-        return rows;
-    }
-    rows.sort_by_key(|row| row.start_ms);
-    let mut merged: Vec<Row> = Vec::new();
-    for row in rows {
-        match merged.last_mut() {
-            Some(last)
-                if last.key == row.key
-                    && last.transcript == row.transcript
-                    && last.label == row.label =>
-            {
-                last.words.extend(row.words);
-                last.text.push(' ');
-                last.text.push_str(&row.text);
-            }
-            _ => merged.push(row),
-        }
-    }
-    merged
+        })
+        .collect()
 }
 
 type RowText = (
@@ -1665,46 +1523,14 @@ fn seekable(word: &SegmentWord) -> bool {
     word.is_final
 }
 
-/// Golden-angle hues in OKLCH, remote speakers rotated 180°.
-fn segment_color(key: &SegmentKey, dark: bool) -> Hsla {
-    let mut index = key.speaker_index.unwrap_or(0) as u32 as f64;
-    if let Some(human) = &key.speaker_human_id {
-        let mut hash = 0u32;
-        for unit in human.encode_utf16() {
-            hash = hash.wrapping_mul(31).wrapping_add(u32::from(unit));
-        }
-        index = f64::from(hash);
-    }
-    let offset = if key.speaker_human_id.is_none() && key.channel == ChannelProfile::RemoteParty {
-        180.
+/// Speakers are told apart by name, not colour: one accent per screen. You, on the
+/// microphone, read in the foreground; everyone else is muted.
+fn segment_color(key: &SegmentKey, colors: &Theme) -> Hsla {
+    if key.speaker_human_id.is_none() && key.channel == ChannelProfile::DirectMic {
+        colors.foreground
     } else {
-        0.
-    };
-    let hue = (10. + index * 137.508 + offset) % 360.;
-    oklch(if dark { 0.72 } else { 0.55 }, 0.15, hue)
-}
-
-fn oklch(lightness: f64, chroma: f64, hue: f64) -> Hsla {
-    let (a, b) = (
-        chroma * hue.to_radians().cos(),
-        chroma * hue.to_radians().sin(),
-    );
-    let l = (lightness + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
-    let m = (lightness - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
-    let s = (lightness - 0.089_484_177_5 * a - 1.291_485_548 * b).powi(3);
-    let channel = |linear: f64| {
-        let linear = linear.clamp(0., 1.);
-        let value = if linear <= 0.003_130_8 {
-            12.92 * linear
-        } else {
-            1.055 * linear.powf(1. / 2.4) - 0.055
-        };
-        (value * 255.).round() as u32
-    };
-    let red = channel(4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s);
-    let green = channel(-1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s);
-    let blue = channel(-0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701 * s);
-    rgb((red << 16) | (green << 8) | blue).into()
+        colors.muted_foreground
+    }
 }
 
 /// Icon, title and muted description.
@@ -1757,20 +1583,6 @@ fn waveform(colors: Theme) -> gpui::AnyElement {
         .size(px(36.))
         .text_color(colors.muted_foreground)
         .into_any_element()
-}
-
-/// The notice shown when the live transcript is interrupted.
-fn paused_notice(colors: Theme, message: SharedString) -> impl IntoElement {
-    div().w_full().flex().justify_center().child(
-        div()
-            .max_w(px(448.))
-            .px_6()
-            .text_center()
-            .text_sm()
-            .line_height(px(22.75))
-            .text_color(colors.muted_foreground)
-            .child(message),
-    )
 }
 
 /// A small button: primary, or outline with an optional icon.
@@ -2004,24 +1816,12 @@ impl TranscriptView {
         }
     }
 
-    fn merge_rows(&self, live: Option<&LiveMeeting>) -> Vec<Row> {
-        let live_transcript = live.and(self.latest_transcript.as_ref());
-        merge(
-            &self.segments,
-            live.map(|live| &live.segments[..]).unwrap_or(&[]),
-            &self.word_transcripts,
-            live_transcript,
-            Some(&self.self_identity),
-        )
-    }
-
-    fn rows(&self, cx: &App) -> Vec<Row> {
-        let live = self.live(cx);
-        self.merge_rows(live.as_ref())
+    fn rows(&self) -> Vec<Row> {
+        merge(&self.segments)
     }
 
     fn change_selected_speaker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
+        let rows = self.rows();
         let selected: Vec<&Row> = rows
             .iter()
             .filter(|row| self.selected.contains(&row.id))
@@ -2031,7 +1831,7 @@ impl TranscriptView {
     }
 
     fn merge_selected(&mut self, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
+        let rows = self.rows();
         let Some((first, transcript)) = merge_target(&rows, &self.selected, &self.word_transcripts)
         else {
             return;
@@ -2063,7 +1863,7 @@ impl TranscriptView {
 
     /// The selected words lose their text.
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
+        let rows = self.rows();
         let selected: Vec<&Row> = rows
             .iter()
             .filter(|row| self.selected.contains(&row.id))
@@ -2265,17 +2065,23 @@ impl TranscriptView {
                 .bottom(px(60.))
                 .flex()
                 .justify_center()
-                .child(div().relative().child(bar).children(picker.map(|picker| {
+                // Deferred so the bar paints over the app's notices instead of under them.
+                .child(
                     div()
-                        .absolute()
-                        .bottom_full()
-                        .left_0()
-                        .right_0()
-                        .pb_2()
-                        .flex()
-                        .justify_center()
-                        .child(gpui::deferred(picker).with_priority(1))
-                })))
+                        .relative()
+                        .child(gpui::deferred(bar))
+                        .children(picker.map(|picker| {
+                            div()
+                                .absolute()
+                                .bottom_full()
+                                .left_0()
+                                .right_0()
+                                .pb_2()
+                                .flex()
+                                .justify_center()
+                                .child(gpui::deferred(picker).with_priority(1))
+                        })),
+                )
                 .into_any_element(),
         )
     }
@@ -2287,33 +2093,33 @@ impl TranscriptView {
     pub fn find(&mut self, query: &str, options: FindOptions, cx: &mut Context<Self>) {
         let query = query.trim();
         self.find = (!query.is_empty()).then(|| (query.to_owned(), options, 0));
-        self.reveal_found(cx);
+        self.reveal_found();
         cx.notify();
     }
 
-    pub fn find_status(&self, cx: &App) -> (usize, usize) {
-        let count = self.found(cx).len();
+    pub fn find_status(&self) -> (usize, usize) {
+        let count = self.found().len();
         let active = self.find.as_ref().map_or(0, |find| find.2);
         (active.min(count.saturating_sub(1)), count)
     }
 
     pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.found(cx).len();
+        let count = self.found().len();
         if let Some(find) = &mut self.find
             && count > 0
         {
             find.2 = (find.2.min(count - 1) + if forward { 1 } else { count - 1 }) % count;
-            self.reveal_found(cx);
+            self.reveal_found();
             cx.notify();
         }
     }
 
     /// Each match's row and word, in transcript order.
-    fn found(&self, cx: &App) -> Vec<(usize, usize)> {
+    fn found(&self) -> Vec<(usize, usize)> {
         let Some((query, options, _)) = &self.find else {
             return Vec::new();
         };
-        let rows = self.rows(cx);
+        let rows = self.rows();
         let words: Vec<(usize, usize, &str)> = rows
             .iter()
             .enumerate()
@@ -2441,9 +2247,9 @@ impl TranscriptView {
         )
     }
 
-    fn reveal_found(&mut self, cx: &App) {
+    fn reveal_found(&mut self) {
         let active = self.find.as_ref().map_or(0, |find| find.2);
-        if let Some((row, _)) = self.found(cx).get(active)
+        if let Some((row, _)) = self.found().get(active)
             && self.scroll.scroll_to_item(
                 row + usize::from(self.error.is_some()) + usize::from(self.has_detached_drafts()),
             )
@@ -2501,13 +2307,12 @@ impl TranscriptView {
 impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.found_word = self.find.as_ref().and_then(|find| {
-            let found = self.found(cx);
+            let found = self.found();
             found
                 .get(find.2.min(found.len().saturating_sub(1)))
                 .copied()
         });
         let colors = theme(window);
-        let dark = colors.background.l < 0.5;
         let live = self.live(cx);
         if !self.loaded && self.error.is_none() {
             return div().id("note-transcript").size_full();
@@ -2528,6 +2333,7 @@ impl Render for TranscriptView {
             live.as_ref(),
             has_words || has_active_empty_editors,
             self.audio.is_some(),
+            crate::application::retry::gave_up(&self.session, cx).map(|error| error.into()),
         );
         if !matches!(screen, Screen::Ready) {
             self.text_selection.reset();
@@ -2545,8 +2351,7 @@ impl Render for TranscriptView {
             .on_key_down(cx.listener(Self::key_down));
         let frame = match screen {
             Screen::Ready => {
-                let paused = live.as_ref().and_then(|live| live.paused.clone());
-                let mut rows = self.merge_rows(live.as_ref());
+                let mut rows = self.rows();
                 // Editing and seeking start only once the meeting is over.
                 let editing = self.edit_mode && live.is_none();
                 if editing {
@@ -2560,7 +2365,6 @@ impl Render for TranscriptView {
                         })
                         .map(|(id, editor)| Row {
                             id: id.clone(),
-                            transcript: Some(editor.transcript.clone()),
                             key: editor.key.clone(),
                             label: editor.label.clone(),
                             start_ms: editor.source_words.first().map_or(0, |word| word.start_ms),
@@ -2612,7 +2416,6 @@ impl Render for TranscriptView {
                         live_transcript.as_ref(),
                         editing,
                         selected,
-                        dark,
                         colors,
                         cx,
                     );
@@ -2857,9 +2660,6 @@ impl Render for TranscriptView {
                             })
                             .children(detached_panel)
                             .children(children)
-                            .when_some(paused, |view, message| {
-                                view.child(div().pt_8().child(paused_notice(colors, message)))
-                            })
                             .child(
                                 div()
                                     .id("note-transcript-scroll-anchor")
@@ -2902,8 +2702,8 @@ impl Render for TranscriptView {
                                     colors.muted_foreground,
                                 ))
                                 .into_any_element(),
-                            "Finalizing transcript...",
-                            "Transcript is still being written.",
+                            "Almost done",
+                            "This takes a few seconds.",
                         )
                     } else {
                         let listening = crate::i18n::t_resolved("Listening…", cx);
@@ -2916,26 +2716,11 @@ impl Render for TranscriptView {
                             colors,
                             waveform(colors),
                             title,
-                            "Transcript will appear here when the first segment arrives.",
+                            "Your transcript and notes will be ready after you stop.",
                         )
                     }
                     .into_any_element(),
-                    Screen::Batch {
-                        requested_live: true,
-                    } => div()
-                        .size_full()
-                        .min_h(px(400.))
-                        .pt_2()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when_some(live.and_then(|live| live.paused), |view, message| {
-                            view.child(paused_notice(colors, message))
-                        })
-                        .into_any_element(),
-                    Screen::Batch {
-                        requested_live: false,
-                    } => status(
+                    Screen::Batch => status(
                         colors,
                         dancing_sticks(
                             "transcript-batch",
@@ -2945,8 +2730,8 @@ impl Render for TranscriptView {
                             (3., 3.),
                         )
                         .into_any_element(),
-                        "Batch transcription mode",
-                        "Recording continues. Your transcript will be generated after you stop.",
+                        "Recording",
+                        "Your transcript and notes will be ready after you stop.",
                     )
                     .into_any_element(),
                     Screen::Empty {
@@ -2960,9 +2745,62 @@ impl Render for TranscriptView {
                             .text_color(colors.muted_foreground)
                             .into_any_element(),
                         crate::i18n::t("Transcription failed", cx),
-                        error,
+                        error.clone(),
                     )
-                    .child(div().mt_6().child(self.retranscribe_button(colors, cx)))
+                    .child(
+                        div()
+                            .mt_6()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(&*error == crate::product::account::PLAN_LIMIT, |row| {
+                                row.child(
+                                    button(
+                                        "transcript-checkout",
+                                        colors,
+                                        crate::i18n::t(
+                                            crate::product::account::choose_plan_label(cx),
+                                            cx,
+                                        ),
+                                        None,
+                                        true,
+                                    )
+                                    .map(|button| {
+                                        if crate::product::account::opening_plans(cx) {
+                                            // Reversed so the spinner leads the label.
+                                            button
+                                                .flex_row_reverse()
+                                                .opacity(0.85)
+                                                .cursor_default()
+                                                .child(crate::chat::spinner(
+                                                    "transcript-checkout-spinner",
+                                                    12.,
+                                                    colors.primary_foreground,
+                                                ))
+                                        } else {
+                                            button.on_click(|_, _, cx| {
+                                                crate::product::account::open_checkout(cx)
+                                            })
+                                        }
+                                    }),
+                                )
+                            })
+                            .when(crate::meeting::upload::needs_settings(&error), |row| {
+                                row.child(
+                                    button(
+                                        "transcript-settings",
+                                        colors,
+                                        crate::i18n::t("Open transcription settings", cx),
+                                        None,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| cx.emit(TranscriptEvent::OpenSettings),
+                                    )),
+                                )
+                            })
+                            .child(self.retranscribe_button(colors, cx)),
+                    )
                     .into_any_element(),
                     Screen::Empty { audio, error: None } => status(
                         colors,
@@ -3082,11 +2920,10 @@ impl TranscriptView {
         live_transcript: Option<&Arc<str>>,
         editing: bool,
         selected: bool,
-        dark: bool,
         colors: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let color = segment_color(&row.key, dark);
+        let color = segment_color(&row.key, &colors);
         let open = self
             .picker
             .as_ref()
@@ -3156,8 +2993,12 @@ impl TranscriptView {
                     .when(open, |view| {
                         view.children(self.speaker_picker(colors, cx).map(|picker| {
                             div().absolute().top(px(-2.)).left_full().child(
-                                gpui::deferred(gpui::anchored().snap_to_window().child(picker))
-                                    .with_priority(1),
+                                gpui::deferred(
+                                    gpui::anchored()
+                                        .snap_to_window_with_margin(px(8.))
+                                        .child(picker),
+                                )
+                                .with_priority(1),
                             )
                         }))
                     }),
@@ -3202,8 +3043,12 @@ impl TranscriptView {
                     )
                     .children(picker.map(|picker| {
                         div().absolute().top_full().left_0().pt_1().child(
-                            gpui::deferred(gpui::anchored().snap_to_window().child(picker))
-                                .with_priority(1),
+                            gpui::deferred(
+                                gpui::anchored()
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(picker),
+                            )
+                            .with_priority(1),
                         )
                     })),
             )
@@ -3504,7 +3349,7 @@ impl TranscriptView {
             (TabAction::CopyCleaned, "Copy cleaned", !has_words),
         ];
         if inactive {
-            items.push((TabAction::ResumeListening, "Resume listening", false));
+            items.push((TabAction::ResumeListening, "Resume recording", false));
         }
         if self.audio.is_some() && inactive && !uploads.running(&self.session) {
             items.push((TabAction::Retranscribe, "Re-transcribe", false));
@@ -3534,54 +3379,57 @@ impl TranscriptView {
     ) -> AnyElement {
         let items = self.tab_menu_items(cx);
         gpui::deferred(
-            gpui::anchored().position(position).snap_to_window().child(
-                resource_list::context_menu(colors)
-                    .id("transcript-tab-menu")
-                    .role(gpui::Role::Menu)
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.tab_menu = None;
-                        cx.notify();
-                    }))
-                    .children(items.into_iter().map(|(action, label, disabled)| {
-                        let resolved = match action {
-                            TabAction::Copy | TabAction::Retranscribe => {
-                                crate::i18n::t_resolved(label, cx)
-                            }
-                            _ => crate::i18n::LocalizedText::english(label),
-                        };
-                        crate::i18n::locale_scope(
-                            SharedString::from(format!("transcript-tab-menu-locale:{label}")),
-                            resolved.locale,
-                            div()
-                                .id(label)
-                                .a11y_menu_item(resolved.text)
-                                .a11y_disabled(disabled)
-                                .h(px(30.))
-                                .px_3()
-                                .rounded(crate::ui::theme::radius::CONTROL)
-                                .flex()
-                                .items_center()
-                                .text_sm()
-                                .text_color(colors.foreground)
-                                .when_else(
-                                    disabled,
-                                    |item| item.opacity(0.5),
-                                    |item| {
-                                        item.cursor_pointer()
-                                            .hover(move |style| style.bg(colors.accent))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.tab_menu = None;
-                                                this.tab_action(action, cx);
-                                            }))
-                                    },
-                                )
-                                .child(resolved.text),
-                        )
-                    })),
-            ),
+            gpui::anchored()
+                .position(position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    resource_list::context_menu(colors)
+                        .id("transcript-tab-menu")
+                        .role(gpui::Role::Menu)
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.tab_menu = None;
+                            cx.notify();
+                        }))
+                        .children(items.into_iter().map(|(action, label, disabled)| {
+                            let resolved = match action {
+                                TabAction::Copy | TabAction::Retranscribe => {
+                                    crate::i18n::t_resolved(label, cx)
+                                }
+                                _ => crate::i18n::LocalizedText::english(label),
+                            };
+                            crate::i18n::locale_scope(
+                                SharedString::from(format!("transcript-tab-menu-locale:{label}")),
+                                resolved.locale,
+                                div()
+                                    .id(label)
+                                    .a11y_menu_item(resolved.text)
+                                    .a11y_disabled(disabled)
+                                    .h(px(30.))
+                                    .px_3()
+                                    .rounded(crate::ui::theme::radius::CONTROL)
+                                    .flex()
+                                    .items_center()
+                                    .text_sm()
+                                    .text_color(colors.foreground)
+                                    .when_else(
+                                        disabled,
+                                        |item| item.opacity(0.5),
+                                        |item| {
+                                            item.cursor_pointer()
+                                                .hover(move |style| style.bg(colors.accent))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.tab_menu = None;
+                                                    this.tab_action(action, cx);
+                                                }))
+                                        },
+                                    )
+                                    .child(resolved.text),
+                            )
+                        })),
+                ),
         )
         .with_priority(2)
         .into_any_element()
@@ -3729,7 +3577,7 @@ impl TranscriptView {
                         .border_color(gpui::transparent_black())
                         .hover(move |style| {
                             style
-                                .border_color(colors.border.opacity(0.5))
+                                .border_color(colors.border)
                                 .bg(colors.background.opacity(0.65))
                         })
                         .child({
@@ -3753,9 +3601,9 @@ impl TranscriptView {
                             div()
                                 .h(px(1.))
                                 .w_full()
-                                .bg(colors.border.opacity(0.2))
+                                .bg(colors.border)
                                 .group_hover("transcript-scroll", move |style| {
-                                    style.bg(colors.border.opacity(0.6))
+                                    style.bg(colors.border)
                                 }),
                         )
                         .child({
@@ -3819,22 +3667,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn segment_colors_match_the_oklch_palette() {
-        let key = SegmentKey {
-            channel: ChannelProfile::DirectMic,
-            speaker_index: None,
-            speaker_human_id: None,
-        };
-        // chroma.oklch(0.55, 0.15, hue).hex().
-        assert_eq!(segment_color(&key, false), Hsla::from(rgb(0xb7445d)));
-        let remote = SegmentKey {
-            channel: ChannelProfile::RemoteParty,
-            ..key
-        };
-        assert_eq!(segment_color(&remote, false), Hsla::from(rgb(0x008b85)));
-    }
-
     fn word(id: Option<&str>, text: &str, final_: bool) -> SegmentWord {
         SegmentWord {
             text: text.into(),
@@ -3844,43 +3676,6 @@ mod tests {
             is_final: final_,
             id: id.map(Into::into),
         }
-    }
-
-    #[test]
-    fn live_words_replace_stored_ones_and_one_speaker_stays_one_segment() {
-        let key = SegmentKey {
-            channel: ChannelProfile::DirectMic,
-            speaker_index: None,
-            speaker_human_id: None,
-        };
-        let stored = vec![RenderedTranscriptSegment {
-            provisional_speaker: None,
-            id: "stored".into(),
-            key: key.clone(),
-            speaker_label: "Speaker 1".into(),
-            start_ms: 0,
-            end_ms: 900,
-            text: "Hello there".into(),
-            words: vec![
-                word(Some("a"), "Hello", true),
-                word(Some("b"), " there", true),
-            ],
-        }];
-        let live = vec![Arc::new(LiveTranscriptSegment {
-            id: "live".into(),
-            key,
-            start_ms: 500,
-            end_ms: 1500,
-            text: String::new(),
-            words: vec![word(Some("b"), " there", true), word(None, " frie", false)],
-        })];
-        let rows = merge(&stored, &live, &HashMap::new(), None, None);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].label.as_ref(), "Speaker 1");
-        let (text, highlights, _) = row_text(&rows[0], None, None, gpui::yellow(), gpui::black());
-        assert_eq!(text, "Hello there frie");
-        assert_eq!(highlights.len(), 1);
-        assert_eq!(&text[highlights[0].0.clone()], "frie");
     }
 
     #[test]
@@ -3897,7 +3692,6 @@ mod tests {
         };
         let row = Row {
             id: "s".into(),
-            transcript: None,
             key,
             label: "Speaker 1".into(),
             start_ms: 0,
@@ -3932,40 +3726,21 @@ mod tests {
     #[test]
     fn screens_follow_capture_states() {
         let mut live = LiveMeeting::new(SessionId("s".into()), SessionMode::Active);
-        assert_eq!(
-            screen(None, Some(&live), false, false),
-            Screen::Listening { finalizing: false }
-        );
-        live.capture = CaptureMode::RecordOnly;
-        assert_eq!(
-            screen(None, Some(&live), true, false),
-            Screen::Batch {
-                requested_live: false
-            }
-        );
-        live.capture = CaptureMode::FallbackRecordOnly;
-        live.paused = Some("paused".into());
-        assert_eq!(
-            screen(None, Some(&live), false, false),
-            Screen::Batch {
-                requested_live: true
-            }
-        );
-        assert_eq!(screen(None, Some(&live), true, false), Screen::Ready);
+        assert_eq!(screen(None, Some(&live), false, false, None), Screen::Batch);
+        assert_eq!(screen(None, Some(&live), true, false, None), Screen::Batch);
         live.mode = SessionMode::Finalizing;
-        live.paused = None;
         assert_eq!(
-            screen(None, Some(&live), false, false),
+            screen(None, Some(&live), false, false, None),
             Screen::Listening { finalizing: true }
         );
         assert_eq!(
-            screen(None, None, false, true),
+            screen(None, None, false, true, None),
             Screen::Empty {
                 audio: true,
                 error: None
             }
         );
-        assert_eq!(screen(None, None, true, false), Screen::Ready);
+        assert_eq!(screen(None, None, true, false, None), Screen::Ready);
         // A running upload or re-transcription replaces every other screen; a failure shows
         // only while there are no words.
         let running = Job::Running {
@@ -3973,7 +3748,7 @@ mod tests {
             percentage: 0.4,
         };
         assert_eq!(
-            screen(Some(&running), None, true, true),
+            screen(Some(&running), None, true, true, None),
             Screen::RunningBatch {
                 phase: Phase::Transcribing,
                 percentage: 0.4
@@ -3981,20 +3756,33 @@ mod tests {
         );
         let failed = Job::Failed("No speech was detected in the audio.".into());
         assert_eq!(
-            screen(Some(&failed), None, false, true),
+            screen(Some(&failed), None, false, true, None),
             Screen::Empty {
                 audio: true,
                 error: Some("No speech was detected in the audio.".into())
             }
         );
-        assert_eq!(screen(Some(&failed), None, true, true), Screen::Ready);
+        assert_eq!(screen(Some(&failed), None, true, true, None), Screen::Ready);
+        // A recording that ran out of tries in the background shows the same failed screen.
+        assert_eq!(
+            screen(
+                None,
+                None,
+                false,
+                false,
+                Some("Transcription failed.".into())
+            ),
+            Screen::Empty {
+                audio: false,
+                error: Some("Transcription failed.".into())
+            }
+        );
     }
 
     #[test]
     fn only_adjacent_segments_of_one_channel_merge_into_a_first_segment_with_a_known_speaker() {
         let row = |id: &str, channel, speaker_index| Row {
             id: id.into(),
-            transcript: Some(Arc::from("t")),
             key: SegmentKey {
                 channel,
                 speaker_index,
@@ -4189,165 +3977,6 @@ mod tests {
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 
-    fn live_segment(id: &str, start_ms: i64, text: &str) -> Arc<LiveTranscriptSegment> {
-        Arc::new(LiveTranscriptSegment {
-            id: id.into(),
-            key: SegmentKey {
-                channel: ChannelProfile::DirectMic,
-                speaker_index: Some(0),
-                speaker_human_id: None,
-            },
-            start_ms,
-            end_ms: start_ms + 500,
-            text: text.into(),
-            words: vec![SegmentWord {
-                id: None,
-                text: format!(" {text}"),
-                start_ms,
-                end_ms: start_ms + 500,
-                channel: ChannelProfile::DirectMic,
-                is_final: false,
-            }],
-        })
-    }
-
-    #[gpui::test]
-    fn live_transcript_bottom_anchor_releases_on_small_upward_scroll_and_repins_at_bottom(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.executor().allow_parking();
-        cx.update(crate::ui::theme::UiFonts::init);
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("library.sqlite"),
-        })
-        .unwrap();
-        futures::executor::block_on(ready.receive()).unwrap();
-        sql(
-            &runtime,
-            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
-        );
-        let stored_words: Vec<_> = (0..18)
-            .map(|index| {
-                json!({
-                    "id": format!("w{index}"),
-                    "text": format!("Line {index} with plenty of spoken content."),
-                    "start_ms": index * 3_000,
-                    "end_ms": index * 3_000 + 400,
-                    "channel": index % 2,
-                })
-            })
-            .collect();
-        let insert = runtime
-            .submit({
-                let words = serde_json::to_string(&stored_words).unwrap();
-                move |services| async move {
-                    services
-                        .executor
-                        .execute(
-                            "INSERT INTO transcripts (id, session_id, started_at_ms, ended_at_ms, words_json)
-                             VALUES ('t', 's', 0, 60000, ?)"
-                                .into(),
-                            vec![json!(words)],
-                        )
-                        .await
-                        .map_err(|error| {
-                            desktop_runtime::ServiceError::Failed(error.to_string().into())
-                        })
-                }
-            })
-            .unwrap();
-        futures::executor::block_on(insert.receive()).unwrap();
-
-        let live = cx.update(LiveState::install);
-        let runtime_view = runtime.clone();
-        let (view, cx) = cx
-            .add_window_view(|_, cx| TranscriptView::new(runtime_view, SessionId("s".into()), cx));
-        cx.simulate_resize(gpui::size(px(360.), px(220.)));
-        settle(cx, &|cx| {
-            view.read_with(cx, |view, _| !view.segments.is_empty())
-        });
-
-        // Inactive transcript opens at the top, not pinned to the bottom.
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.scroll.handle().offset().y, px(0.));
-            assert!(!view.scroll.is_pinned());
-            assert!(view.scroll.handle().max_offset().y > px(150.));
-        });
-
-        // Activating live capture pins to the bottom as live segments arrive.
-        let mut meeting = LiveMeeting::new(SessionId("s".into()), SessionMode::Active);
-        meeting.segments = Arc::from([live_segment("live-1", 70_000, "First live sentence.")]);
-        live.update(cx, |state, cx| state.set(Some(meeting.clone()), cx));
-        settle(cx, &|cx| {
-            view.read_with(cx, |view, _| {
-                view.scroll.is_pinned() && view.scroll.is_at_bottom()
-            })
-        });
-
-        let center = view.read_with(cx, |view, _| view.scroll.handle().bounds().center());
-
-        // Even a 20px upward scroll (well below the old 120px gravity well) detaches immediately.
-        cx.simulate_event(ScrollEvent {
-            position: center,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(20.))),
-            ..Default::default()
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let offset_while_reading = view.read_with(cx, |view, _| {
-            assert!(!view.scroll.is_pinned());
-            assert!(view.user_scrolled_away);
-            view.scroll.handle().offset().y
-        });
-
-        // Subsequent live segments must not drag the reader back to the bottom.
-        meeting.segments = Arc::from([
-            live_segment("live-1", 70_000, "First live sentence."),
-            live_segment("live-2", 75_000, "Second live sentence arrives."),
-            live_segment("live-3", 80_000, "Third live sentence arrives."),
-        ]);
-        live.update(cx, |state, cx| state.set(Some(meeting.clone()), cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-
-        let remaining = view.read_with(cx, |view, _| {
-            assert!(!view.scroll.is_pinned());
-            assert_eq!(view.scroll.handle().offset().y, offset_while_reading);
-            view.scroll.distance_from_bottom()
-        });
-
-        // Scrolling back to the bottom re-pins and follows subsequent chunks.
-        cx.simulate_event(ScrollEvent {
-            position: center,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -remaining - px(40.))),
-            ..Default::default()
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        view.read_with(cx, |view, _| {
-            assert!(view.scroll.is_pinned());
-            assert!(!view.user_scrolled_away);
-            assert!(view.scroll.is_at_bottom());
-        });
-
-        meeting.segments = Arc::from([
-            live_segment("live-1", 70_000, "First live sentence."),
-            live_segment("live-2", 75_000, "Second live sentence arrives."),
-            live_segment("live-3", 80_000, "Third live sentence arrives."),
-            live_segment("live-4", 85_000, "Fourth live sentence follows."),
-        ]);
-        live.update(cx, |state, cx| state.set(Some(meeting), cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-
-        view.read_with(cx, |view, _| {
-            assert!(view.scroll.is_pinned());
-            assert!(view.scroll.is_at_bottom());
-        });
-        futures::executor::block_on(runtime.shutdown()).unwrap();
-    }
-
     #[test]
     fn clean_copy_drops_fillers_and_joins_a_speakers_turn() {
         let segment = |speaker: &str, text: &str| RenderedTranscriptSegment {
@@ -4478,6 +4107,69 @@ mod tests {
         view.read_with(cx, |view, cx| {
             assert_eq!(view.uploads.read(cx).job(&session), None);
         });
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[gpui::test]
+    fn revealing_a_transcript_source_scrolls_once_without_saved_audio(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_directory, runtime, view, cx, _) = editing(cx);
+        view.update(cx, |view, cx| {
+            view.set_edit_mode(false, cx);
+            let base = view.segments[0].clone();
+            view.segments = (0..30)
+                .map(|index| {
+                    let mut segment = base.clone();
+                    segment.id = format!("seg-{index}");
+                    segment.start_ms = index as i64 * 1000;
+                    segment.end_ms = index as i64 * 1000 + 500;
+                    segment.text = format!("Segment {index} words here.");
+                    for (word_index, word) in segment.words.iter_mut().enumerate() {
+                        word.id = Some(format!("w-{index}-{word_index}"));
+                        word.text = format!("word{index}{word_index} ");
+                        word.start_ms = segment.start_ms;
+                        word.end_ms = segment.end_ms;
+                    }
+                    segment
+                })
+                .collect();
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(640.), px(480.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.audio.is_none()));
+
+        // Revealing a cited line scrolls to it even without saved audio.
+        view.update(cx, |view, cx| view.reveal_at(29_000, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let scrolled = view.read_with(cx, |view, _| view.scroll.handle().offset().y);
+        assert!(scrolled < px(0.), "reveal should scroll to the cited line");
+
+        // A later transcript refresh must not scroll back for the same click.
+        view.update(cx, |view, cx| {
+            view.scroll.handle().set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |view, cx| view.apply_pending_reveal(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let after_refresh = view.read_with(cx, |view, _| view.scroll.handle().offset().y);
+        assert_eq!(
+            after_refresh,
+            px(0.),
+            "a later refresh must not scroll again for the same click"
+        );
+
+        // Clicking another source reveals again.
+        view.update(cx, |view, cx| view.reveal_at(29_000, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let revealed_again = view.read_with(cx, |view, _| view.scroll.handle().offset().y);
+        assert!(revealed_again < px(0.), "another click should reveal again");
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 
@@ -5614,8 +5306,8 @@ mod tests {
             view.read_with(cx, |view, _| view.editors.len() == 2)
         });
 
-        let (seg_a_id, seg_a_targets, seg_b_id, seg_b_input) = view.read_with(cx, |view, cx| {
-            let rows = view.rows(cx);
+        let (seg_a_id, seg_a_targets, seg_b_id, seg_b_input) = view.read_with(cx, |view, _| {
+            let rows = view.rows();
             let row_a = rows
                 .iter()
                 .find(|row| row.words.iter().any(|w| w.id.as_deref() == Some("a0")))
@@ -5688,8 +5380,8 @@ mod tests {
 
         // 2. Confirm Segment A's header assignment while blocked, dismiss it, and reopen Segment A's
         // header picker (same segment ID, new picker instance). Completion must leave it open.
-        let (seg_a2_id, seg_a2_targets) = view.read_with(cx, |view, cx| {
-            let rows = view.rows(cx);
+        let (seg_a2_id, seg_a2_targets) = view.read_with(cx, |view, _| {
+            let rows = view.rows();
             let row_a = rows
                 .iter()
                 .find(|row| row.words.iter().any(|w| w.id.as_deref() == Some("a0")))
@@ -7150,7 +6842,7 @@ mod tests {
     fn transcript_view_updates_own_mic_speaker_name_when_self_contact_changes_blanks_or_clears(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::workspace::contacts::ops::{self, Field, Write};
+        use crate::workspace::contacts::ops;
 
         cx.executor().allow_parking();
         cx.update(crate::ui::theme::UiFonts::init);
@@ -7179,9 +6871,9 @@ mod tests {
 
         let wait_labels = |cx: &mut gpui::VisualTestContext, expected: [&str; 2]| {
             settle(cx, &|cx| {
-                view.read_with(cx, |view, cx| {
+                view.read_with(cx, |view, _| {
                     let labels: Vec<String> = view
-                        .rows(cx)
+                        .rows()
                         .into_iter()
                         .map(|row| row.label.to_string())
                         .collect();
@@ -7193,7 +6885,7 @@ mod tests {
         wait_labels(cx, ["You", "Speaker 1"]);
 
         futures::executor::block_on(
-            ops::submit(&runtime, Write::SetSelfHuman(Some("h-me".into())))
+            ops::set_self_human(&runtime, Some("h-me".into()))
                 .unwrap()
                 .receive(),
         )
@@ -7201,53 +6893,28 @@ mod tests {
         wait_labels(cx, ["Jane Doe", "Speaker 1"]);
 
         // Blank contact name falls back to "You" instead of rendering an empty label.
-        futures::executor::block_on(
-            ops::submit(
-                &runtime,
-                Write::UpdateHuman {
-                    id: "h-me".into(),
-                    field: Field::Name,
-                    value: "   ".into(),
-                },
-            )
-            .unwrap()
-            .receive(),
-        )
-        .unwrap();
+        sql(&runtime, "UPDATE humans SET name = '   ' WHERE id = 'h-me'");
         wait_labels(cx, ["You", "Speaker 1"]);
 
         // Restoring name updates live, then clearing "This is me" reverts to "You".
-        futures::executor::block_on(
-            ops::submit(
-                &runtime,
-                Write::UpdateHuman {
-                    id: "h-me".into(),
-                    field: Field::Name,
-                    value: "Jane Doe".into(),
-                },
-            )
-            .unwrap()
-            .receive(),
-        )
-        .unwrap();
+        sql(
+            &runtime,
+            "UPDATE humans SET name = 'Jane Doe' WHERE id = 'h-me'",
+        );
         wait_labels(cx, ["Jane Doe", "Speaker 1"]);
 
-        futures::executor::block_on(
-            ops::submit(&runtime, Write::SetSelfHuman(None))
-                .unwrap()
-                .receive(),
-        )
-        .unwrap();
+        futures::executor::block_on(ops::set_self_human(&runtime, None).unwrap().receive())
+            .unwrap();
         wait_labels(cx, ["You", "Speaker 1"]);
 
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 
     #[gpui::test]
-    fn imported_transcript_keeps_original_speaker_across_resume_live_capture_and_contact_merge(
+    fn imported_transcript_keeps_original_speaker_across_resume_and_live_capture(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::workspace::contacts::ops::{self, Write};
+        use crate::workspace::contacts::ops;
 
         cx.executor().allow_parking();
         cx.update(crate::ui::theme::UiFonts::init);
@@ -7265,7 +6932,6 @@ mod tests {
             &runtime,
             "INSERT INTO humans (id, name) VALUES
                ('h-jane', 'Jane Doe'),
-               ('h-jane-local', 'Jane Local'),
                ('h-bob', 'Bob Smith')",
         );
         sql(
@@ -7274,7 +6940,7 @@ mod tests {
             VALUES ('t-jane', 's', 0, 1000, '[{"id":"w1","text":"Jane line.","start_ms":0,"end_ms":200,"channel":0},{"id":"w2","text":"Remote.","start_ms":300,"end_ms":500,"channel":1}]', '{"self_human_id":"h-jane"}')"#,
         );
         futures::executor::block_on(
-            ops::submit(&runtime, Write::SetSelfHuman(Some("h-bob".into())))
+            ops::set_self_human(&runtime, Some("h-bob".into()))
                 .unwrap()
                 .receive(),
         )
@@ -7286,9 +6952,9 @@ mod tests {
 
         let wait_labels = |cx: &mut gpui::VisualTestContext, expected: &[&str]| {
             settle(cx, &|cx| {
-                view.read_with(cx, |view, cx| {
+                view.read_with(cx, |view, _| {
                     let labels: Vec<String> = view
-                        .rows(cx)
+                        .rows()
                         .into_iter()
                         .map(|row| row.label.to_string())
                         .collect();
@@ -7299,37 +6965,6 @@ mod tests {
 
         wait_labels(cx, &["Jane Doe", "Speaker 1"]);
 
-        // Resuming live capture labels the recipient's live mic turns as Bob, not Jane.
-        let mut live_meeting = LiveMeeting::new(SessionId("s".into()), SessionMode::Active);
-        live_meeting.segments = Arc::from([Arc::new(LiveTranscriptSegment {
-            id: "live-bob".into(),
-            key: SegmentKey {
-                channel: ChannelProfile::DirectMic,
-                speaker_index: None,
-                speaker_human_id: None,
-            },
-            start_ms: 2000,
-            end_ms: 2400,
-            text: "Bob live.".into(),
-            words: vec![SegmentWord {
-                text: "Bob live.".into(),
-                start_ms: 2000,
-                end_ms: 2400,
-                channel: ChannelProfile::DirectMic,
-                is_final: false,
-                id: None,
-            }],
-        })]);
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.self_identity.human_id.as_deref(), Some("h-bob"));
-            let live_labels: Vec<String> = view
-                .merge_rows(Some(&live_meeting))
-                .into_iter()
-                .map(|row| row.label.to_string())
-                .collect();
-            assert_eq!(live_labels, ["Jane Doe", "Speaker 1", "Bob Smith"]);
-        });
-
         // A newly stored transcript on the same session resolves its own mic as Bob.
         sql(
             &runtime,
@@ -7337,21 +6972,6 @@ mod tests {
             VALUES ('t-bob', 's', 'live_capture', 2000, 3000, '[{"id":"w3","text":"Bob stored.","start_ms":0,"end_ms":200,"channel":0}]')"#,
         );
         wait_labels(cx, &["Jane Doe", "Speaker 1", "Bob Smith"]);
-
-        // Merging Jane's imported contact into a local contact updates the rendered speaker live.
-        futures::executor::block_on(
-            ops::submit(
-                &runtime,
-                Write::Merge {
-                    selected: "h-jane-local".into(),
-                    duplicate: "h-jane".into(),
-                },
-            )
-            .unwrap()
-            .receive(),
-        )
-        .unwrap();
-        wait_labels(cx, &["Jane Local", "Speaker 1", "Bob Smith"]);
 
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }

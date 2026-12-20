@@ -157,6 +157,8 @@ pub struct Request {
     pub session: SessionId,
     pub messages: Vec<Message>,
     pub tools_allowed: bool,
+    /// What the request is for, so hosted usage is counted per feature.
+    pub feature: &'static str,
     /// Asks for one JSON object instead of prose.
     pub structured: Option<Structured>,
     pub cancellation: CancellationToken,
@@ -185,6 +187,9 @@ pub type ToolExecutor = Arc<
 >;
 pub type StreamObserver = Arc<dyn Fn(StreamUpdate) + Send + Sync>;
 type Job = BoxFuture<'static, ()>;
+
+/// AI jobs (summaries, chat, briefs) that may run at once.
+pub(super) const MAX_RUNNING: usize = 4;
 pub type CaptureActivity = Arc<dyn Fn(&SessionId) -> bool + Send + Sync>;
 
 pub struct StreamUpdate {
@@ -244,8 +249,18 @@ impl AiServices {
             .name("meeting-ai".into())
             .spawn(move || {
                 executor.block_on(async move {
+                    // Jobs run side by side, up to MAX_RUNNING, so one long summary doesn't
+                    // hold up chat in another note. A note's own jobs stay in order through its
+                    // session lock.
+                    let running = Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING));
                     while let Some(job) = queue.recv().await {
-                        job.await;
+                        let Ok(permit) = running.clone().acquire_owned().await else {
+                            break;
+                        };
+                        tokio::spawn(async move {
+                            job.await;
+                            drop(permit);
+                        });
                     }
                 })
             })
@@ -349,6 +364,7 @@ impl AiServices {
                 },
             ],
             tools_allowed: false,
+            feature: "meeting_summary",
             structured: None,
             cancellation: cancellation.clone(),
         };
@@ -389,7 +405,7 @@ impl AiServices {
 /// that follows content: the blank line people otherwise type between sections, which
 /// Markdown can't carry.
 pub(super) fn summary_document(markdown: &str) -> Result<Value> {
-    let mut document = takeaway_tiptap::md_to_tiptap_json(markdown).map_err(failure)?;
+    let mut document = super::model::untrusted_markdown_document(markdown)?;
     if let Some(blocks) = document.get_mut("content").and_then(Value::as_array_mut) {
         let mut spaced = Vec::with_capacity(blocks.len());
         for block in blocks.drain(..) {
@@ -409,9 +425,12 @@ pub(super) fn summary_document(markdown: &str) -> Result<Value> {
 
 impl AiServices {
     /// One system and user prompt without tools, streaming text to
-    /// `observe`. A structured reply returns its JSON text.
+    /// `observe`. A structured reply returns its JSON text. `feature` names the work, as the
+    /// hosted service meters and caps it (a brief is not a summary).
+    #[allow(clippy::too_many_arguments)]
     pub async fn generate(
         &self,
+        feature: &'static str,
         session: SessionId,
         system: String,
         prompt: String,
@@ -437,6 +456,7 @@ impl AiServices {
                 },
             ],
             tools_allowed: false,
+            feature,
             structured,
             cancellation: cancellation.clone(),
         };
@@ -633,6 +653,7 @@ impl ChatSession {
                 session: self.session.clone(),
                 messages: history.clone(),
                 tools_allowed: step < 5,
+                feature: "note_chat",
                 structured: None,
                 cancellation: cancellation.clone(),
             };

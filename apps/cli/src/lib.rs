@@ -16,6 +16,23 @@ pub const VERSION: &str = match option_env!("APP_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+/// The channel our publish scripts built this CLI for (staging or stable). None in a build from
+/// source, which is what lets it honour POSTHOG_HOST and SENTRY_DSN.
+pub const CHANNEL: Option<&str> = match option_env!("TAKEAWAY_CHANNEL") {
+    Some(channel) if !channel.is_empty() => Some(channel),
+    _ => None,
+};
+
+/// `--version`: "takeaway 0.1.40 (staging)" for an official build, so packaging can check the
+/// bundled CLI was built with its channel.
+pub fn version_line() -> &'static str {
+    static LINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LINE.get_or_init(|| match CHANNEL {
+        Some(channel) => format!("{VERSION} ({channel})"),
+        None => VERSION.to_owned(),
+    })
+}
+
 pub async fn run(mut args: Args) -> Result<u8> {
     if matches!(&args.command, cli::Command::Doctor) {
         let ready = commands::doctor::run(&args, args.json).await?;
@@ -39,6 +56,12 @@ pub async fn run(mut args: Args) -> Result<u8> {
                         "completion check required",
                     ));
                 }
+                let stdin = std::io::stdin();
+                commands::meeting_delete::confirm(
+                    std::io::IsTerminal::is_terminal(&stdin),
+                    &mut stdin.lock(),
+                    id,
+                )?;
                 commands::meeting_delete::run(&args, id, if_export_sha256, json).await?;
                 return Ok(0);
             }
@@ -49,7 +72,7 @@ pub async fn run(mut args: Args) -> Result<u8> {
             if matches!(&command, cli::MeetingCommand::Capabilities) {
                 output::emit(&output::json(
                     "meetings.capabilities",
-                    &serde_json::json!({"recorder_version":VERSION,"managed_initialization":1,"managed_settings":1,"intelligence_disabled":true,"conditional_delete":1,"attachment_export":1,"calendar_identity_export":1,"hold_inventory_export":1,"hold_orphan_inventory":1,"hold_filesystem_inventory":1,"hold_resumable_filesystem_inventory":1,"capture_completion":1,"pilot_usage":1}),
+                    &serde_json::json!({"recorder_version":VERSION,"managed_initialization":1,"managed_settings":1,"intelligence_disabled":true,"conditional_delete":1,"attachment_export":1,"calendar_identity_export":1,"hold_inventory_export":1,"hold_orphan_inventory":1,"hold_filesystem_inventory":1,"hold_resumable_filesystem_inventory":1,"capture_completion":1,"usage":1}),
                     None,
                 )?);
                 return Ok(0);
@@ -114,7 +137,7 @@ mod tests {
         .unwrap();
         assert_eq!(status, 2);
         let job_id: String = sqlx::query_scalar(
-            "SELECT id FROM local_recording_import_jobs WHERE processing_status = 'queued'",
+            "SELECT id FROM local_recording_import_jobs WHERE processing_status = 'awaiting_approval'",
         )
         .fetch_one(db.pool())
         .await

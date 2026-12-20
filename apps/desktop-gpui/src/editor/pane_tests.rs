@@ -2461,3 +2461,12 @@ fn typing_projects_edited_and_new_blocks_synchronously_without_stale_frame_or_sc
         }
     );
 }
+
+#[test]
+fn an_already_saved_remote_image_is_never_handed_to_the_loader() {
+    use super::pane::loadable_image_source;
+    for src in ["https://example.com/a.png", "HTTP://example.com/a.png"] {
+        assert!(loadable_image_source(src).is_none(), "{src}");
+    }
+    assert!(loadable_image_source("/Users/me/a.png").is_some());
+}

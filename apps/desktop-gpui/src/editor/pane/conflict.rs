@@ -275,6 +275,15 @@ mod tests {
             (true, "Mine one", "Theirs one"),
             (false, "Mine two", "Theirs two"),
         ] {
+            // Another writer replaces the note before the draft's debounced save runs. It is
+            // stored first, as the pane only sees it once the executor runs after the edit.
+            execute(
+                &runtime,
+                "UPDATE session_documents SET body = ?,
+                   updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 second')
+                 WHERE id = 's'",
+                vec![json!(paragraph(theirs))],
+            );
             // An edit left to the debounced save, unlike Restore, which saves at once.
             editor.update(cx, |editor, cx| {
                 let model = editor.model.as_mut().unwrap();
@@ -286,14 +295,6 @@ mod tests {
             wait(cx, "edit", |cx| {
                 editor.read_with(cx, |editor, _| editor.is_dirty())
             });
-            // Another writer replaces the note before the draft's debounced save runs.
-            execute(
-                &runtime,
-                "UPDATE session_documents SET body = ?,
-                   updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 second')
-                 WHERE id = 's'",
-                vec![json!(paragraph(theirs))],
-            );
             wait(cx, "conflict", |cx| {
                 editor.read_with(cx, |editor, _| editor.save_conflict())
             });
@@ -856,14 +857,8 @@ mod tests {
             editor.read_with(cx, |editor, _| editor.model.is_some())
         });
 
-        // Trigger a genuine SaveConflict against R1.
-        editor.update(cx, |editor, cx| {
-            let model = editor.model.as_mut().unwrap();
-            let before = model.revision;
-            let result = Document::parse(paragraph("Local draft").into())
-                .and_then(|document| model.replace_all(document));
-            editor.edited(before, result, cx);
-        });
+        // Trigger a genuine SaveConflict against R1. R1 is stored before the draft, which the
+        // pane can't see until the executor runs, so the debounced save always loses to it.
         execute(
             &runtime,
             "UPDATE session_documents SET body = ?,
@@ -871,6 +866,13 @@ mod tests {
              WHERE id = 's'",
             vec![json!(paragraph("Remote R1"))],
         );
+        editor.update(cx, |editor, cx| {
+            let model = editor.model.as_mut().unwrap();
+            let before = model.revision;
+            let result = Document::parse(paragraph("Local draft").into())
+                .and_then(|document| model.replace_all(document));
+            editor.edited(before, result, cx);
+        });
         wait(cx, "conflict with R1", |cx| {
             editor.read_with(cx, |editor, _| editor.save_conflict())
         });

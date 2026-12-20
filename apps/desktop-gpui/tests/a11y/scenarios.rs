@@ -59,40 +59,33 @@ fn note_editor_and_title_expose_their_text_and_caret() {
 }
 
 #[test]
-fn sidebar_names_its_controls_and_lists_the_timeline() {
+fn home_names_its_controls_and_lists_the_timeline() {
     let app = Harness::start();
     let tree = app.tree();
-    for name in ["Hide sidebar", "Search", "New note", "Sort notes"] {
+    for name in ["Hide sidebar", "Search", "New note", "Invite", "Sort notes"] {
         assert!(tree.find(Role::Button, name).clickable(), "{name}");
     }
+    // Home's list draws the rows in view; the newest notes lead it.
     let timeline = tree.find(Role::List, "Timeline");
     let rows = timeline.items(Role::Button);
     assert!(
         rows.iter()
-            .any(|row| row.label().contains("Weekly product sync")),
+            .any(|row| row.label().contains("Welcome to Takeaway")),
         "{}",
         timeline.outline()
     );
     assert!(timeline.items(Role::Heading).len() > 1);
 
-    // Opening a note from its row marks the row selected and the note's title appears.
+    // Opening a note from its row shows the note's title.
     let row = rows
         .iter()
-        .find(|row| row.label().contains("Weekly product sync"))
+        .find(|row| row.label().contains("Welcome to Takeaway"))
         .unwrap()
         .id;
     app.press(row);
-    let tree = app.tree();
-    let timeline = tree.find(Role::List, "Timeline");
-    let row = timeline
-        .items(Role::Button)
-        .into_iter()
-        .find(|row| row.label().contains("Weekly product sync"))
-        .unwrap();
-    assert_eq!(row.selected(), Some(true));
     assert_eq!(
-        tree.root().items(Role::TextInput)[0].value(),
-        Some("Weekly product sync")
+        app.tree().root().items(Role::TextInput)[0].value(),
+        Some("Welcome to Takeaway")
     );
 }
 
@@ -255,13 +248,6 @@ fn settings_navigation_and_controls_are_named() {
     );
     tree.find(Role::TextInput, "Search settings");
     tree.find(Role::Heading, "General");
-    tree.find(Role::Button, "Release notes");
-    assert!(
-        tree.root()
-            .items(Role::Button)
-            .iter()
-            .all(|button| button.label() != "Show release notes")
-    );
     // Every switch is named and reports its state.
     let switches = tree.root().items(Role::Switch);
     assert!(!switches.is_empty(), "{}", tree.outline());
@@ -322,8 +308,6 @@ fn every_page_names_its_controls() {
         Route::Calendar,
         Route::Templates,
         Route::Folders,
-        Route::Automations,
-        Route::Contacts,
     ] {
         let place = format!("{route:?}");
         app.open(route);
@@ -384,6 +368,17 @@ fn onboarding_steps_have_headings_and_named_actions() {
             tree.outline()
         );
         assert_named(&tree, "permissions");
+        // The microphone alone is enough to go on; the other two grants are recommended.
+        assert!(tree.try_find(Role::Button, "Continue").is_none());
+        preview(
+            Step::Permissions,
+            State {
+                microphone: Access::Authorized,
+                ..State::default()
+            },
+        );
+        app.settle();
+        app.tree().find(Role::Button, "Continue");
     } else {
         preview(Step::Login, granted.clone());
         app.open(Route::Onboarding);
@@ -414,7 +409,51 @@ fn onboarding_steps_have_headings_and_named_actions() {
         },
     );
     app.settle();
-    app.tree().find(Role::CheckBox, "Work");
+    // Onboarding no longer lists calendars; it offers the accounts to connect.
+    app.tree().find(Role::Button, "Connect Apple Calendar");
+}
+
+/// The downloaded app needs an account even with your own keys, so only a build from source can
+/// skip the account step.
+#[test]
+fn only_a_build_from_source_can_skip_the_account_step() {
+    use desktop_gpui::product::{
+        account::Required,
+        onboarding::{Access, OnboardingPreview, State, Step},
+    };
+
+    let app = Harness::start();
+    app.app.update(|cx| {
+        cx.set_global(Required);
+        cx.set_global(OnboardingPreview {
+            step: Some(Step::Login),
+            state: State {
+                microphone: Access::Authorized,
+                system_audio: Access::Authorized,
+                accessibility: Access::Authorized,
+                ..State::default()
+            },
+        })
+    });
+    app.open(Route::Onboarding);
+    let tree = app.tree();
+    tree.find(Role::Heading, "Sign in to Takeaway");
+    tree.find(Role::Button, "Continue with email");
+    tree.find(Role::Button, "Continue with Google");
+    assert!(
+        tree.try_find(Role::Button, "Skip for now").is_none(),
+        "{}",
+        tree.outline()
+    );
+
+    app.app.update(|cx| {
+        cx.remove_global::<Required>();
+        cx.refresh_windows();
+    });
+    app.settle();
+    let skip = app.tree().find(Role::Button, "Skip for now").id;
+    app.press(skip);
+    app.tree().find(Role::Heading, "Connect your calendar");
 }
 
 #[test]
@@ -449,58 +488,6 @@ fn calendar_names_its_navigation_days_and_events() {
         "{}",
         tree.outline()
     );
-}
-
-#[test]
-fn contacts_list_people_and_open_a_named_profile() {
-    let app = Harness::start();
-    app.open(Route::Contacts);
-    let tree = app.tree();
-    tree.find(Role::TextInput, "Search contacts");
-    for name in ["Go home", "Add contact"] {
-        tree.find(Role::Button, name);
-    }
-    let rows = tree
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|row| row.selected().is_some())
-        .collect::<Vec<_>>();
-    assert!(!rows.is_empty(), "{}", tree.outline());
-    let pin_actions: Vec<_> = tree
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|button| button.label() == "Pin contact")
-        .collect();
-    assert!(!pin_actions.is_empty(), "{}", tree.outline());
-    let unpin_before = tree
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|button| button.label() == "Unpin contact")
-        .count();
-    app.press(pin_actions[0].id);
-    let after_pin = app.tree();
-    let unpin_after = after_pin
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|button| button.label() == "Unpin contact")
-        .count();
-    assert_eq!(unpin_after, unpin_before + 1, "{}", after_pin.outline());
-
-    let first = rows[0].id;
-    app.press(first);
-    let tree = app.tree();
-    let selected = tree
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|row| row.selected() == Some(true))
-        .count();
-    assert_eq!(selected, 1, "{}", tree.outline());
-    assert_named(&tree, "contact");
 }
 
 #[test]
@@ -647,7 +634,7 @@ fn a_standalone_note_window_locks_with_the_app() {
     app.app.update(lock::main_hidden);
     app.settle();
     let tree = app.window_tree(note);
-    tree.find(Role::Heading, "Takeaway is Locked");
+    tree.find(Role::Heading, "Takeaway is locked");
     assert!(!title(&tree), "{}", tree.outline());
 }
 
@@ -1191,4 +1178,25 @@ fn toast_title_and_action_carry_their_resolved_language() {
     assert_eq!(status.raw().language(), Some("en"));
     let action = tree.find(Role::Button, "View");
     assert_eq!(action.effective_language(), Some("en"));
+}
+
+#[test]
+fn a_restart_keeps_the_profile() {
+    let platform = crate::platform::A11yPlatform::new();
+    let app = desktop_gpui::launch::keep_profile_on_restart(
+        gpui::Application::with_platform(platform.clone()),
+        [
+            "--profile",
+            "/tmp/test copy",
+            "takeaway://onboarding-demo/complete",
+        ]
+        .map(Into::into),
+    )
+    .run_embedded(|_| {});
+    // What onboarding's "Restart Takeaway" calls.
+    app.update(|cx| cx.restart());
+    assert_eq!(
+        *platform.restarts.borrow(),
+        [["--profile", "/tmp/test copy"].map(std::ffi::OsString::from)]
+    );
 }

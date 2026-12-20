@@ -1,11 +1,13 @@
 use std::time::Duration;
 
 use chrono::Utc;
+use desktop_runtime::SessionId;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, KeyDownEvent,
     MouseButton, Render, SharedString, Stateful, Svg, Transformation, Window, anchored, canvas,
     deferred, div, percentage, point, prelude::*, px, svg,
 };
+use serde_json::Value;
 
 use super::{
     ChatView, Entry, Phase, markdown, state,
@@ -18,6 +20,47 @@ use crate::{
     ui::theme::{Theme, monospace_font, radius, theme},
     workspace::navigation::Route,
 };
+
+/// Lowercased words separated by single spaces, for exact quote matching.
+fn normalized_words(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() {
+                ch.to_lowercase().next().unwrap_or(ch)
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Quoted phrases of at least three words in an answer.
+fn quoted_needles(text: &str) -> Vec<String> {
+    let mut needles = Vec::new();
+    for quote in ['"', '“', '«'] {
+        let close = match quote {
+            '"' => '"',
+            '“' => '”',
+            _ => '»',
+        };
+        let mut rest = text;
+        while let Some(start) = rest.find(quote) {
+            let after = &rest[start + quote.len_utf8()..];
+            let Some(end) = after.find(close) else {
+                break;
+            };
+            let normalized = normalized_words(&after[..end]);
+            if normalized.split_whitespace().count() >= 3 {
+                needles.push(normalized);
+            }
+            rest = &after[end + close.len_utf8()..];
+        }
+    }
+    needles
+}
 
 const FLOATING_MAX_WIDTH: f32 = 650.;
 const CTA_MAX_WIDTH: f32 = 640.;
@@ -32,7 +75,7 @@ pub(super) fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
-pub(super) fn spinner(id: impl Into<gpui::ElementId>, size: f32, color: Hsla) -> impl IntoElement {
+pub fn spinner(id: impl Into<gpui::ElementId>, size: f32, color: Hsla) -> impl IntoElement {
     icon("chat/LoaderCircleIcon.svg", size, color).with_animation(
         id,
         Animation::new(Duration::from_secs(1)).repeat(),
@@ -143,8 +186,9 @@ pub fn overlay(
                             .px_4()
                             .rounded(radius::CONTROL)
                             .border_1()
-                            .border_color(colors.border.opacity(0.7))
-                            .bg(colors.card)
+                            .border_color(colors.app_floating_border)
+                            .bg(colors.app_floating_chrome)
+                            .shadow_md()
                             .cursor_text()
                             .text_sm()
                             .line_height(px(20.))
@@ -152,7 +196,10 @@ pub fn overlay(
                             .on_click(move |_, window, cx| {
                                 open.update(cx, |chat, cx| chat.event(ChatEvent::Open, window, cx))
                             })
-                            .child(div().flex_1().min_w_0().truncate().child(cta.text)),
+                            .child(div().flex_1().min_w_0().truncate().child(cta.text))
+                            .when(matches!(route, Route::Empty), |bar| {
+                                bar.child(suggestion_chip(chat, &colors, cx))
+                            }),
                     )
                     .into_any_element(),
             )
@@ -180,9 +227,10 @@ pub fn overlay(
                 .overflow_hidden()
                 .rounded(radius::XL)
                 .border_1()
-                .border_color(colors.border.opacity(0.7))
+                .border_color(colors.app_floating_border)
                 .border_t_1()
                 .bg(colors.app_floating_chrome)
+                .shadow_md()
                 .child(chat.clone())
                 .child(
                     canvas(
@@ -238,6 +286,48 @@ pub fn overlay(
         }
         _ => None,
     }
+}
+
+/// Home's one suggestion inside the Ask bar; it sends its prompt the way the chat's own
+/// suggestions do.
+fn suggestion_chip(chat: &Entity<ChatView>, colors: &Theme, cx: &App) -> Stateful<Div> {
+    let label = crate::i18n::t_resolved("List action items", cx);
+    let prompt = crate::i18n::t(
+        "What are my outstanding action items across my meetings?",
+        cx,
+    );
+    let chat = chat.clone();
+    div()
+        .id("chat-cta-suggestion")
+        .a11y_button(label.text)
+        .a11y_language(label.locale)
+        .flex_none()
+        .h(px(26.))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .gap_1()
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.background)
+        .text_xs()
+        .text_color(colors.foreground)
+        .cursor_pointer()
+        .hover(|style| style.bg(colors.accent))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            chat.update(cx, |chat, cx| {
+                chat.event(ChatEvent::Open, window, cx);
+                chat.send_suggestion(prompt.to_owned(), cx);
+            })
+        })
+        .child(icon(
+            "chat/ListChecksIcon.svg",
+            12.,
+            colors.muted_foreground,
+        ))
+        .child(label.text)
 }
 
 impl ChatView {
@@ -380,6 +470,10 @@ impl ChatView {
             .flex_shrink_0()
             .when(right, |view| view.h(px(36.)).items_start().pt(px(9.)))
             .when(!right, |view| view.h(px(44.)).items_center())
+            // A hairline once there's a thread, so answers scroll cleanly under the header.
+            .when(!self.entries.is_empty(), |view| {
+                view.border_b_1().border_color(colors.border)
+            })
             .child(
                 div()
                     .flex()
@@ -470,11 +564,6 @@ impl ChatView {
             .a11y_group(gpui::Role::Menu, "Recent chats")
             .occlude()
             .w(px(288.))
-            .p(px(2.))
-            .rounded(radius::XL)
-            .border_1()
-            .border_color(colors.app_floating_border)
-            .bg(colors.app_floating_chrome)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.history_open = false;
                 cx.notify();
@@ -594,6 +683,210 @@ impl ChatView {
         parts
     }
 
+    /// Verified transcript sources explicitly cited by `[cite:<source_id>]`, or exact quotes
+    /// the answer takes from its own note's saved transcript while that note is still open.
+    /// Uncited tool results and paraphrases never create a source card.
+    fn message_sources(
+        &self,
+        entry: &Entry,
+        colors: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if entry.message.user {
+            return None;
+        }
+        let mut available: Vec<Value> = Vec::new();
+        for part in &entry.message.parts {
+            let Display::Tool(tool) = part else {
+                continue;
+            };
+            if !tool.done() {
+                continue;
+            }
+            let Some(list) = tool.output.get("sources").and_then(Value::as_array) else {
+                continue;
+            };
+            for source in list {
+                let Some(source_id) = source["source_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                else {
+                    continue;
+                };
+                let Some(session) = source["meeting_id"].as_str() else {
+                    continue;
+                };
+                let Some(text) = source["text"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                else {
+                    continue;
+                };
+                let start_ms = source["start_ms"].as_i64().unwrap_or(0);
+                let duplicate = available.iter().any(|known| {
+                    known["source_id"].as_str() == Some(source_id)
+                        || (known["meeting_id"].as_str() == Some(session)
+                            && known["start_ms"].as_i64().unwrap_or(0) == start_ms
+                            && known["text"].as_str().map(str::trim) == Some(text))
+                });
+                if !duplicate {
+                    available.push(source.clone());
+                }
+            }
+        }
+        // Only source objects explicitly referenced by a verifiable [cite:<source_id>]
+        // marker in the answer qualify. Retrieved-but-unreferenced segments never appear.
+        let mut sources: Vec<Value> = Vec::new();
+        for id in super::store::source_marker_ids(&entry.message.raw_text()) {
+            let Some(source) = available
+                .iter()
+                .find(|source| source["source_id"].as_str().map(str::trim) == Some(id.as_str()))
+            else {
+                continue;
+            };
+            if !sources
+                .iter()
+                .any(|known| known["source_id"].as_str() == source["source_id"].as_str())
+            {
+                sources.push(source.clone());
+                if sources.len() >= 6 {
+                    break;
+                }
+            }
+        }
+        let has_explicit_citations = !sources.is_empty();
+        if !has_explicit_citations
+            && self.context.is_some()
+            && entry.message.context_session == self.context
+            && self.context_sources_for == self.context
+            && !self.context_sources.is_empty()
+        {
+            let needles = quoted_needles(&entry.message.text());
+            if !needles.is_empty() {
+                for source in &self.context_sources {
+                    let hay = normalized_words(&source.text);
+                    if needles.iter().any(|needle| hay.contains(needle.as_str())) {
+                        sources.push(serde_json::json!({
+                            "meeting_id": source.session_id,
+                            "meeting_title": source.meeting_title,
+                            "speaker": source.speaker,
+                            "start_ms": source.start_ms,
+                            "end_ms": source.end_ms,
+                            "text": source.text,
+                        }));
+                        if sources.len() >= 6 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if sources.is_empty() {
+            return None;
+        }
+        let heading = crate::i18n::t_resolved("Sources", cx);
+        let muted = colors.muted_foreground;
+        Some(
+            div()
+                .mt_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(px(16.))
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .text_color(muted)
+                        .child(heading.text),
+                )
+                .children(sources.into_iter().enumerate().map(|(index, source)| {
+                    let session_id = source["meeting_id"].as_str().unwrap_or_default().to_owned();
+                    let title = source["meeting_title"]
+                        .as_str()
+                        .filter(|title| !title.trim().is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::i18n::t("Meeting", cx).to_owned());
+                    let speaker = source["speaker"]
+                        .as_str()
+                        .filter(|speaker| !speaker.trim().is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::i18n::t("Speaker", cx).to_owned());
+                    let text = source["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    let start_ms = source["start_ms"].as_i64().unwrap_or(0).max(0);
+                    let seconds = start_ms / 1000;
+                    let stamp = if seconds >= 3600 {
+                        format!(
+                            "{}:{:02}:{:02}",
+                            seconds / 3600,
+                            (seconds % 3600) / 60,
+                            seconds % 60
+                        )
+                    } else {
+                        format!("{}:{:02}", seconds / 60, seconds % 60)
+                    };
+                    let label = format!("{title}, {speaker}, {stamp}");
+                    div()
+                        .id(SharedString::from(format!(
+                            "chat-source-{}-{index}",
+                            entry.message.id
+                        )))
+                        .a11y_button(label.clone())
+                        .aria_description(text.clone())
+                        .w_full()
+                        .max_w(px(560.))
+                        .rounded(radius::SM)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.muted.opacity(0.45))
+                        .px_2()
+                        .py_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(colors.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_source(SessionId(session_id.clone().into()), start_ms, cx)
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .text_color(muted)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .font_weight(crate::ui::theme::MEDIUM)
+                                        .text_color(colors.foreground)
+                                        .child(SharedString::from(title)),
+                                )
+                                .child(SharedString::from(format!("{speaker} · {stamp}"))),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .text_color(muted)
+                                .line_clamp(2)
+                                .child(SharedString::from(text)),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn message(
         &self,
         entry: &Entry,
@@ -609,6 +902,7 @@ impl ChatView {
         let copied = self.copied.as_deref() == Some(message.id.as_str());
         let (id, text) = (message.id.clone(), message.text());
         let body = self.visible_parts(entry, style, colors, window, cx);
+        let sources = self.message_sources(entry, colors, cx);
         let speaker_label = if user {
             crate::i18n::t_resolved("You", cx)
         } else {
@@ -657,7 +951,8 @@ impl ChatView {
                                     cx,
                                 ))
                             })
-                            .children(body),
+                            .children(body)
+                            .children(sources),
                     )
                     .child(
                         div()
@@ -753,10 +1048,17 @@ impl ChatView {
                             ),
                     )
                     .child({
-                        let description = crate::i18n::t_resolved(
-                            "Hi, I'm Takeaway AI. Set up a language model and I'll be ready to help.",
-                            cx,
-                        );
+                        let description = if crate::product::account::current(cx).signed_in() {
+                            crate::i18n::t_resolved(
+                                "Takeaway AI needs setup before it can help. Open AI settings to finish.",
+                                cx,
+                            )
+                        } else {
+                            crate::i18n::t_resolved(
+                                "Hi, I'm Takeaway AI. Sign in to start your free trial and I'll be ready to help.",
+                                cx,
+                            )
+                        };
                         div()
                             .id("chat-setup-description")
                             .a11y_text(description.text)
@@ -768,11 +1070,24 @@ impl ChatView {
                             .child(description.text)
                     })
                     .child({
-                        let open_settings = crate::i18n::t_resolved("Open AI settings", cx);
+                        let signed_in = crate::product::account::current(cx).signed_in();
+                        let label = crate::i18n::t_resolved(
+                            if signed_in {
+                                "Open AI settings"
+                            } else {
+                                "Sign in"
+                            },
+                            cx,
+                        );
                         div()
-                            .id("chat-open-ai-settings")
-                            .a11y_button(open_settings.text)
-                            .a11y_language(open_settings.locale)
+                            .id(if signed_in {
+                                "chat-open-ai-settings"
+                            } else {
+                                "chat-sign-in"
+                            })
+                            .a11y_button(label.text)
+                            .a11y_language(label.locale)
+                            .a11y_disabled_language(!signed_in && self.signing_in, label.locale)
                             .flex()
                             .flex_none()
                             .self_start()
@@ -788,11 +1103,34 @@ impl ChatView {
                             .text_xs()
                             .line_height(px(16.))
                             .font_weight(crate::ui::theme::MEDIUM)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(colors.primary.opacity(0.9)))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+                            .when(!signed_in && self.signing_in, |view| {
+                                view.opacity(0.7)
+                            })
+                            .when(!(!signed_in && self.signing_in), |view| {
+                                view.cursor_pointer()
+                                    .hover(|style| style.bg(colors.primary.opacity(0.9)))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if signed_in {
+                                    this.open_settings(cx)
+                                } else {
+                                    this.sign_in(cx)
+                                }
+                            }))
                             .child(icon("chat/SparkleIcon.svg", 12., colors.primary_foreground))
-                            .child(open_settings.text)
+                            .child(label.text)
+                    })
+                    .when_some(self.sign_in_error.clone(), |view, error| {
+                        view.child(
+                            div()
+                                .id("chat-sign-in-error")
+                                .a11y_status(error.clone(), true)
+                                .mt_2()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .text_color(colors.destructive)
+                                .child(error),
+                        )
                     })
                     .into_any_element(),
             ),
@@ -801,37 +1139,22 @@ impl ChatView {
                 let context = self.context.is_some()
                     || !self.dropped.is_empty()
                     || !self.composer.read(cx).context_refs().is_empty();
+                // The transcript trails a recording, so prompts about it wait until it ends.
                 let suggestions: Vec<(&'static str, &'static str, &'static str)> = if self
                     .live_meeting(cx)
                 {
-                    vec![
-                        (
-                            "Recap the last 5 minutes.",
-                            "chat/HistoryIcon.svg",
-                            "Recap what was discussed in the last 5 minutes of this meeting. Use the transcript timestamps, where the latest one is now.",
-                        ),
-                        (
-                            "Suggest what to ask next.",
-                            "chat/LightbulbIcon.svg",
-                            "Based on the conversation so far, suggest a few questions I could ask next.",
-                        ),
-                        (
-                            "List action items so far.",
-                            "chat/ListChecksIcon.svg",
-                            "What action items have come up so far in this meeting?",
-                        ),
-                    ]
+                    Vec::new()
                 } else {
                     let mut suggestions = Vec::new();
                     if self.summary_shown(cx) {
                         suggestions.extend([
                             (
-                                "Make the summary shorter.",
+                                "Make the summary shorter",
                                 "chat/ArrowShrinkIcon.svg",
                                 "Make the current summary noticeably shorter than it is now. Keep every decision, owner, deadline, and open question; cut repetition and secondary detail.",
                             ),
                             (
-                                "Make the summary longer.",
+                                "Make the summary longer",
                                 "chat/ArrowExpandIcon.svg",
                                 "Make the current summary more detailed than it is now. Add supporting context, rationale, and examples from the transcript without inventing anything.",
                             ),
@@ -839,7 +1162,7 @@ impl ChatView {
                     }
                     suggestions.extend([
                         (
-                            "List action items.",
+                            "List action items",
                             "chat/ListChecksIcon.svg",
                             if context {
                                 "What are my action items from this meeting?"
@@ -848,7 +1171,7 @@ impl ChatView {
                             },
                         ),
                         (
-                            "Draft follow-up email.",
+                            "Draft follow-up email",
                             "chat/Mail01Icon.svg",
                             if context {
                                 "Draft a follow-up email to the participants"
@@ -857,7 +1180,7 @@ impl ChatView {
                             },
                         ),
                         (
-                            "Find key decisions.",
+                            "Find key decisions",
                             "Search01Icon.svg",
                             if context {
                                 "What were the key decisions that have been made?"
@@ -1054,6 +1377,83 @@ impl ChatView {
                             .line_height(px(20.))
                             .text_color(colors.alert_foreground)
                             .child(SharedString::from(error.clone()))
+                            .when(error.as_str() == super::KEY_ERROR, |pill| {
+                                let open = crate::i18n::t_resolved("Open AI settings", cx);
+                                pill.child(
+                                    div()
+                                        .id("chat-error-settings")
+                                        .a11y_button(open.text)
+                                        .a11y_language(open.locale)
+                                        .mt_1()
+                                        .underline()
+                                        .font_weight(crate::ui::theme::MEDIUM)
+                                        .cursor_pointer()
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.open_settings(cx)),
+                                        )
+                                        .child(open.text),
+                                )
+                            })
+                            .when(
+                                error.as_str() == crate::product::account::PLAN_LIMIT,
+                                |pill| {
+                                    let plan = crate::i18n::t_resolved(
+                                        crate::product::account::choose_plan_label(cx),
+                                        cx,
+                                    );
+                                    pill.child(
+                                        div()
+                                            .id("chat-error-plan")
+                                            .a11y_button(plan.text)
+                                            .a11y_language(plan.locale)
+                                            .mt_1()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .font_weight(crate::ui::theme::MEDIUM)
+                                            .map(|plan| {
+                                                if crate::product::account::opening_plans(cx) {
+                                                    plan.child(spinner(
+                                                        "chat-error-plan-spinner",
+                                                        12.,
+                                                        colors.alert_foreground,
+                                                    ))
+                                                } else {
+                                                    plan.underline().cursor_pointer().on_click(
+                                                        |_, _, cx| {
+                                                            crate::product::account::open_checkout(
+                                                                cx,
+                                                            )
+                                                        },
+                                                    )
+                                                }
+                                            })
+                                            .child(plan.text),
+                                    )
+                                },
+                            )
+                            .when(
+                                error.as_str() == crate::product::account::TRIAL_PAUSED,
+                                |pill| {
+                                    let local = crate::i18n::t_resolved("Use on-device", cx);
+                                    pill.child(
+                                        div()
+                                            .id("chat-error-on-device")
+                                            .a11y_button(local.text)
+                                            .a11y_language(local.locale)
+                                            .mt_1()
+                                            .underline()
+                                            .font_weight(crate::ui::theme::MEDIUM)
+                                            .cursor_pointer()
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.open_settings(cx)
+                                                }),
+                                            )
+                                            .child(local.text),
+                                    )
+                                },
+                            )
                             .child(
                                 div()
                                     .id("chat-retry")
@@ -1085,9 +1485,17 @@ impl ChatView {
         }
         content = content.child(div().id("chat-scroll-anchor").h(px(1.)).flex_shrink_0());
         self.scroll.sync_render(true);
-        let max_height = (f32::from(window.viewport_size().height) * 0.7).min(576.);
+        // 60% keeps the floating panel under the page headline at normal window sizes.
+        let max_height = (f32::from(window.viewport_size().height) * 0.6).min(560.);
         let show_recent =
             !self.entries.is_empty() && !self.scroll.is_pinned() && !self.scroll.is_at_bottom();
+        let scrolled = self.scroll.handle().offset().y < px(0.);
+        let more_below = self.scroll.distance_from_bottom() > px(0.5);
+        let surface = if right {
+            colors.card
+        } else {
+            colors.app_floating_chrome
+        };
         div()
             .id("chat-body")
             .relative()
@@ -1113,6 +1521,13 @@ impl ChatView {
                     .when(!right, |view| view.max_h(px(max_height)))
                     .child(content),
             )
+            // Messages fade out under the header and above the composer rather than being cut.
+            .when(scrolled, |view| {
+                view.child(crate::ui::scroll::edge_fade(true, surface))
+            })
+            .when(more_below, |view| {
+                view.child(crate::ui::scroll::edge_fade(false, surface))
+            })
             .when(show_recent, |view| {
                 let recent_label = crate::i18n::t_resolved("Go to recent", cx);
                 view.child(
@@ -1374,7 +1789,7 @@ impl ChatView {
                 .pl_4()
                 .pr(px(6.))
                 .border_1()
-                .border_color(colors.border.opacity(0.7))
+                .border_color(colors.border)
                 .bg(colors.card)
                 .text_color(colors.card_foreground)
                 .child(
@@ -1554,7 +1969,7 @@ impl ChatView {
                             .overflow_hidden()
                             .rounded(radius::XL)
                             .border_1()
-                            .border_color(colors.border.opacity(0.7))
+                            .border_color(colors.border)
                             .bg(colors.popover)
                             .text_color(colors.popover_foreground)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1868,5 +2283,110 @@ impl Render for ChatView {
             })
             .children(self.fullscreen_table(window, cx))
             .children(self.toast_card(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use desktop_runtime::{Profile, RuntimeHandle, ServiceError};
+    use gpui::{TestAppContext, WeakEntity};
+
+    use super::*;
+
+    fn wait(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("chat did not settle");
+    }
+
+    #[gpui::test]
+    fn quote_fallback_ignores_answers_from_another_note(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(crate::ui::theme::UiFonts::init);
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let setup = runtime
+            .submit(|services| async move {
+                for sql in [
+                    "INSERT INTO sessions (id, title) VALUES ('a', 'Alpha'), ('b', 'Beta')",
+                    r#"INSERT INTO transcripts (id, session_id, started_at_ms, ended_at_ms, words_json)
+                    VALUES ('ta', 'a', 0, 2000, '[{"id":"a1","text":"We ship the beta on Friday.","start_ms":0,"end_ms":2000,"channel":0}]'),
+                           ('tb', 'b', 0, 2000, '[{"id":"b1","text":"We ship the beta on Friday.","start_ms":0,"end_ms":2000,"channel":0}]')"#,
+                    "INSERT INTO chat_groups (id, title) VALUES ('g', 'Earlier chat')",
+                    r#"INSERT INTO chat_messages (id, chat_group_id, role, content, metadata_json, parts_json)
+                    VALUES ('u1', 'g', 'user', 'What did we decide?', '{"contextSession":"a"}', '[{"type":"text","text":"What did we decide?"}]'),
+                           ('a1', 'g', 'assistant', '', '{}', '[{"type":"text","text":"We decided \"we ship the beta on friday\"."}]')"#,
+                ] {
+                    services
+                        .executor
+                        .execute(sql.into(), vec![])
+                        .await
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        futures::executor::block_on(setup.receive()).unwrap();
+
+        let chat = cx.new(|cx| ChatView::new(runtime.clone(), WeakEntity::new_invalid(), cx));
+        chat.update(cx, |chat, cx| {
+            chat.set_route(Route::Session(SessionId("b".into())), cx)
+        });
+        wait(cx, |cx| {
+            chat.read_with(cx, |chat, _| !chat.context_sources.is_empty())
+        });
+        assert!(chat.read_with(cx, |chat, _| {
+            chat.context_sources_for == Some(SessionId("b".into()))
+        }));
+
+        chat.update(cx, |chat, cx| chat.select_group("g".into(), cx));
+        wait(cx, |cx| chat.read_with(cx, |chat, _| chat.entries.len() == 2));
+        let has_sources = chat.update(cx, |chat, cx| {
+            let entry = chat
+                .entries
+                .iter()
+                .find(|entry| !entry.message.user)
+                .expect("assistant reply");
+            chat.message_sources(entry, &Theme::light(), cx).is_some()
+        });
+        assert!(
+            !has_sources,
+            "quote fallback must not use another open note's transcript for this answer"
+        );
+
+        chat.update(cx, |chat, cx| {
+            chat.set_route(Route::Session(SessionId("a".into())), cx)
+        });
+        wait(cx, |cx| {
+            chat.read_with(cx, |chat, _| {
+                chat.context_sources_for == Some(SessionId("a".into()))
+                    && !chat.context_sources.is_empty()
+            })
+        });
+        let has_sources = chat.update(cx, |chat, cx| {
+            let entry = chat
+                .entries
+                .iter()
+                .find(|entry| !entry.message.user)
+                .expect("assistant reply");
+            chat.message_sources(entry, &Theme::light(), cx).is_some()
+        });
+        assert!(
+            has_sources,
+            "quote fallback still attaches an answer to the note it was generated in"
+        );
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

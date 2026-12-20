@@ -2,15 +2,20 @@
 //! sidebar search button and Mod+K. `search` decides what it lists; this view draws it and owns
 //! the notes snapshot, the persisted recently opened notes and the cmdk-style selection.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use desktop_runtime::{
-    CancellationToken, Generation, Reply, RuntimeHandle, ServiceError, SessionId,
+    CancellationToken, Generation, Reply, RuntimeHandle, SearchFilters, SearchOptions,
+    SearchRequest, ServiceError, SessionId,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, KeyDownEvent,
-    ListAlignment, ListState, MouseButton, Pixels, Render, SharedString, Subscription, Task,
-    TextRun, Window, div, list, prelude::*, px, svg,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
+    HighlightStyle, KeyDownEvent, ListAlignment, ListState, MouseButton, Pixels, Render,
+    SharedString, StyledText, Subscription, Task, TextRun, Window, div, list, prelude::*, px, svg,
 };
 use serde_json::json;
 
@@ -25,8 +30,62 @@ use crate::ui::{
     theme::{radius, system_font, theme},
 };
 
+/// 1 when the session `$s` has anything besides its memo: a lock, other documents, a
+/// transcript, attachments, invited people, tags or a capture still finishing.
+macro_rules! has_related_content {
+    ($s:literal) => {
+        concat!(
+            "CASE WHEN ",
+            $s,
+            ".locked <> 0
+            OR EXISTS(SELECT 1 FROM session_documents d WHERE d.session_id = ",
+            $s,
+            ".id
+                AND d.kind <> 'note' AND d.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = ",
+            $s,
+            ".id
+                AND t.deleted_at IS NULL
+                AND (trim(t.memo) <> '' OR octet_length(t.words_json) > 2))
+            OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = ",
+            $s,
+            ".id
+                AND a.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = ",
+            $s,
+            ".id
+                AND p.source NOT IN ('auto', 'excluded')
+                AND p.human_id <> ",
+            $s,
+            ".owner_user_id AND p.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM session_tags st WHERE st.session_id = ",
+            $s,
+            ".id
+                AND st.deleted_at IS NULL)
+            OR EXISTS(SELECT 1 FROM app_settings ap
+                WHERE ap.id = 'capture_lifecycle_pending:' || ",
+            $s,
+            ".id)
+        THEN 1 ELSE 0 END"
+        )
+    };
+}
+pub(super) use has_related_content;
+
+/// A column of the session `$s`'s memo document, or ''.
+macro_rules! note_document {
+    ($s:literal, $column:literal) => {
+        concat!("COALESCE(
+            (SELECT d.", $column, " FROM session_documents d
+                WHERE d.session_id = ", $s, ".id AND d.kind = 'note' AND d.deleted_at IS NULL
+                ORDER BY CASE WHEN d.id = d.session_id THEN 0 ELSE 1 END, d.created_at, d.id LIMIT 1), '')")
+    };
+}
+pub(super) use note_document;
+
 /// Local notes newest first (ties keep `created_at DESC, id`).
-pub(super) const NOTES_QUERY: &str = "WITH base AS (
+pub(super) const NOTES_QUERY: &str = concat!(
+    "WITH base AS (
     SELECT id, substr(title,1,4096) AS title, created_at, event_id, owner_user_id, locked,
         CASE WHEN json_valid(event_json) THEN event_json END AS saved,
         CASE WHEN event_id <> '' OR event_json <> '' THEN 1 ELSE 0 END AS has_event
@@ -46,37 +105,23 @@ pub(super) const NOTES_QUERY: &str = "WITH base AS (
             ELSE (SELECT started_at FROM events WHERE id = live) END AS TEXT), '') AS event_start,
         COALESCE(CAST(CASE WHEN live IS NULL THEN json_extract(saved, '$.ended_at')
             ELSE (SELECT ended_at FROM events WHERE id = live) END AS TEXT), '') AS event_end,
-        CASE WHEN linked.locked <> 0
-            OR EXISTS(SELECT 1 FROM session_documents d WHERE d.session_id = linked.id
-                AND d.kind <> 'note' AND d.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = linked.id
-                AND t.deleted_at IS NULL
-                AND (trim(t.memo) <> '' OR (trim(t.words_json) <> '' AND trim(t.words_json) <> '[]')))
-            OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = linked.id
-                AND a.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = linked.id
-                AND p.source NOT IN ('auto', 'excluded')
-                AND p.human_id <> linked.owner_user_id AND p.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM session_tags st WHERE st.session_id = linked.id
-                AND st.deleted_at IS NULL)
-            OR EXISTS(SELECT 1 FROM app_settings ap
-                WHERE ap.id = 'capture_lifecycle_pending:' || linked.id)
-        THEN 1 ELSE 0 END AS has_related_content
+        ",
+    has_related_content!("linked"),
+    " AS has_related_content
     FROM linked
 )
 SELECT s.id, s.title, s.created_at, s.event_start, s.event_end, s.has_event, s.has_related_content,
-        CASE WHEN s.has_related_content = 0 THEN COALESCE(
-            (SELECT d.body FROM session_documents d
-                WHERE d.session_id = s.id AND d.kind = 'note' AND d.deleted_at IS NULL
-                ORDER BY CASE WHEN d.id = d.session_id THEN 0 ELSE 1 END, d.created_at, d.id LIMIT 1), '')
+        CASE WHEN s.has_related_content = 0 THEN ",
+    note_document!("s", "body"),
+    "
         ELSE '' END AS note_body,
-        CASE WHEN s.has_related_content = 0 THEN COALESCE(
-            (SELECT d.body_format FROM session_documents d
-                WHERE d.session_id = s.id AND d.kind = 'note' AND d.deleted_at IS NULL
-                ORDER BY CASE WHEN d.id = d.session_id THEN 0 ELSE 1 END, d.created_at, d.id LIMIT 1), '')
+        CASE WHEN s.has_related_content = 0 THEN ",
+    note_document!("s", "body_format"),
+    "
         ELSE '' END AS note_format
     FROM local_sessions s
-ORDER BY julianday(s.created_at) DESC, s.created_at DESC, s.id";
+ORDER BY julianday(s.created_at) DESC, s.created_at DESC, s.id"
+);
 
 /// The key the recently opened notes are stored under.
 const RECENT_KEY: &str = "gpui_recent_sessions";
@@ -95,6 +140,11 @@ pub struct NotePicker {
     recent: VecDeque<SessionId>,
     /// Until the stored list is read, opened notes are kept in memory and not written back.
     restored: bool,
+    /// The list to store at quit. Writing app_settings on every open re-ran the open note's
+    /// transcript query (which reads app_settings) right after it loaded.
+    unsaved: Arc<Mutex<Option<Vec<SessionId>>>>,
+    /// Whether the quit flush is registered: only possible once the runtime is ready.
+    attached: bool,
     active: Option<SessionId>,
     rows: Vec<Row>,
     selected: Option<usize>,
@@ -104,6 +154,12 @@ pub struct NotePicker {
     generation: Generation,
     cancel: CancellationToken,
     search_task: Option<Task<()>>,
+    /// Notes whose content matched `content_query`, with the matching line.
+    content: Vec<(Note, Arc<str>)>,
+    content_query: String,
+    content_task: Option<Task<()>>,
+    /// Content search for `content_query` has not answered yet.
+    content_pending: bool,
     _subscription: Subscription,
     _locale_subscription: Subscription,
 }
@@ -118,6 +174,7 @@ impl Focusable for NotePicker {
 
 impl NotePicker {
     pub fn new(runtime: RuntimeHandle, cx: &mut Context<Self>) -> Self {
+        let unsaved = Arc::new(Mutex::new(None::<Vec<SessionId>>));
         let placeholder = crate::i18n::t("Search notes and pages...", cx);
         let input = cx.new(|cx| {
             TextInput::new(placeholder, cx)
@@ -143,6 +200,8 @@ impl NotePicker {
             notes: Arc::from([]),
             recent: VecDeque::new(),
             restored: false,
+            unsaved,
+            attached: false,
             active: None,
             rows: Vec::new(),
             selected: None,
@@ -151,6 +210,10 @@ impl NotePicker {
             generation: Generation::default(),
             cancel: CancellationToken::new(),
             search_task: None,
+            content: Vec::new(),
+            content_query: String::new(),
+            content_task: None,
+            content_pending: false,
             _subscription: subscription,
             _locale_subscription: locale_subscription,
         };
@@ -189,6 +252,7 @@ impl NotePicker {
 
     /// Reads the notes and, the first time, the stored recently opened notes.
     pub fn load(&mut self, cx: &mut Context<Self>) {
+        self.attach(cx);
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         let generation = self.generation.advance();
@@ -280,30 +344,78 @@ impl NotePicker {
         .detach();
     }
 
-    fn save_recent(&self, cx: &mut Context<Self>) {
-        let reply = save_recent(&self.runtime, self.recent.iter().cloned().collect());
+    /// Registers the quit flush that stores the recents list. The picker is built before the
+    /// runtime is ready, when both calls answer Busy, so this runs from `load`, which the shell
+    /// first calls once the runtime is ready.
+    /// shortcut: a crash loses the notes opened since launch from the recents list.
+    fn attach(&mut self, cx: &mut Context<Self>) {
+        if self.attached {
+            return;
+        }
+        // The flush phase runs after the database queue has drained and closed, but before the
+        // pool closes: it writes straight through a Services clone, taken now.
+        let services = match self.runtime.service(|services| async move { Ok(services) }) {
+            Ok(reply) => reply,
+            Err(error) => {
+                tracing::warn!(%error, "recently opened notes can't be saved at quit yet");
+                return;
+            }
+        };
+        // The flush awaits the handle itself, so a quit right after launch, before the reply
+        // came back, still saves.
+        let services = futures::FutureExt::shared(futures::FutureExt::boxed(services.receive()));
+        let (pending, flush_services) = (self.unsaved.clone(), services.clone());
+        let registered = self.runtime.register_flush(Box::new(move || {
+            Box::pin(async move {
+                let recent = pending.lock().unwrap_or_else(|p| p.into_inner()).take();
+                match recent {
+                    Some(recent) => match flush_services.await {
+                        Ok(services) => write_recent(services, recent).await,
+                        Err(_) => Ok(()),
+                    },
+                    None => Ok(()),
+                }
+            })
+        }));
+        let registered = match registered {
+            Ok(reply) => reply,
+            Err(error) => {
+                tracing::warn!(%error, "recently opened notes can't be saved at quit yet");
+                return;
+            }
+        };
+        self.attached = true;
         cx.background_spawn(async move {
-            let result = match reply {
-                Ok(reply) => reply.receive().await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                tracing::warn!(%error, "recently opened notes were not saved");
+            if let Err(error) = services.await {
+                tracing::warn!(%error, "recently opened notes will not be saved at quit");
+            }
+            if let Err(error) = registered.receive().await {
+                tracing::warn!(%error, "recently opened notes will not be saved at quit");
             }
         })
         .detach();
+    }
+
+    /// Stored once, at quit, by the flush `attach` registers.
+    fn save_recent(&self, _: &mut Context<Self>) {
+        *self.unsaved.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(self.recent.iter().cloned().collect());
     }
 
     /// Rebuilds the rows. A new query selects the first item, as cmdk does; a reload keeps the
     /// selected item when it is still listed.
     fn refilter(&mut self, keep: bool, cx: &mut Context<Self>) {
         let recent = self.recent.iter().cloned().collect::<Vec<_>>();
-        let rows = search::rows_for_locale(
-            &self.notes,
-            &recent,
-            &self.input.read(cx).buffer.text,
-            crate::i18n::current_locale(cx),
-        );
+        let text = self.input.read(cx).buffer.text.clone();
+        let rows =
+            search::rows_for_locale(&self.notes, &recent, &text, crate::i18n::current_locale(cx));
+        let query = text.trim().to_owned();
+        if query != self.content_query {
+            self.content.clear();
+            self.content_query = query.clone();
+            self.search_content(query, cx);
+        }
+        let rows = search::with_content_matches(rows, self.content.clone());
         let key = self
             .selected
             .filter(|_| keep)
@@ -335,7 +447,7 @@ impl NotePicker {
                                     result_count += 1;
                                     entity_types.insert("page");
                                 }
-                                Row::Note { .. } => {
+                                Row::Note { .. } | Row::Match { .. } => {
                                     result_count += 1;
                                     entity_types.insert("session");
                                 }
@@ -360,6 +472,73 @@ impl NotePicker {
         cx.notify();
     }
 
+    /// Searches what was said and written in every note, off the UI thread, a moment after
+    /// typing stops. Title matches show at once; these join them when they arrive.
+    fn search_content(&mut self, query: String, cx: &mut Context<Self>) {
+        self.content_task = None;
+        self.content_pending = !query.is_empty();
+        if query.is_empty() {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        self.content_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let request = SearchRequest {
+                query: desktop_runtime::escape_literal_query(&query),
+                collection: None,
+                filters: SearchFilters {
+                    doc_type: Some("session".into()),
+                    ..SearchFilters::default()
+                },
+                limit: 20,
+                // The matching line comes back only when asked for.
+                options: SearchOptions {
+                    snippets: Some(true),
+                    snippet_max_chars: Some(140),
+                    ..SearchOptions::default()
+                },
+            };
+            let result =
+                crate::chat::search::query(&runtime, request, CancellationToken::new()).await;
+            let _ = this.update(cx, |this, cx| this.content_answered(&query, result, cx));
+        }));
+    }
+
+    /// Takes content search's answer for `query`, unless the query has moved on since.
+    fn content_answered(
+        &mut self,
+        query: &str,
+        result: desktop_runtime::Result<desktop_runtime::SearchResult>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.content_query != query {
+            return;
+        }
+        self.content_pending = false;
+        let Ok(result) = result else {
+            cx.notify();
+            return;
+        };
+        self.content = result
+            .hits
+            .into_iter()
+            .filter_map(|hit| {
+                let route = Route::Session(SessionId(hit.document.id.as_str().into()));
+                let note = self.notes.iter().find(|note| note.route == route)?.clone();
+                let line = hit
+                    .content_snippet
+                    .map(|snippet| snippet.fragment)
+                    .unwrap_or_default();
+                let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                Some((note, Arc::from(line)))
+            })
+            .take(8)
+            .collect();
+        self.refilter(true, cx);
+    }
+
     fn select(&mut self, movement: Move) {
         self.selected = search::step(&self.rows, self.selected, movement);
         let Some(selected) = self.selected else {
@@ -379,6 +558,7 @@ impl NotePicker {
             let result_type = match row {
                 Row::Page(_) => "page",
                 Row::Note { .. } => "session",
+                Row::Match { .. } => "session_content",
                 Row::Heading { .. } | Row::Gap => "unknown",
             };
             let had_query = !self.input.read(cx).buffer.text.trim().is_empty();
@@ -466,6 +646,80 @@ impl NotePicker {
                         page_label.locale,
                         search::hint(*page).map(|hint| crate::i18n::t(hint, cx)),
                     )
+                }
+                Row::Match { note, snippet } => {
+                    let title: SharedString = if note.title.is_empty() {
+                        crate::i18n::t_shared("Untitled", cx)
+                    } else {
+                        note.title.clone().into()
+                    };
+                    let bold = HighlightStyle {
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        color: Some(colors.foreground),
+                        ..HighlightStyle::default()
+                    };
+                    let snippet = StyledText::new(SharedString::from(snippet.to_string()))
+                        .with_highlights(
+                            search::match_ranges(snippet, &self.content_query)
+                                .into_iter()
+                                .map(|range| (range, bold)),
+                        );
+                    return div()
+                        .id(index)
+                        .a11y_option(title.clone(), self.selected == Some(index))
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .px_3()
+                        .py(px(9.))
+                        .rounded(radius::CONTROL)
+                        .cursor_pointer()
+                        .when(self.selected == Some(index), |view| {
+                            view.bg(colors.accent.opacity(0.6))
+                        })
+                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                            if this.selected != Some(index) {
+                                this.selected = Some(index);
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected = Some(index);
+                            this.choose(cx);
+                        }))
+                        .child(
+                            svg()
+                                .path("workspace/FileTextIcon.svg")
+                                .mt(px(2.))
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .text_color(muted),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .line_height(px(20.))
+                                        .text_color(colors.foreground)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(muted)
+                                        .child(snippet),
+                                ),
+                        )
+                        .into_any_element();
                 }
                 Row::Note { note, .. } => {
                     let (note_title, locale) = if note.title.is_empty() {
@@ -560,6 +814,7 @@ fn row_height(row: &Row) -> f32 {
     match row {
         Row::Heading { separator, .. } => 28. + if *separator { 13. } else { 0. },
         Row::Page(_) | Row::Note { .. } => 40.,
+        Row::Match { .. } => 58.,
         Row::Gap => 6.,
     }
 }
@@ -592,22 +847,30 @@ pub(super) fn load_recent(
     })
 }
 
+/// The quit flush writes through `write_recent`; this is the same write through the handle, for
+/// tests that store a list directly.
+#[cfg(test)]
 pub(super) fn save_recent(
     runtime: &RuntimeHandle,
     recent: Vec<SessionId>,
 ) -> desktop_runtime::Result<Reply<()>> {
+    runtime.submit(move |services| write_recent(services, recent))
+}
+
+async fn write_recent(
+    services: desktop_runtime::Services,
+    recent: Vec<SessionId>,
+) -> desktop_runtime::Result<()> {
     let value = json!(recent.iter().map(|id| id.0.as_ref()).collect::<Vec<_>>()).to_string();
-    runtime.submit(move |services| async move {
-        services
-            .executor
-            .execute(
-                "INSERT INTO app_settings (id, value_json, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at".into(),
-                vec![json!(RECENT_KEY), json!(value)],
-            )
-            .await
-            .map(|_| ())
-            .map_err(failure)
-    })
+    services
+        .executor
+        .execute(
+            "INSERT INTO app_settings (id, value_json, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at".into(),
+            vec![json!(RECENT_KEY), json!(value)],
+        )
+        .await
+        .map(|_| ())
+        .map_err(failure)
 }
 
 impl Drop for NotePicker {
@@ -628,7 +891,7 @@ impl Render for NotePicker {
             .items_center()
             .gap_3()
             .border_b_1()
-            .border_color(colors.border.opacity(0.6))
+            .border_color(colors.border)
             .px_4()
             .py_3()
             .child(
@@ -670,7 +933,7 @@ impl Render for NotePicker {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismiss)))
             });
         let results = if self.rows.is_empty() {
-            let empty_text = crate::i18n::t_resolved("No results found.", cx);
+            let empty_text = crate::i18n::t_resolved(search::empty_text(self.content_pending), cx);
             div()
                 .p_2()
                 .child(crate::i18n::locale_scope(
@@ -720,7 +983,7 @@ impl Render for NotePicker {
             _ => None,
         });
         let dialog_title = crate::i18n::t_resolved("Search notes and pages...", cx);
-        div()
+        let dialog = div()
             .id("open-note-dialog")
             .a11y_dialog(dialog_title.text)
             .absolute()
@@ -760,7 +1023,7 @@ impl Render for NotePicker {
                             .rounded(radius::XL)
                             .overflow_hidden()
                             .border_1()
-                            .border_color(colors.border.opacity(0.8))
+                            .border_color(colors.border)
                             .bg(colors.background)
                             .child(header)
                             .child(results)
@@ -770,6 +1033,124 @@ impl Render for NotePicker {
                                 )
                             }),
                     ),
-            )
+            );
+        crate::ui::motion::fade("open-note-fade", dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    fn empty_text(picker: &Entity<NotePicker>, cx: &mut TestAppContext) -> &'static str {
+        picker.read_with(cx, |picker, _| search::empty_text(picker.content_pending))
+    }
+
+    fn type_query(picker: &Entity<NotePicker>, query: &str, cx: &mut TestAppContext) {
+        picker.update(cx, |picker, cx| {
+            picker
+                .input
+                .update(cx, |input, cx| input.set_text(query.into(), cx));
+            picker.refilter(false, cx);
+        });
+    }
+
+    fn wait_answered(picker: &Entity<NotePicker>, cx: &mut TestAppContext) {
+        for _ in 0..1000 {
+            // Past the typing pause before content search runs.
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            if !picker.read_with(cx, |picker, _| picker.content_pending) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn says_searching_until_content_search_answers_or_fails(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let picker = cx.new(|cx| NotePicker::new(runtime.clone(), cx));
+
+        type_query(&picker, "roadmap", cx);
+        assert_eq!(empty_text(&picker, cx), "Searching…");
+        wait_answered(&picker, cx);
+        assert_eq!(empty_text(&picker, cx), "No results found.");
+
+        // An answer for a query the user has typed past leaves the new one searching.
+        type_query(&picker, "budget", cx);
+        picker.update(cx, |picker, cx| {
+            picker.content_answered("roadmap", Err(ServiceError::Closed), cx)
+        });
+        assert_eq!(empty_text(&picker, cx), "Searching…");
+
+        // A failed search stops saying Searching….
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+        type_query(&picker, "hiring", cx);
+        assert_eq!(empty_text(&picker, cx), "Searching…");
+        wait_answered(&picker, cx);
+        assert_eq!(empty_text(&picker, cx), "No results found.");
+    }
+
+    /// Opening a note wrote app_settings, which re-ran the open note's transcript query; the
+    /// list is now written once, at quit.
+    #[gpui::test]
+    fn opening_notes_writes_nothing_until_quit(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        // As in the app, the window builds the picker while the runtime is still starting.
+        assert!(matches!(
+            *runtime.state().borrow(),
+            desktop_runtime::RuntimeState::Starting
+        ));
+        let picker = cx.new(|cx| NotePicker::new(runtime.clone(), cx));
+        futures::executor::block_on(ready.receive()).unwrap();
+        // The shell's ready callback.
+        picker.update(cx, |picker, cx| picker.load(cx));
+        cx.run_until_parked();
+        picker.update(cx, |picker, cx| {
+            picker.restored = true;
+            picker.remember(SessionId("a".into()), cx);
+            picker.remember(SessionId("b".into()), cx);
+        });
+        cx.run_until_parked();
+        let stored = || {
+            futures::executor::block_on(async {
+                load_recent(&runtime, CancellationToken::new())?
+                    .receive()
+                    .await
+            })
+        };
+        assert!(
+            stored().unwrap().is_empty(),
+            "opening a note wrote app_settings"
+        );
+
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+        let (reopened, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let recent = futures::executor::block_on(async {
+            load_recent(&reopened, CancellationToken::new())?
+                .receive()
+                .await
+        })
+        .unwrap();
+        assert_eq!(recent, [SessionId("b".into()), SessionId("a".into())]);
+        futures::executor::block_on(reopened.shutdown()).unwrap();
     }
 }

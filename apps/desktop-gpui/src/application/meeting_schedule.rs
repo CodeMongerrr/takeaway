@@ -23,7 +23,6 @@ use takeaway_transcription_core::{
 use super::ApplicationView;
 use crate::{
     meeting::{
-        ai_view::AiViewServices,
         browser::{
             ExtensionStartCommand, GpuiStartHost, MeetingBrowserBridge, NativeClaimOutcome,
             NativeNoticeClaim, NativeYieldOutcome, NoticeCoordinator,
@@ -37,14 +36,13 @@ use crate::{
             apps::{self, MeetingApps, MicApp},
             auto_start::{self, Live, Meeting, Outcome, Scheduler, Step},
             auto_stop::{self, MicCheck, Pending, Prompts, Verdict},
-            brief_schedule::{self, BriefAttemptOutcome, BriefScheduler},
             capture::{self, ChatState, Consent, Delivery},
             records,
         },
     },
     platform::notifications::Action,
     product::settings::Snapshot,
-    workspace::{automation_runner, navigation::Route},
+    workspace::navigation::Route,
 };
 
 const MAX_DISCLOSED: usize = 256;
@@ -131,6 +129,9 @@ pub(super) struct MeetingSchedule {
     phase: Option<(Phase, Option<SessionId>)>,
     /// Apps found carrying the live call besides detection's own triggers.
     triggers: Vec<String>,
+    /// Apps holding the microphone when the recording started; only these may stand in as
+    /// triggers for a recording started by hand.
+    mic_at_start: Vec<String>,
     pending: Option<Pending>,
     pending_task: Option<Task<()>>,
     prompts: Prompts,
@@ -141,13 +142,14 @@ pub(super) struct MeetingSchedule {
     notices: Option<NoticeCoordinator>,
     browser: Option<Arc<MeetingBrowserBridge>>,
     account: Option<Arc<str>>,
-    brief_scheduler: BriefScheduler,
-    brief_epoch: u64,
-    brief_timer: Option<Task<()>>,
-    brief_task: Option<Task<()>>,
-    brief_cancel: Option<CancellationToken>,
-    brief_schedule: Option<automation_runner::BriefAutomationSchedule>,
-    brief_running: bool,
+}
+
+/// The link auto-join opens: it opens unclicked, so only one that passes the meeting-link
+/// allowlist, and only with the setting on.
+fn auto_join_link(enabled: bool, link: &str) -> Option<String> {
+    enabled
+        .then(|| crate::meeting::automation::notify::safe_meeting_link(link))
+        .flatten()
 }
 
 fn now_ms() -> i64 {
@@ -170,25 +172,20 @@ impl MeetingSchedule {
     fn prompts_enabled(&self) -> bool {
         self.flag("notification_recording", true) && !self.flag("notification_disabled", false)
     }
-
-    fn reset_brief_attempts(&mut self) {
-        self.brief_epoch = self.brief_epoch.wrapping_add(1);
-        self.brief_scheduler.reset_attempts();
-    }
 }
 
 impl ApplicationView {
-    fn live_phase(&self) -> (Phase, Option<SessionId>) {
+    pub(super) fn live_phase(&self) -> (Phase, Option<SessionId>) {
         self.services
             .as_ref()
             .map_or((Phase::Idle, None), |services| {
-                let update = services.capture.take_update(u64::MAX);
+                let update = services.capture.take_update();
                 (update.phase, update.session)
             })
     }
 
     fn auto_start_enabled(&self) -> bool {
-        self.schedule.flag("auto_start_scheduled_meetings", true)
+        self.schedule.flag("auto_start_scheduled_meetings", false)
     }
 
     fn meeting_apps(&self, cx: &Context<Self>) -> Option<Arc<dyn MeetingApps>> {
@@ -214,22 +211,6 @@ impl ApplicationView {
                 let meetings = rows.iter().map(Meeting::from_row).collect();
                 this.schedule.scheduler.replace(meetings);
                 this.schedule_tick(cx);
-            },
-        ));
-        self.schedule.tasks.push(spawn_schedule_watch(
-            &self.runtime,
-            "SELECT EXISTS(SELECT 1 FROM events) AS events, EXISTS(SELECT 1 FROM app_settings) AS settings",
-            brief_schedule::UPCOMING_BRIEF_SQL,
-            cx,
-            |this, rows, cx| {
-                let meetings = rows
-                    .iter()
-                    .map(brief_schedule::BriefMeeting::from_row)
-                    .collect();
-                if this.schedule.brief_scheduler.replace(meetings) {
-                    this.schedule.brief_epoch = this.schedule.brief_epoch.wrapping_add(1);
-                }
-                this.refresh_brief_schedule(cx);
             },
         ));
         self.schedule.tasks.push(cx.spawn(async move |this, cx| {
@@ -292,7 +273,7 @@ impl ApplicationView {
             .set_account(viewer.map(|account| account.to_string()));
 
         let notices = NoticeCoordinator::new(self.runtime.clone());
-        notices.set_enabled(self.schedule.flag("consent_auto_send_chat", false));
+        notices.set_enabled(self.schedule.flag("consent_auto_send_chat", true));
         self.schedule.notices = Some(notices.clone());
 
         let (bridge, start_rx) = MeetingBrowserBridge::new(services.capture.clone(), notices);
@@ -507,159 +488,18 @@ impl ApplicationView {
     pub(super) fn schedule_preferences(&mut self, snapshot: Arc<Snapshot>, cx: &mut Context<Self>) {
         self.schedule.preferences = Some(snapshot);
         if let Some(notices) = &self.schedule.notices {
-            notices.set_enabled(self.schedule.flag("consent_auto_send_chat", false));
+            notices.set_enabled(self.schedule.flag("consent_auto_send_chat", true));
         }
         // Turning automatic stop off withdraws a stop it already has under way.
         if !self.schedule.flag("auto_stop_meetings", true) {
             self.schedule.pending = None;
             self.schedule.pending_task = None;
             if let (_, Some(session)) = self.live_phase() {
-                self.schedule.prompts.cancel(&session);
+                auto_stop::withdraw(&mut self.schedule.prompts, &session, cx);
             }
         }
         if self.schedule.started {
             self.schedule_tick(cx);
-            self.brief_tick(cx);
-        }
-    }
-
-    pub(super) fn cancel_brief_schedule(&mut self) {
-        if let Some(cancel) = self.schedule.brief_cancel.take() {
-            cancel.cancel();
-        }
-        self.schedule.brief_task = None;
-        self.schedule.brief_timer = None;
-        self.schedule.brief_running = false;
-    }
-
-    pub(super) fn refresh_brief_after_account_or_client(
-        &mut self,
-        reset_attempts: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if reset_attempts {
-            self.schedule.reset_brief_attempts();
-        }
-        if self.schedule.started {
-            self.brief_tick(cx);
-        }
-    }
-
-    fn refresh_brief_schedule(&mut self, cx: &mut Context<Self>) {
-        let Ok(reply) = automation_runner::brief_automation_schedule(&self.runtime) else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let Ok(schedule) = reply.receive().await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.schedule.brief_schedule.as_ref() != Some(&schedule) {
-                    this.schedule.reset_brief_attempts();
-                    this.schedule.brief_schedule = Some(schedule);
-                }
-                this.brief_tick(cx);
-            });
-        })
-        .detach();
-    }
-
-    fn brief_tick(&mut self, cx: &mut Context<Self>) {
-        if self.schedule.brief_running || self.writers_paused || self.closing {
-            return;
-        }
-        let Some(schedule) = self.schedule.brief_schedule.as_ref() else {
-            self.schedule.brief_timer = None;
-            return;
-        };
-        let Some(lead_minutes) = schedule.max_lead_minutes else {
-            self.schedule.brief_timer = None;
-            return;
-        };
-        let now = now_ms();
-        let due = self.schedule.brief_scheduler.select_due(now, lead_minutes);
-        if let Some(meeting) = due.into_iter().next() {
-            let Some(ai_services) = cx.try_global::<AiViewServices>().cloned() else {
-                return;
-            };
-            let cancel = CancellationToken::new();
-            let epoch = self.schedule.brief_epoch;
-            self.schedule.brief_running = true;
-            self.schedule.brief_timer = None;
-            self.schedule.brief_cancel = Some(cancel.clone());
-            let runtime = self.runtime.clone();
-            let viewer = self.viewer();
-            let minutes_until_start = meeting.minutes_until_start(now).unwrap_or(0);
-            let start_ms = meeting.start_ms();
-            let event_id = meeting.id.clone();
-            self.schedule.brief_task = Some(cx.spawn(async move |this, cx| {
-                let result = async {
-                    automation_runner::run_pre_meeting_briefs_for_event(
-                        &runtime,
-                        ai_services.ai,
-                        event_id.clone(),
-                        viewer,
-                        minutes_until_start,
-                        start_ms,
-                        cancel,
-                    )?
-                    .receive()
-                    .await
-                }
-                .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.schedule.brief_running = false;
-                    this.schedule.brief_task = None;
-                    this.schedule.brief_cancel = None;
-                    let now = now_ms();
-                    let stale = this.schedule.brief_epoch != epoch;
-                    match result {
-                        Ok(automation_runner::PreMeetingBriefRun::Written) => {
-                            this.schedule.brief_scheduler.mark_outcome(
-                                &event_id,
-                                BriefAttemptOutcome::Written,
-                                now,
-                            );
-                            crate::application::toasts::info(
-                                crate::i18n::t("Prepared pre-meeting brief", cx).to_owned(),
-                                cx,
-                            );
-                        }
-                        Ok(automation_runner::PreMeetingBriefRun::DoneNoOp) => {
-                            if !stale {
-                                this.schedule.brief_scheduler.mark_outcome(
-                                    &event_id,
-                                    BriefAttemptOutcome::Skipped,
-                                    now,
-                                );
-                            }
-                        }
-                        Ok(automation_runner::PreMeetingBriefRun::RetryLater) | Err(_) => {
-                            if !stale && !this.closing && !this.writers_paused {
-                                this.schedule.brief_scheduler.mark_outcome(
-                                    &event_id,
-                                    BriefAttemptOutcome::RetryLater,
-                                    now,
-                                );
-                            }
-                        }
-                    }
-                    this.brief_tick(cx);
-                });
-            }));
-            return;
-        }
-        match self.schedule.brief_scheduler.next_wake(now, lead_minutes) {
-            Some(delay) => {
-                let delay = delay.max(Duration::from_millis(250));
-                self.schedule.brief_timer = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(delay).await;
-                    let _ = this.update(cx, |this, cx| this.brief_tick(cx));
-                }));
-            }
-            None => {
-                self.schedule.brief_timer = None;
-            }
         }
     }
 
@@ -686,7 +526,12 @@ impl ApplicationView {
         let listening = (current.0 == Phase::Listening)
             .then(|| current.1.clone())
             .flatten();
-        if was_listening.is_some() && was_listening != listening {
+        if let Some(ended) = was_listening
+            .as_ref()
+            .filter(|_| was_listening != listening)
+        {
+            // A countdown for a recording that already ended has nothing left to stop.
+            auto_stop::withdraw(&mut self.schedule.prompts, ended, cx);
             self.schedule.scheduler.recording_ended(now_ms());
             self.schedule.capture = None;
             self.schedule.pending = None;
@@ -694,13 +539,14 @@ impl ApplicationView {
         }
         if let Some(session) = listening.filter(|session| was_listening.as_ref() != Some(session)) {
             // A new recording invalidates any earlier "Did your meeting end?" countdown.
-            self.schedule.prompts.cancel(&session);
+            auto_stop::withdraw(&mut self.schedule.prompts, &session, cx);
             self.schedule.triggers.clear();
+            self.schedule.mic_at_start.clear();
+            self.snapshot_mic_at_start(session.clone(), cx);
             self.start_meeting_capture(session, cx);
         }
         if self.schedule.started {
             self.schedule_tick(cx);
-            self.brief_tick(cx);
         }
     }
 
@@ -755,13 +601,14 @@ impl ApplicationView {
         cx: &mut gpui::AsyncApp,
     ) -> Result<Outcome> {
         let closed = || desktop_runtime::ServiceError::Closed;
-        let check = |this: &mut Self| -> Option<Outcome> {
+        let check = |this: &mut Self, cx: &gpui::App| -> Option<Outcome> {
             // A storage move or quit holds writers paused; a new note would land in the old
             // profile.
             if !this.auto_start_enabled()
                 || this.services.is_none()
                 || this.writers_paused
                 || this.closing
+                || crate::product::account::gated(cx)
             {
                 return Some(Outcome::Blocked);
             }
@@ -771,8 +618,8 @@ impl ApplicationView {
                 _ => None,
             }
         };
-        let (runtime, viewer) = match this.update(cx, |this, _| {
-            check(this).map_or(Ok((this.runtime.clone(), this.viewer())), Err)
+        let (runtime, viewer) = match this.update(cx, |this, cx| {
+            check(this, cx).map_or(Ok((this.runtime.clone(), this.viewer())), Err)
         }) {
             Ok(Ok(found)) => found,
             Ok(Err(outcome)) => return Ok(outcome),
@@ -797,12 +644,14 @@ impl ApplicationView {
             return Ok(Outcome::Ineligible);
         }
         this.update(cx, |this, cx| {
-            if let Some(outcome) = check(this) {
+            if let Some(outcome) = check(this, cx) {
                 return Ok(outcome);
             }
-            if this.schedule.flag("auto_join_scheduled_meetings", false)
-                && let Some(apps) = this.meeting_apps(cx)
-                && let Err(error) = apps.open_url(&current.meeting_link)
+            if let Some(link) = auto_join_link(
+                this.schedule.flag("auto_join_scheduled_meetings", false),
+                &current.meeting_link,
+            ) && let Some(apps) = this.meeting_apps(cx)
+                && let Err(error) = apps.open_url(&link)
             {
                 tracing::warn!(%error, "failed to open the meeting link");
             }
@@ -854,8 +703,10 @@ impl ApplicationView {
         if apps.iter().any(|app| self.triggers(cx).contains(&app.id)) {
             self.schedule.pending = None;
             self.schedule.pending_task = None;
+            // The call came back: take the countdown banner down so it can't look like a
+            // stop that never happened.
             if let Some(session) = &session {
-                self.schedule.prompts.cancel(session);
+                auto_stop::withdraw(&mut self.schedule.prompts, session, cx);
             }
         }
         for app in apps {
@@ -878,6 +729,15 @@ impl ApplicationView {
         let (Phase::Listening, Some(session)) = self.live_phase() else {
             return;
         };
+        // An adopted app was never detected, so it only ever stops after asking.
+        if self.can_ask(cx) {
+            let adopted = auto_stop::adopt_quiet_meeting_apps(
+                &self.triggers(cx),
+                &self.schedule.mic_at_start,
+                apps,
+            );
+            self.schedule.triggers.extend(adopted);
+        }
         if let Some(pending) = Pending::after_stop(
             session,
             &self.triggers(cx),
@@ -886,6 +746,28 @@ impl ApplicationView {
         ) {
             self.confirm_auto_stop(auto_stop::CONFIRM_DELAY, pending, cx);
         }
+    }
+
+    fn snapshot_mic_at_start(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let Some(apps) = self.meeting_apps(cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let Ok(mic) = apps.mic_apps().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, _| {
+                if this.listening(&session) {
+                    this.schedule.mic_at_start = mic.into_iter().map(|app| app.id).collect();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a "Did your meeting end?" prompt can be shown.
+    fn can_ask(&self, cx: &gpui::App) -> bool {
+        self.schedule.prompts_enabled() && crate::meeting::schedule::notices(cx).is_some()
     }
 
     fn confirm_auto_stop(&mut self, delay: Duration, pending: Pending, cx: &mut Context<Self>) {
@@ -921,7 +803,7 @@ impl ApplicationView {
                 None | Some(MicCheck::StillActive | MicCheck::Unconfirmed) => {}
                 Some(MicCheck::OnCall(on_call)) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.schedule.prompts.cancel(&pending.session);
+                        auto_stop::withdraw(&mut this.schedule.prompts, &pending.session, cx);
                         this.meeting_mic_started(&on_call, cx);
                         this.schedule.pending = None;
                     });
@@ -939,9 +821,10 @@ impl ApplicationView {
                         if !current(this, cx) {
                             return;
                         }
-                        match pending.decide(&this.triggers(cx), inspections.as_deref()) {
+                        let can_ask = this.can_ask(cx);
+                        match pending.decide(&this.triggers(cx), inspections.as_deref(), can_ask) {
                             Verdict::Recheck => this.confirm_auto_stop(
-                                auto_stop::CONFIRM_DELAY,
+                                auto_stop::next_recheck(delay, can_ask),
                                 pending.clone(),
                                 cx,
                             ),
@@ -990,12 +873,30 @@ impl ApplicationView {
             Action::Timeout => self.schedule.flag("auto_stop_meetings", true),
             _ => false,
         };
-        if stops
-            && let Some(session) = self.schedule.prompts.consume(key)
-            && self.live_phase() == (Phase::Listening, Some(session))
-        {
-            self.stop_capture(cx);
+        let Some(session) = stops.then(|| self.schedule.prompts.consume(key)).flatten() else {
+            return true;
+        };
+        if !self.listening(&session) {
+            return true;
         }
+        // The countdown ran out unwatched: a call that took the mic back keeps recording.
+        let apps = self.meeting_apps(cx);
+        let Some(apps) = apps.filter(|_| matches!(action, Action::Timeout)) else {
+            self.stop_capture(cx);
+            return true;
+        };
+        cx.spawn(async move |this, cx| {
+            let mic = apps.mic_apps().await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                if this.listening(&session)
+                    && this.schedule.flag("auto_stop_meetings", true)
+                    && !auto_stop::call_resumed(&this.triggers(cx), &mic)
+                {
+                    this.stop_capture(cx);
+                }
+            });
+        })
+        .detach();
         true
     }
 
@@ -1023,7 +924,7 @@ impl ApplicationView {
             self.capture_screens(session.clone(), apps.clone(), cx),
         ];
         self.schedule.capture = Some((session.clone(), tasks));
-        if self.schedule.flag("consent_auto_send_chat", false)
+        if self.schedule.flag("consent_auto_send_chat", true)
             && !self.schedule.disclosed.contains(&session)
         {
             self.schedule.disclosure = Some(self.post_disclosure(session, apps, cx));
@@ -1489,7 +1390,11 @@ fn spawn_post_disclosure(
             record_disclosure(&runtime, &session, target, Delivery::NotSent, &reason).await;
             tracing::warn!(%reason, "meeting disclosure was not sent");
         }
-        on_failed(cx);
+        // No meeting app on the call means no chat to post in, which isn't worth a warning.
+        // shortcut: matches the detector's wording; give it a typed reason if it grows more cases.
+        if !reason.to_string().contains("contain 0 recognized meeting app") {
+            on_failed(cx);
+        }
     })
 }
 
@@ -1604,6 +1509,18 @@ mod tests {
     use gpui::AppContext as _;
 
     use super::*;
+
+    #[test]
+    fn auto_join_opens_only_an_allowlisted_link_with_the_setting_on() {
+        let meet = "https://meet.google.com/abc-defg-hij";
+        assert_eq!(auto_join_link(true, meet).as_deref(), Some(meet));
+        assert_eq!(auto_join_link(false, meet), None);
+        assert_eq!(
+            auto_join_link(true, "https://meet-google.example/login"),
+            None
+        );
+        assert_eq!(auto_join_link(true, ""), None);
+    }
 
     #[gpui::test]
     fn schedule_watch_retries_failed_read_without_new_snapshot(cx: &mut gpui::TestAppContext) {
@@ -2849,7 +2766,6 @@ mod tests {
                         retain_audio: Some(true),
                         languages: Vec::new(),
                         onboarding: false,
-                        transcription_mode: takeaway_listener_core::TranscriptionMode::Batch,
                         model: "fixture-batch".into(),
                         base_url: "http://127.0.0.1:1".into(),
                         api_key: String::new(),
@@ -2977,7 +2893,7 @@ mod tests {
             "refused Go while writers paused must not pause playback"
         );
         assert!(capture.active_capture().is_none());
-        assert_eq!(capture.take_update(u64::MAX).phase, Phase::Idle);
+        assert_eq!(capture.take_update().phase, Phase::Idle);
 
         cx.update(|cx| app_entity.update(cx, |app, cx| app.resume_writers(cx)));
 
@@ -3002,7 +2918,7 @@ mod tests {
             "refused Go while closing must not pause playback"
         );
         assert!(capture.active_capture().is_none());
-        assert_eq!(capture.take_update(u64::MAX).phase, Phase::Idle);
+        assert_eq!(capture.take_update().phase, Phase::Idle);
 
         cx.update(|cx| app_entity.update(cx, |app, _| app.closing = false));
 

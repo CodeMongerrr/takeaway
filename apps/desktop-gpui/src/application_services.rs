@@ -21,11 +21,8 @@ use crate::{
     product::{
         host::NativeHost,
         local::{
-            HostEffects, LocalServices,
-            calendar::CalendarService,
-            developers::DeveloperTools,
-            failure,
-            models::{EngineResources, ModelService},
+            HostEffects, LocalServices, calendar::CalendarService, developers::DeveloperTools,
+            failure, models::ModelService,
         },
         platform::{self, Platform},
         secure_store::{ChannelStore, KeyringStore, SecureStore},
@@ -127,8 +124,6 @@ impl HostEffects for Effects {
             let (kind, provider) = match &model {
                 takeaway_local_model::LocalModel::Soniqo(_) => ("stt", "soniqo"),
                 takeaway_local_model::LocalModel::AppleSpeech(_) => ("stt", "apple_speech"),
-                takeaway_local_model::LocalModel::GgufLlm(_) => ("llm", "local"),
-                _ => ("stt", "takeaway"),
             };
             runtime.submit(move |services| async move {
                 let statements = [
@@ -151,6 +146,9 @@ impl HostEffects for Effects {
 pub struct PlatformAccount {
     pub platform: Arc<Platform>,
     runtime: RuntimeHandle,
+    /// The runtime's executor, for plan reads that mustn't wait behind the service lane, where a
+    /// sign-in can hold a slot for minutes.
+    tokio: tokio::runtime::Handle,
     host: Arc<NativeHost>,
 }
 
@@ -160,10 +158,88 @@ impl PlatformAccount {
     /// Reloads who is signed in and their plan.
     pub fn refresh(&self) -> BoxFuture<'static, Result<()>> {
         let platform = self.platform.clone();
+        let read = self
+            .tokio
+            .spawn(async move { platform.refresh_account().await });
+        Box::pin(async move { read.await.map_err(|_| ServiceError::Closed)? })
+    }
+
+    /// Reloads the plan unless it was asked for within `within`.
+    pub fn recheck(&self, within: std::time::Duration) -> BoxFuture<'static, Result<()>> {
+        let platform = self.platform.clone();
+        let read = self
+            .tokio
+            .spawn(async move { platform.refresh_if_older(within).await });
+        Box::pin(async move { read.await.map_err(|_| ServiceError::Closed)? })
+    }
+
+    /// Opens the page that adds a work or school email. The next return to the app reads the
+    /// plan again, so a grown trial shows.
+    pub fn grow_trial(&self) -> BoxFuture<'static, Result<()>> {
+        let platform = self.platform.clone();
+        let host = self.host.clone();
         let runtime = self.runtime.clone();
         Box::pin(async move {
             runtime
-                .service(move |_| async move { platform.refresh_account().await })?
+                .service(move |_| async move {
+                    host.open_url(platform.grow_url()?).await?;
+                    platform.recheck_on_return();
+                    Ok(())
+                })?
+                .receive()
+                .await
+        })
+    }
+
+    /// Whether a Google Calendar is connected, or offered at all.
+    pub fn google(&self) -> BoxFuture<'static, Result<crate::product::platform::GoogleCalendar>> {
+        let platform = self.platform.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .service(move |_| async move { platform.google_calendar().await })?
+                .receive()
+                .await
+        })
+    }
+
+    /// Whether an Outlook calendar is connected, or offered at all.
+    pub fn outlook(&self) -> BoxFuture<'static, Result<crate::product::platform::OutlookCalendar>> {
+        if !crate::product::local::calendar::OUTLOOK_CALENDAR {
+            return Box::pin(async { Ok(crate::product::platform::OutlookCalendar::Unavailable) });
+        }
+        let platform = self.platform.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .service(move |_| async move { platform.outlook_calendar().await })?
+                .receive()
+                .await
+        })
+    }
+
+    /// The referral link and counts, off the UI thread.
+    pub fn referral(&self) -> BoxFuture<'static, Result<crate::product::platform::Referral>> {
+        let platform = self.platform.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .service(move |_| async move { platform.referral().await })?
+                .receive()
+                .await
+        })
+    }
+
+    /// Sends invite emails, off the UI thread.
+    pub fn invite(
+        &self,
+        emails: Vec<String>,
+    ) -> BoxFuture<'static, Result<crate::product::platform::InviteResult>> {
+        let platform = self.platform.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .service(move |_| async move { platform.invite(emails).await })?
                 .receive()
                 .await
         })
@@ -182,25 +258,55 @@ impl PlatformAccount {
         Box::pin(async move { work.await.map(|_| ()) })
     }
 
-    /// Opens checkout or the billing portal in the browser.
+    /// Opens checkout or the billing portal in the browser. Straight to the browser, not on the
+    /// runtime's service lane, where a sign-in can hold a slot for minutes.
     pub fn billing(&self, checkout: bool) -> BoxFuture<'static, Result<()>> {
-        let work = self.perform(if checkout {
-            Action::Checkout
+        let path = if checkout {
+            "/billing/checkout?app=takeaway"
         } else {
-            Action::BillingPortal
-        });
-        Box::pin(async move { work.await.map(|_| ()) })
+            "/billing/portal?app=takeaway"
+        };
+        let url = self
+            .platform
+            .config
+            .issuer
+            .join(path)
+            .map_err(|_| failure("Invalid billing address"));
+        let (platform, host) = (self.platform.clone(), self.host.clone());
+        Box::pin(async move {
+            host.open_url(url?).await?;
+            if checkout {
+                // Coming back to the app reads the plan again, even inside the recheck window.
+                platform.checkout_opened();
+            }
+            Ok(())
+        })
     }
 
     fn perform(&self, action: Action) -> BoxFuture<'static, Result<Outcome>> {
+        self.perform_with(action, None)
+    }
+
+    fn perform_with(
+        &self,
+        action: Action,
+        provider: Option<&'static str>,
+    ) -> BoxFuture<'static, Result<Outcome>> {
         let this = self.clone();
+        if matches!(action, Action::Checkout | Action::BillingPortal) {
+            let open = self.billing(action == Action::Checkout);
+            return Box::pin(async move {
+                open.await?;
+                Ok(Outcome::IdentityChanged(this.scope()))
+            });
+        }
         Box::pin(async move {
             let platform = this.platform.clone();
             let host = this.host.clone();
             let work = this.runtime.service(move |services| async move {
                 match action {
                     Action::SignIn => {
-                        let sign_in = platform.sign_in(|url| host.open_url(url));
+                        let sign_in = platform.sign_in(provider, |url| host.open_url(url));
                         tokio::select! {
                             result = sign_in => result,
                             _ = services.shutdown_requested.cancelled() => Err(ServiceError::Cancelled),
@@ -208,19 +314,6 @@ impl PlatformAccount {
                     }
                     Action::SignOut => platform.sign_out().await,
                     Action::RefreshAccount => platform.refresh_account().await,
-                    Action::Checkout | Action::BillingPortal => {
-                        let path = if action == Action::Checkout {
-                            "/billing/checkout?app=takeaway"
-                        } else {
-                            "/billing/portal?app=takeaway"
-                        };
-                        let url = platform
-                            .config
-                            .issuer
-                            .join(path)
-                            .map_err(|_| failure("Invalid billing address"))?;
-                        host.open_url(url).await
-                    }
                     _ => Err(failure("This isn't available yet.")),
                 }
             })?;
@@ -245,7 +338,13 @@ impl ProductServices for PlatformAccount {
                 Err(ServiceError::Unsupported(surface.missing_service().into()))
             });
         }
-        self.perform(mutation.operation.action)
+        // The sign-in target names a provider to go straight to.
+        let provider = match mutation.operation.target_id.as_deref() {
+            Some("google") => Some("google"),
+            Some("github") => Some("github"),
+            _ => None,
+        };
+        self.perform_with(mutation.operation.action, provider)
     }
 }
 
@@ -278,16 +377,29 @@ impl NativeServices {
                 )),
             ),
         };
+        // The store is process-wide; in tests the webhook tests install an in-memory one, and the
+        // real Keychain must never be reached from a test run.
+        #[cfg(not(test))]
+        crate::product::local::webhooks::use_secure_store(store.clone());
         let platform_account = match platform::Config::from_env(storage.channel) {
-            Some(config) => {
+            Some(mut config) => {
+                // Every process of the channel shares this folder and its stored session.
+                // shortcut: sandbox profiles share one store across folders, fine for dev only.
+                config.session_lock = Some(profile.join("platform-session.lock"));
                 let store = store.clone();
-                let platform = runtime
-                    .service(move |_| async move { Ok(Platform::new(config, store).await) })?
+                let (platform, tokio) = runtime
+                    .service(move |_| async move {
+                        Ok((
+                            Platform::new(config, store).await,
+                            tokio::runtime::Handle::current(),
+                        ))
+                    })?
                     .receive()
                     .await?;
                 Some(PlatformAccount {
                     platform,
                     runtime: runtime.clone(),
+                    tokio,
                     host: host.clone(),
                 })
             }
@@ -317,13 +429,7 @@ impl NativeServices {
             .ok_or_else(|| failure("No home directory configured"))?;
         let capture_effects = Arc::downgrade(&effects);
         let models = Arc::new(
-            ModelService::new(
-                profile.join("models"),
-                EngineResources {
-                    llama_server: executable("llama-server"),
-                },
-            )
-            .with_capture_active(Arc::new(move || {
+            ModelService::default().with_capture_active(Arc::new(move || {
                 capture_effects
                     .upgrade()
                     .is_some_and(|effects| effects.is_capturing())
@@ -337,15 +443,27 @@ impl NativeServices {
         let providers = ProviderServices {
             runtime: runtime.clone(),
             api_url: api,
-            device_fingerprint: takeaway_host::fingerprint(),
             cloud: Arc::new(move || {
                 let account = provider_account.clone();
                 Box::pin(async move {
-                    let account = account.ok_or_else(|| failure("Sign in to continue"))?;
+                    let account = account.ok_or_else(|| {
+                        desktop_runtime::ServiceError::SignedOut("Sign in to continue".into())
+                    })?;
+                    // With no stored sign-in there is nothing to check, so don't queue for a
+                    // runtime service slot to find that out.
+                    if account.platform.signed_out() && !account.platform.account().stored_sign_in {
+                        return Err(desktop_runtime::ServiceError::SignedOut(
+                            "Sign in to continue".into(),
+                        ));
+                    }
                     let platform = account.platform.clone();
+                    // A token the hosted server just refused is renewed past, not handed back.
+                    let refused = crate::meeting::hosted::take_refused();
                     account
                         .runtime
-                        .service(move |_| async move { platform.provider_access().await })?
+                        .service(move |_| async move {
+                            platform.provider_access_refusing(refused.as_deref()).await
+                        })?
                         .receive()
                         .await
                 }) as BoxFuture<'static, Result<CloudAccess>>
@@ -355,7 +473,7 @@ impl NativeServices {
                 let runtime = model_runtime.clone();
                 Box::pin(async move {
                     runtime
-                        .service(move |services| async move {
+                        .service(move |_| async move {
                             if let Some(path) = request.file {
                                 if !path.is_file() {
                                     return Err(failure(
@@ -364,13 +482,7 @@ impl NativeServices {
                                 }
                                 return Ok(path.to_string_lossy().into_owned());
                             }
-                            let model = ModelService::resolve(&request.model)?;
-                            let cancel = services.shutdown_requested.clone();
-                            if request.batch {
-                                models.batch(model, cancel).await
-                            } else {
-                                models.start(model, cancel).await
-                            }
+                            models.start(ModelService::resolve(&request.model)?).await
                         })?
                         .receive()
                         .await
@@ -384,7 +496,7 @@ impl NativeServices {
                         runtime
                             .service(move |_| async move {
                                 let soniqo_available =
-                                    takeaway_local_model::SoniqoModel::ParakeetStreaming
+                                    takeaway_local_model::SoniqoModel::ParakeetBatch
                                         .is_available_on_current_platform();
                                 let apple_speech_available = tokio::task::spawn_blocking(|| {
                                     takeaway_transcribe_speechanalyzer::AppleSpeechModel::Default
@@ -430,14 +542,6 @@ impl NativeServices {
             secret: crate::meeting::config::keyring_secrets(identifier.into()),
             secret_write: crate::meeting::config::keyring_writer(identifier.into()),
         };
-        let stop_models = models.clone();
-        runtime
-            .register_shutdown(
-                desktop_runtime::ShutdownPhase::StopServices,
-                Box::new(move || Box::pin(async move { stop_models.stop().await })),
-            )?
-            .receive()
-            .await?;
         let local = Arc::new(LocalServices {
             runtime,
             account: match &platform_account {
@@ -447,7 +551,10 @@ impl NativeServices {
             host: effects,
             permissions: NativePermissions::new(Arc::new(takeaway_audio_actual::ActualAudio)),
             models,
-            calendar: CalendarService::new(),
+            calendar: match &platform_account {
+                Some(account) => CalendarService::new().with_google(account.platform.clone()),
+                None => CalendarService::new(),
+            },
             developers: DeveloperTools {
                 // The sidecar binary, beside the app's executable.
                 bundled_cli: executable("takeaway-cli"),
@@ -465,5 +572,114 @@ impl NativeServices {
             account: platform_account,
             providers,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use desktop_runtime::{Profile, Result, RuntimeHandle};
+    use futures::future::BoxFuture;
+    use zeroize::Zeroizing;
+
+    use crate::product::{host::NativeHost, platform, secure_store::SecureStore};
+
+    struct NoStore;
+
+    impl SecureStore for NoStore {
+        fn read(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn write(&self, _: String, _: Zeroizing<String>) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn remove(&self, _: String) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn account(cx: &mut gpui::TestAppContext) -> (super::PlatformAccount, tempfile::TempDir) {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("workspace.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let tokio = futures::executor::block_on(
+            runtime
+                .service(|_| async { Ok(tokio::runtime::Handle::current()) })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        let config = platform::Config {
+            issuer: "https://signin.example.com".parse().unwrap(),
+            api: "https://api.example.com".parse().unwrap(),
+            audience: String::new(),
+            client_id: "test",
+            session_lock: None,
+        };
+        let platform =
+            futures::executor::block_on(platform::Platform::new(config, Arc::new(NoStore)));
+        let host = cx.update(NativeHost::install);
+        let account = super::PlatformAccount {
+            platform,
+            runtime,
+            tokio,
+            host,
+        };
+        (account, directory)
+    }
+
+    #[gpui::test]
+    fn checkout_opens_while_the_service_lane_is_full(cx: &mut gpui::TestAppContext) {
+        let (account, _directory) = account(cx);
+        // A sign-in waiting on the browser and stuck cleanup hold every slot and the queue.
+        let mut held = Vec::new();
+        while let Ok(reply) = account
+            .runtime
+            .service(|_| futures::future::pending::<Result<()>>())
+        {
+            held.push(reply);
+        }
+        assert!(!held.is_empty());
+        let open = cx.background_executor.spawn(account.billing(true));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://signin.example.com/billing/checkout?app=takeaway")
+        );
+        futures::executor::block_on(open).unwrap();
+        // Reading the plan back doesn't wait for the lane either.
+        futures::executor::block_on(account.refresh()).unwrap();
+        futures::executor::block_on(account.recheck(std::time::Duration::ZERO)).unwrap();
+    }
+
+    #[gpui::test]
+    fn every_checkout_button_sends_a_canceled_plan_still_running_to_the_portal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::product::account;
+        let (platform_account, _directory) = account(cx);
+        let ending = account::Claims {
+            plan: "light".into(),
+            status: "canceled".into(),
+            period_end: Some(account::now() + 86_400),
+            ..account::Claims::default()
+        };
+        cx.update(|cx| {
+            cx.set_global(platform_account);
+            cx.set_global(account::Account {
+                claims: Some(ending),
+                ..account::Account::default()
+            });
+            account::open_checkout(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://signin.example.com/billing/portal?app=takeaway")
+        );
     }
 }

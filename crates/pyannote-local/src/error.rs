@@ -3,6 +3,8 @@ use serde::{Serialize, ser::Serializer};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
+    Asset(#[from] takeaway_asset_download::Error),
+    #[error(transparent)]
     TakeawayOnnxError(#[from] takeaway_onnx::Error),
     #[error(transparent)]
     OrtError(#[from] takeaway_onnx::ort::Error),

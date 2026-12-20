@@ -132,7 +132,7 @@ fn convert_apple_event(event: AppleEvent) -> CalendarEvent {
 }
 
 #[derive(Clone, Copy)]
-enum AttendanceResponse {
+pub(crate) enum AttendanceResponse {
     Accepted,
     Tentative,
     Pending,
@@ -141,7 +141,7 @@ enum AttendanceResponse {
 }
 
 impl AttendanceResponse {
-    fn add_to(self, counts: &mut AttendanceResponseCounts) {
+    pub(crate) fn add_to(self, counts: &mut AttendanceResponseCounts) {
         match self {
             Self::Accepted => counts.accepted += 1,
             Self::Tentative => counts.tentative += 1,
@@ -153,13 +153,13 @@ impl AttendanceResponse {
 }
 
 #[derive(Default)]
-struct SeenAttendees {
+pub(crate) struct SeenAttendees {
     ids: HashSet<String>,
     emails: HashSet<String>,
 }
 
 impl SeenAttendees {
-    fn insert(&mut self, id: Option<&str>, email: Option<&str>) -> bool {
+    pub(crate) fn insert(&mut self, id: Option<&str>, email: Option<&str>) -> bool {
         let id = normalized_identity(id);
         let email = normalized_identity(email);
         if id.as_ref().is_some_and(|id| self.ids.contains(id))
@@ -355,13 +355,17 @@ pub(super) fn local_date_string(
 
 // Provider-native links win; otherwise fall back to a link parsed from the
 // location, then from the description, so every event leaves this crate
-// with its final meeting link already resolved.
-fn resolve_meeting_link(
+// with its final meeting link already resolved. An invite's organiser sets the
+// provider link too, and auto-join opens it unclicked, so it passes the same
+// allowlist as text.
+pub(crate) fn resolve_meeting_link(
     provider_link: Option<String>,
     location: Option<&str>,
     description: Option<&str>,
 ) -> Option<String> {
     provider_link
+        .as_deref()
+        .and_then(crate::parse_meeting_link)
         .or_else(|| location.and_then(crate::parse_meeting_link))
         .or_else(|| description.and_then(crate::parse_meeting_link))
 }
@@ -376,11 +380,18 @@ mod meeting_link_tests {
     #[test]
     fn resolve_meeting_link_precedence() {
         for (provider, location, description, expected) in [
+            (Some(CAL_LINK), Some(MEET_LINK), None, Some(CAL_LINK)),
             (
-                Some("https://provider.example/join"),
+                Some("https://meet-google.example/login"),
                 Some(MEET_LINK),
                 Some(CAL_LINK),
-                Some("https://provider.example/join"),
+                Some(MEET_LINK),
+            ),
+            (
+                Some("https://evil.example/?u=https://meet.google.com/abc-defg-hij"),
+                None,
+                None,
+                Some(MEET_LINK),
             ),
             (None, Some(MEET_LINK), Some(CAL_LINK), Some(MEET_LINK)),
             (

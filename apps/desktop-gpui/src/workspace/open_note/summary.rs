@@ -158,7 +158,7 @@ async fn check_eligible(runtime: &RuntimeHandle, session: SessionId) -> Result<(
 pub(super) enum AutoSummary {
     Generate,
     Skip,
-    /// The "Summary wasn't generated" warning, with its reason.
+    /// The "No clean notes this time" warning, with its reason.
     TooShort(String),
 }
 
@@ -204,14 +204,8 @@ pub(super) async fn auto_summary(
     // The skip reasons.
     Ok(if transcripts == 0 || words == 0 {
         AutoSummary::Skip
-    } else if words < MIN_WORDS {
-        AutoSummary::TooShort(format!(
-            "Not enough words recorded ({words}/{MIN_WORDS} minimum)"
-        ))
-    } else if characters < MIN_CHARACTERS {
-        AutoSummary::TooShort(format!(
-            "Transcript too short to summarize ({characters}/{MIN_CHARACTERS} characters minimum)"
-        ))
+    } else if words < MIN_WORDS || characters < MIN_CHARACTERS {
+        AutoSummary::TooShort("Not enough was said to write notes.".to_owned())
     } else {
         AutoSummary::Generate
     })
@@ -242,7 +236,7 @@ pub(super) fn tab_title_for_locale(
         || uuid::Uuid::parse_str(title).is_ok()
         || chrono::DateTime::parse_from_rfc3339(title).is_ok();
     if generated {
-        crate::i18n::t_for_shared(locale, "Summary")
+        crate::i18n::t_for_shared(locale, "Clean notes")
     } else {
         title.to_owned().into()
     }
@@ -380,6 +374,55 @@ fn inline_bold(text: &str) -> StyledText {
     StyledText::new(plain).with_highlights(highlights)
 }
 
+/// The shape of a note while it is written: a heading and a few lines, with a slow, quiet wave
+/// of light running down them. Still when the Mac asks for reduced motion.
+fn writing_lines(colors: Theme) -> impl IntoElement {
+    // Fractions of the column's width: a heading, a paragraph, a gap, a shorter paragraph.
+    const LINES: [(f32, f32); 7] = [
+        (0.42, 14.),
+        (0.94, 10.),
+        (0.88, 10.),
+        (0.71, 10.),
+        (0.0, 6.),
+        (0.9, 10.),
+        (0.58, 10.),
+    ];
+    let still = crate::ui::motion::reduced();
+    div()
+        .w_full()
+        .max_w(px(560.))
+        .flex()
+        .flex_col()
+        .gap(px(9.))
+        .children(
+            LINES
+                .iter()
+                .enumerate()
+                .map(move |(index, &(width, height))| {
+                    let line = div()
+                        .h(px(height))
+                        .w(gpui::relative(width))
+                        .rounded(px(height / 2.))
+                        .bg(colors
+                            .muted_foreground
+                            .opacity(if width == 0. { 0. } else { 0.16 }));
+                    if still || width == 0. {
+                        return line.into_any_element();
+                    }
+                    let offset = index as f32 * 0.11;
+                    line.with_animation(
+                        gpui::ElementId::NamedInteger("writing-line".into(), index as u64),
+                        Animation::new(Duration::from_millis(2200)).repeat(),
+                        move |line, delta| {
+                            let wave = ((delta - offset) * std::f32::consts::TAU).cos() * 0.5 + 0.5;
+                            line.opacity(0.55 + 0.45 * wave)
+                        },
+                    )
+                    .into_any_element()
+                }),
+        )
+}
+
 fn pulse(element: impl IntoElement + 'static, id: &'static str) -> impl IntoElement {
     div().child(element).with_animation(
         id,
@@ -442,6 +485,12 @@ pub enum SummaryEvent {
         session: SessionId,
         document: DocumentId,
         title: String,
+    },
+    /// How an automatic summary ended: `done`, `failed`, `skipped_no_model` or
+    /// `skipped_too_short`, the statuses recording imports report.
+    AutoFinished {
+        session: SessionId,
+        status: &'static str,
     },
 }
 
@@ -545,6 +594,9 @@ impl SummaryJobs {
         });
         let ai = services.ai.clone();
         let id = session.clone();
+        let untitled = crate::i18n::t_resolved("Untitled note", cx)
+            .text
+            .to_string();
         let queue = services.ai.enqueue(Box::pin(async move {
             check_eligible(&runtime, id.clone()).await?;
             let Some((base, context)) =
@@ -573,6 +625,22 @@ impl SummaryJobs {
                 &result,
             );
             let saved = result?;
+            // An untitled note takes its name from the first heading of its clean notes.
+            if let Some(heading) = first_heading(&saved.body) {
+                let named = id.clone();
+                if let Ok(reply) = runtime.submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "UPDATE sessions SET title = ? WHERE id = ? AND (TRIM(COALESCE(title, '')) IN ('', 'Untitled note') OR title = ?)".into(),
+                            vec![json!(heading), json!(named), json!(untitled)],
+                        )
+                        .await
+                        .map_err(failure)
+                }) {
+                    let _ = reply.receive().await;
+                }
+            }
             let title = match runtime.read(CancellationToken::new(), move |services| async move {
                 services
                     .executor
@@ -608,6 +676,17 @@ impl SummaryJobs {
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |this, cx| {
+                if is_auto {
+                    let status = match &result {
+                        Ok(SummaryOutcome::Completed { .. }) => "done",
+                        Ok(SummaryOutcome::Skipped) => "skipped_no_model",
+                        Err(_) => "failed",
+                    };
+                    cx.emit(SummaryEvent::AutoFinished {
+                        session: session.clone(),
+                        status,
+                    });
+                }
                 match result {
                     Ok(SummaryOutcome::Completed { document, title }) => {
                         this.jobs.remove(&session);
@@ -622,7 +701,9 @@ impl SummaryJobs {
                     }
                     Err(error) => {
                         if let Some(job) = this.jobs.get_mut(&session) {
-                            job.error = Some(error.to_string());
+                            let text = error.to_string();
+                            job.error =
+                                Some(crate::product::account::limit_message(&text).unwrap_or(text));
                         }
                     }
                 }
@@ -659,13 +740,26 @@ impl SummaryJobs {
                     );
                     cx.emit(SummaryEvent::AutoStarted(session));
                 }
-                Ok(AutoSummary::TooShort(reason)) => crate::application::toasts::show(
-                    crate::application::toasts::Toast::warning("Summary wasn't generated")
-                        .id(format!("auto-summary-too-short-{}", session.0))
-                        .description(reason),
-                    cx,
-                ),
-                Ok(AutoSummary::Skip) | Err(_) => {}
+                Ok(AutoSummary::TooShort(reason)) => {
+                    crate::application::toasts::show(
+                        crate::application::toasts::Toast::warning("No clean notes this time")
+                            .id(format!("auto-summary-too-short-{}", session.0))
+                            .description(reason),
+                        cx,
+                    );
+                    cx.emit(SummaryEvent::AutoFinished {
+                        session,
+                        status: "skipped_too_short",
+                    });
+                }
+                Ok(AutoSummary::Skip) => cx.emit(SummaryEvent::AutoFinished {
+                    session,
+                    status: "skipped_no_model",
+                }),
+                Err(_) => cx.emit(SummaryEvent::AutoFinished {
+                    session,
+                    status: "failed",
+                }),
             });
         })
         .detach();
@@ -754,12 +848,10 @@ impl NoteView {
         });
     }
 
-    /// The summary after an upload, re-transcription or transcript import.
-    pub(super) fn transcribed(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        let runtime = self.runtime.clone();
-        SummaryJobs::global(cx).update(cx, |jobs, cx| {
-            jobs.claim_auto_summary(runtime, session, cx);
-        });
+    /// After an upload, re-transcription or transcript import nothing is written by itself:
+    /// clean notes wait for "Generate clean notes", so each run is the person's choice.
+    pub(super) fn transcribed(&mut self, _session: SessionId, cx: &mut Context<Self>) {
+        cx.notify();
     }
 
     pub(super) fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -858,6 +950,8 @@ impl NoteView {
             .is_some_and(|model| !model.configured || (model.hosted && !hosted_access));
         match document {
             None if config_error => Some(self.config_error(colors, cx)),
+            // Nothing to clean up until the recording is transcribed.
+            None if self.waiting_to_transcribe(cx).is_some() => None,
             None => Some(self.generate_screen(colors, cx)),
             Some(_) if config_error && !has_content => Some(self.config_error(colors, cx)),
             Some(_) => None,
@@ -865,7 +959,7 @@ impl NoteView {
     }
 
     fn generate_screen(&self, colors: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = crate::i18n::t_resolved("Generate summary", cx);
+        let label = crate::i18n::t_resolved("Generate clean notes", cx);
         centered()
             .flex()
             .flex_col()
@@ -882,9 +976,9 @@ impl NoteView {
     }
 
     fn config_error(&self, colors: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let heading = crate::i18n::t_resolved("Set up AI summaries", cx);
+        let heading = crate::i18n::t_resolved("Turn on AI notes", cx);
         let description = crate::i18n::t_resolved(
-            "Start a trial or add your own LLM API key to generate a summary from this transcript.",
+            "Choose a plan or add your own LLM API key to generate a summary from this transcript.",
             cx,
         );
         let choose_plan = crate::i18n::t_resolved("Choose a plan", cx);
@@ -953,8 +1047,11 @@ impl NoteView {
     }
 
     fn enhance_error(&self, error: String, colors: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let failed = crate::i18n::t_resolved("Summary generation failed", cx);
+        let failed = crate::i18n::t_resolved("Couldn't write your notes", cx);
         let retry = crate::i18n::t_resolved("Retry", cx);
+        let opening = crate::product::account::opening_plans(cx);
+        let plan = (error == crate::product::account::PLAN_LIMIT)
+            .then(|| crate::i18n::t_resolved(crate::product::account::choose_plan_label(cx), cx));
         centered()
             // 400px plus the scroll box's padding.
             .min_h(px(504.))
@@ -997,6 +1094,33 @@ impl NoteView {
                             .child(error),
                     ),
             )
+            .when_some(plan, |view, plan| {
+                view.child(
+                    div().mb_2().child(
+                        button("summary-checkout", plan.text, true, false, colors)
+                            .a11y_language(plan.locale)
+                            .shadow_none()
+                            .map(|button| {
+                                if opening {
+                                    // Reversed so the spinner leads the label.
+                                    button
+                                        .flex_row_reverse()
+                                        .opacity(0.85)
+                                        .cursor_default()
+                                        .child(crate::chat::spinner(
+                                            "summary-checkout-spinner",
+                                            16.,
+                                            colors.primary_foreground,
+                                        ))
+                                } else {
+                                    button.on_click(|_, _, cx| {
+                                        crate::product::account::open_checkout(cx)
+                                    })
+                                }
+                            }),
+                    ),
+                )
+            })
             .child(
                 button("summary-retry", retry.text, true, true, colors)
                     .a11y_language(retry.locale)
@@ -1035,65 +1159,56 @@ impl NoteView {
         if job.text.trim().is_empty() {
             let (status, tip) = if job.reasoning {
                 (
-                    crate::i18n::t("Model is thinking...", cx),
-                    crate::i18n::t(
+                    crate::i18n::t("Thinking it through", cx),
+                    Some(crate::i18n::t(
                         "Reasoning models think through the transcript before writing.",
                         cx,
-                    ),
+                    )),
                 )
             } else if local {
                 (
-                    crate::i18n::t("Analyzing structure...", cx),
-                    crate::i18n::t(
+                    crate::i18n::t("Writing your notes", cx),
+                    Some(crate::i18n::t(
                         "On-device models can take a few minutes to warm up before text appears.",
                         cx,
-                    ),
+                    )),
                 )
             } else {
-                (
-                    crate::i18n::t("Analyzing structure...", cx),
-                    crate::i18n::t("The Takeaway team loves our users!", cx),
-                )
+                (crate::i18n::t("Writing your notes", cx), None)
             };
             return frame
                 .flex()
                 .flex_col()
-                .gap(px(2.))
-                .text_sm()
-                .text_color(colors.muted_foreground)
-                .child(pulse(
-                    div().line_height(px(20.)).child(status),
-                    "summary-status",
-                ))
+                .gap_3()
                 .child(
                     div()
-                        .flex()
-                        .items_start()
-                        .gap(px(6.))
-                        .pl_4()
-                        .text_xs()
+                        .text_sm()
                         .line_height(px(20.))
-                        .child(
-                            div()
-                                .mt(px(5.))
-                                .size_2()
-                                .flex_shrink_0()
-                                .border_b_1()
-                                .border_l_1()
-                                .border_color(colors.muted_foreground.opacity(0.6)),
-                        )
-                        .child(tip),
+                        .text_color(colors.muted_foreground)
+                        .child(status),
                 )
+                .child(writing_lines(colors))
+                .when_some(tip, |view, tip| {
+                    view.child(
+                        div()
+                            .text_xs()
+                            .line_height(px(18.))
+                            .text_color(colors.muted_foreground.opacity(0.8))
+                            .child(tip),
+                    )
+                })
                 .into_any_element();
         }
         frame
             .child(
+                // The serif headline the finished summary's title uses.
                 div()
                     .mb_4()
-                    .min_h(px(30.))
-                    .text_size(px(24.))
-                    .line_height(px(30.))
-                    .font_weight(FontWeight::BOLD)
+                    .min_h(px(36.))
+                    .font_family(crate::ui::theme::serif_font(cx))
+                    .font_weight(crate::ui::theme::SERIF_WEIGHT)
+                    .text_size(px(30.))
+                    .line_height(px(36.))
                     .map(|view| {
                         if title.trim().is_empty() {
                             view.child(pulse(
@@ -1312,13 +1427,11 @@ impl NoteView {
                 .a11y_language(templates_label.locale)
                 .w(px(320.))
                 .occlude()
-                .p(px(2.))
-                .pb_0()
-                .rounded(radius::XL)
+                .rounded(radius::LG)
                 .overflow_hidden()
                 .border_1()
                 .border_color(colors.app_floating_border)
-                .bg(colors.app_floating_chrome)
+                .bg(colors.app_floating_panel)
                 .text_color(colors.popover_foreground)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1336,11 +1449,8 @@ impl NoteView {
                     div()
                         .flex()
                         .flex_col()
-                        .rounded(radius::LG)
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(colors.app_floating_border)
-                        .bg(colors.app_floating_panel)
+                        .border_b_1()
+                        .border_color(colors.border)
                         .child(
                             div().border_b_1().border_color(colors.border).py_1().child(
                                 div()
@@ -1459,8 +1569,41 @@ fn centered() -> gpui::Div {
     div().size_full().pt_2().pb(px(96.))
 }
 
+/// The text of the first heading in a stored ProseMirror body, trimmed and capped.
+fn first_heading(body: &str) -> Option<String> {
+    fn text(node: &serde_json::Value, out: &mut String) {
+        if let Some(t) = node["text"].as_str() {
+            out.push_str(t);
+        }
+        for child in node["content"].as_array().into_iter().flatten() {
+            text(child, out);
+        }
+    }
+    fn find(node: &serde_json::Value) -> Option<String> {
+        if node["type"] == "heading" {
+            let mut out = String::new();
+            text(node, &mut out);
+            let out = out.trim();
+            return (!out.is_empty()).then(|| out.chars().take(80).collect());
+        }
+        node["content"].as_array()?.iter().find_map(find)
+    }
+    find(&serde_json::from_str(body).ok()?)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_untitled_note_is_named_after_its_first_heading() {
+        let body = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"intro"}]},{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Pricing page "},{"type":"text","text":"launch plan"}]}]}"#;
+        assert_eq!(
+            super::first_heading(body).as_deref(),
+            Some("Pricing page launch plan")
+        );
+        assert_eq!(super::first_heading(r#"{"type":"doc","content":[]}"#), None);
+        assert_eq!(super::first_heading("not json"), None);
+    }
+
     use super::*;
 
     fn template(id: &str, title: &str, pinned: bool, pin_order: Option<i64>) -> Template {
@@ -1501,9 +1644,9 @@ mod tests {
 
     #[test]
     fn summary_tab_titles_hide_generated_names() {
-        assert_eq!(tab_title("Summary", None, "").as_ref(), "Summary");
-        assert_eq!(tab_title("", None, "").as_ref(), "Summary");
-        assert_eq!(tab_title("t-1", None, "t-1").as_ref(), "Summary");
+        assert_eq!(tab_title("Summary", None, "").as_ref(), "Clean notes");
+        assert_eq!(tab_title("", None, "").as_ref(), "Clean notes");
+        assert_eq!(tab_title("t-1", None, "t-1").as_ref(), "Clean notes");
         assert_eq!(tab_title("Board recap", None, "").as_ref(), "Board recap");
         let sync = template("t-1", "Weekly team sync", true, Some(1));
         assert_eq!(
@@ -1583,7 +1726,7 @@ mod tests {
         );
         assert_eq!(
             decide(SessionId("short".into()), true).await.unwrap(),
-            AutoSummary::TooShort("Not enough words recorded (3/5 minimum)".into())
+            AutoSummary::TooShort("Not enough was said to write notes.".into())
         );
         // A summary with content stays after audio, while an imported transcript regenerates.
         sql("INSERT INTO session_documents(id,session_id,kind,body) VALUES ('d','s','summary','Shipped')", vec![]).await;
@@ -1863,7 +2006,13 @@ mod tests {
         assert_eq!(toast_updates.load(Ordering::SeqCst), 0);
         assert_eq!(
             events.lock().unwrap().as_slice(),
-            [SummaryEvent::AutoStarted(session.clone())]
+            [
+                SummaryEvent::AutoStarted(session.clone()),
+                SummaryEvent::AutoFinished {
+                    session: session.clone(),
+                    status: "skipped_no_model",
+                },
+            ]
         );
         let after_skip = sql(
             "SELECT kind, template_id, title, body, updated_at FROM session_documents WHERE id = 'd'",

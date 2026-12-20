@@ -1,4 +1,4 @@
-# Checks for Takeaway's API.
+# Checks for Takeaway's API, the shared Rust crates and the Mac app.
 name: CI
 
 on:
@@ -14,6 +14,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
 jobs:
   takeaway-api:
     runs-on: ubuntu-latest
@@ -25,3 +29,56 @@ jobs:
       - uses: ./.github/actions/pnpm_install
       - run: pnpm -F @takeaway/api typecheck
       - run: pnpm -F @takeaway/api test
+
+  # The shared crates link Apple frameworks and Swift bridges, so they are checked on macOS.
+  # No build cache: the repo's 10 GB cache budget is kept for the staging deploy, whose cache
+  # saves about 35 minutes a deploy. These checks run beside the deploy, so a cold build is fine.
+  rust-crates:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
+      # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: xcodebuild -downloadComponent MetalToolchain
+      - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+      - run: cargo test --locked --workspace
+
+  mac-app:
+    runs-on: macos-15
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: apps/desktop-gpui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
+      # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: xcodebuild -downloadComponent MetalToolchain
+      - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+      - run: cargo test --locked --workspace
+
+  # The recorder helper's Swift tests, the packaging tests and the secret scan, which the jobs
+  # above never ran. A standard macOS runner, free for this public repo; no build cache needed.
+  mac-checks:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The scan reads every commit, so it needs the whole history.
+          fetch-depth: 0
+      - uses: ./.github/actions/pnpm_install
+      # CI has no *.local.json files, so account values can't be looked for there.
+      - run: pnpm check:clean --no-local-values
+      - run: pnpm test:guard
+      - run: swift test --package-path tools/meeting-capture
+      - run: python3 -m unittest test_bundle
+        working-directory: apps/desktop-gpui/packaging

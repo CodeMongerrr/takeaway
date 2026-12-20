@@ -2,6 +2,8 @@
 name = "resampler"
 version = "0.0.1"
 edition = "2024"
+license.workspace = true
+publish = false
 
 [features]
 default = ["async-source"]
@@ -22,7 +24,6 @@ takeaway-audio-interface = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-hound = { workspace = true }
 rodio = { workspace = true, features = ["symphonia-all"] }
 takeaway-data = { workspace = true }
 tokio = { workspace = true, features = ["full"] }

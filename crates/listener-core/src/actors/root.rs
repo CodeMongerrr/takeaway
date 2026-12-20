@@ -562,12 +562,10 @@ async fn handle_deferred_start(myself: &ActorRef<RootMsg>, id: u64, state: &mut 
 
 async fn start_session_impl(
     myself: &ActorRef<RootMsg>,
-    mut params: SessionParams,
+    params: SessionParams,
     capture_id: Option<String>,
     state: &mut RootState,
 ) -> Result<(), StartSessionError> {
-    let requested_transcription_mode = params.transcription_mode;
-    params.transcription_mode = params.effective_transcription_mode();
     let session_id = params.session_id.clone();
     let span = session_span(&session_id);
 
@@ -607,12 +605,10 @@ async fn start_session_impl(
             runtime: state.runtime.clone(),
             audio: state.audio.clone(),
             capture_id: capture_id.clone(),
-            requested_transcription_mode,
             params: params.clone(),
             app_dir,
             started_at_instant: Instant::now(),
             started_at_system: SystemTime::now(),
-            live_transcript: Default::default(),
         };
 
         match spawn_linked_session_supervisor(ctx, myself.get_cell()).await {
@@ -630,9 +626,6 @@ async fn start_session_impl(
 
                 let evt = SessionLifecycleEvent::Active {
                     session_id: params.session_id,
-                    requested_transcription_mode,
-                    current_transcription_mode: params.transcription_mode,
-                    error: None,
                 };
 
                 state
@@ -795,12 +788,10 @@ mod tests {
         fn emit_lifecycle(&self, _: SessionLifecycleEvent) {}
         fn emit_progress(&self, _: crate::SessionProgressEvent) {}
         fn emit_error(&self, event: crate::SessionErrorEvent) {
-            if let crate::SessionErrorEvent::AudioError {
+            let crate::SessionErrorEvent::AudioError {
                 session_id, error, ..
-            } = event
-            {
-                self.1.lock().unwrap().push((session_id, error));
-            }
+            } = event;
+            self.1.lock().unwrap().push((session_id, error));
         }
         fn emit_data(&self, _: crate::SessionDataEvent) {}
     }
@@ -1177,7 +1168,6 @@ mod tests {
             retain_audio,
             languages: vec![],
             onboarding: false,
-            transcription_mode: crate::TranscriptionMode::Batch,
             model: String::new(),
             base_url: String::new(),
             api_key: String::new(),

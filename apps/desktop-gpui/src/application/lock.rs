@@ -1,5 +1,5 @@
 //! The app lock and the reveal state of locked notes.
-//! With "Lock app" on, the main window shows "Takeaway is Locked" until the device owner
+//! With "Lock app" on, the main window shows "Takeaway is locked" until the device owner
 //! authenticates, and locks again whenever the main window is hidden. Locking the app also
 //! hides every note that was revealed.
 
@@ -24,6 +24,15 @@ use crate::{
 pub const OPEN_APP: &str = "open";
 pub const LOCK_NOTE: &str = "lock this note";
 pub const UNLOCK_NOTE: &str = "unlock this note";
+
+/// The reason for deleting `count` notes, one of them or more locked.
+pub fn delete_reason(count: usize) -> &'static str {
+    if count == 1 {
+        "delete this note"
+    } else {
+        "delete these notes"
+    }
+}
 
 const LOCKED_NOTES_SQL: &str =
     "SELECT json_group_array(id) AS ids FROM sessions WHERE locked = 1 AND deleted_at IS NULL";
@@ -311,7 +320,7 @@ fn capturing(cx: &App) -> Option<SessionId> {
     let update = cx
         .try_global::<crate::meeting::MeetingServices>()?
         .capture
-        .take_update(u64::MAX);
+        .take_update();
     if matches!(
         update.phase,
         Phase::Loading | Phase::Listening | Phase::Finalizing
@@ -602,7 +611,7 @@ pub fn gate(window: &Window, cx: &App) -> Option<Div> {
     }
     app_locked(cx).then(|| {
         let locale = crate::i18n::current_locale(cx);
-        let title = crate::i18n::t_resolved_for(locale, "Takeaway is Locked");
+        let title = crate::i18n::t_resolved_for(locale, "Takeaway is locked");
         root.child(screen_for_locale(
             "app-lock",
             title.text,
@@ -643,8 +652,8 @@ pub fn screen(
     let (resolved_title, title_locale) = if title.as_ref() == "Note is Locked" {
         let resolved = crate::i18n::t_resolved_for(locale, "Note is Locked");
         (SharedString::new_static(resolved.text), resolved.locale)
-    } else if title.as_ref() == "Takeaway is Locked" {
-        let resolved = crate::i18n::t_resolved_for(locale, "Takeaway is Locked");
+    } else if title.as_ref() == "Takeaway is locked" {
+        let resolved = crate::i18n::t_resolved_for(locale, "Takeaway is locked");
         (SharedString::new_static(resolved.text), resolved.locale)
     } else {
         (title, crate::i18n::SOURCE_LOCALE)

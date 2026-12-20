@@ -8,6 +8,8 @@ pub struct ListSessions<'a> {
     pub series_id: Option<&'a str>,
     /// Exact folder path match, including meetings in its subfolders.
     pub folder_path: Option<&'a str>,
+    /// Locked sessions still listed, as a JSON array of ids; every other locked session is left out.
+    pub open_locked: Option<&'a str>,
     pub limit: u32,
     pub offset: u32,
 }

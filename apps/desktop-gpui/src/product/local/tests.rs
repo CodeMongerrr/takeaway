@@ -101,6 +101,28 @@ async fn imports_join_the_library_with_their_own_dates() {
 }
 
 #[tokio::test]
+async fn import_refuses_a_session_id_that_escapes_the_vault() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = runtime(root.path()).await;
+    let mut meeting = data::parse("md", "Imported archive", "Exact note")
+        .unwrap()
+        .remove(0);
+    meeting.session["id"] = json!("../../Victim");
+    for doc in &mut meeting.documents {
+        doc["session_id"] = json!("../../Victim");
+    }
+    let parsed = data::parse("json", "Archive", &serde_json::to_string(&meeting).unwrap()).unwrap();
+
+    let result = data::import_meetings(&runtime, parsed, CancellationToken::new()).await;
+
+    assert!(
+        matches!(&result, Err(error) if error.to_string().contains("invalid session id")),
+        "{result:?}"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn canonical_import_preserves_existing_document_ids() {
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path()).await;
@@ -144,11 +166,7 @@ async fn onboarding_is_durable_and_reuses_the_welcome_session() {
         meeting.documents[0]["body"]
             .as_str()
             .unwrap()
-            .contains("Join &amp; record")
-            || meeting.documents[0]["body"]
-                .as_str()
-                .unwrap()
-                .contains("Join & record")
+            .contains("Press ")
     );
     assert_eq!(
         data::setting_value(&runtime, "onboarding_needed".into())
@@ -375,7 +393,7 @@ fn storage_move_checks_containment_tampering_and_rolls_back_pointer() {
 #[tokio::test]
 async fn transcript_exports_name_own_mic_from_self_contact_and_fall_back_to_you_when_blank_or_cleared()
  {
-    use crate::workspace::contacts::ops::{self, Kind, Write};
+    use crate::workspace::contacts::ops;
 
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path()).await;
@@ -433,7 +451,7 @@ async fn transcript_exports_name_own_mic_from_self_contact_and_fall_back_to_you_
     assert_eq!(self_id, None);
 
     // Selecting "This is me" names DirectMic in Markdown, Text, and Canonical JSON exports.
-    ops::submit(&runtime, Write::SetSelfHuman(Some("h-me".into())))
+    ops::set_self_human(&runtime, Some("h-me".into()))
         .unwrap()
         .receive()
         .await
@@ -450,7 +468,7 @@ async fn transcript_exports_name_own_mic_from_self_contact_and_fall_back_to_you_
     );
 
     // Blank/whitespace name falls back to "You".
-    ops::submit(&runtime, Write::SetSelfHuman(Some("h-blank".into())))
+    ops::set_self_human(&runtime, Some("h-blank".into()))
         .unwrap()
         .receive()
         .await
@@ -462,7 +480,7 @@ async fn transcript_exports_name_own_mic_from_self_contact_and_fall_back_to_you_
     // Canonical JSON preserves `self_human_id` and the self contact row, and importing into a
     // destination profile with a different "This is me" contact preserves the original mic speaker
     // on both rendering and re-export without overwriting the destination's global setting.
-    ops::submit(&runtime, Write::SetSelfHuman(Some("h-me".into())))
+    ops::set_self_human(&runtime, Some("h-me".into()))
         .unwrap()
         .receive()
         .await
@@ -496,7 +514,7 @@ async fn transcript_exports_name_own_mic_from_self_contact_and_fall_back_to_you_
         .receive()
         .await
         .unwrap();
-    ops::submit(&dest_runtime, Write::SetSelfHuman(Some("h-bob".into())))
+    ops::set_self_human(&dest_runtime, Some("h-bob".into()))
         .unwrap()
         .receive()
         .await
@@ -560,8 +578,8 @@ async fn transcript_exports_name_own_mic_from_self_contact_and_fall_back_to_you_
     assert_eq!(loaded_speakers, ["Jane Doe", "Speaker 1"]);
     dest_runtime.shutdown().await.unwrap();
 
-    // Deleting the "This is me" contact clears the setting and keeps exports labeled "You".
-    ops::submit(&runtime, Write::Delete(Kind::Human, "h-me".into()))
+    // Clearing "This is me" keeps exports labeled "You".
+    ops::set_self_human(&runtime, None)
         .unwrap()
         .receive()
         .await
@@ -578,7 +596,7 @@ async fn transcript_exports_name_own_mic_from_self_contact_and_fall_back_to_you_
 async fn resuming_listening_on_canonical_import_uses_local_self_without_overwriting_imported_mic_speaker()
  {
     use crate::meeting::store::{SpeakerAssignment, SpeakerScope, TranscriptStore};
-    use crate::workspace::contacts::ops::{self, Write};
+    use crate::workspace::contacts::ops;
 
     // Source profile (Jane) exports a meeting with unassigned DirectMic words.
     let jane_dir = tempfile::tempdir().unwrap();
@@ -603,7 +621,7 @@ async fn resuming_listening_on_canonical_import_uses_local_self_without_overwrit
         .receive()
         .await
         .unwrap();
-    ops::submit(&jane_runtime, Write::SetSelfHuman(Some("h-jane".into())))
+    ops::set_self_human(&jane_runtime, Some("h-jane".into()))
         .unwrap()
         .receive()
         .await
@@ -644,7 +662,7 @@ async fn resuming_listening_on_canonical_import_uses_local_self_without_overwrit
         .receive()
         .await
         .unwrap();
-    ops::submit(&bob_runtime, Write::SetSelfHuman(Some("h-bob".into())))
+    ops::set_self_human(&bob_runtime, Some("h-bob".into()))
         .unwrap()
         .receive()
         .await
@@ -756,7 +774,7 @@ async fn resuming_listening_on_canonical_import_uses_local_self_without_overwrit
     third_runtime.shutdown().await.unwrap();
 
     // Clearing Bob's "This is me" switches Bob's resumed mic turn to "You" while keeping Jane.
-    ops::submit(&bob_runtime, Write::SetSelfHuman(None))
+    ops::set_self_human(&bob_runtime, None)
         .unwrap()
         .receive()
         .await
@@ -781,7 +799,7 @@ async fn resuming_listening_on_canonical_import_uses_local_self_without_overwrit
     );
 
     // Apply-to-all speaker assignment on Bob's resumed turn does not overwrite Jane's imported turn.
-    ops::submit(&bob_runtime, Write::SetSelfHuman(Some("h-bob".into())))
+    ops::set_self_human(&bob_runtime, Some("h-bob".into()))
         .unwrap()
         .receive()
         .await
@@ -832,149 +850,9 @@ async fn resuming_listening_on_canonical_import_uses_local_self_without_overwrit
 }
 
 #[tokio::test]
-async fn merging_imported_mic_contact_preserves_attribution_in_transcript_and_export_without_speaker_context()
- {
-    use crate::meeting::store::TranscriptStore;
-    use crate::workspace::contacts::ops::{self, Write};
-
-    // Export a meeting with Jane as self and no speaker_context intervals.
-    let jane_dir = tempfile::tempdir().unwrap();
-    let jane_runtime = runtime(jane_dir.path()).await;
-    jane_runtime
-        .submit(|services| async move {
-            for sql in [
-                "INSERT INTO sessions (id, title) VALUES ('s', 'Merge Test')",
-                "INSERT INTO humans (id, name) VALUES ('h-jane', 'Jane Doe')",
-                r#"INSERT INTO transcripts (id, session_id, started_at_ms, ended_at_ms, words_json)
-                   VALUES ('t-jane', 's', 0, 1000, '[{"id":"w1","text":"My update.","start_ms":0,"end_ms":200,"channel":0},{"id":"w2","text":"Remote reply.","start_ms":300,"end_ms":500,"channel":1}]')"#,
-            ] {
-                services
-                    .executor
-                    .execute(sql.into(), vec![])
-                    .await
-                    .map_err(super::failure)?;
-            }
-            Ok(())
-        })
-        .unwrap()
-        .receive()
-        .await
-        .unwrap();
-    ops::submit(&jane_runtime, Write::SetSelfHuman(Some("h-jane".into())))
-        .unwrap()
-        .receive()
-        .await
-        .unwrap();
-    let jane_snap = data::snapshot(&jane_runtime, desktop_runtime::SessionId("s".into()))
-        .await
-        .unwrap();
-    let export_path = jane_dir.path().join("jane.json");
-    export::export(
-        &jane_snap,
-        &ExportOptions {
-            format: Format::Canonical,
-            transcript: true,
-            ..Default::default()
-        },
-        &export_path,
-    )
-    .unwrap();
-    jane_runtime.shutdown().await.unwrap();
-
-    // Import into Bob's profile and merge Jane's imported contact into an existing local contact.
-    let bob_dir = tempfile::tempdir().unwrap();
-    let bob_runtime = runtime(bob_dir.path()).await;
-    bob_runtime
-        .submit(|services| async move {
-            services
-                .executor
-                .execute(
-                    "INSERT INTO humans (id, name) VALUES ('h-bob', 'Bob Smith'), ('h-jane-local', 'Jane Local')"
-                        .into(),
-                    vec![],
-                )
-                .await
-                .map_err(super::failure)?;
-            Ok(())
-        })
-        .unwrap()
-        .receive()
-        .await
-        .unwrap();
-    ops::submit(&bob_runtime, Write::SetSelfHuman(Some("h-bob".into())))
-        .unwrap()
-        .receive()
-        .await
-        .unwrap();
-    data::import_files(&bob_runtime, vec![export_path], CancellationToken::new())
-        .await
-        .unwrap();
-
-    ops::submit(
-        &bob_runtime,
-        Write::Merge {
-            selected: "h-jane-local".into(),
-            duplicate: "h-jane".into(),
-        },
-    )
-    .unwrap()
-    .receive()
-    .await
-    .unwrap();
-
-    let loaded = TranscriptStore(bob_runtime.clone())
-        .load(
-            desktop_runtime::SessionId("s".into()),
-            CancellationToken::new(),
-        )
-        .unwrap()
-        .receive()
-        .await
-        .unwrap();
-    let loaded_speakers: Vec<&str> = loaded
-        .segments
-        .iter()
-        .map(|segment| segment.speaker_label.as_str())
-        .collect();
-    assert_eq!(loaded_speakers, ["Jane Local", "Speaker 1"]);
-
-    let merged_snap = data::snapshot(&bob_runtime, desktop_runtime::SessionId("s".into()))
-        .await
-        .unwrap();
-    assert_eq!(merged_snap.self_human_id.as_deref(), Some("h-jane-local"));
-    assert!(
-        merged_snap
-            .humans
-            .iter()
-            .any(|human| human["id"] == "h-jane-local" && human["name"] == "Jane Local")
-    );
-    let md_path = bob_dir.path().join("merged.md");
-    export::export(
-        &merged_snap,
-        &ExportOptions {
-            format: Format::Markdown,
-            transcript: true,
-            ..Default::default()
-        },
-        &md_path,
-    )
-    .unwrap();
-    let md = fs::read_to_string(&md_path).unwrap();
-    assert!(
-        md.contains("Jane Local: My update.")
-            && !md.contains("Jane Doe")
-            && !md.contains("Bob Smith")
-            && !md.contains("You:"),
-        "{md}"
-    );
-
-    bob_runtime.shutdown().await.unwrap();
-}
-
-#[tokio::test]
 async fn reimporting_resumed_unnamed_mic_keeps_it_anonymous_for_named_recipient() {
     use crate::meeting::store::TranscriptStore;
-    use crate::workspace::contacts::ops::{self, Write};
+    use crate::workspace::contacts::ops;
 
     // Jane exports a meeting where her mic is attributed to Jane Doe.
     let jane_dir = tempfile::tempdir().unwrap();
@@ -999,7 +877,7 @@ async fn reimporting_resumed_unnamed_mic_keeps_it_anonymous_for_named_recipient(
         .receive()
         .await
         .unwrap();
-    ops::submit(&jane_runtime, Write::SetSelfHuman(Some("h-jane".into())))
+    ops::set_self_human(&jane_runtime, Some("h-jane".into()))
         .unwrap()
         .receive()
         .await
@@ -1081,7 +959,7 @@ async fn reimporting_resumed_unnamed_mic_keeps_it_anonymous_for_named_recipient(
         .receive()
         .await
         .unwrap();
-    ops::submit(&alice_runtime, Write::SetSelfHuman(Some("h-alice".into())))
+    ops::set_self_human(&alice_runtime, Some("h-alice".into()))
         .unwrap()
         .receive()
         .await
@@ -1180,7 +1058,7 @@ async fn reimporting_resumed_unnamed_mic_keeps_it_anonymous_for_named_recipient(
         .receive()
         .await
         .unwrap();
-    ops::submit(&carol_runtime, Write::SetSelfHuman(Some("h-carol".into())))
+    ops::set_self_human(&carol_runtime, Some("h-carol".into()))
         .unwrap()
         .receive()
         .await
@@ -1209,7 +1087,7 @@ async fn reimporting_resumed_unnamed_mic_keeps_it_anonymous_for_named_recipient(
 #[tokio::test]
 async fn importing_solo_meetings_after_editing_self_contact_does_not_conflict_or_overwrite() {
     use crate::meeting::store::TranscriptStore;
-    use crate::workspace::contacts::ops::{self, Write};
+    use crate::workspace::contacts::ops;
 
     let jane_dir = tempfile::tempdir().unwrap();
     let jane_runtime = runtime(jane_dir.path()).await;
@@ -1235,7 +1113,7 @@ async fn importing_solo_meetings_after_editing_self_contact_does_not_conflict_or
         .receive()
         .await
         .unwrap();
-    ops::submit(&jane_runtime, Write::SetSelfHuman(Some("h-jane".into())))
+    ops::set_self_human(&jane_runtime, Some("h-jane".into()))
         .unwrap()
         .receive()
         .await
@@ -1352,7 +1230,7 @@ async fn importing_solo_meetings_after_editing_self_contact_does_not_conflict_or
 
 #[tokio::test]
 async fn snapshot_omits_self_contact_when_note_has_no_transcript() {
-    use crate::workspace::contacts::ops::{self, Write};
+    use crate::workspace::contacts::ops;
 
     let dir = tempfile::tempdir().unwrap();
     let runtime = runtime(dir.path()).await;
@@ -1375,7 +1253,7 @@ async fn snapshot_omits_self_contact_when_note_has_no_transcript() {
         .receive()
         .await
         .unwrap();
-    ops::submit(&runtime, Write::SetSelfHuman(Some("h-me".into())))
+    ops::set_self_human(&runtime, Some("h-me".into()))
         .unwrap()
         .receive()
         .await
@@ -1511,7 +1389,7 @@ async fn snapshot_strips_session_self_human_id_while_import_keeps_the_metadata_f
 
 #[tokio::test]
 async fn importing_meeting_rejects_soft_deleted_existing_speaker_contact_with_conflict() {
-    use crate::workspace::contacts::ops::{self, Write};
+    use crate::workspace::contacts::ops;
 
     let src_dir = tempfile::tempdir().unwrap();
     let src_runtime = runtime(src_dir.path()).await;
@@ -1535,7 +1413,7 @@ async fn importing_meeting_rejects_soft_deleted_existing_speaker_contact_with_co
         .receive()
         .await
         .unwrap();
-    ops::submit(&src_runtime, Write::SetSelfHuman(Some("h-jane".into())))
+    ops::set_self_human(&src_runtime, Some("h-jane".into()))
         .unwrap()
         .receive()
         .await
@@ -1601,7 +1479,7 @@ async fn importing_meeting_rejects_soft_deleted_existing_speaker_contact_with_co
 #[tokio::test]
 async fn speaker_only_import_allows_later_participant_upgrade_unless_locally_edited() {
     use crate::meeting::store::TranscriptStore;
-    use crate::workspace::contacts::ops::{self, Write};
+    use crate::workspace::contacts::ops;
 
     let src_dir = tempfile::tempdir().unwrap();
     let src_runtime = runtime(src_dir.path()).await;
@@ -1628,7 +1506,7 @@ async fn speaker_only_import_allows_later_participant_upgrade_unless_locally_edi
         .receive()
         .await
         .unwrap();
-    ops::submit(&src_runtime, Write::SetSelfHuman(Some("h-jane".into())))
+    ops::set_self_human(&src_runtime, Some("h-jane".into()))
         .unwrap()
         .receive()
         .await
@@ -1815,7 +1693,7 @@ async fn speaker_only_import_allows_later_participant_upgrade_unless_locally_edi
 
 #[tokio::test]
 async fn older_participant_import_preserves_newer_speaker_only_contact_details() {
-    use crate::workspace::contacts::ops::{self, Write};
+    use crate::workspace::contacts::ops;
 
     let src_dir = tempfile::tempdir().unwrap();
     let src_runtime = runtime(src_dir.path()).await;
@@ -1844,7 +1722,7 @@ async fn older_participant_import_preserves_newer_speaker_only_contact_details()
         .receive()
         .await
         .unwrap();
-    ops::submit(&src_runtime, Write::SetSelfHuman(Some("h-jane".into())))
+    ops::set_self_human(&src_runtime, Some("h-jane".into()))
         .unwrap()
         .receive()
         .await
@@ -2080,4 +1958,36 @@ async fn older_participant_import_preserves_newer_speaker_only_contact_details()
         )
     );
     tz_runtime.shutdown().await.unwrap();
+}
+
+/// The note-list checks read a transcript's stored length; a crafted export with a spaced-out
+/// empty list showed an empty Transcript tab and counted as having words.
+#[tokio::test]
+async fn imported_word_lists_are_stored_compact() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = runtime(root.path()).await;
+    let content = json!({"title": "Sync", "transcript": [{"text": "Hello"}]});
+    let mut empty = data::parse("json", "Empty", &content.to_string())
+        .unwrap()
+        .remove(0);
+    empty.transcripts[0]["words_json"] = json!(" [ ]\n");
+    let mut spaced = data::parse("json", "Spaced", &content.to_string())
+        .unwrap()
+        .remove(0);
+    spaced.transcripts[0]["words_json"] = json!("[ {\"text\": \"hi\"} ]\n");
+    let ids = data::import_meetings(&runtime, vec![empty, spaced], CancellationToken::new())
+        .await
+        .unwrap();
+    let words = |id| {
+        let runtime = runtime.clone();
+        async move {
+            data::snapshot(&runtime, id).await.unwrap().transcripts[0]["words_json"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    assert_eq!(words(ids[0].clone()).await, "[]");
+    assert_eq!(words(ids[1].clone()).await, r#"[{"text":"hi"}]"#);
+    runtime.shutdown().await.unwrap();
 }

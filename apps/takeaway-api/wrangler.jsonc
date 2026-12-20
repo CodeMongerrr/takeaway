@@ -12,10 +12,11 @@
   "vars": {
     "PLATFORM_ISSUER": "https://account.example.com",
     "AUDIENCE": "https://takeaway.example.com",
-    "LLM_MODEL": "claude-opus-5-5",
+    "LLM_MODEL": "claude-haiku-5-5",
+    "LLM_BASE_URL": "https://api.anthropic.com/v1",
   },
   // PLATFORM_JWKS is a fourth variable, the account service's public signing keys. Set it in your copy's vars.
-  // Secrets, from .dev.vars locally and `wrangler secret put` when deployed: DEEPGRAM_API_KEY, ANTHROPIC_API_KEY.
+  // Secrets, from .dev.vars locally and `wrangler secret put` when deployed: SONIOX_API_KEY, LLM_API_KEY.
   "kv_namespaces": [
     // The account service's read-only copy of recent sign-outs. Put its namespace id here.
     { "binding": "PLATFORM_REVOCATIONS", "id": "00000000000000000000000000000000" },
@@ -26,7 +27,21 @@
     { "binding": "PLATFORM", "service": "platform-metering", "entrypoint": "AppApi", "props": { "app": "takeaway" } },
   ],
   "queues": { "producers": [{ "binding": "PLATFORM_LEDGER", "queue": "platform-ledger-takeaway" }] },
-  // Failures are logged in the operator's account, never meeting content. A live call's query can
+  // Per user, keyed by the account id. A recording takes minutes, so ten a minute is already far
+  // past real use; the cap only stops one account firing hundreds of jobs at once.
+  "ratelimits": [
+    { "name": "STT_LIMITER", "namespace_id": "3001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "LLM_LIMITER", "namespace_id": "3002", "simple": { "limit": 60, "period": 60 } },
+    // Job status checks: each reaches Soniox on the one shared key. The app asks at most ~20 a minute.
+    { "name": "POLL_LIMITER", "namespace_id": "3003", "simple": { "limit": 120, "period": 60 } },
+    // Report a problem: a few a minute; the Worker also caps reports kept per account.
+    { "name": "REPORT_LIMITER", "namespace_id": "3004", "simple": { "limit": 3, "period": 60 } },
+  ],
+  // Every ten minutes, deletes recordings and jobs left on Soniox by a request that never reached its cleanup.
+  // Runs next to Platform's D1 and Durable Objects, which each hosted admit calls 4 to 6 times in a row.
+  "placement": { "mode": "smart" },
+  "triggers": { "crons": ["*/10 * * * *"] },
+  // Failures are logged in the operator's account, never meeting content. A recording's query can
   // carry custom words such as names, so request URLs are logged without it.
   "observability": { "enabled": true, "redact_query_string": true },
 }

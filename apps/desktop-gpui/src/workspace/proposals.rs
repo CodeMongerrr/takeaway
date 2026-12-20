@@ -59,6 +59,9 @@ pub struct NewProposal {
     pub proposed: String,
 }
 
+/// A proposal on a locked note stays hidden until the note is revealed (`?` is the open list).
+const READABLE: &str = "session_id IN (SELECT id FROM sessions WHERE locked = 0 OR id IN (SELECT value FROM json_each(?)))";
+
 const COLUMNS: &str = "SELECT id, session_id, kind, target_id, base_updated_at, current_markdown, proposed_markdown, status, source FROM session_proposals";
 
 async fn rows(runtime: &RuntimeHandle, sql: String, params: Vec<Value>) -> Result<Vec<Value>> {
@@ -77,8 +80,8 @@ async fn rows(runtime: &RuntimeHandle, sql: String, params: Vec<Value>) -> Resul
 pub async fn load(runtime: &RuntimeHandle, id: Arc<str>) -> Result<Option<Proposal>> {
     Ok(rows(
         runtime,
-        format!("{COLUMNS} WHERE id = ? LIMIT 1"),
-        vec![json!(id)],
+        format!("{COLUMNS} WHERE id = ? AND {READABLE} LIMIT 1"),
+        vec![json!(id), crate::meeting::access::param()],
     )
     .await?
     .first()
@@ -90,9 +93,9 @@ pub async fn pending(runtime: &RuntimeHandle, session: Arc<str>) -> Result<Vec<P
     Ok(rows(
         runtime,
         format!(
-            "{COLUMNS} WHERE session_id = ? AND status = 'pending' ORDER BY created_at DESC, id DESC"
+            "{COLUMNS} WHERE session_id = ? AND status = 'pending' AND {READABLE} ORDER BY created_at DESC, id DESC"
         ),
-        vec![json!(session)],
+        vec![json!(session), crate::meeting::access::param()],
     )
     .await?
     .iter()
@@ -144,21 +147,28 @@ pub async fn persist_chat(runtime: &RuntimeHandle, proposal: NewProposal) -> Res
         .await
 }
 
-async fn set_status(runtime: &RuntimeHandle, id: Arc<str>, status: &'static str) -> Result<()> {
-    runtime
+/// Moves a proposal from one status to another; false when it was not in `from`, so two
+/// writers (an apply and a decline) can never both win.
+async fn transition(
+    runtime: &RuntimeHandle,
+    id: Arc<str>,
+    from: &'static str,
+    to: &'static str,
+) -> Result<bool> {
+    let claimed = runtime
         .submit(move |services| async move {
             services
                 .executor
                 .execute(
-                    "UPDATE session_proposals SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'pending'".into(),
-                    vec![json!(status), json!(id)],
+                    "UPDATE session_proposals SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = ? RETURNING id".into(),
+                    vec![json!(to), json!(id), json!(from)],
                 )
                 .await
-                .map_err(failure)?;
-            Ok(())
+                .map_err(failure)
         })?
         .receive()
-        .await
+        .await?;
+    Ok(!claimed.is_empty())
 }
 
 /// Replaces the memo or summary with the proposed
@@ -168,11 +178,25 @@ pub async fn apply(runtime: &RuntimeHandle, id: Arc<str>) -> Result<()> {
     let proposal = load(runtime, id.clone())
         .await?
         .ok_or_else(|| failure("Proposal not found"))?;
-    match proposal.status.as_ref() {
-        "applied" => return Ok(()),
-        "pending" => {}
-        status => return Err(failure(format!("Proposal is {status}"))),
+    // Claimed before the save, so a decline arriving mid-apply finds nothing pending.
+    // shortcut: a crash mid-apply leaves the row 'applying' and out of the inbox; add a startup
+    // reset if that is ever seen.
+    if !transition(runtime, id.clone(), "pending", APPLYING).await? {
+        return match load(runtime, id).await?.map(|p| p.status) {
+            Some(status) if status.as_ref() == "applied" => Ok(()),
+            Some(status) => Err(failure(format!("Proposal is {status}"))),
+            None => Err(failure("Proposal not found")),
+        };
     }
+    let saved = save(runtime, &proposal).await;
+    let to = if saved.is_ok() { "applied" } else { "pending" };
+    transition(runtime, id, APPLYING, to).await?;
+    saved
+}
+
+const APPLYING: &str = "applying";
+
+async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
     let target = if proposal.target_id.is_empty() {
         &proposal.session_id
     } else {
@@ -205,8 +229,14 @@ pub async fn apply(runtime: &RuntimeHandle, id: Arc<str>) -> Result<()> {
         }
         None => return Err(failure("Summary not found")),
     };
-    let body: Arc<str> = takeaway_tiptap::md_to_tiptap_json(&proposal.proposed)
-        .map_err(failure)?
+    // Markdown can't carry tables, attachments or task ids: rebuilding from it would drop them.
+    if let Some(lost) = lossy_for_markdown(&base.body) {
+        return Err(failure(format!(
+            "This note has {lost}, which the assistant can't edit without losing it. Nothing was changed."
+        )));
+    }
+    // An assistant wrote it: no remote image the editor would fetch (O25).
+    let body: Arc<str> = crate::meeting::model::untrusted_markdown_document(&proposal.proposed)?
         .to_string()
         .into();
     runtime
@@ -217,7 +247,42 @@ pub async fn apply(runtime: &RuntimeHandle, id: Arc<str>) -> Result<()> {
             ServiceError::Conflict => stale(),
             error => error,
         })?;
-    set_status(runtime, id, "applied").await
+    Ok(())
+}
+
+/// What in the stored document a rebuild from Markdown would lose, if anything. Only the nodes
+/// and marks Markdown round-trips are allowed. A body that isn't ProseMirror JSON is left alone.
+fn lossy_for_markdown(body: &str) -> Option<&'static str> {
+    fn walk(node: &Value) -> Option<&'static str> {
+        let attr = |name: &str| {
+            node["attrs"][name]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
+        };
+        match node["type"].as_str()? {
+            "doc" | "paragraph" | "heading" | "text" | "hardBreak" | "bulletList"
+            | "orderedList" | "listItem" | "blockquote" | "codeBlock" | "horizontalRule"
+            | "taskList" => {}
+            "taskItem" if attr("taskId") => return Some("a task with its own id"),
+            "taskItem" => {}
+            "image" if attr("attachmentId") => return Some("an attached image"),
+            "image" => {}
+            "table" => return Some("a table"),
+            "fileAttachment" => return Some("an attached file"),
+            _ => return Some("content of a kind Markdown can't hold"),
+        }
+        let marks = node["marks"].as_array().into_iter().flatten();
+        for mark in marks {
+            if !matches!(
+                mark["type"].as_str(),
+                Some("bold" | "italic" | "strike" | "code" | "link")
+            ) {
+                return Some("formatting Markdown can't hold");
+            }
+        }
+        node["content"].as_array()?.iter().find_map(walk)
+    }
+    walk(&serde_json::from_str::<Value>(body).ok()?)
 }
 
 fn stale() -> ServiceError {
@@ -226,7 +291,8 @@ fn stale() -> ServiceError {
 
 /// Only a pending proposal changes.
 pub async fn decline(runtime: &RuntimeHandle, id: Arc<str>) -> Result<()> {
-    set_status(runtime, id, "declined").await
+    transition(runtime, id, "pending", "declined").await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -302,5 +368,146 @@ mod tests {
             ["p2"]
         );
         runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_note_markdown_cannot_hold_is_refused_untouched_and_a_plain_one_still_applies() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("lossy.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        let table = r#"{"type":"doc","content":[{"type":"table","content":[]}]}"#;
+        let task = r#"{"type":"doc","content":[{"type":"taskList","content":[{"type":"taskItem","attrs":{"taskId":"t-1","checked":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Send"}]}]}]}]}"#;
+        let plain = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Old","marks":[{"type":"bold"}]}]}]}"#;
+        for (id, body) in [("table", table), ("task", task), ("plain", plain)] {
+            let insert = format!(
+                "INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('{id}', 's', 'summary', 'S', '{body}', '2026-11-01T00:00:00.000Z')"
+            );
+            sql(&runtime, Box::leak(insert.into_boxed_str())).await;
+            persist_chat(
+                &runtime,
+                NewProposal {
+                    id: id.into(),
+                    session_id: "s".into(),
+                    kind: SUMMARY,
+                    target_id: id.into(),
+                    current: "Old".into(),
+                    proposed: "New".into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        for (id, body) in [("table", table), ("task", task)] {
+            let error = apply(&runtime, id.into()).await.unwrap_err().to_string();
+            assert!(error.contains("Nothing was changed"), "{error}");
+            let stored = rows(
+                &runtime,
+                format!("SELECT body FROM session_documents WHERE id = '{id}'"),
+                vec![],
+            )
+            .await
+            .unwrap();
+            assert_eq!(stored[0]["body"].as_str().unwrap(), body);
+        }
+        apply(&runtime, "plain".into()).await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_decline_during_apply_leaves_exactly_one_final_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("race.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        let status = |id: &'static str| {
+            let runtime = runtime.clone();
+            async move { load(&runtime, id.into()).await.unwrap().unwrap().status }
+        };
+        let body = |doc: &'static str| {
+            let runtime = runtime.clone();
+            async move {
+                rows(
+                    &runtime,
+                    format!("SELECT body FROM session_documents WHERE id = '{doc}'"),
+                    vec![],
+                )
+                .await
+                .unwrap()[0]["body"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+
+        // An apply holding its claim: the decline finds nothing pending and changes nothing.
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('held', 's', 'summary', 'Summary', '{"type":"doc","content":[]}', '2026-11-01T00:00:00.000Z')"#).await;
+        persist_chat(
+            &runtime,
+            NewProposal {
+                id: "held".into(),
+                session_id: "s".into(),
+                kind: SUMMARY,
+                target_id: "held".into(),
+                current: String::new(),
+                proposed: "Applied".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            transition(&runtime, "held".into(), "pending", APPLYING)
+                .await
+                .unwrap()
+        );
+        decline(&runtime, "held".into()).await.unwrap();
+        assert_eq!(status("held").await.as_ref(), APPLYING);
+        let refused = apply(&runtime, "held".into())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(refused, "Proposal is applying");
+
+        // Racing for real: whichever wins, the row and the document agree.
+        for round in ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"] {
+            sql(&runtime, Box::leak(format!(r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('{round}', 's', 'summary', 'Summary', '{{"type":"doc","content":[]}}', '2026-11-01T00:00:00.000Z')"#).into_boxed_str())).await;
+            persist_chat(
+                &runtime,
+                NewProposal {
+                    id: round.into(),
+                    session_id: "s".into(),
+                    kind: SUMMARY,
+                    target_id: round.into(),
+                    current: String::new(),
+                    proposed: format!("Won {round}"),
+                },
+            )
+            .await
+            .unwrap();
+            let (applied, _) = tokio::join!(
+                apply(&runtime, round.into()),
+                decline(&runtime, round.into())
+            );
+            let changed = body(round).await.contains("Won");
+            match status(round).await.as_ref() {
+                "applied" => assert!(applied.is_ok() && changed, "{round}"),
+                "declined" => assert!(applied.is_err() && !changed, "{round}"),
+                other => panic!("{round} ended {other}"),
+            }
+        }
     }
 }

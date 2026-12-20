@@ -17,11 +17,9 @@ const ICONS: &[(&str, &[u8])] = &[
         "SidebarLeftIcon",
         include_bytes!("icons/SidebarLeftIcon.svg"),
     ),
-    ("PinIcon", include_bytes!("icons/PinIcon.svg")),
-    ("UsersIcon", include_bytes!("icons/UsersIcon.svg")),
+    ("Home01Icon", include_bytes!("icons/Home01Icon.svg")),
     ("Folder01Icon", include_bytes!("icons/Folder01Icon.svg")),
     ("Calendar03Icon", include_bytes!("icons/Calendar03Icon.svg")),
-    ("ZapIcon", include_bytes!("icons/ZapIcon.svg")),
     ("FileTextIcon", include_bytes!("icons/FileTextIcon.svg")),
     (
         "ViewSidebarLeftIcon",
@@ -77,11 +75,6 @@ const ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
-const IMAGES: &[(&str, &[u8])] = &[(
-    "AppleCalendar.png",
-    include_bytes!("icons/AppleCalendar.png"),
-)];
-
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         if let Some(name) = path
@@ -91,18 +84,7 @@ impl AssetSource for Assets {
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        if let Some(name) = path.strip_prefix("workspace/")
-            && let Some((_, bytes)) = IMAGES.iter().find(|(key, _)| *key == name)
-        {
-            return Ok(Some(Cow::Borrowed(bytes)));
-        }
         if let Some(bytes) = super::catalog_icons::load(path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
-        }
-        if let Some(bytes) = super::contacts::assets::load(path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
-        }
-        if let Some(bytes) = super::automations::assets::load(path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(bytes) = crate::chat::assets::load(path) {
@@ -125,11 +107,6 @@ impl AssetSource for Assets {
                 .map(|(name, _)| format!("workspace/{name}.svg").into()),
         );
         paths.extend(
-            IMAGES
-                .iter()
-                .map(|(name, _)| format!("workspace/{name}").into()),
-        );
-        paths.extend(
             crate::chat::assets::ICONS
                 .iter()
                 .map(|(name, _)| format!("chat/{name}.svg").into()),
@@ -137,11 +114,6 @@ impl AssetSource for Assets {
         paths.extend(crate::editor::icons::paths().map(Into::into));
         paths.extend(crate::meeting::icons::paths().map(Into::into));
         paths.extend(super::catalog_icons::paths().map(Into::into));
-        paths.extend(
-            super::contacts::assets::ICONS
-                .iter()
-                .map(|(name, _)| format!("contacts/{name}.svg").into()),
-        );
         Ok(paths)
     }
 }

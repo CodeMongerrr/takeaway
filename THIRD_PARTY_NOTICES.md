@@ -42,7 +42,70 @@ The app's icons are SVGs from these sets. Brand marks are the trademarks of thei
 | What | Where | License |
 | --- | --- | --- |
 | Pretendard typeface, used in PDF export | `crates/export-core/fonts/` | OFL 1.1, [OFL.txt](crates/export-core/fonts/OFL.txt) |
+| Noto Sans Devanagari typeface, used in PDF export | `crates/export-core/fonts/` | OFL 1.1, [OFL-NotoSansDevanagari.txt](crates/export-core/fonts/OFL-NotoSansDevanagari.txt) |
 | mdast-util-to-markdown | `crates/tiptap/vendor/mdast_util_to_markdown/` | MIT, licence beside the code |
+
+## Libraries
+
+Every Rust crate and Swift package compiled into the Mac app and the CLI is listed in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), grouped by licence, with its copyright lines,
+every NOTICE file word for word and the full text of each licence. The app bundles that file as
+`THIRD-PARTY-LICENSES.txt`. `scripts/third-party-licenses.py` regenerates it from the lockfiles.
+No npm package ships in the Mac app or the CLI; `apps/takeaway-api` runs only as a hosted service.
+
+Most libraries are under MIT, Apache-2.0, BSD, ISC, Zlib or Unicode-3.0 terms. These need a
+closer note:
+
+| What | Where it comes in | Licence and what it asks |
+| --- | --- | --- |
+| LAME 3.100 MP3 encoder | `mp3lame-sys` 0.1.11, through `mp3lame-encoder` 0.2.3, used for MP3 export | LAME is under the GNU Library GPL version 2 or later. The Rust wrappers say LGPL-3.0. `mp3lame-sys` builds LAME from the source inside the crate and links it statically into the app. LAME copyright (c) 1999-2011 The LAME Project, (c) 1999-2001 Mark Taylor, (c) 1998 Michael Cheng, (c) 1995-1997 Michael Hipp (mpglib), and others named in its source; see [lame.sourceforge.io](https://lame.sourceforge.io/). Because the link is static, the LGPL asks that you can relink the app with a modified LAME. Takeaway's complete source, including the exact LAME source it builds from (the `mp3lame-sys` crate pinned in `Cargo.lock`), is public under the AGPL, so you can rebuild the app with your own LAME. |
+| Symphonia audio decoders | `symphonia` 0.5.5 and its `symphonia-*` crates; also `option-ext` 0.2.0 | MPL-2.0. Takeaway does not modify these files. Their source is at [github.com/pdeljanov/Symphonia](https://github.com/pdeljanov/Symphonia) and on crates.io, and the MPL-2.0 text is in THIRD_PARTY_LICENSES.md. |
+| Mozilla's root certificate list | `webpki-roots` and `webpki-root-certs` 1.0.7 | CDLA-Permissive-2.0, text in THIRD_PARTY_LICENSES.md. |
+| PDF export fonts | `typst-assets` 0.14.2 with its `fonts` feature, used by `crates/export-core` | Embeds Libertinus Serif (OFL 1.1, Reserved Font Names "Linux Libertine", "Biolinum", "STIX Fonts"), New Computer Modern (GUST Font License), DejaVu Sans Mono (Bitstream Vera licence; DejaVu changes public domain), Foxit fonts from PDFium (BSD-style) and CC0 ICC profiles. The crate's NOTICE is reproduced in full in THIRD_PARTY_LICENSES.md. |
+| Citation styles and locales | `hayagriva` 0.9.1 with its default `archive` feature | The bundled CSL styles and locales are under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/), by the Citation Style Language project and its contributors. Takeaway does not change them. |
+| ONNX Runtime | `ort` / `ort-sys` 2.0.0-rc.10, which fetch a prebuilt static `libonnxruntime` at build time | MIT, Copyright (c) Microsoft Corporation. ONNX Runtime's own third-party notices come with its release, not with the crate, and are not yet reproduced here (see Unverified in THIRD_PARTY_LICENSES.md). |
+| MLX | `mlx-swift` 0.31.4, through `soniqo/speech-swift` | MIT, Copyright (c) 2023 ml-explore. Bundles fmt, nlohmann/json and Apple's metal-cpp, whose licences are reproduced in THIRD_PARTY_LICENSES.md. |
+
+## Models downloaded on request
+
+The app does not ship these. It downloads them at run time from the sources below. Each keeps its
+own licence.
+
+| Model | Downloaded from | Licence and attribution |
+| --- | --- | --- |
+| Parakeet TDT 0.6B v3, Core ML INT8 ("Parakeet Batch") | [aufklarer/Parakeet-TDT-v3-CoreML-INT8-30s](https://huggingface.co/aufklarer/Parakeet-TDT-v3-CoreML-INT8-30s), a third-party conversion of [nvidia/parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Parakeet TDT 0.6B v3 by NVIDIA, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted to Core ML and quantised to INT8 by a third party; Takeaway makes no further changes. The conversion repository's own licence is unverified. |
+| Omnilingual ASR CTC 300M, Core ML INT8 | [aufklarer/Omnilingual-ASR-CTC-300M-CoreML-INT8-10s](https://huggingface.co/aufklarer/Omnilingual-ASR-CTC-300M-CoreML-INT8-10s), a third-party conversion of Meta's Omnilingual ASR | Believed Apache-2.0. Unverified. |
+| Qwen3-ASR 0.6B (MLX 4-bit) and 1.7B (MLX 8-bit) | [aufklarer/Qwen3-ASR-0.6B-MLX-4bit](https://huggingface.co/aufklarer/Qwen3-ASR-0.6B-MLX-4bit) and [aufklarer/Qwen3-ASR-1.7B-MLX-8bit](https://huggingface.co/aufklarer/Qwen3-ASR-1.7B-MLX-8bit), third-party conversions of Alibaba's Qwen3-ASR | Believed Apache-2.0. Unverified. |
+
+## Brand marks
+
+Brand marks are the trademarks of their owners; no endorsement implied. The app shows them only to
+name the service or app they stand for. These files were not drawn for Takeaway, and where they came
+from was not recorded when they were added. The "likely source" column is what the files themselves
+show.
+
+| File | Shows | Likely source |
+| --- | --- | --- |
+| `apps/desktop-gpui/assets/product/brands/aquavoice-black.png` | Aqua Voice | Source not recorded |
+| `apps/desktop-gpui/assets/product/brands/cartesia-mark.svg` | Cartesia | Source not recorded |
+| `apps/desktop-gpui/assets/product/brands/deepgram-mark.svg` | Deepgram | Likely [Simple Icons](https://simpleicons.org/) (CC0 1.0); its 24-pixel `role="img"` and `<title>` format |
+| `apps/desktop-gpui/assets/product/brands/github-icon.svg` | GitHub | Source not recorded |
+| `apps/desktop-gpui/assets/product/brands/gladia-mark.svg` | Gladia | Source not recorded |
+| `apps/desktop-gpui/assets/product/brands/model-icons/meta-logo.svg` | Meta | Likely Wikimedia Commons; the file says "Graphic created by Detmar Owen" |
+| `apps/desktop-gpui/assets/product/brands/pyannote-logo-black.png` | pyannote | Source not recorded |
+| `apps/desktop-gpui/assets/product/brands/revai-mark.svg` | Rev AI | Source not recorded (an embedded raster in an SVG wrapper) |
+| `apps/desktop-gpui/assets/product/brands/smallestai-mark.svg` | Smallest AI | Source not recorded (an embedded raster in an SVG wrapper) |
+| `apps/desktop-gpui/assets/product/brands/soniox-black.png` | Soniox | Source not recorded |
+| `apps/desktop-gpui/assets/product/brands/speechmatics-mark.svg` | Speechmatics | Source not recorded (an embedded raster in an SVG wrapper) |
+| `apps/desktop-gpui/assets/product/brands/unsloth-mark.png` | Unsloth | Source not recorded |
+| `apps/desktop-gpui/assets/product/brands/venice.png` | Venice | Source not recorded (exported from Figma) |
+| `apps/desktop-gpui/assets/product/brands/wispr-flow-icon.png` | Wispr Flow | Source not recorded |
+| `apps/desktop-gpui/packaging/resources/notification-icons/google-meet.svg` | Google Meet | Likely Wikimedia Commons; edited in Inkscape as `Google_Meet_icon_(2026).svg` |
+| `apps/desktop-gpui/packaging/resources/notification-icons/webex.svg` | Webex | Likely brandlogos.net; the file's title says so |
+| `apps/desktop-gpui/packaging/resources/notification-icons/microsoft-teams.svg`, `slack.svg`, `zoom.svg`, `x-calls.svg` | Microsoft Teams, Slack, Zoom, X | Source not recorded |
+| `apps/desktop-gpui/packaging/resources/notification-icons/*.png` (Cal.com, Cal Video, Daily, Discord, GoToMeeting, Jitsi, KakaoTalk, LINE, Messenger, phone, Signal, Telegram, WhatsApp, Whereby) | Those apps | Source not recorded |
+| `apps/desktop-gpui/src/editor/icons/{Airtable,Asana,Atlassian,Calendly,Dropbox,Loom,Miro,Trello,Zoom}Logo.svg` | Those services | Simplified redraws from basic shapes in brand colours; source not recorded |
+| `apps/desktop-gpui/src/editor/icons/{Discord,Figma,Github,Google,Linear,Notion,Slack}Logo.svg` | Those services | Source not recorded |
 
 ## Test data
 
@@ -80,6 +143,8 @@ SOFTWARE.
 
 Some code in this repository was ported from another project. These are the records of what was
 ported, from where and on what terms. Each part also has a pointer file in [`licenses/`](licenses/).
+Each file that was ported or translated starts with `SPDX-License-Identifier: GPL-3.0-or-later`
+and a line saying it was modified for Takeaway in 2026, pointing here for its origin and copyright.
 
 ### Char meeting automation (chat notice, shared Accessibility helpers) (`crates/detect`)
 
@@ -90,7 +155,7 @@ ported, from where and on what terms. Each part also has a pointer file in [`lic
 | License   | GNU General Public License v3.0 or later (upstream `LICENSE`)                                                                 |
 | Copyright | "Char Copyright (C) 2023-present Fastrepl, Inc."                                                                              |
 | How used  | Source copied and modified (Anarlog crate versions, names, and exact-process targeting); see Files                            |
-| Status    | Used under GPL-3.0-or-later. GPL-3.0 section 13 allows combining it with the rest of Takeaway under AGPL-3.0-only. |
+| Status    | Used under GPL-3.0-or-later (text in `LICENSE-GPL-3.0`). GPL-3.0 section 13 allows combining it with the rest of Takeaway under AGPL-3.0-only. This code stays under GPL-3.0-or-later and is not covered by Jino Labs' commercial terms. |
 
 #### Files
 
@@ -98,12 +163,12 @@ ported, from where and on what terms. Each part also has a pointer file in [`lic
 | ------------------------------------------------ | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `src/meeting_automation/mod.rs`                  | `meeting_chat/mod.rs` (`MeetingApp`)                                       | Renamed `NativeMeetingApp`; adds `from_bundle_id`, `as_str`                                                                  |
 | `src/meeting_automation/matching.rs`             | `meeting_chat/matching.rs` (call window and markers)                       | Split out so the camera switch shares it                                                                                     |
-| `src/meeting_automation/macos/applications.rs`   | `common/macos/applications.rs`                                             | `lock_meeting_app`; `bundle_id_of` moved here; no enumeration of running copies; uses `anlg-overlay-kit`                      |
+| `src/meeting_automation/macos/applications.rs`   | `common/macos/applications.rs`                                             | `lock_meeting_app`; `bundle_id_of` moved here; no enumeration of running copies; uses `overlay-kit`                      |
 | `src/meeting_automation/macos/ax.rs`             | `common/macos/ax.rs`                                                       | Attribute names inlined (no `hypr-ax`); unused geometry helpers dropped                                                      |
 | `src/meeting_chat/mod.rs`                        | `meeting_chat/mod.rs`                                                      | Requires the confirmed pid (no scan of every running copy); `validate_notice`; `may_have_sent`                               |
 | `src/meeting_chat/matching.rs`                   | `meeting_chat/matching.rs` (chat input, open-chat control, draft)          | Unchanged rules and fixtures                                                                                                 |
 | `src/meeting_chat/send.rs`                       | `meeting_chat/send.rs`                                                     | `is_focused_at_front` split into `can_type`/`can_send`; adds a test that a cancel after Return cannot make it `Cancelled`     |
-| `src/meeting_chat/macos.rs`                      | `meeting_chat/macos.rs`                                                    | Exact pid only, re-checks the pid's bundle under the lock; uses `anlg-overlay-kit` input, pasteboard and main-thread helpers |
+| `src/meeting_chat/macos.rs`                      | `meeting_chat/macos.rs`                                                    | Exact pid only, re-checks the pid's bundle under the lock; uses `overlay-kit` input, pasteboard and main-thread helpers |
 
 The durable claim, cancellation registry and dispatch rules in `crates/detect/src/meeting_notice` and `crates/db-app/src/meeting_notice_ops.rs` follow the behavior of Char's `char/apps/desktop/src/main/reactions/meeting-chat-notice.ts`, `native-meeting/chat-notice-ledger.ts`, `native-meeting/chat-notice-host.ts` and `crates/desktop-napi/src/meeting_chat.rs`. They are rewritten in Rust for Anarlog's SQLite store and lifecycle, not copied.
 
@@ -113,11 +178,11 @@ The durable claim, cancellation registry and dispatch rules in `crates/detect/sr
 
 The upstream repository is `fastrepl/char` at `d4608723d8ac328ab91091803a08c4585a0dc244`. Char's copyright notice names Fastrepl, Inc. (2023–present) and specifies GPL-3.0-or-later. [Upstream source](https://github.com/fastrepl/char/blob/d4608723d8ac328ab91091803a08c4585a0dc244/char/apps/desktop/src/main/native-meeting/audio-timeline.ts) · [Upstream license](https://github.com/fastrepl/char/blob/d4608723d8ac328ab91091803a08c4585a0dc244/LICENSE)
 
-Used under GPL-3.0-or-later. GPL-3.0 section 13 allows combining it with the rest of Takeaway under AGPL-3.0-only.
+Used under GPL-3.0-or-later (text in `LICENSE-GPL-3.0`). GPL-3.0 section 13 allows combining it with the rest of Takeaway under AGPL-3.0-only. This code stays under GPL-3.0-or-later and is not covered by Jino Labs' commercial terms.
 
 ### Provenance: browser Meet bridge (`crates/transcription-core/src/browser_meeting`)
 
-Upstream: Char, Fastrepl, Inc. Frozen export of commit `d4608723d8ac328ab91091803a08c4585a0dc244`, which contains the reviewed Meet attachment head `12bf21bcbd3ceb763a9f3495b803135574037ec0`. The export's `LICENSE` is GPL-3.0-or-later. Used under GPL-3.0-or-later. GPL-3.0 section 13 allows combining it with the rest of Takeaway under AGPL-3.0-only.
+Upstream: Char, Fastrepl, Inc. Frozen export of commit `d4608723d8ac328ab91091803a08c4585a0dc244`, which contains the reviewed Meet attachment head `12bf21bcbd3ceb763a9f3495b803135574037ec0`. The export's `LICENSE` is GPL-3.0-or-later. Used under GPL-3.0-or-later (text in `LICENSE-GPL-3.0`). GPL-3.0 section 13 allows combining it with the rest of Takeaway under AGPL-3.0-only. This code stays under GPL-3.0-or-later and is not covered by Jino Labs' commercial terms.
 
 | Anarlog file | Char source | Use |
 | --- | --- | --- |
@@ -142,7 +207,7 @@ Ported from Char (Fastrepl, Inc.) commit `d4608723d8ac328ab91091803a08c4585a0dc2
   for this protocol). New: `CaptureCore/Wire.swift` and `LiveOutputTests.swift`.
 - Not ported: Char's speech, diarization (FluidAudio), playback mixdown, and manual speaker cues.
 
-Char's upstream source is distributed under GPL-3.0-or-later. Used under GPL-3.0-or-later. GPL-3.0 section 13 allows combining it with the rest of Takeaway under AGPL-3.0-only.
+Char's upstream source is distributed under GPL-3.0-or-later. Used under GPL-3.0-or-later (text in `LICENSE-GPL-3.0`). GPL-3.0 section 13 allows combining it with the rest of Takeaway under AGPL-3.0-only. This code stays under GPL-3.0-or-later and is not covered by Jino Labs' commercial terms.
 
 ### Meeting speaker naming (`crates/transcript/src/meeting_speakers.rs`)
 

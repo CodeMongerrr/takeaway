@@ -2,14 +2,17 @@
 name = "export-core"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+publish = false
 
 [dependencies]
 chrono = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-specta = { workspace = true, features = ["derive"] }
+takeaway-asset-download = { workspace = true }
 thiserror = { workspace = true }
 
+memmap2 = "0.9.10"
 pulldown-cmark = { version = "0.13.0", default-features = false }
 typst = "0.14.2"
-typst-assets = { version = "0.14.2", features = ["fonts"] }
+unicode-normalization = "0.1.25"
 typst-pdf = "0.14.2"

@@ -1,5 +1,9 @@
 {
   "updater": {
-    "endpoints": []
+    "active": true,
+    "check-clean:allow-start": "the public half of the production update signing key, not a secret",
+    "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgQkNBNkU0RDVCNkJEQTM4MApSV1NBbzcyMjFlU212SVRlcnk0NE8yZ0UrUEtVMmFpVGJzbWQyZ3pydXFmWkVXVFpZNkxsRFo4Ygo=",
+    "check-clean:allow-end": "",
+    "endpoints": ["https://takeaway-downloads.theconveniencestore.ai/latest.json"]
   }
 }

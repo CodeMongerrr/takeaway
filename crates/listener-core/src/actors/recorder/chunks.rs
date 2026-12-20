@@ -26,11 +26,14 @@ const BUFFER_FULL_ERROR: &str = "Audio buffer is full while storage is unavailab
 const DISK_FULL_ERROR: &str = "Disk is full: audio saving stopped";
 const UNSAVED_AUDIO_ERROR: &str = "Buffered audio could not be saved before recording stopped";
 const PERSISTENCE_STOPPED_ERROR: &str = "Audio persistence stopped unexpectedly";
+const RECOVERY_FULL_ERROR: &str =
+    "Audio recovery storage is full; unresolved audio has been preserved";
 const RECOVERY_DIR: &str = "audio-recovery";
 pub const DELETE_ON_STOP: &str = ".delete-audio-on-stop";
 
+/// A published chunk, or a `.gap` standing for audio only the main recording holds (see
+/// [`write_gap_audio`]).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct RecoveryAudioChunk {
     pub id: String,
     pub path: String,
@@ -224,6 +227,11 @@ impl TargetState {
 struct PendingChunk {
     state: TargetState,
     ready: Option<PathBuf>,
+    /// The bytes of the main recording this chunk covers, from when it opened to when it closed.
+    archive: (u64, u64),
+    /// Its audio was let go while the recovery folder was full, so it publishes as a gap that
+    /// recovery fills from the main recording.
+    dropped: bool,
 }
 
 /// Owns every audio file. Keeps encoded bytes in memory while storage is
@@ -238,6 +246,7 @@ struct Persister {
     chunks: VecDeque<PendingChunk>,
     healthy: bool,
     disk_space: DiskSpace,
+    recovery_full: bool,
     finishing: bool,
     last_check: Option<Instant>,
     last_write: Instant,
@@ -262,6 +271,7 @@ impl Persister {
             chunks: VecDeque::new(),
             healthy: true,
             disk_space: DiskSpace::Ample,
+            recovery_full: false,
             finishing: false,
             last_check: None,
             last_write: Instant::now() - WRITE_INTERVAL,
@@ -295,9 +305,12 @@ impl Persister {
             };
             match ops.recv_timeout(timeout) {
                 Ok(PersistOp::OpenChunk { partial }) => {
+                    let start = self.archive_len();
                     self.chunks.push_back(PendingChunk {
                         state: TargetState::new(partial, false),
                         ready: None,
+                        archive: (start, start),
+                        dropped: self.recovery_full && self.archive.is_some(),
                     });
                     self.pump(false);
                 }
@@ -306,6 +319,7 @@ impl Persister {
                     self.pump(false);
                 }
                 Ok(PersistOp::CloseChunk { ready }) => {
+                    let end = self.archive_len();
                     if let Some(chunk) = self
                         .chunks
                         .iter_mut()
@@ -313,6 +327,7 @@ impl Persister {
                         .find(|chunk| chunk.ready.is_none())
                     {
                         chunk.ready = Some(ready);
+                        chunk.archive.1 = end;
                     }
                     self.pump(true);
                 }
@@ -345,7 +360,11 @@ impl Persister {
 
     fn append(&mut self, target: Target, bytes: Vec<u8>) {
         let state = match target {
-            Target::Chunk => self.chunks.back_mut().map(|chunk| &mut chunk.state),
+            Target::Chunk => self
+                .chunks
+                .back_mut()
+                .filter(|chunk| !chunk.dropped)
+                .map(|chunk| &mut chunk.state),
             Target::Archive => self.archive.as_mut(),
         };
         let Some(state) = state else {
@@ -425,7 +444,7 @@ impl Persister {
     fn sync_barrier(&mut self) -> std::io::Result<()> {
         self.sync_archive()?;
         let sync = self.config.sync;
-        for chunk in &mut self.chunks {
+        for chunk in self.chunks.iter_mut().filter(|chunk| !chunk.dropped) {
             chunk.state.write_pending()?;
             chunk.state.sync(sync)?;
         }
@@ -433,18 +452,29 @@ impl Persister {
     }
 
     fn attempt(&mut self) -> std::io::Result<()> {
-        if let Err(error) = self.check() {
-            if let Some(archive) = &mut self.archive
-                && !archive.unsynced.is_empty()
-            {
-                archive.dirty = true;
+        match self.check() {
+            Ok(_) => {}
+            // The main recording holds every second, so chunk audio is let go instead of piling
+            // up in memory; each chunk becomes a gap recovery fills from the main recording.
+            Err(error) if is_recovery_full(&error) && self.archive.is_some() => {
+                self.drop_chunk_audio()?;
             }
-            for chunk in &mut self.chunks {
-                if !chunk.state.unsynced.is_empty() {
-                    chunk.state.dirty = true;
+            // Without a main recording ("Don't save") the chunks are the only copy, so they keep
+            // saving past the budget; the disk reserve still guards the disk.
+            Err(error) if is_recovery_full(&error) => {}
+            Err(error) => {
+                if let Some(archive) = &mut self.archive
+                    && !archive.unsynced.is_empty()
+                {
+                    archive.dirty = true;
                 }
+                for chunk in &mut self.chunks {
+                    if !chunk.state.unsynced.is_empty() {
+                        chunk.state.dirty = true;
+                    }
+                }
+                return Err(error);
             }
-            return Err(error);
         }
         if let Some(archive) = &mut self.archive {
             archive.write_pending()?;
@@ -471,9 +501,18 @@ impl Persister {
                 .last_check
                 .is_some_and(|checked| checked.elapsed() < STORAGE_CHECK_INTERVAL)
         {
-            return Ok(self.disk_space);
+            return if self.recovery_full {
+                Err(std::io::Error::other(RECOVERY_FULL_ERROR))
+            } else {
+                Ok(self.disk_space)
+            };
         }
-        let disk_space = (self.config.check)(&self.session_dir)?;
+        let checked = (self.config.check)(&self.session_dir);
+        self.recovery_full = checked.as_ref().is_err_and(is_recovery_full);
+        if self.recovery_full {
+            self.last_check = Some(Instant::now());
+        }
+        let disk_space = checked?;
         self.last_check = Some(Instant::now());
         if disk_space != self.disk_space {
             let event = match disk_space {
@@ -492,6 +531,12 @@ impl Persister {
         self.sync_archive()?;
         let sync = self.config.sync;
         let chunk = self.chunks.front_mut().expect("a chunk is ready");
+        if chunk.dropped {
+            let ready = chunk.ready.as_deref().expect("a chunk is ready");
+            write_gap(ready, chunk.archive, sync)?;
+            self.chunks.pop_front();
+            return Ok(());
+        }
         chunk.state.write_pending()?;
         chunk.state.sync(sync)?;
         let ready = chunk.ready.clone().expect("a chunk is ready");
@@ -502,6 +547,35 @@ impl Persister {
         self.buffered
             .fetch_sub(chunk.state.unsynced.len(), Ordering::Relaxed);
         self.chunks.pop_front();
+        Ok(())
+    }
+
+    /// Where the main recording ends once everything received is written, in bytes.
+    fn archive_len(&self) -> u64 {
+        self.archive.as_ref().map_or(0, |archive| {
+            let on_disk = if archive.file.is_some() {
+                archive.synced_len
+            } else {
+                std::fs::metadata(&archive.path).map_or(0, |meta| meta.len())
+            };
+            on_disk + archive.unsynced.len() as u64
+        })
+    }
+
+    fn drop_chunk_audio(&mut self) -> std::io::Result<()> {
+        for chunk in self.chunks.iter_mut().filter(|chunk| !chunk.dropped) {
+            chunk.state.file = None;
+            match std::fs::remove_file(&chunk.state.path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            self.buffered
+                .fetch_sub(chunk.state.unsynced.len(), Ordering::Relaxed);
+            chunk.state.unsynced = Vec::new();
+            chunk.state.written = 0;
+            chunk.state.dirty = false;
+            chunk.dropped = true;
+        }
         Ok(())
     }
 
@@ -819,9 +893,7 @@ fn check_storage(session_dir: &Path) -> std::io::Result<DiskSpace> {
 
 fn storage_budget(available: Option<u64>, used: u64) -> std::io::Result<DiskSpace> {
     if used >= RECOVERY_BUDGET_BYTES {
-        return Err(std::io::Error::other(
-            "Audio recovery storage is full; unresolved audio has been preserved",
-        ));
+        return Err(std::io::Error::other(RECOVERY_FULL_ERROR));
     }
     Ok(
         if available.is_some_and(|bytes| bytes < DISK_RESERVE_BYTES) {
@@ -830,6 +902,66 @@ fn storage_budget(available: Option<u64>, used: u64) -> std::io::Result<DiskSpac
             DiskSpace::Ample
         },
     )
+}
+
+fn is_recovery_full(error: &std::io::Error) -> bool {
+    error.to_string() == RECOVERY_FULL_ERROR
+}
+
+/// Publishes a chunk whose audio was let go as `<capture>-<start>-<end>-<start>.gap`, holding the
+/// byte range of the main recording that covers it. That range starts where the chunk began,
+/// without the chunk's overlap, so its start doubles as the audio start.
+fn write_gap(
+    ready: &Path,
+    (from, to): (u64, u64),
+    sync: fn(&File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let stem = ready
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| std::io::Error::other("Invalid recovery chunk"))?;
+    let [capture, start, end, _] = stem.split('-').collect::<Vec<_>>()[..] else {
+        return Err(std::io::Error::other("Invalid recovery chunk"));
+    };
+    let temporary = ready.with_extension("gap.tmp");
+    let mut file = File::create(&temporary)?;
+    file.write_all(format!("{from} {to}").as_bytes())?;
+    sync(&file)?;
+    std::fs::rename(
+        &temporary,
+        ready.with_file_name(format!("{capture}-{start}-{end}-{start}.gap")),
+    )
+}
+
+/// Copies the stretch of the main recording that a `.gap` recovery entry stands for to `target`,
+/// so it can be transcribed like any chunk. The recorder writes constant-bitrate MP3 frames, so the
+/// byte range is a playable file on its own.
+pub fn write_gap_audio(gap: &Path, target: &Path) -> std::io::Result<()> {
+    let invalid = || std::io::Error::other("Invalid recovery gap");
+    let range = std::fs::read_to_string(gap)?;
+    let (from, to) = range.split_once(' ').ok_or_else(invalid)?;
+    let (from, to) = (
+        from.parse::<u64>().map_err(|_| invalid())?,
+        to.parse::<u64>().map_err(|_| invalid())?,
+    );
+    let archive = gap
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(invalid)?
+        .join("audio.mp3");
+    let mut source = File::open(archive)?;
+    source.seek(SeekFrom::Start(from))?;
+    let mut output = File::create(target)?;
+    let copied = std::io::copy(
+        &mut std::io::Read::take(source, to.saturating_sub(from)),
+        &mut output,
+    )?;
+    if copied != to.saturating_sub(from) {
+        return Err(std::io::Error::other(
+            "The recording no longer holds this audio",
+        ));
+    }
+    output.sync_all()
 }
 
 pub fn list_recovery_chunks(session_dir: &Path) -> std::io::Result<Vec<RecoveryAudioChunk>> {
@@ -851,7 +983,7 @@ pub fn list_recovery_chunks_after(
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let id = entry.file_name().to_string_lossy().into_owned();
-        let Some(stem) = id.strip_suffix(".mp3") else {
+        let Some(stem) = id.strip_suffix(".mp3").or_else(|| id.strip_suffix(".gap")) else {
             continue;
         };
         let parts: Vec<_> = stem.split('-').collect();
@@ -892,10 +1024,10 @@ pub fn list_recovery_chunks_after(
 }
 
 pub fn acknowledge_recovery_chunk(session_dir: &Path, id: &str) -> std::io::Result<()> {
-    if !id.ends_with(".mp3")
+    if !(id.ends_with(".mp3") || id.ends_with(".gap"))
         || !id
             .bytes()
-            .all(|c| c.is_ascii_digit() || matches!(c, b'-' | b'.' | b'm' | b'p'))
+            .all(|c| c.is_ascii_digit() || matches!(c, b'-' | b'.' | b'm' | b'p' | b'g' | b'a'))
     {
         return Err(std::io::Error::other("Invalid recovery chunk"));
     }
@@ -1104,7 +1236,8 @@ pub(crate) fn recover_interrupted_captures_except(
                 let result = result.map(|_| ());
                 on_cleanup(&name, deleting, &result);
                 result
-            } else if uuid::Uuid::parse_str(&name).is_ok() {
+            } else if uuid::Uuid::parse_str(&name).is_ok() || dir.join(RECOVERY_DIR).is_dir() {
+                // Imported notes keep non-UUID ids; a recovery folder marks a session either way.
                 let result = recover_partial_chunks(&dir);
                 on_cleanup(&name, false, &result);
                 result
@@ -1416,6 +1549,83 @@ mod tests {
         assert!(hound::WavReader::open(wav).unwrap().duration() >= SAMPLE_RATE * 149);
     }
 
+    fn check_recovery_full(_: &Path) -> std::io::Result<DiskSpace> {
+        storage_budget(None, RECOVERY_BUDGET_BYTES)
+    }
+
+    #[test]
+    fn full_recovery_budget_records_gaps_and_keeps_saving_the_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config();
+        config.check = check_recovery_full;
+        let mut sink = ChunkedSink::new(dir.path(), 123, 0, true, false, config).unwrap();
+        let samples = vec![0.1; SAMPLE_RATE as usize];
+        for _ in 0..130 {
+            sink.write(&samples, &samples).unwrap();
+        }
+        sink.barrier().unwrap();
+        assert_eq!(
+            sink.buffered.load(Ordering::Relaxed),
+            0,
+            "no chunk audio waits in memory"
+        );
+        sink.finish().unwrap();
+
+        let gaps = list_recovery_chunks(dir.path()).unwrap();
+        let spans: Vec<_> = gaps
+            .iter()
+            .map(|gap| (gap.start_ms, gap.end_ms, gap.audio_start_ms))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (0, 60_000, 0),
+                (60_000, 120_000, 60_000),
+                (120_000, 130_000, 120_000)
+            ]
+        );
+        assert!(gaps.iter().all(|gap| gap.id.ends_with(".gap")));
+        let files: Vec<_> = std::fs::read_dir(dir.path().join(RECOVERY_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            files.len(),
+            3,
+            "no chunk audio or temporary files are left: {files:?}"
+        );
+
+        // A gap's stretch of the main recording plays as the minute it stands for.
+        let audio = dir.path().join("gap.mp3");
+        write_gap_audio(Path::new(&gaps[1].path), &audio).unwrap();
+        let wav = dir.path().join("gap.wav");
+        takeaway_mp3::decode_to_wav(&audio, &wav).unwrap();
+        let samples = hound::WavReader::open(wav).unwrap().duration();
+        assert!((SAMPLE_RATE * 59..=SAMPLE_RATE * 61).contains(&samples));
+
+        let wav = dir.path().join("archive.wav");
+        takeaway_mp3::decode_to_wav(&dir.path().join("audio.mp3"), &wav).unwrap();
+        assert!(hound::WavReader::open(wav).unwrap().duration() >= SAMPLE_RATE * 129);
+        acknowledge_recovery_chunk(dir.path(), &gaps[0].id).unwrap();
+        assert_eq!(list_recovery_chunks(dir.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn full_recovery_budget_keeps_saving_chunks_without_a_main_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config();
+        config.check = check_recovery_full;
+        let mut sink = ChunkedSink::new(dir.path(), 123, 0, false, false, config).unwrap();
+        let samples = vec![0.1; SAMPLE_RATE as usize];
+        for _ in 0..70 {
+            sink.write(&samples, &samples).unwrap();
+        }
+        sink.finish().unwrap();
+        let chunks = list_recovery_chunks(dir.path()).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().all(|chunk| chunk.id.ends_with(".mp3")));
+    }
+
     #[test]
     fn buffer_overflow_fails_the_writer_and_finish_reports_unsaved_audio() {
         let dir = tempfile::tempdir().unwrap();
@@ -1568,8 +1778,15 @@ mod tests {
 
     #[test]
     fn startup_recovers_a_playable_partial_chunk_with_its_overlap_offset() {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        for name in [uuid.as_str(), "Clients/meeting-import:abc"] {
+            recovers_a_partial_chunk(name);
+        }
+    }
+
+    fn recovers_a_partial_chunk(name: &str) {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join(uuid::Uuid::new_v4().to_string());
+        let dir = root.path().join(name);
         let mut sink = new_sink(&dir, 123, 0, true).unwrap();
         let samples = vec![0.1; SAMPLE_RATE as usize];
         for _ in 0..70 {

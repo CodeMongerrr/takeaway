@@ -1,4 +1,3 @@
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -15,39 +14,25 @@ use speech_client::{
 use speech_interface::batch::{Alternatives, Channel, Response, Results};
 use tracing::Instrument;
 
-use super::super::upload::{audio_duration, segment_plan, split_batch_upload};
+use super::super::upload::{PAUSE_CUT, audio_duration, segment_plan, split_batch_upload};
 use super::super::{
     BatchParams, BatchRunMode, BatchRunOutput, format_user_friendly_error, log_batch_failure,
     session_span,
 };
+use super::hosted;
 use crate::BatchRuntime;
 
-pub(super) const DIRECT_BATCH_TIMEOUT_FLOOR: Duration = Duration::from_secs(15 * 60);
+/// Past the hosted API's own least wait for Soniox (15 minutes) plus an upload, so the app doesn't
+/// give up on a piece the server is about to answer and send it again.
+pub(super) const DIRECT_BATCH_TIMEOUT_FLOOR: Duration = Duration::from_secs(20 * 60);
 pub(super) const DIRECT_BATCH_TIMEOUT_CEILING: Duration = Duration::from_secs(6 * 60 * 60);
 const DIRECT_BATCH_TIMEOUT_BUFFER: Duration = Duration::from_secs(5 * 60);
 const DIRECT_BATCH_AUDIO_DURATION_MULTIPLIER: u32 = 2;
-const TAKEAWAY_PROXY_MAX_AUDIO_BYTES: u64 = 512 * 1024 * 1024;
 // Provider quotas are mostly per-minute windows. Segmented uploads fire several
 // requests back to back, so a 429 usually clears within the next minute.
 const RATE_LIMIT_MAX_RETRIES: u32 = 3;
 pub(super) const RATE_LIMIT_BASE_DELAY: Duration = Duration::from_secs(15);
 pub(super) const RATE_LIMIT_MAX_DELAY: Duration = Duration::from_secs(90);
-
-pub(super) enum PreparedBatchUpload {
-    Original(PathBuf),
-    Compressed {
-        _temp_dir: tempfile::TempDir,
-        path: PathBuf,
-    },
-}
-
-impl PreparedBatchUpload {
-    pub(super) fn path(&self) -> &Path {
-        match self {
-            Self::Original(path) | Self::Compressed { path, .. } => path,
-        }
-    }
-}
 
 /// Marks a response whose channels were transcribed one upload at a time, so
 /// unlabeled channels get the same on-device diarization as local providers.
@@ -94,9 +79,6 @@ pub(in crate::batch) async fn run_direct_batch_for_adapter_kind(
     params: BatchParams,
     listen_params: speech_interface::ListenParams,
 ) -> crate::Result<BatchRunOutput> {
-    if adapter_kind == AdapterKind::Takeaway {
-        return run_takeaway_batch(params, listen_params).await;
-    }
     if adapter_kind == AdapterKind::GoogleCloud {
         return super::google_cloud::run(params, listen_params).await;
     }
@@ -137,109 +119,6 @@ pub(in crate::batch) async fn run_direct_batch_for_adapter_kind(
     }, unsupported: [DashScope, Nari, Inworld, Gradium, Modulate, Alebex, Nvidia])
 }
 
-async fn run_takeaway_batch(
-    mut params: BatchParams,
-    listen_params: speech_interface::ListenParams,
-) -> crate::Result<BatchRunOutput> {
-    let upload =
-        prepare_takeaway_batch_upload(&params.file_path, TAKEAWAY_PROXY_MAX_AUDIO_BYTES).await?;
-    params.file_path = upload.path().to_string_lossy().into_owned();
-    run_direct_batch::<TakeawayAdapter>(
-        &AdapterKind::Takeaway.to_string(),
-        params,
-        listen_params,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn prepare_takeaway_batch_upload(
-    file_path: &str,
-    max_bytes: u64,
-) -> crate::Result<PreparedBatchUpload> {
-    let source_path = PathBuf::from(file_path);
-    let source_size = tokio::fs::metadata(&source_path).await?.len();
-    if source_size <= max_bytes {
-        return Ok(PreparedBatchUpload::Original(source_path));
-    }
-
-    let is_wav = source_path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
-    if !is_wav {
-        return Err(crate::BatchFailure::DirectRequestFailed {
-            provider: AdapterKind::Takeaway.to_string(),
-            message:
-                "This recording is too large for cloud transcription. Convert it to MP3 and try again."
-                    .to_string(),
-        }
-        .into());
-    }
-
-    let temp_dir =
-        super::super::upload::temporary_audio_directory(file_path).map_err(|_error| {
-            tracing::error!(
-                error.type = "temp_dir_create_failed",
-                "large_batch_audio_temp_dir_failed"
-            );
-            crate::BatchFailure::DirectRequestFailed {
-                provider: AdapterKind::Takeaway.to_string(),
-                message: "Takeaway couldn't prepare this large recording for transcription."
-                    .to_string(),
-            }
-        })?;
-    let encoded_path = temp_dir.path().join("audio.mp3");
-    let encode_source = source_path.clone();
-    let encode_target = encoded_path.clone();
-    tokio::task::spawn_blocking(move || takeaway_mp3::encode_wav(&encode_source, &encode_target))
-        .await
-        .map_err(|_error| {
-            tracing::error!(
-                error.type = "local_task_join_failed",
-                "large_batch_audio_encode_task_failed"
-            );
-            crate::BatchFailure::DirectRequestFailed {
-                provider: AdapterKind::Takeaway.to_string(),
-                message: "Takeaway couldn't prepare this large recording for transcription."
-                    .to_string(),
-            }
-        })?
-        .map_err(|_error| {
-            tracing::error!(
-                error.type = "audio_encode_failed",
-                "large_batch_audio_encode_failed"
-            );
-            crate::BatchFailure::DirectRequestFailed {
-                provider: AdapterKind::Takeaway.to_string(),
-                message: "Takeaway couldn't prepare this large recording for transcription."
-                    .to_string(),
-            }
-        })?;
-
-    let encoded_size = tokio::fs::metadata(&encoded_path).await?.len();
-    if encoded_size > max_bytes {
-        return Err(crate::BatchFailure::DirectRequestFailed {
-            provider: AdapterKind::Takeaway.to_string(),
-            message:
-                "This recording is too large for cloud transcription. Split it into smaller files and try again."
-                    .to_string(),
-        }
-        .into());
-    }
-
-    tracing::info!(
-        source_size,
-        encoded_size,
-        "large_batch_audio_compressed_for_upload"
-    );
-
-    Ok(PreparedBatchUpload::Compressed {
-        _temp_dir: temp_dir,
-        path: encoded_path,
-    })
-}
-
 pub(super) async fn run_direct_batch<A: BatchSttAdapter>(
     provider: &str,
     params: BatchParams,
@@ -249,7 +128,14 @@ pub(super) async fn run_direct_batch<A: BatchSttAdapter>(
     let audio_duration = audio_duration(&params.file_path);
     let timeout = direct_batch_timeout_for_audio(audio_duration);
 
-    match segment_plan(&params.file_path, audio_duration, limit) {
+    let plan = segment_plan(&params.file_path, audio_duration, limit)
+        .or_else(|| hosted::segments::<A>(&params.file_path, limit))
+        .or_else(|| {
+            // A recording with pauses in it goes up as pieces with the pauses left out.
+            (A::HOSTED && params.trim_pauses)
+                .then(|| limit.map_or(hosted::FALLBACK_PIECE, |limit| limit.max_duration))
+        });
+    match plan {
         Some(segment_duration) => {
             run_segmented_batch::<A>(provider, params, listen_params, segment_duration, timeout)
                 .await
@@ -395,20 +281,38 @@ pub(super) fn merge_channel_responses(responses: Vec<Response>) -> Response {
     }
 }
 
-async fn run_segmented_batch<A: BatchSttAdapter>(
+pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
     provider: &str,
     params: BatchParams,
     mut listen_params: speech_interface::ListenParams,
     segment_duration: Duration,
     timeout: Duration,
 ) -> crate::Result<BatchRunOutput> {
-    let segments = split_batch_upload(&params.file_path, segment_duration, provider).await?;
+    // Paused time is nobody's to pay for: hosted pieces leave it out.
+    let cut = (A::HOSTED && params.trim_pauses).then_some(PAUSE_CUT);
+    let segments = split_batch_upload(&params.file_path, segment_duration, cut, provider).await?;
     listen_params.channels = 1;
 
+    let kept = hosted::Kept::for_recording::<A>(&params.file_path);
     let mut responses = Vec::with_capacity(segments.paths().len());
     for path in segments.paths() {
         let mut segment_params = params.clone();
         segment_params.file_path = path.to_string_lossy().into_owned();
+        let name = match &kept {
+            Some(_) => hosted::name::<A>(&params.session_id, &segment_params.file_path).await,
+            None => None,
+        };
+        if let (Some(kept), Some(name)) = (&kept, &name)
+            && let Some(response) = kept.get(name)
+        {
+            responses.push(response);
+            continue;
+        }
+        // A long recording outlives one token: each segment sent goes with a fresh one. A kept
+        // segment, sent nowhere, needs none.
+        if let Some(token) = hosted::fresh_token::<A>().await {
+            segment_params.api_key = token;
+        }
 
         let output = run_direct_batch_with_timeout::<A>(
             provider,
@@ -417,13 +321,19 @@ async fn run_segmented_batch<A: BatchSttAdapter>(
             timeout,
         )
         .await?;
+        if let (Some(kept), Some(name)) = (&kept, &name) {
+            kept.put(name, &output.response);
+        }
         responses.push(output.response);
+    }
+    if let Some(kept) = kept {
+        kept.clear();
     }
 
     Ok(BatchRunOutput {
         session_id: params.session_id,
         mode: BatchRunMode::Direct,
-        response: merge_segment_responses(responses, segment_duration),
+        response: merge_segment_responses_at(responses, segments.starts()),
     })
 }
 
@@ -432,6 +342,14 @@ pub(super) fn merge_segment_responses(
     responses: Vec<Response>,
     segment_duration: Duration,
 ) -> Response {
+    let starts: Vec<f64> = (0..responses.len())
+        .map(|index| segment_duration.as_secs_f64() * index as f64)
+        .collect();
+    merge_segment_responses_at(responses, &starts)
+}
+
+/// Like `merge_segment_responses`, with each piece's own start in the recording.
+pub(super) fn merge_segment_responses_at(responses: Vec<Response>, starts: &[f64]) -> Response {
     let mut metadata = serde_json::Value::Null;
     let mut speaker_labels = Vec::new();
     let mut speaker_segments = Vec::new();
@@ -440,7 +358,7 @@ pub(super) fn merge_segment_responses(
     let mut words = Vec::new();
 
     for (index, response) in responses.into_iter().enumerate() {
-        let offset = segment_duration.as_secs_f64() * index as f64;
+        let offset = starts.get(index).copied().unwrap_or_default();
         let segment_speaker_labels = response
             .metadata
             .get("speaker_labels")
@@ -543,12 +461,17 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
     let span = session_span(&params.session_id);
 
     async {
-        let client = speech_client::BatchClient::<A>::builder()
+        let mut client = speech_client::BatchClient::<A>::builder()
             .api_base(params.base_url.clone())
             .api_key(params.api_key.clone())
-            .params(listen_params)
-            .extra_header("x-device-fingerprint", takeaway_host::fingerprint())
-            .build();
+            .params(listen_params);
+        if let Some(name) = hosted::name::<A>(&params.session_id, &params.file_path).await {
+            client = client.extra_header(hosted::NAME_HEADER, name);
+            if hosted::retranscribing() {
+                client = client.extra_header(hosted::RETRANSCRIBE_HEADER, "1");
+            }
+        }
+        let client = client.build();
 
         tracing::debug!("transcribing file");
         let response = match tokio::time::timeout(
@@ -560,11 +483,15 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
             Ok(Ok(response)) => response,
             Ok(Err(err)) => {
                 let raw_error = format!("{err:?}");
-                let message = format_user_friendly_error(&raw_error);
+                let kind = err.transcription_kind();
+                let message = hosted::message::<A>(kind)
+                    .map(String::from)
+                    .unwrap_or_else(|| format_user_friendly_error(&raw_error));
                 log_batch_failure("direct_batch_transcription", &raw_error);
-                return Err(crate::BatchFailure::DirectRequestFailed {
+                return Err(crate::BatchFailure::Rejected {
                     provider: provider.to_string(),
                     message,
+                    kind,
                 }
                 .into());
             }

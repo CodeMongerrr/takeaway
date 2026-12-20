@@ -16,9 +16,39 @@ use super::mutations::failure;
 
 const UPCOMING_WINDOW_MS: i64 = 5 * 60 * 1000;
 
+/// An event is a meeting with a call link or someone besides you: `participants_json` holds
+/// the organizer and the other attendees.
+macro_rules! is_meeting {
+    ($e:literal) => {
+        concat!(
+            "(",
+            $e,
+            ".meeting_link <> ''
+            OR (json_valid(",
+            $e,
+            ".participants_json) AND json_array_length(",
+            $e,
+            ".participants_json) >= 2))"
+        )
+    };
+}
+pub(super) use is_meeting;
+
+/// With `calendar_meetings_only` on (the default), only meetings.
+macro_rules! meetings_only {
+    ($e:literal) => {
+        concat!(
+            "(COALESCE((SELECT value_json FROM app_settings WHERE id = 'calendar_meetings_only'),'true') <> 'true'
+            OR ", is_meeting!($e), ")"
+        )
+    };
+}
+pub(super) use meetings_only;
+
 macro_rules! event_filter {
     () => {
-        "e.deleted_at IS NULL
+        concat!("e.deleted_at IS NULL
+        AND ", meetings_only!("e"), "
         AND COALESCE(CASE WHEN json_valid(e.attendance_json) THEN json_extract(e.attendance_json,'$.self_status') END,'')
             NOT IN ('pending','tentative','declined')
         AND NOT EXISTS(
@@ -27,30 +57,53 @@ macro_rules! event_filter {
             WHERE e.tracking_id_event <> '' AND ignored.type = 'object' AND (
                 (a.id = 'ignored_events' AND json_extract(ignored.value,'$.tracking_id') = e.tracking_id_event)
                 OR (a.id = 'ignored_recurring_series' AND e.recurrence_series_id <> ''
-                    AND json_extract(ignored.value,'$.id') = e.recurrence_series_id)))"
+                    AND json_extract(ignored.value,'$.id') = e.recurrence_series_id)))")
     };
 }
 
-/// Events the timeline can show: not over yet and starting before the day after tomorrow in
-/// any timezone. Events that already have a note are shown through that note instead.
+/// Events Home's Coming up can show: not over yet and starting within a week, including those
+/// that already have a note (opening one opens its note).
 const EVENT_QUERY: &str = concat!(
     "SELECT e.id, substr(e.title,1,4096) AS title, e.started_at, e.ended_at, e.is_all_day,
         e.tracking_id_event AS tracking, e.recurrence_series_id AS series
     FROM events e WHERE ",
     event_filter!(),
-    " AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.deleted_at IS NULL AND (s.event_id = e.id
-        OR (e.tracking_id_event <> '' AND s.event_json <> ''
-            AND CASE WHEN json_valid(s.event_json) THEN json_extract(s.event_json,'$.tracking_id') END = e.tracking_id_event)))
-    AND julianday(COALESCE(NULLIF(e.ended_at,''), e.started_at)) > julianday('now','-1 day')
-    AND julianday(e.started_at) < julianday('now','+3 days')
-    ORDER BY e.started_at, e.id LIMIT 200"
+    " AND julianday(COALESCE(NULLIF(e.ended_at,''), e.started_at)) > julianday('now','-1 day')
+    AND julianday(e.started_at) < julianday('now','+7 days')
+    ORDER BY julianday(e.started_at), e.id LIMIT 200"
 );
 
 const LATER_QUERY: &str = concat!(
     "SELECT EXISTS(SELECT 1 FROM events e WHERE ",
     event_filter!(),
-    " AND julianday(e.started_at) >= julianday('now','+3 days')) AS later"
+    " AND julianday(e.started_at) >= julianday('now','+7 days')) AS later"
 );
+
+/// Timed meetings running now or starting within five minutes.
+const CURRENT_QUERY: &str = concat!(
+    "SELECT e.id FROM events e WHERE ",
+    event_filter!(),
+    " AND e.is_all_day = 0
+    AND julianday(e.started_at) <= julianday('now','+5 minutes')
+    AND julianday(COALESCE(NULLIF(e.ended_at,''), e.started_at)) > julianday('now')
+    LIMIT 2"
+);
+
+/// The one meeting happening now, for a recording started without picking it. Two overlapping
+/// meetings give `None` rather than a guess.
+pub fn current_meeting(runtime: &RuntimeHandle) -> Result<Reply<Option<Arc<str>>>> {
+    runtime.read(CancellationToken::new(), |services| async move {
+        let rows = services
+            .executor
+            .execute(CURRENT_QUERY.into(), vec![])
+            .await
+            .map_err(failure)?;
+        Ok(match rows.as_slice() {
+            [row] => row["id"].as_str().map(Arc::from),
+            _ => None,
+        })
+    })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineEvent {
@@ -97,7 +150,7 @@ pub fn load_events(
     })
 }
 
-/// Fires whenever events, notes linked to them or ignored-event settings change.
+/// Fires whenever events or the settings that filter them change.
 pub fn watch_events(runtime: &RuntimeHandle) -> Result<Reply<QueryWatch>> {
     runtime.watch_query(EVENT_QUERY.into(), vec![])
 }
@@ -206,13 +259,41 @@ fn bucket_for_locale(
             let text = crate::i18n::t_resolved_for(locale, "Tomorrow");
             (text.text.to_owned(), text.locale)
         }
-        -6..=-2 => {
-            let abs_days = (-days).to_string();
-            crate::i18n::tf_resolved_for(
-                locale,
-                "{absDays} days ago",
-                &[("absDays", abs_days.as_str())],
-            )
+        // Past notes fall into a few calm groups, the way mail and notes apps do it.
+        -7..=-2 => {
+            let text = crate::i18n::t_resolved_for(locale, "Previous 7 days");
+            // A group of several days, so each note shows its date.
+            return (
+                text.text.to_owned(),
+                text.locale,
+                Precision::Date,
+                false,
+                false,
+            );
+        }
+        -30..=-8 => {
+            let text = crate::i18n::t_resolved_for(locale, "Previous 30 days");
+            return (
+                text.text.to_owned(),
+                text.locale,
+                Precision::Date,
+                false,
+                false,
+            );
+        }
+        i64::MIN..=-31 => {
+            let label = if date.year() == today.year() {
+                date.format("%B").to_string()
+            } else {
+                date.format("%B %Y").to_string()
+            };
+            return (
+                label,
+                crate::i18n::SOURCE_LOCALE,
+                Precision::Date,
+                false,
+                false,
+            );
         }
         2..=6 => {
             let abs_days = days.to_string();
@@ -222,7 +303,7 @@ fn bucket_for_locale(
                 &[("absDays", abs_days.as_str())],
             )
         }
-        -27..=27 => {
+        7..=27 => {
             let weeks = (days.unsigned_abs() + 3) / 7;
             let weeks_str = weeks.to_string();
             let (label, resolved_locale) = match (days < 0, weeks) {
@@ -341,8 +422,6 @@ pub struct Item {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
-    /// Room for the "Open calendar" chip above the first bucket.
-    TopSpacer,
     Heading {
         label: Arc<str>,
         /// Resolved BCP 47 locale for translated headings (`None` for user-named folders).
@@ -678,9 +757,6 @@ pub fn build_for_locale(
     }
 
     let mut rows = Vec::new();
-    if later {
-        rows.push(Row::TopSpacer);
-    }
     let today_bucket = buckets.iter().position(|bucket| bucket.is_today);
     let mut today_heading = None;
     let fallback = (date_grouping && today_bucket.is_none())
@@ -732,6 +808,15 @@ pub fn build_for_locale(
         });
     }
 
+    // The line marks now between meetings; at either end of the list it marks nothing.
+    let item = |row: &Row| matches!(row, Row::Item { .. });
+    if let Some(at) = rows.iter().position(|row| matches!(row, Row::Now { .. }))
+        && !(rows[..at].iter().any(item) && rows[at + 1..].iter().any(item))
+    {
+        rows.remove(at);
+        today_heading =
+            today_heading.map(|heading| if heading > at { heading - 1 } else { heading });
+    }
     let upcoming = upcoming(&items, now, locale, |item| match item.source {
         Source::Event(index) => events.events[index].all_day,
         Source::Session(_) => false,
@@ -924,6 +1009,7 @@ mod tests {
             event_end: "".into(),
             has_event: false,
             has_content: false,
+            participants: "".into(),
         }
     }
 
@@ -948,7 +1034,6 @@ mod tests {
             .rows
             .iter()
             .map(|row| match row {
-                Row::TopSpacer => "spacer".into(),
                 Row::Heading { label, .. } => format!("# {label}"),
                 Row::Now { .. } => "now".into(),
                 Row::Item { item, indicator } => {
@@ -989,14 +1074,13 @@ mod tests {
         assert_eq!(
             labels(&timeline, &sessions, &events),
             [
-                "spacer",
                 "# Tomorrow",
                 "Standup",
                 "# Today",
                 "Review",
                 "now",
                 "Morning notes",
-                "# a week ago",
+                "# Previous 7 days",
                 "Last week"
             ]
         );
@@ -1113,18 +1197,17 @@ mod tests {
         assert_eq!(
             labels(&timeline, &sessions, &events),
             [
-                "spacer",
                 "# Tomorrow",
                 "Standup",
                 "now",
                 "# Yesterday",
                 "Yesterday note",
-                "# 4 days ago",
+                "# Previous 7 days",
                 "Older"
             ]
         );
         assert_eq!(
-            timeline.rows[3],
+            timeline.rows[2],
             Row::Now {
                 above: 12.,
                 below: 12.
@@ -1136,9 +1219,9 @@ mod tests {
                 .sticky(row)
                 .map(|(index, label, end)| (index, label.to_string(), end))
         };
-        assert_eq!(sticky(2), Some((1, "Tomorrow".into(), Some(3))));
-        assert_eq!(sticky(3), None);
-        assert_eq!(sticky(5), Some((4, "Yesterday".into(), Some(6))));
+        assert_eq!(sticky(1), Some((0, "Tomorrow".into(), Some(2))));
+        assert_eq!(sticky(2), None);
+        assert_eq!(sticky(4), Some((3, "Yesterday".into(), Some(5))));
 
         let past_only = build(
             &sessions[1..],
@@ -1147,13 +1230,8 @@ mod tests {
             now,
             UTC,
         );
-        assert_eq!(
-            past_only.rows[0],
-            Row::Now {
-                above: 24.,
-                below: 12.
-            }
-        );
+        // With nothing after now, the line would sit above every note and mark nothing.
+        assert_eq!(past_only.now_row(), None);
         assert!(!past_only.later);
     }
 
@@ -1252,7 +1330,7 @@ mod tests {
         for (date, twelve_hour, twenty_four_hour) in [
             ("2026-01-15T00:05:00Z", "12:05 AM", "00:05"),
             ("2026-01-15T12:05:00Z", "12:05 PM", "12:05"),
-            ("2026-01-09T23:59:00Z", "11:59 PM", "23:59"),
+            ("2026-01-09T23:59:00Z", "Jan 9, 11:59 PM", "Jan 9, 23:59"),
             ("2026-01-08T13:02:00Z", "Jan 8, 1:02 PM", "Jan 8, 13:02"),
             ("2026-01-21T13:02:00Z", "1:02 PM", "13:02"),
             ("2026-01-22T13:02:00Z", "Jan 22, 1:02 PM", "Jan 22, 13:02"),
@@ -1274,7 +1352,10 @@ mod tests {
         let date = |value: &str| local_time(at(value), zone);
         let previous_year = date("2026-01-01T00:30:00Z");
         let today = date("2026-01-08T00:00:00Z").date_naive();
-        assert_eq!(bucket(previous_year.date_naive(), today).0, "a week ago");
+        assert_eq!(
+            bucket(previous_year.date_naive(), today).0,
+            "Previous 7 days"
+        );
         assert_eq!(time(previous_year, today, false), "Dec 31, 2025, 4:30 PM");
 
         let before = date("2026-03-08T09:59:00Z");
@@ -1299,10 +1380,12 @@ mod tests {
             (0, "Today"),
             (-1, "Yesterday"),
             (1, "Tomorrow"),
-            (-6, "6 days ago"),
-            (-7, "a week ago"),
-            (-11, "2 weeks ago"),
-            (-28, "a month ago"),
+            (-6, "Previous 7 days"),
+            (-7, "Previous 7 days"),
+            (-11, "Previous 30 days"),
+            (-28, "Previous 30 days"),
+            (-60, "July"),
+            (-300, "November 2025"),
             (14, "in 2 weeks"),
         ] {
             assert_eq!(bucket(today + chrono::Duration::days(days), today).0, label);
@@ -1345,7 +1428,7 @@ mod tests {
                     "Review",
                     "now",
                     "Morning notes",
-                    "# a week ago",
+                    "# Previous 7 days",
                     "Last week",
                 ]
             );
@@ -1375,7 +1458,7 @@ mod tests {
                     expected_tomorrow,
                     "Standup",
                     "now",
-                    "# a week ago",
+                    "# Previous 7 days",
                     "Last week"
                 ]
             );

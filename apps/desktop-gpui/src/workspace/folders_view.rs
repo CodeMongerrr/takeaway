@@ -695,11 +695,14 @@ impl FoldersView {
                                     }),
                             )
                             .child(
+                                // The page title, in the serif headline like every page.
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_family(crate::ui::theme::serif_font(cx))
+                                    .font_weight(crate::ui::theme::SERIF_WEIGHT)
+                                    .text_size(px(22.))
+                                    .line_height(px(28.))
                                     .when(self.busy, |view| view.opacity(0.5))
                                     .on_key_down(cx.listener(
                                         |this, event: &KeyDownEvent, window, cx| {
@@ -737,7 +740,7 @@ impl FoldersView {
                                 .when(self.actions_open, |button| {
                                     button.child(dropdown(
                                         Anchor::TopRight,
-                                        floating_menu(128., colors).child(
+                                        floating_menu(128.).child(
                                             floating_menu_body(colors).child(
                                                 menu_item(
                                                     "delete-folder",
@@ -802,7 +805,7 @@ impl FoldersView {
                                             .border_color(if instructions_focused {
                                                 colors.ring
                                             } else {
-                                                colors.border.opacity(0.6)
+                                                colors.border
                                             })
                                             .text_sm()
                                             .when(instructions_focused, |view| {
@@ -1055,12 +1058,20 @@ impl Render for FoldersView {
                 .flex()
                 .items_center()
                 .justify_center()
+                .flex_col()
+                .gap_4()
                 .text_sm()
                 .text_color(colors.muted_foreground)
-                .child(crate::i18n::t(
-                    "No folders yet. Create one to group notes and materials.",
-                    cx,
-                ))
+                .child(crate::i18n::t("Group notes and materials in folders.", cx))
+                .child(
+                    super::resource_list::dialog_button(
+                        "folders-empty-new",
+                        "New folder",
+                        false,
+                        colors,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_create(window, cx))),
+                )
                 .into_any_element(),
         };
         div()

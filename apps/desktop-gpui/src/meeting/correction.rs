@@ -1,6 +1,6 @@
 //! The `apply_session_correction` and `move_meeting_contents` tools.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, future::Future};
 
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle};
 use serde_json::{Value, json};
@@ -284,6 +284,16 @@ fn text(row: &Value, key: &str) -> String {
     row[key].as_str().unwrap_or_default().to_owned()
 }
 
+/// The terms the approved text shows. The review card shows only that text, so a term outside
+/// it would reach every later transcription unseen.
+fn shown_terms(terms: Vec<String>, new_text: &str) -> Vec<String> {
+    let shown = new_text.to_lowercase();
+    terms
+        .into_iter()
+        .filter(|term| !term.trim().is_empty() && shown.contains(&term.trim().to_lowercase()))
+        .collect()
+}
+
 /// Adds new dictionary terms to the stored preference, returning the ones added.
 async fn save_terms(runtime: &RuntimeHandle, terms: Vec<String>) -> Result<Vec<String>> {
     const KEY: &str = "personalization_dictionary_terms";
@@ -322,7 +332,30 @@ async fn save_terms(runtime: &RuntimeHandle, terms: Vec<String>) -> Result<Vec<S
     Ok(added)
 }
 
-pub async fn apply(runtime: &RuntimeHandle, request: Request) -> Result<Value> {
+pub(crate) fn declined(mut value: Value) -> Value {
+    value["status"] = json!("declined");
+    value["message"] = json!("Declined by user. Nothing was changed.");
+    value
+}
+
+fn stale(mut value: Value) -> Value {
+    value["status"] = json!("stale");
+    value["message"] = json!(
+        "The meetings changed while waiting for approval. Nothing was moved. Read them again and retry."
+    );
+    value
+}
+
+/// Finds the matches, asks `confirm(session, title, old, new)`, then commits.
+pub async fn apply<Confirm, Decision>(
+    runtime: &RuntimeHandle,
+    request: Request,
+    confirm: Confirm,
+) -> Result<Value>
+where
+    Confirm: FnOnce(String, String, String, String) -> Decision,
+    Decision: Future<Output = Result<bool>>,
+{
     let Some(session) = request.session else {
         return Ok(
             json!({"status": "error", "message": "No active session selected. Provide sessionId explicitly when calling apply_session_correction."}),
@@ -342,8 +375,8 @@ pub async fn apply(runtime: &RuntimeHandle, request: Request) -> Result<Value> {
     });
     let title_row = rows(
         runtime,
-        "SELECT title FROM sessions WHERE id = ? AND deleted_at IS NULL",
-        vec![json!(session)],
+        "SELECT title FROM sessions WHERE id = ? AND deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?)))",
+        vec![json!(session), super::access::param()],
     )
     .await?;
     let Some(title_row) = title_row.first() else {
@@ -456,6 +489,10 @@ pub async fn apply(runtime: &RuntimeHandle, request: Request) -> Result<Value> {
         }));
     }
 
+    if !confirm(session.clone(), title.clone(), old.clone(), new.clone()).await? {
+        return Ok(declined(json!({"sessionId": session})));
+    }
+
     let write_session = session.clone();
     let next_title = title_change.as_ref().map(|(next, _)| next.clone());
     let committed = runtime
@@ -536,7 +573,8 @@ pub async fn apply(runtime: &RuntimeHandle, request: Request) -> Result<Value> {
         }));
     }
 
-    let (added, dictionary_failed) = match save_terms(runtime, request.dictionary_terms).await {
+    let terms = shown_terms(request.dictionary_terms, &new);
+    let (added, dictionary_failed) = match save_terms(runtime, terms).await {
         Ok(added) => (added, false),
         Err(_) => (Vec::new(), true),
     };
@@ -579,12 +617,18 @@ fn note_has_content(markdown: &str) -> bool {
 }
 
 /// Moves contents for meetings without a recording file: transcripts,
-/// summaries, notes and action items move onto an empty target meeting.
-pub async fn move_contents(
+/// summaries, notes and action items move onto an empty target meeting once
+/// `confirm(source title, target title)` approves.
+pub async fn move_contents<Confirm, Decision>(
     runtime: &RuntimeHandle,
     source: String,
     target: String,
-) -> Result<Value> {
+    confirm: Confirm,
+) -> Result<Value>
+where
+    Confirm: FnOnce(String, String) -> Decision,
+    Decision: Future<Output = Result<bool>>,
+{
     let ids = json!({"sourceMeetingId": source, "targetMeetingId": target});
     let error = |message: &str| {
         let mut value = ids.clone();
@@ -664,9 +708,34 @@ pub async fn move_contents(
     let empty_note = takeaway_tiptap::md_to_tiptap_json("")
         .map_err(failure)?
         .to_string();
-    let (from, to) = (source.clone(), target.clone());
     let source_note_id = source_meeting.note.as_ref().map(|note| note.id.clone());
     let target_note_id = target_meeting.note.as_ref().map(|note| note.id.clone());
+    // The notes as merged above; either one saved while approval waits makes the move stale.
+    let snapshot = rows(
+        runtime,
+        "SELECT id, body, updated_at FROM session_documents WHERE id IN (?1, ?2)",
+        vec![json!(source_note_id), json!(target_note_id)],
+    )
+    .await?;
+    let seen = |id: &Option<String>| {
+        id.as_ref()
+            .and_then(|id| snapshot.iter().find(|row| row["id"] == id.as_str()))
+            .map(|row| (text(row, "body"), text(row, "updated_at")))
+    };
+    let (source_seen, target_seen) = (seen(&source_note_id), seen(&target_note_id));
+    // The merge came from the earlier read; a save between the two reads makes it stale too.
+    let merged_from = |meeting: &takeaway_agent_access::Meeting| {
+        meeting.note.as_ref().map(|note| note.updated_at.clone())
+    };
+    if source_seen.as_ref().map(|(_, at)| at.clone()) != merged_from(&source_meeting)
+        || target_seen.as_ref().map(|(_, at)| at.clone()) != merged_from(&target_meeting)
+    {
+        return Ok(stale(ids.clone()));
+    }
+    if !confirm(source_meeting.title.clone(), target_meeting.title.clone()).await? {
+        return Ok(declined(ids.clone()));
+    }
+    let (from, to) = (source.clone(), target.clone());
     let moved = runtime
         .submit(move |services| async move {
             let now = chrono::Utc::now()
@@ -690,6 +759,18 @@ pub async fn move_contents(
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(failure)?;
+            let blocked = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM transcripts WHERE session_id = ?2 AND deleted_at IS NULL) OR EXISTS (SELECT 1 FROM session_attachments WHERE ((session_id = ?1 AND id = 'session-audio:' || ?1) OR (session_id = ?2 AND id = 'session-audio:' || ?2)) AND deleted_at IS NULL)",
+            )
+            .bind(&from)
+            .bind(&to)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(failure)?;
+            if blocked {
+                transaction.rollback().await.map_err(failure)?;
+                return Ok(None);
+            }
             let transcripts = takeaway_db_app::move_session_transcripts(&mut transaction, &request)
                 .await
                 .map_err(failure)?;
@@ -713,11 +794,19 @@ pub async fn move_contents(
                     transaction.rollback().await.map_err(failure)?;
                     return Err(failure("The target meeting has no note to merge into."));
                 };
+                let (Some((target_body, target_at)), Some((source_body, source_at))) =
+                    (&target_seen, &source_seen)
+                else {
+                    transaction.rollback().await.map_err(failure)?;
+                    return Ok(None);
+                };
                 let target_rows = takeaway_db_app::rewrite_session_note_body(
                     &mut transaction,
                     target_note,
                     &to,
                     next,
+                    target_body,
+                    target_at,
                     &now,
                 )
                 .await
@@ -727,22 +816,25 @@ pub async fn move_contents(
                     source_note,
                     &from,
                     &empty_note,
+                    source_body,
+                    source_at,
                     &now,
                 )
                 .await
                 .map_err(failure)?;
                 if target_rows != 1 || source_rows != 1 {
                     transaction.rollback().await.map_err(failure)?;
-                    return Err(failure("The notes changed while moving."));
+                    return Ok(None);
                 }
             }
             transaction.commit().await.map_err(failure)?;
-            Ok((transcripts, summaries, action_items))
+            Ok(Some((transcripts, summaries, action_items)))
         })?
         .receive()
         .await;
     match moved {
-        Ok((transcripts, summaries, action_items)) => Ok(json!({
+        Ok(None) => Ok(stale(ids.clone())),
+        Ok(Some((transcripts, summaries, action_items))) => Ok(json!({
             "status": "moved",
             "sourceMeetingId": source,
             "targetMeetingId": target,
@@ -763,6 +855,103 @@ pub async fn move_contents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_terms_in_the_reviewed_text_are_saved() {
+        assert_eq!(
+            shown_terms(
+                vec![
+                    "Kubernetes".into(),
+                    "junk".into(),
+                    " ".into(),
+                    "acme".into()
+                ],
+                "Ship Kubernetes for ACME",
+            ),
+            ["Kubernetes", "acme"]
+        );
+    }
+
+    #[test]
+    fn a_move_is_stale_when_a_note_is_saved_while_approval_waits() {
+        use desktop_runtime::{DocumentSnapshot, Profile, SaveDocument};
+        futures::executor::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let (runtime, ready) = RuntimeHandle::start(Profile {
+                database: directory.path().join("move.sqlite"),
+            })
+            .unwrap();
+            ready.receive().await.unwrap();
+            let exec = |sql: String, params: Vec<Value>| {
+                let runtime = runtime.clone();
+                async move {
+                    runtime
+                        .submit(move |services| async move {
+                            services
+                                .executor
+                                .execute(sql, params)
+                                .await
+                                .map_err(failure)
+                        })
+                        .unwrap()
+                        .receive()
+                        .await
+                        .unwrap()
+                }
+            };
+            let doc = |t: &str| takeaway_tiptap::md_to_tiptap_json(t).unwrap().to_string();
+            exec(
+                "INSERT INTO sessions (id, title) VALUES ('a','Meeting A'),('b','Meeting B')"
+                    .into(),
+                vec![],
+            )
+            .await;
+            exec("INSERT INTO session_documents (id, session_id, kind, body_format, body) VALUES ('na','a','note','prosemirror_json',?1),('nb','b','note','prosemirror_json',?2)".into(), vec![json!(doc("a1")), json!(doc("b1"))]).await;
+            let rt = runtime.clone();
+            let stale = move_contents(&runtime, "a".into(), "b".into(), |_, _| async move {
+                // The user keeps typing in the target note while the card is open.
+                let row = rt
+                    .read(CancellationToken::new(), |services| async move {
+                        services.executor.execute("SELECT id, session_id, body_format, body, updated_at FROM session_documents WHERE id = 'nb'".into(), vec![]).await.map_err(failure)
+                    })
+                    .unwrap()
+                    .receive()
+                    .await
+                    .unwrap();
+                let base = serde_json::from_value::<DocumentSnapshot>(row[0].clone()).unwrap();
+                rt.save_document(SaveDocument {
+                    base,
+                    body: doc("b2 typed while pending").into(),
+                })
+                .unwrap()
+                .receive()
+                .await
+                .unwrap();
+                Ok(true)
+            })
+            .await
+            .unwrap();
+            assert_eq!(stale["status"], "stale");
+            let body = |id: &'static str| async move {
+                exec(
+                    format!("SELECT body FROM session_documents WHERE id = '{id}'"),
+                    vec![],
+                )
+                .await[0]["body"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            assert!(body("na").await.contains("a1"));
+            assert!(body("nb").await.contains("b2") && !body("nb").await.contains("a1"));
+            let moved = move_contents(&runtime, "a".into(), "b".into(), |_, _| async { Ok(true) })
+                .await
+                .unwrap();
+            assert_eq!(moved["status"], "moved");
+            assert!(body("nb").await.contains("b2") && body("nb").await.contains("a1"));
+            runtime.shutdown().await.unwrap();
+        });
+    }
 
     #[test]
     fn corrections_match_whole_words_then_loose_phrases() {

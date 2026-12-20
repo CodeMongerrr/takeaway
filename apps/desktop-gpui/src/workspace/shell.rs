@@ -16,10 +16,8 @@ use gpui::{
 };
 
 use super::{
-    automations::view::{AutomationsEvent, AutomationsView},
     calendar::{CalendarFolders, CalendarOpen, CalendarTemplates, CalendarView, Clock},
     calendar_sidebar::{CalendarSidebar, CalendarSidebarEvent},
-    contacts::{Contacts, ContactsEvent, Selection},
     folders_view::{FoldersEvent, FoldersView},
     library::{LibraryView, OpenNote},
     navigation::{Navigation, Route, SidebarState, SlotId},
@@ -39,7 +37,7 @@ pub enum WorkspaceAction {
     NewNoteWindow,
     OpenNoteWindow(SessionId),
     PinnedChanged(Arc<[Route]>),
-    /// The note menu's "Open floating panel".
+    /// The note menu's "Open the recording bar".
     OpenFloatingPanel,
 }
 
@@ -54,6 +52,7 @@ pub struct WorkspaceView {
     pub(super) runtime: RuntimeHandle,
     pub(super) focus: FocusHandle,
     pub(super) library: Entity<LibraryView>,
+    pub(super) action_items: Entity<super::action_items::ActionItemsView>,
     pub(super) note: Entity<NoteView>,
     pub(super) picker: Entity<NotePicker>,
     pub(super) calendar: Entity<CalendarView>,
@@ -61,9 +60,7 @@ pub struct WorkspaceView {
     calendar_sync: Entity<super::calendar_accounts::CalendarSync>,
     pub(super) templates: Entity<TemplatesView>,
     pub(super) folders: Entity<FoldersView>,
-    pub(super) contacts: Option<Entity<Contacts>>,
     pub(super) chat: Entity<ChatView>,
-    pub(super) automations: Entity<AutomationsView>,
     pub(super) navigation: Navigation,
     pub(super) sidebar: SidebarState,
     pub(super) query: LibraryQuery,
@@ -85,7 +82,9 @@ pub struct WorkspaceView {
     pub(super) dirty: HashSet<SessionId>,
     pub(super) recording: HashSet<SessionId>,
     viewer: Option<Arc<str>>,
-    auto_start: Option<SessionId>,
+    pub(super) auto_start: Option<SessionId>,
+    /// The Invite window while it is open.
+    pub(super) invite: Option<(Entity<super::invite::InviteDialog>, Subscription)>,
     pub(super) route_content: Option<(Route, AnyView)>,
     pub(super) pin_persistence: bool,
     pub(super) deletions: Vec<super::undo_delete::Pending>,
@@ -119,6 +118,22 @@ impl WorkspaceView {
     pub fn set_floating_bar_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.note
             .update(cx, |note, cx| note.set_floating_bar_enabled(enabled, cx));
+    }
+
+    pub fn set_transcription_provider(
+        &mut self,
+        provider: &str,
+        model: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let hosted = crate::meeting::config::hosted_stt(provider, model);
+        self.note
+            .update(cx, |note, cx| note.set_hosted_transcription(hosted, cx));
+    }
+
+    pub fn set_llm_provider(&mut self, provider: &str, model: &str, cx: &mut Context<Self>) {
+        self.chat
+            .update(cx, |chat, cx| chat.set_llm_preference(provider, model, cx));
     }
 
     pub fn set_timeline_clock(
@@ -160,48 +175,6 @@ impl WorkspaceView {
         self.sidebar.expanded
     }
 
-    pub fn run_automations(
-        &mut self,
-        trigger: super::automation_runner::Trigger,
-        session: SessionId,
-        cx: &mut Context<Self>,
-    ) {
-        let runtime = self.runtime.clone();
-        crate::product::local::webhooks::dispatch(&runtime, trigger, session.clone());
-        let starters = super::automation_runner::run_starters(&runtime, trigger, session.clone());
-        let reply =
-            super::automation_runner::matching_workflows(&runtime, trigger, session.clone());
-        cx.spawn(async move |this, cx| {
-            let result = async {
-                // A failing starter does not stop the workflows.
-                let mut messages = match starters {
-                    Ok(reply) => reply
-                        .receive()
-                        .await
-                        .unwrap_or_else(|error| vec![error.to_string()]),
-                    Err(error) => vec![error.to_string()],
-                };
-                let workflows = reply?.receive().await?;
-                for id in workflows {
-                    let result = super::automation_runner::run(&runtime, id, session.clone())?
-                        .receive()
-                        .await;
-                    messages.push(match result {
-                        Ok(detail) => detail,
-                        Err(error) => error.to_string(),
-                    });
-                }
-                Ok::<_, desktop_runtime::ServiceError>(messages.join(" · "))
-            }
-            .await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(message) if !message.is_empty() => crate::application::toasts::info(message, cx),
-                Err(error) => this.set_status(error.to_string(), cx),
-                _ => {}
-            });
-        })
-        .detach();
-    }
     /// The host's calendar account services, once native services are ready.
     pub fn set_calendar_accounts(
         &mut self,
@@ -233,17 +206,22 @@ impl WorkspaceView {
             cx.new(|cx| CalendarSidebar::new(context.runtime.clone(), calendar_sync.clone(), cx));
         let templates = cx.new(|cx| TemplatesView::new(context.runtime.clone(), cx));
         let folders = cx.new(|cx| FoldersView::new(context.runtime.clone(), cx));
+        let action_items =
+            cx.new(|cx| super::action_items::ActionItemsView::new(context.runtime.clone(), cx));
         let templates_subscription = cx.subscribe(&templates, |this, _, event, cx| match event {
             TemplatesEvent::Back => this.leave_overlay(cx),
         });
-        let automations = cx.new(|cx| AutomationsView::new(context.runtime.clone(), cx));
-        let automations_subscription =
-            cx.subscribe(&automations, |this, _, event, cx| match event {
-                AutomationsEvent::Back => this.leave_overlay(cx),
-            });
         let folders_subscription = cx.subscribe(&folders, |this, _, event, cx| match event {
             FoldersEvent::Back => this.leave_overlay(cx),
         });
+        let action_items_subscription = cx.subscribe(
+            &action_items,
+            |this, _, event: &super::action_items::ActionItemsEvent, cx| match event {
+                super::action_items::ActionItemsEvent::OpenSession(id) => {
+                    this.open_session(id.clone(), cx)
+                }
+            },
+        );
         let workspace = cx.weak_entity();
         let chat = cx.new(|cx| ChatView::new(context.runtime.clone(), workspace, cx));
         let focus = cx.focus_handle();
@@ -266,7 +244,6 @@ impl WorkspaceView {
             EditorEvent::OpenLink(_) => {
                 this.set_status("This kind of link is not supported.".into(), cx)
             }
-            EditorEvent::MentionHuman(id) => this.open_route(Route::Human(id.0.clone()), false, cx),
             _ => {}
         });
         let summary_requests =
@@ -275,9 +252,6 @@ impl WorkspaceView {
                 |this, _, request: &EditorRequest, cx| match request {
                     EditorRequest::OpenSession(id) => {
                         this.open_session(SessionId(id.clone().into()), cx)
-                    }
-                    EditorRequest::OpenOrganization(id) => {
-                        this.open_route(Route::Organization(id.clone().into()), false, cx)
                     }
                     EditorRequest::OpenTask(route) => this.open_route(route.clone(), true, cx),
                     EditorRequest::MentionSearch { .. } => {}
@@ -388,6 +362,7 @@ impl WorkspaceView {
             runtime: context.runtime,
             focus,
             library,
+            action_items,
             note,
             picker,
             calendar,
@@ -395,9 +370,7 @@ impl WorkspaceView {
             calendar_sync,
             templates,
             folders,
-            contacts: None,
             chat,
-            automations,
             navigation,
             sidebar: SidebarState::default(),
             // The timeline lists the whole library; the runtime orders it.
@@ -424,6 +397,7 @@ impl WorkspaceView {
             recording: HashSet::new(),
             viewer: None,
             auto_start: None,
+            invite: None,
             route_content: None,
             pin_persistence: false,
             deletions: Vec::new(),
@@ -442,8 +416,8 @@ impl WorkspaceView {
                 calendar_templates_subscription,
                 calendar_note_subscription,
                 templates_subscription,
-                automations_subscription,
                 folders_subscription,
+                action_items_subscription,
             ],
         }
     }
@@ -466,39 +440,54 @@ impl WorkspaceView {
         .detach();
     }
 
+    /// Opens the event's note, and starts recording in it when `listen` holds.
+    pub(super) fn open_event(&mut self, event: Arc<str>, listen: bool, cx: &mut Context<Self>) {
+        if !self.can_navigate(cx) || self.library.read(cx).opening() {
+            return;
+        }
+        let reply = super::calendar::open_event(&self.runtime, event.clone(), self.viewer.clone());
+        // The event shows a spinner until its note opens.
+        self.library.update(cx, |library, cx| {
+            library.set_opening(Some(event.clone()), cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = match reply {
+                Ok(reply) => reply.receive().await,
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.library
+                    .update(cx, |library, cx| library.set_opening(None, cx));
+                match result {
+                    Ok(id) => {
+                        // The note already showing never fires `Opened`, so start it here.
+                        let showing = this
+                            .navigation
+                            .current()
+                            .is_some_and(|tab| tab.route == Route::Session(id.clone()));
+                        if listen && showing {
+                            cx.emit(WorkspaceEvent::Meeting(MeetingIntent::Start {
+                                session_id: id,
+                            }));
+                            return;
+                        }
+                        if listen {
+                            this.auto_start = Some(id.clone());
+                        }
+                        this.open_session(id, cx)
+                    }
+                    Err(error) => this.set_status(format!("Could not open event: {error}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     fn handle_unlocked_note(&mut self, event: &OpenNote, cx: &mut Context<Self>) {
         match event {
             OpenNote::Current(id) => self.open_session(id.clone(), cx),
-            OpenNote::Calendar => self.navigate(Navigate::Open(Route::Calendar, true), cx),
             OpenNote::StopListening => cx.emit(WorkspaceEvent::Meeting(MeetingIntent::Stop)),
-            OpenNote::Event(event) => {
-                if !self.can_navigate(cx) || self.library.read(cx).opening() {
-                    return;
-                }
-                let reply =
-                    super::calendar::open_event(&self.runtime, event.clone(), self.viewer.clone());
-                // The event shows a spinner until its note opens.
-                self.library.update(cx, |library, cx| {
-                    library.set_opening(Some(event.clone()), cx)
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = match reply {
-                        Ok(reply) => reply.receive().await,
-                        Err(error) => Err(error),
-                    };
-                    let _ = this.update(cx, |this, cx| {
-                        this.library
-                            .update(cx, |library, cx| library.set_opening(None, cx));
-                        match result {
-                            Ok(id) => this.open_session(id, cx),
-                            Err(error) => {
-                                this.set_status(format!("Could not open event: {error}"), cx)
-                            }
-                        }
-                    });
-                })
-                .detach();
-            }
+            OpenNote::Event(event) => self.open_event(event.clone(), false, cx),
             OpenNote::Window(id) => {
                 if self.can_navigate(cx) {
                     cx.emit(WorkspaceAction::OpenNoteWindow(id.clone()));
@@ -530,8 +519,9 @@ impl WorkspaceView {
                 })
                 .detach();
             }
-            OpenNote::Delete(ids) => self.delete_notes(ids, false, cx),
-            OpenNote::DeleteSelected(ids) => self.request_delete_selected(ids.clone(), cx),
+            OpenNote::Delete(ids) | OpenNote::DeleteSelected(ids) => {
+                self.request_delete_selected(ids.clone(), cx)
+            }
             OpenNote::Move {
                 ids,
                 folder,
@@ -683,9 +673,6 @@ impl WorkspaceView {
         self.viewer = viewer.clone();
         self.calendar
             .update(cx, |calendar, _| calendar.viewer = viewer.clone());
-        if let Some(contacts) = &self.contacts {
-            contacts.update(cx, |contacts, cx| contacts.set_viewer(viewer.clone(), cx));
-        }
     }
 
     pub fn set_calendar_week_start(&mut self, week_start: u8, cx: &mut Context<Self>) {
@@ -710,6 +697,24 @@ impl WorkspaceView {
 
     pub fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.navigate(Navigate::Open(Route::Session(id), false), cx);
+    }
+
+    /// Opens a meeting's transcript at a verified source timestamp and starts playback.
+    pub fn open_transcript_at(&mut self, id: SessionId, start_ms: i64, cx: &mut Context<Self>) {
+        let showing = self
+            .navigation
+            .current()
+            .is_some_and(|tab| tab.route == Route::Session(id.clone()));
+        if showing && self.note.read(cx).session_id() == Some(&id) {
+            self.note.update(cx, |note, cx| {
+                note.apply_transcript_position(id, start_ms, cx)
+            });
+            return;
+        }
+        self.note.update(cx, |note, _| {
+            note.request_transcript_position(id.clone(), start_ms)
+        });
+        self.open_session(id, cx);
     }
 
     pub fn open_route(&mut self, route: Route, new_slot: bool, cx: &mut Context<Self>) {
@@ -950,6 +955,14 @@ impl WorkspaceView {
                 sidebar.suspend();
             }
         });
+        let action_items_route = route == Route::ActionItems;
+        self.action_items.update(cx, |action_items, cx| {
+            if action_items_route {
+                action_items.activate(cx);
+            } else {
+                action_items.suspend();
+            }
+        });
         let templates_route = route == Route::Templates;
         self.templates.update(cx, |templates, cx| {
             if templates_route {
@@ -964,15 +977,6 @@ impl WorkspaceView {
                 folders.activate(cx);
             } else {
                 folders.suspend(cx);
-            }
-        });
-        self.sync_contacts(&route, cx);
-        let automations_route = route == Route::Automations;
-        self.automations.update(cx, |automations, cx| {
-            if automations_route {
-                automations.activate(cx);
-            } else {
-                automations.suspend(cx);
             }
         });
         if let Route::Folder(id) = &route {
@@ -996,45 +1000,6 @@ impl WorkspaceView {
                 .any(|tab| tab.route == Route::Session(id.clone()))
         });
         cx.notify();
-    }
-
-    /// Contacts, people and organizations share the contacts tab.
-    fn sync_contacts(&mut self, route: &Route, cx: &mut Context<Self>) {
-        let selection = match route {
-            Route::Contacts => None,
-            Route::Human(id) => Some(Selection::Person(id.to_string().into())),
-            Route::Organization(id) => Some(Selection::Organization(id.to_string().into())),
-            _ => {
-                if let Some(contacts) = &self.contacts {
-                    contacts.update(cx, |contacts, _| contacts.suspend());
-                }
-                return;
-            }
-        };
-        let contacts = match &self.contacts {
-            Some(contacts) => contacts.clone(),
-            None => {
-                let contacts = cx.new(|cx| Contacts::new(self.runtime.clone(), cx));
-                contacts.update(cx, |contacts, cx| {
-                    contacts.set_viewer(self.viewer.clone(), cx)
-                });
-                self.subscriptions.push(cx.subscribe(
-                    &contacts,
-                    |this, _, event: &ContactsEvent, cx| match event {
-                        ContactsEvent::Back => this.leave_overlay(cx),
-                        ContactsEvent::OpenNote(id) => this.open_session(id.clone(), cx),
-                    },
-                ));
-                self.contacts = Some(contacts.clone());
-                contacts
-            }
-        };
-        contacts.update(cx, |contacts, cx| {
-            contacts.activate(cx);
-            if selection.is_some() {
-                contacts.select(selection, cx);
-            }
-        });
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) {
@@ -1113,7 +1078,7 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// Reloads timeline events whenever events, their notes or ignored events change.
+    /// Reloads timeline events whenever events or the settings that filter them change.
     fn watch_events(&mut self, cx: &mut Context<Self>) {
         let reply = super::timeline::watch_events(&self.runtime);
         let cancel = self.watch_cancel.clone();
@@ -1203,44 +1168,95 @@ impl WorkspaceView {
                 if generation != this.generation {
                     return;
                 }
-                match result {
-                    Ok(page) => {
-                        if this.page.as_ref().is_some_and(|previous| {
-                            previous.offset == page.offset
-                                && previous.has_more == page.has_more
-                                && previous.items.len() == page.items.len()
-                                && previous.items.iter().zip(page.items.iter()).all(|(a, b)| {
-                                    a.id == b.id
-                                        && a.title == b.title
-                                        && a.created_at == b.created_at
-                                        && a.folder_path == b.folder_path
-                                        && a.tag_line == b.tag_line
-                                        && a.event_start == b.event_start
-                                        && a.event_end == b.event_end
-                                        && a.has_event == b.has_event
-                                        && a.has_content == b.has_content
-                                })
-                        }) {
-                            return;
-                        }
-                        let page = Arc::new(page);
-                        this.page = Some(page.clone());
-                        this.library
-                            .update(cx, |library, cx| library.set_page(page, cx));
-                    }
-                    Err(error) => this.set_status(
-                        format!("Library refresh failed: {error}. Previous notes retained."),
-                        cx,
-                    ),
-                }
-                cx.notify();
+                this.finish_reload(result, cx);
             });
         })
         .detach();
     }
 
+    fn finish_reload(
+        &mut self,
+        result: desktop_runtime::Result<LibraryPage>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(page) => {
+                if self.page.as_ref().is_some_and(|previous| {
+                    previous.offset == page.offset
+                        && previous.has_more == page.has_more
+                        && previous.items.len() == page.items.len()
+                        && previous.items.iter().zip(page.items.iter()).all(|(a, b)| {
+                            a.id == b.id
+                                && a.title == b.title
+                                && a.created_at == b.created_at
+                                && a.folder_path == b.folder_path
+                                && a.tag_line == b.tag_line
+                                && a.event_start == b.event_start
+                                && a.event_end == b.event_end
+                                && a.has_event == b.has_event
+                                && a.has_content == b.has_content
+                        })
+                }) {
+                    return;
+                }
+                let page = Arc::new(page);
+                self.page = Some(page.clone());
+                self.library
+                    .update(cx, |library, cx| library.set_page(page, cx));
+            }
+            Err(error) => self.set_status(
+                format!("Library refresh failed: {error}. Previous notes retained."),
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    /// Opens the Invite window.
+    pub fn open_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let runtime = self.runtime.clone();
+        let dialog = cx.new(|cx| super::invite::InviteDialog::new(runtime, window, cx));
+        let subscription = cx.subscribe(&dialog, |this, _, event, cx| {
+            let super::invite::InviteEvent::Close = event;
+            this.invite = None;
+            cx.notify();
+        });
+        self.invite = Some((dialog, subscription));
+        cx.notify();
+    }
+
     pub fn create(&mut self, listen: bool, cx: &mut Context<Self>) {
-        if !self.ready || !self.can_navigate(cx) {
+        // Signed out on an official build the window shows only sign-in, so a note made now
+        // would land unseen in the library.
+        if !self.ready || !self.can_navigate(cx) || crate::product::account::gated(cx) {
+            return;
+        }
+        if !listen {
+            return self.create_note(false, cx);
+        }
+        // Recording during a calendar meeting records into that meeting's note, so its title and
+        // people come along.
+        let reply = super::timeline::current_meeting(&self.runtime);
+        self.creating = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let meeting = match reply {
+                Ok(reply) => reply.receive().await.ok().flatten(),
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.creating = false;
+                match meeting {
+                    Some(event) => this.open_event(event, true, cx),
+                    None => this.create_note(true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn create_note(&mut self, listen: bool, cx: &mut Context<Self>) {
+        if !self.can_navigate(cx) {
             return;
         }
         let untitled = crate::i18n::t_resolved("Untitled note", cx);
@@ -1269,7 +1285,12 @@ impl WorkspaceView {
                             let new_slot = this.navigation.current().is_none_or(|tab| tab.route != Route::Empty);
                             this.pending = Some(Navigate::Open(Route::Session(id.clone()), new_slot));
                             this.auto_start = listen.then_some(id);
-                            this.note.update(cx, |note, cx| note.show(session, cx));
+                            this.note.update(cx, |note, cx| {
+                                if listen {
+                                    note.mark_starting(session.summary.id.clone(), cx);
+                                }
+                                note.show(session, cx)
+                            });
                         } else {
                             this.set_status("The new note was created and is available in the library. Save current edits before opening it.".into(), cx);
                         }
@@ -1398,7 +1419,7 @@ impl WorkspaceView {
                 self.navigate(Navigate::Select(*slot), cx);
                 return;
             }
-            if *slot == current.slot && current.can_back() {
+            if self.navigation.overlay_back_in_history() {
                 self.navigate(Navigate::History(false), cx);
                 return;
             }
@@ -1422,5 +1443,46 @@ impl Drop for WorkspaceView {
         self.watch_cancel.cancel();
         self.events_cancel.cancel();
         self.subscriptions.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn first_use_waits_for_successful_library_load(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        let lane = LaneContext {
+            runtime: runtime.clone(),
+        };
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let workspace = cx.new(|cx| WorkspaceView::new(lane, ready, window, cx));
+            // Deliver the replies synchronously before the background startup task runs.
+            workspace.update(cx, |workspace, cx| {
+                workspace.ready = true;
+                assert!(!workspace.show_first_use(cx));
+                workspace.finish_reload(Err(desktop_runtime::ServiceError::Closed), cx);
+                assert!(!workspace.show_first_use(cx));
+                workspace.finish_reload(
+                    Ok(LibraryPage {
+                        items: Arc::from([]),
+                        offset: 0,
+                        has_more: false,
+                    }),
+                    cx,
+                );
+                assert!(workspace.show_first_use(cx));
+                workspace.finish_reload(Err(desktop_runtime::ServiceError::Closed), cx);
+                assert!(workspace.show_first_use(cx));
+            });
+        });
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

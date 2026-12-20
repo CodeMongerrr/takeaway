@@ -1,7 +1,13 @@
-use crate::{DegradedError, LiveTranscriptDelta, LiveTranscriptSegmentDelta, TranscriptionMode};
+use takeaway_transcript::{FinalizedWord, PartialWord};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LiveTranscriptDelta {
+    pub new_words: Vec<FinalizedWord>,
+    pub replaced_ids: Vec<String>,
+    pub partials: Vec<PartialWord>,
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type")]
 pub enum SessionLifecycleEvent {
     #[serde(rename = "inactive")]
@@ -11,20 +17,12 @@ pub enum SessionLifecycleEvent {
         error: Option<String>,
     },
     #[serde(rename = "active")]
-    Active {
-        session_id: String,
-        #[serde(rename = "requestedTranscriptionMode")]
-        requested_transcription_mode: TranscriptionMode,
-        #[serde(rename = "currentTranscriptionMode")]
-        current_transcription_mode: TranscriptionMode,
-        error: Option<DegradedError>,
-    },
+    Active { session_id: String },
     #[serde(rename = "finalizing")]
     Finalizing { session_id: String },
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type")]
 pub enum SessionProgressEvent {
     #[serde(rename = "audio_initializing")]
@@ -34,14 +32,9 @@ pub enum SessionProgressEvent {
         session_id: String,
         device: Option<String>,
     },
-    #[serde(rename = "connecting")]
-    Connecting { session_id: String },
-    #[serde(rename = "connected")]
-    Connected { session_id: String, adapter: String },
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type")]
 pub enum SessionErrorEvent {
     #[serde(rename = "audio_error")]
@@ -51,12 +44,9 @@ pub enum SessionErrorEvent {
         device: Option<String>,
         is_fatal: bool,
     },
-    #[serde(rename = "connection_error")]
-    ConnectionError { session_id: String, error: String },
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type")]
 pub enum SessionDataEvent {
     #[serde(rename = "audio_amplitude")]
@@ -65,8 +55,6 @@ pub enum SessionDataEvent {
         mic: u16,
         speaker: u16,
     },
-    #[serde(rename = "mic_muted")]
-    MicMuted { session_id: String, value: bool },
     /// Whether the microphone can only hear the local user: true when the default output is a
     /// headphone, so no far-end audio reaches the mic. Emitted each time capture (re)starts.
     #[serde(rename = "mic_isolated")]
@@ -76,14 +64,4 @@ pub enum SessionDataEvent {
     /// transcript. Emitted at most once per capture stream.
     #[serde(rename = "mic_dropouts")]
     MicDropouts { session_id: String, ratio: f32 },
-    #[serde(rename = "transcript_delta")]
-    TranscriptDelta {
-        session_id: String,
-        delta: Box<LiveTranscriptDelta>,
-    },
-    #[serde(rename = "transcript_segment_delta")]
-    TranscriptSegmentDelta {
-        session_id: String,
-        delta: Box<LiveTranscriptSegmentDelta>,
-    },
 }

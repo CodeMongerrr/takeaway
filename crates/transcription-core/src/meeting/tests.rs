@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use futures_util::{FutureExt, stream};
 use takeaway_audio::meeting::*;
 use takeaway_audio::{
-    AudioProvider, CaptureConfig, CaptureEvent, CaptureFrame, CaptureStream, Error,
+    AudioProvider, CaptureChannel, CaptureConfig, CaptureEvent, CaptureFrame, CaptureStream, Error,
 };
 
 use super::*;
@@ -260,8 +260,6 @@ fn speaker_evidence_follows_its_capture_and_closes_on_every_end() {
         "no evidence before the engine opened"
     );
     runtime.confirm(&capture, meet_call(), native()).unwrap();
-    runtime.transcription_connected(&capture).unwrap();
-    runtime.transcription_connected(&capture).unwrap();
     runtime
         .observe(observation(&capture, ObservationSource::Accessibility))
         .unwrap();
@@ -270,11 +268,6 @@ fn speaker_evidence_follows_its_capture_and_closes_on_every_end() {
     assert_eq!(open.capture_id, capture.capture_id);
     assert_eq!(open.started_at_ms, 1_000);
     assert_eq!(open.ended_at_ms, None);
-    assert_eq!(
-        open.provider_restarts_ms.len(),
-        1,
-        "the first connection is not a restart"
-    );
 
     runtime.finish(&capture, CaptureEndReason::CaptureFailed);
     assert!(runtime.evidence(&capture).unwrap().ended_at_ms.is_some());
@@ -517,9 +510,19 @@ struct FakeAudio {
 }
 
 impl AudioProvider for FakeAudio {
-    fn open_capture(&self, _: CaptureConfig) -> Result<CaptureStream, Error> {
+    fn open_capture(&self, config: CaptureConfig) -> Result<CaptureStream, Error> {
         self.in_process_opens.fetch_add(1, Ordering::SeqCst);
-        Ok(CaptureStream::with_events(stream::empty()))
+        let frame = CaptureFrame {
+            raw_mic: Arc::from(vec![0.25; config.chunk_size]),
+            raw_speaker: Arc::from(vec![0.5; config.chunk_size]),
+            aec_mic: Some(Arc::from(vec![0.75; config.chunk_size])),
+        };
+        let events = std::iter::once(Ok(CaptureEvent::ChannelReady {
+            channel: CaptureChannel::Mic,
+            device: None,
+        }))
+        .chain((0..8).map(move |_| Ok(CaptureEvent::Frame(frame.clone()))));
+        Ok(CaptureStream::with_events(stream::iter(events)))
     }
     fn open_speaker_capture(&self, _: u32, _: usize) -> Result<CaptureStream, Error> {
         self.in_process_opens.fetch_add(1, Ordering::SeqCst);
@@ -731,19 +734,9 @@ fn the_sweep_keeps_active_and_unadopted_staging() {
 }
 
 #[tokio::test]
-async fn pausing_reaches_the_native_helper_and_is_refused_for_in_process_captures() {
+async fn pausing_reaches_the_native_helper() {
     let (_dir, audio, router) = router(FakeEngine::default());
     let runtime = router.runtime().clone();
-
-    let in_process = runtime.begin("acct", "s1", LifecycleOwner::App).unwrap();
-    router.open_capture(config(Some("USB"))).unwrap();
-    assert!(!router.can_pause(&in_process));
-    assert!(matches!(
-        router.pause(&in_process).await,
-        Err(Error::MeetingCaptureUnavailable(_))
-    ));
-    assert!(!runtime.active().unwrap().paused);
-    router.finish_capture(&in_process, CaptureEndReason::UserStopped);
 
     // Whoever hears the start already sees a capture that can pause.
     let pausable = Arc::new(StdMutex::new(None));
@@ -780,6 +773,51 @@ async fn pausing_reaches_the_native_helper_and_is_refused_for_in_process_capture
     router.resume(&capture).await.unwrap();
     assert!(!runtime.active().unwrap().paused);
     assert_eq!(reopened.resumed.load(Ordering::SeqCst), 1);
+
+    router.finish_capture(&capture, CaptureEndReason::UserStopped);
+    assert!(!router.can_pause(&capture));
+    assert!(router.pause(&capture).await.is_err());
+}
+
+#[tokio::test]
+async fn in_process_pause_discards_audio_as_gaps_and_survives_stream_reopens() {
+    let (_dir, _audio, router) = router(FakeEngine::default());
+    let runtime = router.runtime().clone();
+    let capture = runtime.begin("acct", "s", LifecycleOwner::App).unwrap();
+    let mut stream = router.open_capture(config(Some("USB"))).unwrap();
+    assert!(router.can_pause(&capture));
+    assert!(matches!(
+        stream.next_event().await,
+        Some(Ok(CaptureEvent::ChannelReady { .. }))
+    ));
+    let Some(Ok(CaptureEvent::Frame(frame))) = stream.next_event().await else {
+        panic!("the open stream delivers audio");
+    };
+    assert!(frame.raw_mic.iter().all(|sample| *sample == 0.25));
+
+    router.pause(&capture).await.unwrap();
+    assert!(runtime.active().unwrap().paused);
+    router.pause(&capture).await.unwrap();
+    let Some(Ok(CaptureEvent::Gap(frame))) = stream.next_event().await else {
+        panic!("a paused frame becomes clock padding");
+    };
+    assert!(frame.raw_mic.iter().all(|sample| *sample == 0.0));
+    assert!(frame.raw_speaker.iter().all(|sample| *sample == 0.0));
+    assert!(frame.aec_mic.unwrap().iter().all(|sample| *sample == 0.0));
+
+    // Device recovery opens another stream without losing the capture's pause.
+    let mut reopened = router.open_capture(config(Some("USB"))).unwrap();
+    let _ = reopened.next_event().await;
+    assert!(matches!(
+        reopened.next_event().await,
+        Some(Ok(CaptureEvent::Gap(_)))
+    ));
+    router.resume(&capture).await.unwrap();
+    assert!(!runtime.active().unwrap().paused);
+    assert!(matches!(
+        reopened.next_event().await,
+        Some(Ok(CaptureEvent::Frame(_)))
+    ));
 
     router.finish_capture(&capture, CaptureEndReason::UserStopped);
     assert!(!router.can_pause(&capture));
@@ -1029,4 +1067,60 @@ fn signing_in_ends_unconfirmed_local_and_extension_starts_before_audio_opens() {
     );
     assert!(!runtime.is_current(&unlinked_ext));
     assert!(runtime.active().is_none());
+}
+
+#[tokio::test]
+async fn the_router_sweep_removes_orphaned_staging_but_spares_active_and_unadopted_captures() {
+    let (_dir, _audio, router) = router(FakeEngine::default());
+    let runtime = router.runtime().clone();
+    let root = runtime.staging_root().to_path_buf();
+    let ended = runtime.begin("acct", "ended", LifecycleOwner::App).unwrap();
+    router.open_capture(config(None)).unwrap();
+    router.finish_capture(&ended, CaptureEndReason::UserStopped);
+    let active = runtime
+        .begin("acct", "active", LifecycleOwner::App)
+        .unwrap();
+    router.open_capture(config(None)).unwrap();
+    // A crashed run's capture: on disk, owned by no route.
+    let orphan = CaptureIdentity {
+        account_id: "acct".into(),
+        session_id: "gone".into(),
+        capture_id: "orphan".into(),
+    };
+    staging::create_staging_dir(&root, &orphan).unwrap();
+    // The sweep spares anything created from the millisecond it starts; a crashed run's orphan
+    // is always older than that.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+
+    assert_eq!(router.sweep_staging(), vec!["orphan".to_string()]);
+    assert!(root.join(&ended.capture_id).is_dir(), "awaiting adoption");
+    assert!(root.join(&active.capture_id).is_dir(), "still recording");
+    assert!(!root.join("orphan").exists());
+
+    assert_eq!(router.adopt("ended"), 1);
+    assert!(!root.join(&ended.capture_id).exists());
+    assert!(root.join(&active.capture_id).is_dir());
+}
+
+/// The sweep reads its snapshot once; a capture that starts while it runs isn't in it, and its
+/// live staging must not be removed.
+#[tokio::test]
+async fn the_router_sweep_spares_a_capture_created_after_it_started() {
+    let (_dir, _audio, router) = router(FakeEngine::default());
+    let root = router.runtime().staging_root().to_path_buf();
+    let starting = CaptureIdentity {
+        account_id: "acct".into(),
+        session_id: "new".into(),
+        capture_id: "starting".into(),
+    };
+    staging::create_staging_dir(&root, &starting).unwrap();
+    // As if its manifest was written just after the sweep took its snapshot.
+    let manifest = root.join("starting/capture.json");
+    let mut staged: staging::StagedCapture =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    staged.created_at_ms += 60_000;
+    std::fs::write(&manifest, serde_json::to_vec(&staged).unwrap()).unwrap();
+
+    assert!(router.sweep_staging().is_empty());
+    assert!(root.join("starting").is_dir());
 }

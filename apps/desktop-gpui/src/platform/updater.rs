@@ -538,7 +538,16 @@ fn replace_as_administrator(package: &Path, installation: &Path) -> Result<()> {
 }
 
 fn extract_single_package(bytes: &[u8], destination: &Path, bundle: bool) -> Result<PathBuf> {
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(bytes)));
+    // Feeds carry a zstd and a gzip archive; the bytes say which this one is.
+    let decoder: Box<dyn std::io::Read> = if bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        let mut zstd = zstd::stream::read::Decoder::new(Cursor::new(bytes)).map_err(failure)?;
+        // Built with --long=27, whose 128 MiB window is over the decoder's default limit.
+        zstd.window_log_max(27).map_err(failure)?;
+        Box::new(zstd)
+    } else {
+        Box::new(flate2::read::GzDecoder::new(Cursor::new(bytes)))
+    };
+    let mut archive = tar::Archive::new(decoder);
     let mut total = 0u64;
     for (index, entry) in archive.entries().map_err(failure)?.enumerate() {
         let mut entry = entry.map_err(failure)?;
@@ -609,8 +618,8 @@ fn relative_path(path: &Path) -> bool {
     depth > 0
 }
 
-/// Keeps the replaced version as the one rollback copy; older copies, whose versions ran
-/// well enough to install this update, are removed.
+/// Keeps the replaced version as the one rollback copy until the new version starts
+/// (`remove_replaced_versions`); older copies are removed.
 fn replace_with_backup(package: &Path, installation: &Path) -> Result<PathBuf> {
     let backup = installation.with_extension(format!("previous-{}", uuid::Uuid::new_v4()));
     fs::rename(installation, &backup).map_err(failure)?;
@@ -618,7 +627,25 @@ fn replace_with_backup(package: &Path, installation: &Path) -> Result<PathBuf> {
         fs::rename(&backup, installation).map_err(failure)?;
         return Err(failure(error));
     }
-    for old in older_backups(installation, &backup) {
+    remove_backups(installation, &backup);
+    Ok(backup)
+}
+
+/// Removes the copy an update kept beside the app, such as in /Applications, once the
+/// version that replaced it has started.
+pub fn remove_replaced_versions() {
+    if let Ok(installer) = NativeInstaller::current()
+        && matches!(
+            installer.kind,
+            PackageKind::MacBundle | PackageKind::AppImage
+        )
+    {
+        remove_backups(&installer.installation, Path::new(""));
+    }
+}
+
+fn remove_backups(installation: &Path, keep: &Path) {
+    for old in older_backups(installation, keep) {
         let removed = if old.is_dir() {
             fs::remove_dir_all(&old)
         } else {
@@ -628,7 +655,6 @@ fn replace_with_backup(package: &Path, installation: &Path) -> Result<PathBuf> {
             tracing::warn!(%error, path = %old.display(), "old update backup was not removed");
         }
     }
-    Ok(backup)
 }
 
 fn older_backups(installation: &Path, keep: &Path) -> Vec<PathBuf> {
@@ -705,6 +731,18 @@ mod tests {
         assert!(relative_path(Path::new("App.app/Contents/Resources")));
         assert!(replace_with_backup(&root.path().join("missing"), &old).is_err());
         assert_eq!(fs::read(old.join("version")).unwrap(), b"3");
+
+        // Once the new version starts, the rollback copy goes too.
+        remove_backups(&old, Path::new(""));
+        let mut left = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(
+            left,
+            [old.clone(), root.path().join("Takeaway.previous-notes")]
+        );
     }
 
     #[test]
@@ -803,8 +841,38 @@ mod tests {
             "held stage lock must protect pending installer"
         );
         drop(stage_lock);
-        cleanup_stale_installers_in(root.path());
+        // A process another test is spawning can hold a forked copy of the lock until its exec.
+        for _ in 0..100 {
+            cleanup_stale_installers_in(root.path());
+            if !installer.parent().unwrap().exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(!installer.parent().unwrap().exists());
         assert!(keep_unrelated.exists());
+    }
+    #[test]
+    fn a_bundle_unpacks_from_a_zstd_or_a_gzip_archive() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let plist = b"<plist/>";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(plist.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, "Takeaway.app/Contents/Info.plist", &plist[..])
+            .unwrap();
+        let tar = tar.into_inner().unwrap();
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gzip, &tar).unwrap();
+        // The release archive is built with --long=27, so the decoder must accept that window.
+        let mut zstd = zstd::stream::Encoder::new(Vec::new(), 19).unwrap();
+        zstd.long_distance_matching(true).unwrap();
+        zstd.window_log(27).unwrap();
+        std::io::Write::write_all(&mut zstd, &tar).unwrap();
+        for archive in [gzip.finish().unwrap(), zstd.finish().unwrap()] {
+            let stage = tempfile::tempdir().unwrap();
+            let app = extract_single_package(&archive, stage.path(), true).unwrap();
+            assert_eq!(app.file_name().unwrap(), "Takeaway.app");
+        }
     }
 }

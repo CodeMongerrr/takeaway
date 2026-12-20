@@ -30,6 +30,7 @@ enum Command {
     Sidebar,
     Fullscreen,
     Link(&'static str),
+    EmailSupport,
 }
 
 struct Entry {
@@ -138,7 +139,7 @@ const MENUS: [(&str, &[Option<Entry>]); 4] = [
             Some(Entry {
                 label: "Documentation",
                 shortcut: "",
-                command: Command::Link("https://github.com/The-Convenience-Store/takeaway"),
+                command: Command::Link(crate::platform::package::DOCS_URL),
             }),
             None,
             Some(Entry {
@@ -147,9 +148,14 @@ const MENUS: [(&str, &[Option<Entry>]); 4] = [
                 command: Command::Settings("privacy"),
             }),
             Some(Entry {
+                label: "Email support",
+                shortcut: "",
+                command: Command::EmailSupport,
+            }),
+            Some(Entry {
                 label: "Suggest a feature",
                 shortcut: "",
-                command: Command::Link("https://github.com/The-Convenience-Store/takeaway"),
+                command: Command::Link("https://github.com/The-Convenience-Store/takeaway/issues"),
             }),
         ],
     ),
@@ -182,14 +188,7 @@ impl ApplicationView {
             return;
         }
         match command {
-            Command::NewNote => {
-                if self.product.is_some() {
-                    self.leave_product(Route::Empty, cx);
-                }
-                if self.product.is_none() {
-                    self.workspace.update(cx, |view, cx| view.create(false, cx));
-                }
-            }
+            Command::NewNote => self.new_note(cx),
             Command::Settings(page) => self.leave_product(Route::settings(page), cx),
             Command::Close => self.close_main(window, cx),
             Command::Quit => self.quit_now(window, cx),
@@ -202,6 +201,7 @@ impl ApplicationView {
                 .update(cx, |view, cx| view.toggle_sidebar(cx)),
             Command::Fullscreen => window.toggle_fullscreen(),
             Command::Link(url) => cx.open_url(url),
+            Command::EmailSupport => cx.open_url(&crate::telemetry::support_mailto("")),
         }
     }
 
@@ -416,7 +416,7 @@ impl ApplicationView {
             deferred(
                 anchored()
                     .position(point(px(44. + menu as f32 * 46.), px(40.)))
-                    .snap_to_window()
+                    .snap_to_window_with_margin(px(8.))
                     .child(
                         div()
                             .id("application-menu-popup")

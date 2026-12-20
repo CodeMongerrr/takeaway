@@ -1,0 +1,22 @@
+# The billing interleaving test on fresh seeds each night. Pushes and PRs keep the fixed seeds in
+# CI; a failure here names its seed and step trace, and replays with the same PROP_SEED_BASE.
+name: Nightly seeds
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly-seeds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pnpm_install
+      - run: PROP_SEED_BASE=$(( $(date +%s) / 86400 * 200 )) pnpm -F @takeaway/api exec vitest run -t "under any interleaving"

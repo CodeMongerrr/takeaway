@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, Focusable, Render, SharedString, Subscription,
-    Window, div, img, prelude::*, px, rgb,
+    Window, div, prelude::*, px, rgb,
 };
 
 use super::{
@@ -238,11 +238,16 @@ impl IconPicker {
                             }))
                             .child(div().w(px(1.)).h(px(28.)).bg(colors.border))
                             .child(
+                                // A neutral "+" swatch; a colour wheel was a gradient.
                                 div()
                                     .id("custom-color")
                                     .size(px(28.))
-                                    .rounded(radius::CONTROL)
-                                    .overflow_hidden()
+                                    .rounded(radius::ROUND)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .border_1()
+                                    .border_color(colors.border)
                                     .cursor_pointer()
                                     .when(self.hex.is_some(), |view| {
                                         view.border_2().border_color(colors.primary)
@@ -250,7 +255,7 @@ impl IconPicker {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_custom(window, cx)
                                     }))
-                                    .child(img("catalog/ColorWheel.svg").size_full()),
+                                    .child(icon("PlusIcon", 14., colors.muted_foreground)),
                             ),
                     )
                     .when_some(self.hex.clone(), |view, hex| {
@@ -466,34 +471,27 @@ impl Render for IconPicker {
         } else {
             self.render_icons(colors, cx)
         };
-        div()
-            .w(px(420.))
-            .p(px(2.))
-            .rounded(radius::XL)
-            .border_1()
-            .border_color(colors.app_floating_border)
-            .bg(colors.app_floating_chrome)
-            .child(
-                div()
-                    .rounded(radius::LG)
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(colors.app_floating_border)
-                    .bg(colors.app_floating_panel)
-                    .text_color(colors.popover_foreground)
-                    .child(
-                        div()
-                            .h(px(48.))
-                            .px_4()
-                            .flex()
-                            .items_end()
-                            .gap_6()
-                            .border_b_1()
-                            .border_color(colors.border)
-                            .child(tab("Icons", false, !self.emojis, cx))
-                            .child(tab("Emojis", true, self.emojis, cx)),
-                    )
-                    .child(content),
-            )
+        div().w(px(420.)).child(
+            div()
+                .rounded(radius::LG)
+                .overflow_hidden()
+                .border_1()
+                .border_color(colors.app_floating_border)
+                .bg(colors.app_floating_panel)
+                .text_color(colors.popover_foreground)
+                .child(
+                    div()
+                        .h(px(48.))
+                        .px_4()
+                        .flex()
+                        .items_end()
+                        .gap_6()
+                        .border_b_1()
+                        .border_color(colors.border)
+                        .child(tab("Icons", false, !self.emojis, cx))
+                        .child(tab("Emojis", true, self.emojis, cx)),
+                )
+                .child(content),
+        )
     }
 }

@@ -277,7 +277,7 @@ fn library_sql(filter: &str, oldest: bool) -> String {
                         AND d.kind <> 'note' AND d.deleted_at IS NULL)
                     OR EXISTS(SELECT 1 FROM transcripts t WHERE t.session_id = linked.id
                         AND t.deleted_at IS NULL
-                        AND (trim(t.memo) <> '' OR (trim(t.words_json) <> '' AND trim(t.words_json) <> '[]')))
+                        AND (trim(t.memo) <> '' OR octet_length(t.words_json) > 2))
                     OR EXISTS(SELECT 1 FROM session_attachments a WHERE a.session_id = linked.id
                         AND a.deleted_at IS NULL)
                     OR EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id = linked.id
@@ -295,6 +295,14 @@ fn library_sql(filter: &str, oldest: bool) -> String {
             COALESCE(CAST(event_end AS TEXT), '') AS event_end,
             has_event,
             has_related_content,
+            COALESCE((SELECT group_concat(
+                    COALESCE(NULLIF(h.name, ''), NULLIF(p.display_name, ''), p.email), char(31)
+                    ORDER BY p.created_at, p.id)
+                FROM session_participants p
+                LEFT JOIN humans h ON h.id = p.human_id AND h.deleted_at IS NULL
+                WHERE p.session_id = timed.id AND p.deleted_at IS NULL AND p.source <> 'excluded'
+                    AND p.human_id NOT IN (timed.owner_user_id, '00000000-0000-0000-0000-000000000000')),
+                '') AS participants,
             CASE WHEN has_related_content = 0 THEN COALESCE(
                 (SELECT d.body FROM session_documents d
                     WHERE d.session_id = timed.id AND d.kind = 'note' AND d.deleted_at IS NULL
@@ -326,6 +334,7 @@ struct LibraryRow {
     event_end: String,
     has_event: i64,
     has_related_content: i64,
+    participants: String,
     note_body: String,
     note_format: String,
 }
@@ -374,6 +383,7 @@ async fn read_rows(
                 event_end: row.event_end.into(),
                 has_event: row.has_event != 0,
                 has_content,
+                participants: row.participants.into(),
             }
         })
         .collect();
@@ -442,6 +452,7 @@ impl RuntimeHandle {
                                 + row.tag_line.len()
                                 + row.event_start.len()
                                 + row.event_end.len()
+                                + row.participants.len()
                                 + std::mem::size_of::<SessionSummary>()
                         })
                         .sum::<usize>();
@@ -462,8 +473,15 @@ impl RuntimeHandle {
         id: SessionId,
         cancel: CancellationToken,
     ) -> Result<Reply<OpenSession>> {
-        self.read(cancel, move |services| async move {
-            load_session(&services, id).await
+        self.read_open(cancel, move |services| async move {
+            let started = std::time::Instant::now();
+            let session = load_session(&services, id).await;
+            // How long opening a note took, for the 100 ms budget (never the note's content).
+            tracing::info!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "note_open"
+            );
+            session
         })
     }
 
@@ -473,7 +491,7 @@ impl RuntimeHandle {
         session_id: Option<SessionId>,
         cancel: CancellationToken,
     ) -> Result<Reply<Option<DocumentSnapshot>>> {
-        self.read(cancel, move |services| async move {
+        self.read_open(cancel, move |services| async move {
             load_document_observation_inner(&services, id, session_id)
                 .await
                 .map(DocumentWatchEvent::into_snapshot)
@@ -486,7 +504,7 @@ impl RuntimeHandle {
         session_id: Option<SessionId>,
         cancel: CancellationToken,
     ) -> Result<Reply<DocumentWatchEvent>> {
-        self.read(cancel, move |services| async move {
+        self.read_open(cancel, move |services| async move {
             load_document_observation_inner(&services, id, session_id).await
         })
     }
@@ -581,6 +599,8 @@ async fn load_document_observation_inner(
     id: DocumentId,
     session_id: Option<SessionId>,
 ) -> Result<DocumentWatchEvent> {
+    // Before the read, so a write that commits during it is numbered after this snapshot.
+    let seq = services.reserve_observation_seq();
     let rows = match &session_id {
         Some(session_id) => services
             .executor
@@ -602,13 +622,16 @@ async fn load_document_observation_inner(
     match rows.into_iter().next() {
         Some(row) => {
             let mut snapshot: DocumentSnapshot = serde_json::from_value(row).map_err(failure)?;
-            snapshot.observed_seq =
-                Some(services.observe_document(&snapshot.id, &snapshot.session_id));
+            services.observe_document_at(seq, &snapshot.id, &snapshot.session_id);
+            snapshot.observed_seq = Some(seq);
             Ok(DocumentWatchEvent::Present(snapshot))
         }
-        None => Ok(DocumentWatchEvent::Absent {
-            observed_seq: Some(services.observe_document_absence(&id, session_id.as_ref())),
-        }),
+        None => {
+            services.observe_document_absence_at(seq, &id, session_id.as_ref());
+            Ok(DocumentWatchEvent::Absent {
+                observed_seq: Some(seq),
+            })
+        }
     }
 }
 
@@ -620,6 +643,7 @@ fn map_write_error(error: takeaway_db_execute::Error) -> ServiceError {
 }
 
 async fn load_session(services: &Services, id: SessionId) -> Result<OpenSession> {
+    let seq = services.reserve_observation_seq();
     let row = takeaway_db_app::get_session(services.db.pool(), &id.0)
         .await
         .map_err(failure)?
@@ -631,7 +655,8 @@ async fn load_session(services: &Services, id: SessionId) -> Result<OpenSession>
         Some(row) => {
             let doc_id: DocumentId = row.id.into();
             let session_id: SessionId = row.session_id.into();
-            let observed_seq = Some(services.observe_document(&doc_id, &session_id));
+            services.observe_document_at(seq, &doc_id, &session_id);
+            let observed_seq = Some(seq);
             Some(DocumentSnapshot {
                 id: doc_id,
                 session_id,
@@ -642,11 +667,11 @@ async fn load_session(services: &Services, id: SessionId) -> Result<OpenSession>
             })
         }
         None => {
-            services.observe_session_absence(&id);
+            services.observe_session_absence_at(seq, &id);
             None
         }
     };
-    let (event_start, event_end, has_event, has_content) =
+    let (event_start, event_end, has_event, has_content, participants) =
         sqlx::query_as::<_, LibraryRow>(sqlx::AssertSqlSafe(library_sql("id = ?1", false)))
             .bind(id.0.as_ref())
             .bind(1_i64)
@@ -661,6 +686,7 @@ async fn load_session(services: &Services, id: SessionId) -> Result<OpenSession>
                     row.event_end,
                     row.has_event != 0,
                     has_content,
+                    row.participants,
                 )
             })
             .unwrap_or_default();
@@ -670,6 +696,7 @@ async fn load_session(services: &Services, id: SessionId) -> Result<OpenSession>
             event_end: event_end.into(),
             has_event,
             has_content,
+            participants: participants.into(),
             tag_line: services
                 .session_tag_lines(&[&id.0])
                 .await?

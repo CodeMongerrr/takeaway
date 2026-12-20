@@ -1,11 +1,12 @@
-//! Sidebar chrome: the timeline header row (toggle, search, new note and the
-//! sort menu) and the toggle that stays visible while the sidebar is collapsed.
+//! Sidebar chrome: the header row (toggle, search and new note), the navigation, Home's sort
+//! menu and the toggle that stays visible while the sidebar is collapsed.
 
 use gpui::{
     AnyElement, Context, KeyDownEvent, Window, anchored, deferred, div, prelude::*, px, svg,
 };
 
 use super::{
+    navigation::Route,
     shell::WorkspaceView,
     timeline::{Grouping, Ordering, View},
 };
@@ -175,14 +176,8 @@ pub(super) fn brand_bar(colors: Theme) -> gpui::Div {
         )
 }
 
-pub(super) fn floating_panel(width: f32, colors: Theme) -> gpui::Div {
-    div()
-        .w(px(width))
-        .p(px(2.))
-        .rounded(radius::XL)
-        .border_1()
-        .border_color(colors.app_floating_border)
-        .bg(colors.app_floating_chrome)
+pub(super) fn floating_panel(width: f32) -> gpui::Div {
+    div().w(px(width))
 }
 
 pub(super) fn floating_panel_body(colors: Theme) -> gpui::Div {
@@ -196,11 +191,235 @@ pub(super) fn floating_panel_body(colors: Theme) -> gpui::Div {
         .flex_col()
 }
 
+/// Every part of the app is one click from the sidebar: sections at the top, settings below.
+const NAV: [(&str, &str, &str); 5] = [
+    ("home", "Home", "workspace/Home01Icon.svg"),
+    ("calendar", "Calendar", "workspace/Calendar04Icon.svg"),
+    (
+        "action-items",
+        "Action items",
+        "product/CheckmarkCircle02Icon.svg",
+    ),
+    ("folders", "Folders", "workspace/Folder01Icon.svg"),
+    ("templates", "Templates", "workspace/FileTextIcon.svg"),
+];
+const FOOTER: [(&str, &str, &str); 2] = [
+    ("developers", "Coding agents", "product/CodeIcon.svg"),
+    ("app", "Settings", "product/Settings02Icon.svg"),
+];
+
+/// What the upgrade card says: a trial's hours left, that its hours are gone, or that it ended.
+/// Paid plans and people who aren't signed in see nothing.
+fn upgrade_message(
+    claims: &crate::product::account::Claims,
+    now: i64,
+    locale: &str,
+) -> Option<(String, &'static str)> {
+    let t = |msgid| crate::i18n::t_for(locale, msgid).into_owned();
+    if claims.trial_days_left(now).is_some() {
+        let line = if !claims.has(crate::product::account::TRANSCRIPTION) {
+            t("Free hours used up")
+        } else {
+            crate::product::account_view::trial_hours_line(claims, locale)
+                .unwrap_or_else(|| t("Free trial"))
+        };
+        return Some((line, "Choose a plan"));
+    }
+    // A canceled plan still names the old plan, so once it's over it says so. While it's still
+    // paid up there's no card: checkout then could start a second subscription, and Billing
+    // shows the end date with the portal to resume it.
+    if claims.standing(now) == Some(crate::product::account::Standing::Ended) {
+        return Some((t("Your plan has ended."), "Choose a plan"));
+    }
+    // A refused or disposable-email trial never started, so it uses the same neutral
+    // account-level wording as its dialog and Billing instead of pretending a trial ended.
+    if claims.plan == crate::product::account::NO_PLAN && claims.trial_available == Some(false) {
+        let line = if claims.no_trial().is_some() {
+            t("A free trial isn't available for this account")
+        } else {
+            t("Your trial has ended")
+        };
+        return Some((line, "Choose a plan"));
+    }
+    None
+}
+
+/// The trial's end date, only while its hosted hours remain. Once the hours are spent the
+/// sidebar must not suggest more is coming, matching Billing's plan card.
+fn upgrade_ends(
+    claims: &crate::product::account::Claims,
+    now: i64,
+    locale: &str,
+) -> Option<String> {
+    let end = claims.period_end.filter(|_| {
+        claims.trial_days_left(now).is_some() && claims.has(crate::product::account::TRANSCRIPTION)
+    })?;
+    Some(crate::product::trial::ends_line_for(locale, end, now))
+}
+
+/// The sidebar's plan card is showing.
+pub(crate) fn upgrade_card_shown(cx: &gpui::App) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    crate::product::account::current(cx)
+        .claims
+        .is_some_and(|claims| upgrade_message(&claims, now, "en").is_some())
+}
+
+fn upgrade_card(colors: Theme, cx: &mut Context<WorkspaceView>) -> Option<gpui::Div> {
+    let account = crate::product::account::current(cx);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let claims = account.claims.as_ref()?;
+    let locale = crate::i18n::current_locale(cx);
+    let (line, action) = upgrade_message(claims, now, locale)?;
+    let ends = upgrade_ends(claims, now, locale);
+    let opening = crate::product::account::opening_plans(cx);
+    let action = crate::i18n::t_resolved(if opening { "Opening plans…" } else { action }, cx);
+    Some(
+        div().px_2().pb_2().child(
+            div()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded(radius::LG)
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.muted)
+                .child(
+                    div()
+                        .child(
+                            div()
+                                .text_sm()
+                                .line_height(px(20.))
+                                .font_weight(crate::ui::theme::MEDIUM)
+                                .text_color(colors.foreground)
+                                .child(line),
+                        )
+                        .children(ends.map(|ends| {
+                            div()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .text_color(colors.muted_foreground)
+                                .child(ends)
+                        })),
+                )
+                .child(
+                    div()
+                        .id("sidebar-upgrade")
+                        .a11y_button(action.text)
+                        .a11y_language(action.locale)
+                        .a11y_disabled(opening)
+                        .h(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius::CONTROL)
+                        .bg(colors.primary)
+                        .text_color(colors.primary_foreground)
+                        .text_sm()
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .gap_2()
+                        .when(opening, |button| {
+                            button.opacity(0.85).child(crate::chat::spinner(
+                                "sidebar-upgrade-spinner",
+                                14.,
+                                colors.primary_foreground,
+                            ))
+                        })
+                        .when(!opening, |button| {
+                            button
+                                .cursor_pointer()
+                                .on_click(|_, _, cx| crate::product::account::open_checkout(cx))
+                        })
+                        .child(action.text),
+                ),
+        ),
+    )
+}
+
+fn nav_route(section: &str) -> Route {
+    match section {
+        "home" => Route::Empty,
+        "calendar" => Route::Calendar,
+        "action-items" => Route::ActionItems,
+        "folders" => Route::Folders,
+        "templates" => Route::Templates,
+        other => Route::settings(other),
+    }
+}
+
+fn nav_row(id: String, icon: &'static str, colors: Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(gpui::ElementId::Name(id.into()))
+        .h(px(30.))
+        .mx_1()
+        .px_2()
+        .rounded(radius::CONTROL)
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .line_height(px(20.))
+        .text_color(colors.foreground)
+        .cursor_pointer()
+        .hover(|style| style.bg(colors.accent))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(15.))
+                .flex_shrink_0()
+                .text_color(colors.muted_foreground),
+        )
+}
+
 impl WorkspaceView {
+    fn nav_rows(
+        &self,
+        rows: &[(&'static str, &'static str, &'static str)],
+        colors: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .py_1()
+            .children(rows.iter().map(|&(section, label, icon)| {
+                let label = crate::i18n::t_resolved(label, cx);
+                nav_row(format!("sidebar-nav-{section}"), icon, colors)
+                    .a11y_button(label.text)
+                    .a11y_language(label.locale)
+                    .child(label.text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_route(nav_route(section), false, cx)
+                    }))
+            }))
+    }
+
+    pub(super) fn sidebar_nav(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        self.nav_rows(&NAV, theme(window), cx)
+    }
+
+    pub(super) fn sidebar_footer(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = theme(window);
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .children(upgrade_card(colors, cx))
+            .child(
+                self.nav_rows(&FOOTER, colors, cx)
+                    .border_t_1()
+                    .border_color(colors.border),
+            )
+    }
+
     pub(super) fn sidebar_header(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let colors = theme(window);
-        let view = self.library.read(cx).view();
-        let filtered = view != View::default();
         let hide_sidebar = crate::i18n::t_resolved("Hide sidebar", cx);
         let search = crate::i18n::t_resolved("Search", cx);
         let new_note = crate::i18n::t_resolved("New note", cx);
@@ -209,7 +428,6 @@ impl WorkspaceView {
         } else {
             new_note.text
         };
-        let sort_notes = crate::i18n::t_resolved("Sort notes", cx);
         div()
             .min_h(px(36.))
             .flex_shrink_0()
@@ -247,40 +465,51 @@ impl WorkspaceView {
                             .a11y_button(new_note_label)
                             .a11y_language(new_note.locale)
                             .on_click(cx.listener(|this, _, _, cx| this.create(false, cx))),
-                    )
-                    .child(
-                        chrome_button(
-                            "sort-notes",
-                            if filtered {
-                                "workspace/FilterIconFilled.svg"
-                            } else {
-                                "workspace/FilterIcon.svg"
-                            },
-                            15.,
-                            filtered,
-                            colors,
-                        )
-                        .a11y_button(sort_notes.text)
-                        .a11y_language(sort_notes.locale)
-                        .aria_expanded(self.sort_menu.is_some())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sort_menu = match this.sort_menu {
-                                Some(_) => None,
-                                None => Some(SortMenu::default()),
-                            };
-                            cx.notify();
-                        }))
-                        .when_some(self.sort_menu, |button, menu| {
-                            button.child(
-                                div().absolute().top(px(32.)).left_0().child(deferred(
-                                    anchored()
-                                        .snap_to_window()
-                                        .child(self.sort_menu(menu, view, colors, cx)),
-                                )),
-                            )
-                        }),
                     ),
             )
+    }
+
+    /// The sort and filter control of Home's meetings list, with its menu.
+    pub(super) fn sort_button(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let colors = theme(window);
+        let view = self.library.read(cx).view();
+        let filtered = view != View::default();
+        let sort_notes = crate::i18n::t_resolved("Sort notes", cx);
+        chrome_button(
+            "sort-notes",
+            if filtered {
+                "workspace/FilterIconFilled.svg"
+            } else {
+                "workspace/FilterIcon.svg"
+            },
+            15.,
+            filtered,
+            colors,
+        )
+        .a11y_button(sort_notes.text)
+        .a11y_language(sort_notes.locale)
+        .aria_expanded(self.sort_menu.is_some())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.sort_menu = match this.sort_menu {
+                Some(_) => None,
+                None => Some(SortMenu::default()),
+            };
+            cx.notify();
+        }))
+        .when_some(self.sort_menu, |button, menu| {
+            button.child(div().absolute().top(px(32.)).left_0().child(
+                deferred(anchored().snap_to_window_with_margin(px(8.)).child(
+                    crate::ui::motion::fade(
+                        "sort-menu-fade",
+                        div().child(self.sort_menu(menu, view, colors, cx)),
+                    ),
+                )),
+            ))
+        })
     }
 
     fn sort_menu(
@@ -353,7 +582,7 @@ impl WorkspaceView {
                 cx.notify();
             }))
             .child(
-                floating_panel(MENU_WIDTH, colors).child(
+                floating_panel(MENU_WIDTH).child(
                     floating_panel_body(colors)
                         .child(grouping_row)
                         .child(ordering_row),
@@ -370,7 +599,7 @@ impl WorkspaceView {
                         .a11y_language(submenu_label.locale)
                         .ml(px(-9.))
                         .mt(px(9. + MENU_ITEM_HEIGHT * row as f32))
-                        .child(floating_panel(SUBMENU_WIDTH, colors).child(
+                        .child(floating_panel(SUBMENU_WIDTH).child(
                             floating_panel_body(colors).children(
                                 SortMenu::options(row).into_iter().enumerate().map(
                                     |(option, (label_msgid, icon))| {
@@ -448,15 +677,13 @@ impl WorkspaceView {
         true
     }
 
-    /// The sidebar toggle shown over the main surface while the sidebar is collapsed, with the
-    /// red dot when a meeting is about to start.
+    /// The sidebar toggle shown over the main surface while the sidebar is collapsed.
     pub(super) fn collapsed_sidebar_chrome(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let colors = theme(window);
-        let upcoming = self.library.read(cx).has_upcoming_meeting();
         let show_sidebar = crate::i18n::t_resolved("Show sidebar", cx);
         div()
             .absolute()
@@ -475,34 +702,115 @@ impl WorkspaceView {
                 )
                 .a11y_button(show_sidebar.text)
                 .a11y_language(show_sidebar.locale)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
-                .when(upcoming, |button| {
-                    button.child(
-                        div()
-                            .absolute()
-                            .top(px(2.))
-                            .right(px(2.))
-                            .size(px(10.))
-                            .rounded(radius::CONTROL)
-                            .bg(colors.background)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .size(px(6.))
-                                    .rounded(radius::CONTROL)
-                                    .bg(colors.destructive),
-                            ),
-                    )
-                }),
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use crate::product::account::{Claims, NO_PLAN};
+
+    #[test]
+    fn the_upgrade_card_follows_the_trial() {
+        let now = 1_000_000;
+        let used_up = Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            period_end: Some(now + 12 * 86_400),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::upgrade_message(&used_up, now, "en"),
+            Some(("Free hours used up".into(), "Choose a plan"))
+        );
+        assert_eq!(super::upgrade_ends(&used_up, now, "en"), None);
+        let trial = Claims {
+            remaining: [(crate::product::account::TRANSCRIPTION.to_owned(), 17_760.)].into(),
+            ..used_up
+        };
+        assert_eq!(
+            super::upgrade_message(&trial, now, "en"),
+            Some(("Free trial".into(), "Choose a plan"))
+        );
+        assert!(
+            super::upgrade_ends(&trial, now, "en")
+                .is_some_and(|ends| ends.starts_with("Trial ends"))
+        );
+        let trial = Claims {
+            limits: [(crate::product::account::TRANSCRIPTION.to_owned(), 18_000.)].into(),
+            ..trial
+        };
+        assert_eq!(
+            super::upgrade_message(&trial, now, "en"),
+            Some(("4 h 56 min of 5 h free".into(), "Choose a plan"))
+        );
+        let ended = Claims {
+            plan: NO_PLAN.into(),
+            trial_available: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::upgrade_message(&ended, now, "en"),
+            Some(("Your trial has ended".into(), "Choose a plan"))
+        );
+        let refused = Claims {
+            tier: Some(crate::product::account::TrialTier {
+                tier: "none".into(),
+                grow_url: None,
+                why: Some("used".into()),
+            }),
+            ..ended
+        };
+        assert_eq!(
+            super::upgrade_message(&refused, now, "en"),
+            Some((
+                "A free trial isn't available for this account".into(),
+                "Choose a plan"
+            ))
+        );
+        assert_eq!(super::upgrade_ends(&refused, now, "en"), None);
+        let paid = Claims {
+            plan: "medium".into(),
+            status: "active".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::upgrade_message(&paid, now, "en"), None);
+        // Platform's cancel names the old plan with status canceled: never an active Light.
+        let canceled = Claims {
+            plan: "light".into(),
+            status: "canceled".into(),
+            period_end: Some(now + 86_400),
+            ..Default::default()
+        };
+        assert_eq!(super::upgrade_message(&canceled, now, "en"), None);
+        let over = Claims {
+            period_end: Some(now - 1),
+            ..canceled
+        };
+        assert_eq!(
+            super::upgrade_message(&over, now, "en"),
+            Some(("Your plan has ended.".into(), "Choose a plan"))
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_sidebar_row_opens_the_section_it_names() {
+        for (section, label, _) in NAV.iter().chain(FOOTER.iter()) {
+            let route = nav_route(section);
+            match *section {
+                "home" => assert_eq!(route, Route::Empty),
+                "developers" => assert_eq!(route, Route::Settings("developers".into())),
+                "app" => assert_eq!(route, Route::Settings("app".into())),
+                _ => assert_eq!(route.label(), *label),
+            }
+        }
+    }
 
     #[test]
     fn sort_menu_keys_open_submenus_choose_options_and_close() {

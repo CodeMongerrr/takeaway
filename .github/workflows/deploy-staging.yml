@@ -1,0 +1,116 @@
+# Every push to staging deploys staging: the API, then the Mac app, both from GitHub-hosted
+# runners. The update-signing key comes from a secret of the staging environment.
+name: Deploy staging
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  api:
+    # Off until the staging secrets exist: set the variable to "on" to start.
+    if: vars.TAKEAWAY_STAGING_DEPLOY == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pnpm_install
+      - run: pnpm -F @takeaway/api typecheck
+      - run: pnpm -F @takeaway/api test
+      - name: Deploy the staging API
+        working-directory: apps/takeaway-api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_STAGING: ${{ secrets.TAKEAWAY_API_STAGING_WRANGLER }}
+        run: |
+          printf '%s' "$WRANGLER_STAGING" > wrangler.staging.local.jsonc
+          # Its output names the account and the workers.dev host; errors still reach the log.
+          pnpm exec wrangler deploy -c wrangler.staging.local.jsonc --var ZERO_RETENTION:1 > /dev/null
+
+  mac:
+    needs: api
+    runs-on: macos-15
+    timeout-minutes: 150
+    environment: staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pnpm_install
+      # A cold release build takes about 50 minutes; this keeps compiled dependencies between
+      # runs. Keyed on the lockfiles so it is saved once per dependency change, not every run.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/Library/Caches/takeaway-staging-ci
+            ~/Library/Caches/ort.pyke.io
+          key: staging-rust-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
+          restore-keys: staging-rust-v2-${{ runner.os }}-
+      # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
+      # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: xcodebuild -downloadComponent MetalToolchain
+      # Updates ship as zstd beside gzip (bundle.py, publish scripts). Installed on the runner if
+      # its image lacks it; fails here, before any build or upload, if it still isn't there.
+      - name: Check the zstd tool
+        run: |
+          command -v zstd || brew install zstd
+          zstd --version
+      # The Developer ID certificate lives in a throwaway keychain for this run only, so
+      # updates keep the app's permissions and keychain access.
+      - name: Import the Developer ID certificate
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+      - name: Build and publish the staging Mac app
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TAKEAWAY_ISSUER_URL: ${{ secrets.TAKEAWAY_STAGING_ISSUER_URL }}
+          TAKEAWAY_API_URL: ${{ secrets.TAKEAWAY_STAGING_API_URL }}
+          STAGING_BUCKET: ${{ vars.TAKEAWAY_STAGING_BUCKET }}
+          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
+          UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.TAKEAWAY_STAGING_UPDATER_KEY }}
+        run: apps/desktop-gpui/packaging/publish-staging.sh
+      # shortcut: GitHub keeps artifacts at most 90 days; copy older releases' symbols to R2 if
+      # crash reports from them still need reading.
+      - name: Keep the crash symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsym-staging-${{ github.run_number }}
+          path: apps/desktop-gpui/target/dsym/*.dSYM.zip
+          if-no-files-found: error
+          retention-days: 90
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true

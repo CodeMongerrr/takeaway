@@ -26,7 +26,7 @@ const AUDIO_ARTIFACTS: [&str; 7] = [
     "audio_spk.wav",
 ];
 
-#[derive(Clone, serde::Serialize, specta::Type)]
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioSourceMetadata {
     pub created_at: Option<String>,
@@ -34,7 +34,7 @@ pub struct AudioSourceMetadata {
     pub duration_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioFileMetadata {
     pub filename: String,
@@ -47,20 +47,6 @@ pub fn exists(session_dir: &Path) -> std::io::Result<bool> {
     AUDIO_FORMATS
         .iter()
         .map(|format| session_dir.join(format))
-        .try_fold(false, |acc, path| {
-            std::fs::exists(&path).map(|exists| acc || exists)
-        })
-}
-
-pub fn has_artifacts(session_dir: &Path) -> std::io::Result<bool> {
-    if std::fs::exists(session_dir.join("audio-recovery"))?
-        || std::fs::exists(session_dir.join(".delete-audio-on-stop"))?
-    {
-        return Ok(true);
-    }
-    AUDIO_ARTIFACTS
-        .iter()
-        .map(|artifact| session_dir.join(artifact))
         .try_fold(false, |acc, path| {
             std::fs::exists(&path).map(|exists| acc || exists)
         })

@@ -196,19 +196,9 @@ impl LocalServices {
                 let prefs = crate::meeting::config::preferences(&self.runtime).await?;
                 let stt_provider = prefs.text("current_stt_provider");
                 let stt_model = prefs.text("current_stt_model");
-                let llm_provider = prefs.text("current_llm_provider");
-                let llm_model = prefs.text("current_llm_model");
                 for model in models::ModelService::registry() {
                     let state = self.models.state(model.clone()).await?;
-                    if state.unavailable == Some(models::NOT_IN_BUILD) && !state.installed {
-                        continue;
-                    }
                     let id = model.cli_name();
-                    let in_process = matches!(
-                        &model,
-                        takeaway_local_model::LocalModel::Soniqo(_)
-                            | takeaway_local_model::LocalModel::AppleSpeech(_)
-                    );
                     let selected = match &model {
                         takeaway_local_model::LocalModel::Soniqo(_) => {
                             matches!(stt_provider.as_str(), "soniqo" | "takeaway")
@@ -220,16 +210,12 @@ impl LocalServices {
                                 "apple_speech" | "apple-speech" | "takeaway"
                             ) && stt_model == id
                         }
-                        takeaway_local_model::LocalModel::GgufLlm(_) => {
-                            llm_provider == "local" && llm_model == id
-                        }
-                        _ => false,
                     };
                     let progress = match &state.progress {
-                        Some(takeaway_model_downloader::DownloadStatus::Downloading(percent)) => {
+                        Some(models::DownloadStatus::Downloading(percent)) => {
                             format!(" · Downloading {percent}%")
                         }
-                        Some(takeaway_model_downloader::DownloadStatus::Failed(error)) => {
+                        Some(models::DownloadStatus::Failed(error)) => {
                             format!(" · {error}")
                         }
                         _ => String::new(),
@@ -247,12 +233,10 @@ impl LocalServices {
                             } else {
                                 "Not downloaded"
                             },
-                            if in_process && state.in_use {
+                            if state.in_use {
                                 " · In use"
-                            } else if in_process && state.installed && selected {
+                            } else if state.installed && selected {
                                 " · Active"
-                            } else if state.running {
-                                " · Running"
                             } else {
                                 ""
                             },
@@ -260,23 +244,14 @@ impl LocalServices {
                         ),
                     ));
                     let mut available = Vec::new();
-                    if state.running {
-                        available.push(("stop", "Stop", Action::StopModel));
-                    } else if state.installed {
-                        if !in_process || !selected {
-                            available.push((
-                                if in_process { "use" } else { "start" },
-                                if in_process { "Use" } else { "Start" },
-                                Action::StartModel,
-                            ));
+                    if state.installed {
+                        if !selected {
+                            available.push(("use", "Use", Action::StartModel));
                         }
                         available.push(("delete", "Delete", Action::DeleteModel));
                     } else {
                         available.push(("download", "Download", Action::DownloadModel));
-                        if matches!(
-                            state.progress,
-                            Some(takeaway_model_downloader::DownloadStatus::Downloading(_))
-                        ) {
+                        if matches!(state.progress, Some(models::DownloadStatus::Downloading(_))) {
                             available.push(("cancel", "Cancel download", Action::CancelDownload));
                         }
                     }
@@ -310,6 +285,8 @@ impl LocalServices {
                         id,
                         match provider {
                             CalendarProviderType::Apple => "Apple Calendar",
+                            CalendarProviderType::Google => "Google Calendar",
+                            CalendarProviderType::Outlook => "Outlook Calendar",
                         },
                         "Connect your calendar to see upcoming meetings",
                     ));
@@ -557,14 +534,9 @@ impl LocalServices {
                     Action::CancelDownload => self.models.cancel(model).await?,
                     Action::DeleteModel => self.models.delete(model).await?,
                     Action::StartModel => {
-                        self.models.stop_kind(&model).await?;
-                        let endpoint = self.models.start(model.clone(), request.cancel).await?;
-                        if let Err(error) = self.host.use_model(model.clone(), endpoint).await {
-                            self.models.stop_kind(&model).await?;
-                            return Err(error);
-                        }
+                        let endpoint = self.models.start(model.clone()).await?;
+                        self.host.use_model(model, endpoint).await?;
                     }
-                    Action::StopModel => self.models.stop_kind(&model).await?,
                     _ => return Err(ServiceError::Conflict),
                 }
             }
@@ -700,12 +672,16 @@ fn permission_rows(permissions: &NativePermissions) -> Vec<(String, &'static str
 fn provider_id(provider: CalendarProviderType) -> &'static str {
     match provider {
         CalendarProviderType::Apple => "apple",
+        CalendarProviderType::Google => "google",
+        CalendarProviderType::Outlook => "outlook",
     }
 }
 
 fn parse_provider(value: &str) -> Result<CalendarProviderType> {
     match value {
         "apple" => Ok(CalendarProviderType::Apple),
+        "google" => Ok(CalendarProviderType::Google),
+        "outlook" => Ok(CalendarProviderType::Outlook),
         _ => Err(failure("Unknown calendar provider")),
     }
 }

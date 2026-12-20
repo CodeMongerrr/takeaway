@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use desktop_runtime::{Result, RuntimeHandle, ServiceError, SessionId};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use takeaway_listener_core::{TranscriptionMode, actors::SessionParams};
+use takeaway_listener_core::actors::SessionParams;
 use takeaway_listener2_core::{BatchParams, BatchProvider};
 
 use super::{
@@ -73,7 +73,6 @@ pub type SecretWriter =
 pub struct ProviderServices {
     pub runtime: RuntimeHandle,
     pub api_url: String,
-    pub device_fingerprint: String,
     pub cloud: CloudResolver,
     pub local: LocalResolver,
     pub on_device: OnDeviceResolver,
@@ -87,7 +86,6 @@ pub struct Connection {
     pub base_url: String,
     pub api_key: String,
     pub self_human_id: Option<String>,
-    pub device_fingerprint: String,
 }
 
 pub struct Preferences {
@@ -210,7 +208,6 @@ impl ProviderServices {
             base_url: String::new(),
             api_key: String::new(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         };
         let local = matches!(kind, ProviderKind::Stt)
             && is_local(&connection.provider, &connection.model)
@@ -242,20 +239,22 @@ impl ProviderServices {
         if connection.provider == "takeaway" {
             let access = (self.cloud)().await?;
             if access.access_token.is_empty() {
-                return Err(failure("Sign in to use Takeaway AI."));
+                // No token at all: no session, which is a sign-in.
+                return Err(desktop_runtime::ServiceError::SignedOut(
+                    "Sign in to use Takeaway AI.".into(),
+                ));
             }
             let left = match kind {
                 ProviderKind::Stt => access.speech,
                 ProviderKind::Llm => access.language,
             };
             if !left {
-                return Err(failure("Your plan has nothing left for Takeaway AI."));
+                return Err(failure(crate::product::account::PLAN_LIMIT));
             }
             // Hosted credentials only travel to the configured first-party API.
             connection.base_url = format!("{}/{}", self.api_url.trim_end_matches('/'), kind.key());
             connection.api_key = access.access_token;
             connection.self_human_id = Some(access.user_id);
-            connection.device_fingerprint = self.device_fingerprint.clone();
             connection.provider = "takeaway".into();
         } else {
             connection.base_url = config["base_url"]
@@ -304,9 +303,22 @@ impl ProviderServices {
 
     pub async fn capture(&self, session: SessionId) -> Result<CaptureConfig> {
         let preferences = preferences(&self.runtime).await?;
-        let connection = self
-            .connection(&preferences, ProviderKind::Stt, false)
-            .await?;
+        let provider = preferences.text("current_stt_provider");
+        let model = preferences.text("current_stt_model");
+        // Recording itself needs no hosted key: batch() checks sign-in and hours for each chunk,
+        // so a meeting is still recorded offline or signed out and waits to be transcribed.
+        let connection = if hosted_stt(&provider, &model) {
+            Connection {
+                provider,
+                model,
+                base_url: String::new(),
+                api_key: String::new(),
+                self_human_id: None,
+            }
+        } else {
+            self.connection(&preferences, ProviderKind::Stt, false)
+                .await?
+        };
         let (memo, participants, mut keywords) = self.session_hints(session.clone()).await?;
         let self_human_id = self
             .runtime
@@ -332,18 +344,11 @@ impl ProviderServices {
             parsed.query_pairs_mut().append_pair("provider", "nvidia");
             base_url = parsed.into();
         }
-        let mut params = SessionParams {
+        let params = SessionParams {
             session_id: session.0.to_string(),
             retain_audio: Some(retention != Retention::Never),
             languages,
             onboarding: false,
-            transcription_mode: if connection.provider == "local_file"
-                || connection.model == "local-file"
-            {
-                TranscriptionMode::Batch
-            } else {
-                TranscriptionMode::Live
-            },
             model: connection.model,
             base_url,
             api_key: connection.api_key,
@@ -355,7 +360,6 @@ impl ProviderServices {
             capture_started_at_ms: None,
             preserve_existing_archive: false,
         };
-        params.transcription_mode = params.effective_transcription_mode();
         Ok(CaptureConfig {
             params,
             provider: connection.provider,
@@ -398,7 +402,27 @@ impl ProviderServices {
             min_speakers: None,
             max_speakers: None,
             known_speakers: Vec::new(),
+            trim_pauses: self.has_recording_gaps(session).await,
         })
+    }
+
+    /// Whether the note recorded a pause or a sleep: only then does a hosted upload look for
+    /// silence to leave out.
+    pub(crate) async fn has_recording_gaps(&self, session: SessionId) -> bool {
+        let Ok(reply) = self.runtime.submit(move |services| async move {
+            let rows = services
+                .executor
+                .execute(
+                    "SELECT 1 FROM sessions WHERE id = ? AND deleted_at IS NULL AND json_valid(metadata_json) AND (json_array_length(metadata_json, '$.pause_gaps') > 0 OR json_array_length(metadata_json, '$.sleep_gaps') > 0)".into(),
+                    vec![json!(session)],
+                )
+                .await
+                .map_err(failure)?;
+            Ok(!rows.is_empty())
+        }) else {
+            return false;
+        };
+        reply.receive().await.unwrap_or(false)
     }
 
     pub(crate) async fn session_hints(
@@ -433,6 +457,11 @@ pub(crate) fn normalize_keywords(values: &mut Vec<String>) {
         !value.is_empty() && value.len() <= 256 && seen.insert(value.to_lowercase())
     });
     values.truncate(50);
+}
+
+/// The hosted transcription provider is selected with a hosted model.
+pub(crate) fn hosted_stt(provider: &str, model: &str) -> bool {
+    provider == "takeaway" && !model.is_empty() && !is_local(provider, model)
 }
 
 pub(crate) fn is_local(provider: &str, model: &str) -> bool {

@@ -16,13 +16,12 @@ static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(false);
 static TELEMETRY_REVOKED: AtomicBool = AtomicBool::new(false);
 static CRASH_REPORTING_REVOKED: AtomicBool = AtomicBool::new(false);
 /// Dev, staging and nightly builds send error reports without asking. Stable builds ask.
-static TEST_BUILD: AtomicBool = AtomicBool::new(false);
 static CHANNEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 pub fn set_telemetry_enabled(enabled: bool) {
     TELEMETRY_ENABLED.store(enabled, Ordering::SeqCst);
     if enabled {
-        analytics::sync_identity();
+        analytics::sync_plan();
         analytics::sync_settings_properties_if_pending();
     }
 }
@@ -100,13 +99,10 @@ pub fn crash_reporting_enabled() -> bool {
     CRASH_REPORTING_ENABLED.load(Ordering::SeqCst)
 }
 
-/// Whether error reports go out without asking: the person opted in, or this is a test build.
+/// Whether error reports go out without asking: only when the person opted in, on every
+/// channel. Test builds used to send regardless of the tick box.
 pub fn error_reports_on() -> bool {
-    crash_reporting_enabled() || is_test_build()
-}
-
-pub fn is_test_build() -> bool {
-    TEST_BUILD.load(Ordering::SeqCst)
+    crash_reporting_enabled()
 }
 
 /// A crash kept while error reports were off. Taking it removes it, so the person is asked once.
@@ -145,19 +141,19 @@ pub fn can_send_reports() -> bool {
     sentry::can_send()
 }
 
-/// Exactly what "Report a problem" sends: the person's words, the app and system, and the
-/// recent log with emails, addresses, IDs and secrets removed.
-pub fn problem_report(note: &str) -> String {
-    let channel = CHANNEL.get().copied().unwrap_or("local");
-    let mut report = String::new();
-    let note = note.trim();
-    if !note.is_empty() {
-        report.push_str(note);
-        report.push_str("\n\n");
-    }
-    report.push_str(&format!(
-        "Takeaway {}, {channel} build\n{} {}, {}\n",
+/// Whether this build can send usage data at all. Builds without a PostHog key can't.
+pub fn can_share_usage() -> bool {
+    analytics::posthog_key().is_some()
+}
+
+pub const SUPPORT_EMAIL: &str = "support@takeaway.theconveniencestore.ai";
+
+/// The app and system lines a report or support email carries.
+fn build_details() -> String {
+    format!(
+        "Takeaway {}, {} build\n{} {}, {}\n",
         crate::platform::package::VERSION,
+        CHANNEL.get().copied().unwrap_or("local"),
         match std::env::consts::OS {
             "macos" => "macOS",
             "windows" => "Windows",
@@ -166,7 +162,36 @@ pub fn problem_report(note: &str) -> String {
         },
         takeaway_host::os_version(),
         std::env::consts::ARCH,
-    ));
+    )
+}
+
+/// A support email with the person's words and the app and system, for builds that can't
+/// send reports. The log stays out, as a mail link can't carry it.
+pub fn support_mailto(note: &str) -> String {
+    // mailto takes %20 for a space, never +.
+    let encode = |text: &str| {
+        url::form_urlencoded::byte_serialize(text.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    };
+    let body = format!("{}\n\n{}", note.trim(), build_details());
+    format!(
+        "mailto:{SUPPORT_EMAIL}?subject={}&body={}",
+        encode("Takeaway support"),
+        encode(&body)
+    )
+}
+
+/// Exactly what "Report a problem" sends: the person's words, the app and system, and the
+/// recent log with emails, addresses, IDs and secrets removed.
+pub fn problem_report(note: &str) -> String {
+    let mut report = String::new();
+    let note = note.trim();
+    if !note.is_empty() {
+        report.push_str(note);
+        report.push_str("\n\n");
+    }
+    report.push_str(&build_details());
     let log = sentry::recent_log();
     if !log.is_empty() {
         report.push_str("\nRecent log\n");
@@ -325,10 +350,6 @@ pub fn init_sentry(
     channel: Option<Channel>,
     data_dir: Option<&Path>,
 ) -> Option<::sentry::ClientInitGuard> {
-    TEST_BUILD.store(
-        channel.is_some_and(|channel| channel != Channel::Stable),
-        Ordering::SeqCst,
-    );
     let _ = CHANNEL.set(channel.map_or("local", Channel::name));
     sentry::init(channel, data_dir)
 }
@@ -366,8 +387,11 @@ pub fn set_properties(set: Map<String, Value>, set_once: Map<String, Value>) {
     analytics::set_properties(set, set_once);
 }
 
-pub fn identify(user_id: &str, plan: &str, trial_end: Option<i64>, created_at: Option<&str>) {
-    analytics::identify(user_id, plan, trial_end, created_at);
+/// The signed-in plan and how far into a trial, as anonymous person properties. No account id,
+/// email or date is sent (owner, 18 Dec: "Keep usage events anonymous, with no account ID
+/// attached").
+pub fn set_plan(plan: &str, trial_ends_at: Option<i64>) {
+    analytics::set_plan(plan, trial_ends_at);
 }
 
 pub fn sync_settings_properties(snapshot: &Snapshot) {
@@ -378,8 +402,17 @@ pub fn track_first_open_if_needed() {
     analytics::track_first_open_if_needed();
 }
 
-pub fn clear_identity() {
-    analytics::clear_identity();
+/// Signed out: usage continues under a new random install id.
+pub fn clear_plan() {
+    #[cfg(test)]
+    CLEAR_PLAN_CALLS.with(|calls| calls.set(calls.get() + 1));
+    analytics::clear_plan();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Resets of the usage id on this thread, for tests of the paths that must reset it.
+    pub(crate) static CLEAR_PLAN_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub fn flush(timeout: Duration) -> bool {
@@ -399,6 +432,22 @@ mod tests {
             "oversized": 0,
             "source_rank": 0,
         })
+    }
+
+    #[test]
+    fn the_support_email_carries_the_note_and_this_build() {
+        let link = support_mailto("  It froze.\nTwice + more  ");
+        assert!(!link.contains([' ', '\n', '+']), "{link}");
+        let url = url::Url::parse(&link).unwrap();
+        assert_eq!(url.scheme(), "mailto");
+        assert_eq!(url.path(), SUPPORT_EMAIL);
+        let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(pairs["subject"], "Takeaway support");
+        assert_eq!(
+            pairs["body"],
+            format!("It froze.\nTwice + more\n\n{}", build_details())
+        );
+        assert!(build_details().contains(crate::platform::package::VERSION));
     }
 
     #[test]
@@ -544,5 +593,77 @@ mod tests {
             .unwrap();
         });
         assert_eq!(load_startup_consent(&db_path), (false, false));
+    }
+}
+
+#[cfg(test)]
+mod allow_list_tests {
+    /// Every event the app tracks, and every literal property key it passes, is on the
+    /// allow-list. An unlisted event would be dropped silently at the sink, so a new event must
+    /// be added to the list (and so to the owner-reviewed event list) to be sent at all.
+    #[test]
+    fn every_tracked_event_and_key_is_on_the_allow_list() {
+        let listed = |event: &str| {
+            takeaway_analytics::EVENTS
+                .iter()
+                .find(|(name, _)| *name == event)
+                .map(|(_, keys)| *keys)
+        };
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![source];
+        let mut checked = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(
+                    std::fs::read_dir(&path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (start, _) in text.match_indices("telemetry::track(") {
+                let call = &text[start + "telemetry::track(".len()..];
+                let call = &call[..call.find(");").unwrap_or(call.len()).min(1500)];
+                let Some(name) = call
+                    .trim_start()
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.split('"').next())
+                    // Skips this test's own search string, which is followed by `")`.
+                    .filter(|name| name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+                else {
+                    continue;
+                };
+                let keys = listed(name).unwrap_or_else(|| {
+                    panic!("{name} in {} is not on the allow-list", path.display())
+                });
+                // A key opens a `("key", value)` pair; `json!("value")` is a value, not a key.
+                for (at, _) in call
+                    .match_indices("(\"")
+                    .filter(|(at, _)| !call[..*at].ends_with('!'))
+                {
+                    let key = call[at + 2..].split('"').next().unwrap();
+                    assert!(
+                        keys.contains(&key),
+                        "{name}.{key} in {} is not on the allow-list",
+                        path.display()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 50, "only {checked} track calls were found");
+        // The two built from variables.
+        for step in [
+            "onboarding_step_viewed",
+            "onboarding_step_completed",
+            "onboarding_step_skipped",
+        ] {
+            assert_eq!(listed(step), Some(&["step", "platform"][..]));
+        }
+        assert_eq!(listed("settings_changed").map(<[_]>::len), Some(12));
     }
 }

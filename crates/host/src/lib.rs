@@ -37,6 +37,11 @@ fn format_os_version(distro: Option<&str>, version: Option<&str>) -> String {
     }
 }
 
+/// The machine's own ID: IOPlatformUUID on a Mac. Hash it before it leaves memory.
+pub fn machine_uid() -> Option<String> {
+    machine_uid::get().ok()
+}
+
 pub fn fingerprint() -> String {
     fingerprint_from(&machine_uid::get().unwrap_or_default())
 }
@@ -51,28 +56,6 @@ pub fn fingerprint_from(machine_uid: &str) -> String {
 pub enum ProcessMatcher {
     Name(String),
     Sidecar,
-}
-
-pub fn kill_processes_by_matcher(matcher: ProcessMatcher) -> u16 {
-    let targets = match matcher {
-        ProcessMatcher::Name(name) => vec![name],
-        ProcessMatcher::Sidecar => vec!["takeaway-sidecar".to_string()],
-    };
-
-    let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-
-    let mut killed_count = 0;
-
-    for process in sys.processes().values() {
-        let process_name = process.name().to_string_lossy();
-
-        if targets.iter().any(|t| process_name.contains(t)) && process.kill() {
-            killed_count += 1;
-        }
-    }
-
-    killed_count
 }
 
 #[cfg(test)]

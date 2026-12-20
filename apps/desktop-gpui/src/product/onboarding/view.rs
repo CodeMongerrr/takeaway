@@ -42,6 +42,15 @@ pub struct State {
     /// The calendars connected accounts discovered, which start out disabled.
     pub calendars: Vec<CalendarRow>,
     pub troubleshooting: bool,
+    /// Google's or Outlook's connect page was opened in the browser.
+    pub connect_opened: bool,
+    /// The account offers Outlook calendars in this environment.
+    pub outlook_offered: bool,
+    /// Google calendars are switched off in this environment.
+    pub google_off: bool,
+    /// System Settings was opened for system audio. macOS only reports that grant to a fresh
+    /// process, so the row offers a restart instead.
+    pub system_audio_restart: bool,
     pub finishing: bool,
     pub finish_failed: bool,
 }
@@ -69,6 +78,10 @@ pub struct OnboardingView {
     /// Grants asked for this session. The native check cannot tell "never asked" from
     /// "denied", so a refused request is what marks a grant denied.
     requested: HashSet<Permission>,
+    /// The quit-and-reopen prompt for system audio was shown.
+    restart_offered: bool,
+    /// The (i) fine print under the open step's reason is showing.
+    show_detail: bool,
     troubleshooting_actions: bool,
     /// Set by "Connect Apple Calendar": the calendars found next are turned on and the step
     /// moves on, so connecting is one click. Settings → Calendar changes the choice later.
@@ -80,13 +93,19 @@ pub struct OnboardingView {
 impl EventEmitter<ProductEvent> for OnboardingView {}
 
 impl OnboardingView {
+    /// `sign_in_only` shows the account step alone, for a finished onboarding that is signed out.
     pub fn new(
         services: Arc<dyn ProductServices>,
         runtime: RuntimeHandle,
+        sign_in_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let steps = steps(cfg!(target_os = "macos"));
+        let steps = if sign_in_only {
+            &[Step::Login]
+        } else {
+            steps(cfg!(target_os = "macos"))
+        };
         let live = !cx.has_global::<OnboardingPreview>();
         let mut this = Self {
             services,
@@ -99,13 +118,18 @@ impl OnboardingView {
             account_id: None,
             trial_generation: 0,
             requested: HashSet::new(),
+            restart_offered: false,
+            show_detail: false,
             troubleshooting_actions: false,
             calendar_auto: false,
             scroll: ScrollHandle::new(),
             _subscriptions: Vec::new(),
         };
         if live {
-            Self::track_step_event("onboarding_step_viewed", this.current);
+            // The sign-in step shown after onboarding isn't part of the onboarding funnel.
+            if !sign_in_only {
+                Self::track_step_event("onboarding_step_viewed", this.current);
+            }
             this._subscriptions
                 .push(cx.observe_window_activation(window, |this, window, cx| {
                     // Grants are made in System Settings while the app is in the background.
@@ -116,6 +140,33 @@ impl OnboardingView {
                     {
                         this.refresh_permissions(cx);
                         this.refresh_calendars(cx);
+                        // Back from System Settings: macOS tells only a new process about a
+                        // system audio grant, so offer to quit and reopen once.
+                        if this.state.system_audio_restart
+                            && this.state.system_audio != Access::Authorized
+                            && !this.restart_offered
+                        {
+                            this.restart_offered = true;
+                            let t = |msgid| crate::i18n::t(msgid, cx);
+                            let answer = window.prompt(
+                                gpui::PromptLevel::Info,
+                                t("Takeaway needs to reopen"),
+                                Some(t(
+                                    "Reopen Takeaway to start recording system audio. You'll come back to this step.",
+                                )),
+                                &[
+                                    gpui::PromptButton::ok(t("Quit & Reopen")),
+                                    gpui::PromptButton::cancel(t("Later")),
+                                ],
+                                cx,
+                            );
+                            cx.spawn(async move |_, cx| {
+                                if answer.await == Ok(0) {
+                                    cx.update(|cx| cx.restart());
+                                }
+                            })
+                            .detach();
+                        }
                     }
                 }));
             // The platform sign-in publishes the app-wide account.
@@ -252,13 +303,16 @@ impl OnboardingView {
     }
 
     fn skip(&mut self, cx: &mut Context<Self>) {
+        if self.current == Step::Login && crate::product::account::required(cx) {
+            return;
+        }
         if self.live {
             if self.current == Step::Login {
                 crate::telemetry::track("onboarding_login_skipped", &[]);
             }
             Self::track_step_event("onboarding_step_skipped", self.current);
         }
-        if self.current == Step::Login {
+        if self.current == Step::Login && !self.state.signed_in {
             self.state.skipped_login = true;
         }
         self.step_next(cx);
@@ -354,6 +408,9 @@ impl OnboardingView {
                 ("action", serde_json::json!(action_name)),
             ],
         );
+        if permission == Permission::SystemAudio && action == Action::OpenPermissionSettings {
+            self.state.system_audio_restart = true;
+        }
         self.requested.insert(permission);
         self.state.pending = Some(permission);
         let job = self.perform(
@@ -393,24 +450,15 @@ impl OnboardingView {
         let generation = self.trial_generation;
         self.account_id = id.clone();
         self.state.signed_in = id.is_some();
-        let trial_days = account
-            .claims
-            .as_ref()
-            .and_then(|claims| claims.trial_days_left(crate::product::account::now()));
-        let phase = id.map(|_| {
-            if trial_days.is_some() {
-                TrialPhase::Started {
-                    days: trial_days.map(|days| days as u32),
-                }
-            } else if account.has_any() {
-                TrialPhase::AlreadyPaid
-            } else {
-                TrialPhase::NotEligible
-            }
-        });
+        self.state.outlook_offered = false;
+        self.state.google_off = false;
+        if self.state.signed_in {
+            self.check_calendars(cx);
+        }
+        let phase = id.map(|_| TrialPhase::of(&account, crate::product::account::now()));
         self.state.trial = phase.clone();
         cx.notify();
-        let Some(delay) = phase.map(|phase| phase.continue_after_ms()) else {
+        let Some(delay) = phase.and_then(|phase| phase.continue_after_ms()) else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -426,22 +474,54 @@ impl OnboardingView {
         .detach();
     }
 
-    fn sign_in(&mut self, cx: &mut Context<Self>) {
-        if !self.live || self.state.signing_in {
+    /// Opens the page that adds a work or school email and moves on.
+    fn grow_trial(&mut self, cx: &mut Context<Self>) {
+        if self.live {
+            crate::product::account::grow_trial(cx);
+        }
+        self.advance(cx);
+    }
+
+    /// Opens checkout in the browser and moves on.
+    fn checkout(&mut self, cx: &mut Context<Self>) {
+        if !self.live {
             return;
         }
-        crate::telemetry::track(
-            "auth_started",
-            &[
-                ("entry_point", serde_json::json!("desktop_onboarding")),
-                ("method", serde_json::json!("browser_handoff")),
-            ],
-        );
+        crate::product::account::open_checkout(cx);
+        self.advance(cx);
+    }
+
+    pub(super) fn sign_in(&mut self, cx: &mut Context<Self>) {
+        self.sign_in_with(None, cx)
+    }
+
+    pub(super) fn sign_in_with(&mut self, provider: Option<&'static str>, cx: &mut Context<Self>) {
+        // A click while waiting reopens the sign-in page, e.g. after its tab was closed.
+        if !self.live {
+            return;
+        }
+        // A reopen returns at once; the first click's job still owns the waiting state.
+        let reopen = self.state.signing_in;
+        if !reopen {
+            crate::telemetry::track(
+                "auth_started",
+                &[
+                    ("entry_point", serde_json::json!("desktop_onboarding")),
+                    ("method", serde_json::json!("browser_handoff")),
+                ],
+            );
+        }
         self.state.signing_in = true;
-        let job = self.perform(Surface::Account, Action::SignIn, None, &[]);
+        let job = self.perform(Surface::Account, Action::SignIn, provider, &[]);
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                if reopen {
+                    if let Err(error) = result {
+                        this.fail(error, cx);
+                    }
+                    return;
+                }
                 this.state.signing_in = false;
                 if let Err(error) = result {
                     if !matches!(error, ServiceError::Cancelled) {
@@ -484,12 +564,17 @@ impl OnboardingView {
                     this.state.enabled_calendars =
                         calendars.iter().filter(|row| row.enabled).count();
                     this.state.calendars = calendars;
-                    if this.calendar_auto
+                    // A calendar just connected: turn on the ones meetings live in. After
+                    // Google or Outlook, stay on the step so another account can be added too.
+                    if (this.calendar_auto || this.state.connect_opened)
                         && this.current == Step::Calendar
-                        && !this.state.calendars.is_empty()
                     {
-                        this.calendar_auto = false;
-                        for row in this.state.calendars.iter_mut().filter(|row| !row.enabled) {
+                        for row in this
+                            .state
+                            .calendars
+                            .iter_mut()
+                            .filter(|row| !row.enabled && meeting_calendar(row))
+                        {
                             row.enabled = true;
                             if let Ok(reply) =
                                 calendar_sidebar::set_enabled(&this.runtime, row.id.clone(), true)
@@ -500,8 +585,17 @@ impl OnboardingView {
                                 .detach();
                             }
                         }
-                        this.state.enabled_calendars = this.state.calendars.len();
-                        this.advance(cx);
+                        this.state.enabled_calendars = this
+                            .state
+                            .calendars
+                            .iter()
+                            .filter(|row| row.enabled)
+                            .count();
+                        // Apple Calendar is one click: once its calendars are on, move on.
+                        if this.calendar_auto && this.state.enabled_calendars > 0 {
+                            this.calendar_auto = false;
+                            this.advance(cx);
+                        }
                     }
                     cx.notify();
                 }
@@ -511,31 +605,53 @@ impl OnboardingView {
         .detach();
     }
 
-    /// Toggles a calendar, as in the calendar sidebar.
-    pub(super) fn toggle_calendar(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
-        if !self.live {
-            return;
+    /// Opens Google's connect page; the calendars sync once the browser comes back.
+    pub(super) fn connect_google(&mut self, cx: &mut Context<Self>) {
+        if let Some(url) = cx
+            .try_global::<crate::application_services::PlatformAccount>()
+            .and_then(|account| account.platform.google_connect_url().ok())
+        {
+            cx.open_url(url.as_str());
+            self.state.connect_opened = true;
+            cx.notify();
         }
-        let Some(row) = self.state.calendars.iter_mut().find(|row| row.id == id) else {
+    }
+
+    /// Opens Outlook's connect page, the same way.
+    pub(super) fn connect_outlook(&mut self, cx: &mut Context<Self>) {
+        if let Some(url) = cx
+            .try_global::<crate::application_services::PlatformAccount>()
+            .and_then(|account| account.platform.outlook_connect_url().ok())
+        {
+            cx.open_url(url.as_str());
+            self.state.connect_opened = true;
+            cx.notify();
+        }
+    }
+
+    /// Outlook is off in some environments, so its button waits for the account to offer it.
+    /// Google hides its button only once the account says it's off.
+    fn check_calendars(&mut self, cx: &mut Context<Self>) {
+        let Some((outlook, google)) = cx
+            .try_global::<crate::application_services::PlatformAccount>()
+            .map(|account| (account.outlook(), account.google()))
+        else {
             return;
         };
-        row.enabled = !row.enabled;
-        let enabled = row.enabled;
-        self.state.enabled_calendars = self
-            .state
-            .calendars
-            .iter()
-            .filter(|row| row.enabled)
-            .count();
-        cx.notify();
-        let reply = calendar_sidebar::set_enabled(&self.runtime, id, enabled);
         cx.spawn(async move |this, cx| {
-            let result = async { reply?.receive().await }.await;
+            let (outlook, google) = futures::join!(outlook, google);
+            let offered = !matches!(
+                outlook,
+                Ok(crate::product::platform::OutlookCalendar::Unavailable) | Err(_)
+            );
+            let google_off = matches!(
+                google,
+                Ok(crate::product::platform::GoogleCalendar::Unavailable)
+            );
             let _ = this.update(cx, |this, cx| {
-                this.refresh_calendars(cx);
-                if let Err(error) = result {
-                    this.fail(error, cx);
-                }
+                this.state.outlook_offered = offered;
+                this.state.google_off = google_off;
+                cx.notify();
             });
         })
         .detach();
@@ -605,7 +721,7 @@ impl OnboardingView {
         .detach();
     }
 
-    /// Mark onboarding done with the welcome note, open it.
+    /// Mark onboarding done and land on Home, where the next meetings and Record are.
     fn finish(&mut self, cx: &mut Context<Self>) {
         if !self.live || self.state.finishing {
             return;
@@ -618,10 +734,10 @@ impl OnboardingView {
             let _ = this.update(cx, |this, cx| {
                 this.state.finishing = false;
                 match result {
-                    Ok(Outcome::OpenSession(session)) => {
+                    Ok(Outcome::OpenSession(_)) => {
                         Self::track_step_event("onboarding_step_completed", Step::Final);
                         crate::telemetry::track("onboarding_completed", &[]);
-                        cx.emit(ProductEvent::OpenSession(session))
+                        cx.emit(ProductEvent::NavigateWorkspace)
                     }
                     _ => this.state.finish_failed = true,
                 }
@@ -647,5 +763,47 @@ fn mutation(action: Action, target: Option<&str>, fields: &[(&str, &str)]) -> Mu
             .iter()
             .map(|(key, value)| (Arc::from(*key), Arc::from(*value)))
             .collect(),
+    }
+}
+
+/// Calendars people hold meetings in. Birthdays and subscribed calendars such as public
+/// holidays stay off until turned on in the calendar sidebar.
+// shortcut: matches EventKit's English source names, add the calendar type to the rows
+// once another language shows these turned on.
+fn meeting_calendar(row: &calendar_sidebar::CalendarRow) -> bool {
+    !matches!(&*row.source, "Other" | "Subscribed Calendars" | "Holidays")
+        && !row.name.to_lowercase().contains("birthday")
+        && !row.name.to_lowercase().contains("holiday")
+}
+
+#[cfg(test)]
+mod meeting_calendar_tests {
+    use super::*;
+
+    fn row(name: &str, source: &str) -> calendar_sidebar::CalendarRow {
+        calendar_sidebar::CalendarRow {
+            id: name.into(),
+            name: name.into(),
+            enabled: false,
+            provider: "apple".into(),
+            source: source.into(),
+            color: "".into(),
+            connection: "".into(),
+        }
+    }
+
+    #[test]
+    fn birthdays_and_holidays_stay_off() {
+        assert!(meeting_calendar(&row("Work", "iCloud")));
+        assert!(meeting_calendar(&row("me@example.com", "Google")));
+        assert!(!meeting_calendar(&row("Birthdays", "Other")));
+        assert!(!meeting_calendar(&row(
+            "India Holidays",
+            "Subscribed Calendars"
+        )));
+        assert!(!meeting_calendar(&row(
+            "Holidays in India",
+            "me@example.com"
+        )));
     }
 }

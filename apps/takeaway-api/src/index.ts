@@ -1,303 +1,40 @@
 // Takeaway's Worker. The shapes it shares with the account service are in src/platform.ts.
-// It checks tokens itself, keeps sign-outs and the plan in each user's Durable Object, relays
-// live audio to Deepgram, and puts usage and events on the platform's ledger queue.
-// Logs carry failures only: never audio, transcripts, a call's settings or anything a person said.
-import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+// It checks tokens itself, keeps sign-outs and the plan in each user's Durable Object, sends
+// finished recordings to Soniox, sends model requests through the platform's generate, and puts
+// usage and events on the platform's ledger queue.
+// Logs carry failures only: never audio, transcripts, custom words or anything a person said.
+import { WorkerEntrypoint } from "cloudflare:workers";
 
-import { Meter } from "./meter";
+import { alertOnErrors } from "./errors";
+import { llmRoute } from "./llm";
+import { platform, signIn, tooMany, unboundedBody } from "./metering";
 import {
-  REVOCATION_TTL_SECONDS,
-  isRevoked,
-  revokedInKv,
-  verifyAccessToken,
   type AccessClaims,
-  type Allowance,
-  type AppApiRpc,
-  type LedgerMessage,
+  type Jwks,
+  type PlanChange,
   type PlatformHooks as Hooks,
   type Revocation,
+  revokedInKv,
+  TokenError,
+  verifyAccessToken,
+  type Refused,
 } from "./platform";
+import { recordRoute, viewPiece } from "./recordings";
+import {
+  dropReports,
+  exportReports,
+  fileReport,
+  MAX_REPORT_BYTES,
+  sweepReports,
+} from "./reports";
+import { sonioxCallback, sweepSoniox } from "./soniox";
+import { user } from "./user-state";
 
-const DEEPGRAM_LISTEN = "https://api.deepgram.com/v1/listen";
-/** What a client may pass to Deepgram. Encoding, rate, channels and the training opt-out are set here. */
-const PASS_THROUGH = new Set([
-  "model",
-  "language",
-  "detect_language",
-  "multichannel",
-  "diarize",
-  "punctuate",
-  "smart_format",
-  "interim_results",
-  "endpointing",
-  "utterance_end_ms",
-  "vad_events",
-  "keyterm",
-  "keywords",
-  "numerals",
-  "filler_words",
-  "profanity_filter",
-]);
-/**
- * The Takeaway apps ask in their own words: `model=cloud`, one `language` per spoken language
- * and `keyword` for custom words. This turns that into Deepgram's settings.
- */
-function appSettings(
-  from: URLSearchParams,
-  to: URLSearchParams,
-  channels: number,
-): void {
-  const model = to.get("model");
-  if (!model || model === "cloud" || !/^[a-z0-9-]{1,40}$/.test(model))
-    to.set("model", "nova-3");
-  const languages = to.getAll("language");
-  if (languages.length !== 1) to.set("language", "multi");
-  for (const word of from.getAll("keyword").slice(0, 100))
-    if (word.length <= 100) to.append("keyterm", word);
-  if (channels === 2) to.set("multichannel", "true");
-  for (const key of ["interim_results", "smart_format", "punctuate"])
-    if (!to.has(key)) to.set(key, "true");
-  if (channels === 1 && !to.has("diarize")) to.set("diarize", "true");
-}
-
-const ALLOWANCE_CACHE_MS = 5 * 60_000;
-/** Ask the platform again this close to the limit, so an upgrade mid-call doesn't cut the audio. */
-const REASK_BEFORE_SECONDS = 60;
-/** The verified claims, passed from the Worker to the user's Durable Object. Clients can't reach it directly. */
-const CLAIMS = "cs-claims";
-
-const platform = (env: Env) => env.PLATFORM as unknown as AppApiRpc;
-const user = (env: Env, userId: string) =>
-  env.USERS.get(env.USERS.idFromName(userId));
-
-interface Call {
-  claims: AccessClaims;
-  end(code: number, reason: string): void;
-}
-
-/** One per user. Holds what the platform pushes (sign-outs), caches the plan, and runs live calls. */
-export class UserState extends DurableObject<Env> {
-  private calls = new Set<Call>();
-  private cached?: { allowance: Allowance; at: number };
-
-  async setRevocation(r: Revocation) {
-    await this.ctx.storage.put("revocation", r);
-    // Last call wins. Tokens live 10 minutes, so after 15 the record has nothing left to refuse.
-    await this.ctx.storage.setAlarm(Date.now() + REVOCATION_TTL_SECONDS * 1000);
-    for (const call of this.calls)
-      if (isRevoked(call.claims, r)) call.end(4001, "signed out");
-  }
-
-  async alarm() {
-    // Only the sign-out record expires. The deletion tombstone stays for good.
-    await this.ctx.storage.delete("revocation");
-  }
-
-  private async revoked(claims: AccessClaims) {
-    if (await this.ctx.storage.get("deleted")) return true;
-    return isRevoked(
-      claims,
-      await this.ctx.storage.get<Revocation>("revocation"),
-    );
-  }
-
-  private async allowance(userId: string, fresh = false): Promise<Allowance> {
-    if (
-      !fresh &&
-      this.cached &&
-      Date.now() - this.cached.at < ALLOWANCE_CACHE_MS
-    )
-      return this.cached.allowance;
-    const allowance = await platform(this.env).allowance(userId);
-    this.cached = { allowance, at: Date.now() };
-    return allowance;
-  }
-
-  /** Null when this token was signed out. */
-  async allowanceFor(claims: AccessClaims): Promise<Allowance | null> {
-    return (await this.revoked(claims)) ? null : this.allowance(claims.sub);
-  }
-
-  /** Null when this token was signed out or the account is deleted. */
-  async startTrial(claims: AccessClaims): Promise<Allowance | null> {
-    if (await this.revoked(claims)) return null;
-    const allowance = await platform(this.env).startTrial(claims.sub);
-    this.cached = { allowance, at: Date.now() };
-    return allowance;
-  }
-
-  /** deleteUser: leave the tombstone first, so nothing for this user is served or written again. */
-  async forget() {
-    await this.ctx.storage.put("deleted", true);
-    for (const call of this.calls) call.end(4003, "account deleted");
-    this.cached = undefined;
-  }
-
-  /** A live call, as a WebSocket. Binary messages are linear16 audio; text goes to Deepgram as is. */
-  async fetch(req: Request): Promise<Response> {
-    const claims: AccessClaims = JSON.parse(req.headers.get(CLAIMS)!);
-    if (await this.revoked(claims))
-      return new Response("signed out", { status: 401 });
-    const query = new URL(req.url).searchParams;
-    const sampleRate = Number(query.get("sample_rate") ?? 16000);
-    const channels = Number(query.get("channels") ?? 1);
-    if (
-      !Number.isInteger(sampleRate) ||
-      sampleRate < 8000 ||
-      sampleRate > 48000 ||
-      (channels !== 1 && channels !== 2)
-    ) {
-      return new Response(
-        "send linear16 audio at 8 to 48 kHz, in one or two channels",
-        { status: 400 },
-      );
-    }
-    const meeting = query.get("meeting_id") ?? "";
-    const ref = /^[\w-]{1,64}$/.test(meeting)
-      ? meeting
-      : `mtg_${crypto.randomUUID()}`;
-
-    // shortcut: each call is metered against the allowance read when it starts, upgrade to a
-    // count shared by the live calls in this object when use is reported per call.
-    const start = await this.allowance(claims.sub, true);
-    const meter = new Meter(
-      sampleRate * channels * 2,
-      start.remaining.transcribe_seconds ?? 0,
-    );
-    if (meter.over)
-      return new Response("no transcription time left", { status: 402 });
-
-    const url = new URL(DEEPGRAM_LISTEN);
-    for (const [key, value] of query)
-      if (PASS_THROUGH.has(key)) url.searchParams.append(key, value);
-    appSettings(query, url.searchParams, channels);
-    url.searchParams.set("encoding", "linear16");
-    url.searchParams.set("sample_rate", String(sampleRate));
-    url.searchParams.set("channels", String(channels));
-    url.searchParams.set("mip_opt_out", "true"); // keeps the audio out of Deepgram's model training
-    const upstream = (
-      await fetch(url, {
-        headers: {
-          Upgrade: "websocket",
-          Authorization: `Token ${this.env.DEEPGRAM_API_KEY}`,
-        },
-      })
-    ).webSocket;
-    if (!upstream)
-      return new Response("transcription is unavailable, try again", {
-        status: 502,
-      });
-
-    const [client, server] = Object.values(new WebSocketPair());
-    // The standard default is Blob, which has no byteLength to meter.
-    server.binaryType = "arraybuffer";
-    upstream.accept();
-    server.accept();
-
-    const at = () => new Date().toISOString();
-    const usage = (quantity: number): LedgerMessage => ({
-      v: 1,
-      kind: "usage",
-      id: crypto.randomUUID(),
-      app: "takeaway",
-      userId: claims.sub,
-      metric: "transcribe_live_seconds",
-      quantity,
-      at: at(),
-      ref,
-    });
-    let ended = false;
-    let asked = false;
-    let stopping: [number, string] | undefined;
-    const call: Call = {
-      claims,
-      end: (code, reason) => {
-        if (ended) return;
-        ended = true;
-        this.calls.delete(call);
-        const rest = meter.flush();
-        const messages = rest > 0 ? [usage(rest)] : [];
-        if (meter.counted > 0) {
-          messages.push({
-            v: 1,
-            kind: "event",
-            id: crypto.randomUUID(),
-            app: "takeaway",
-            userId: claims.sub,
-            type: "meeting.recorded",
-            at: at(),
-            subject: { type: "meeting", id: ref },
-          });
-        }
-        this.ledger(messages);
-        for (const ws of [server, upstream]) {
-          try {
-            ws.close(code, reason);
-          } catch {
-            // already closed
-          }
-        }
-      },
-    };
-    this.calls.add(call);
-
-    server.addEventListener("message", ({ data }) => {
-      if (ended) return;
-      if (typeof data === "string") return upstream.send(data); // KeepAlive, Finalize, CloseStream
-      if (stopping) return;
-      const due = meter.add((data as ArrayBuffer).byteLength);
-      upstream.send(data);
-      this.ledger(due.map(usage));
-      if (!asked && meter.counted >= meter.left - REASK_BEFORE_SECONDS) {
-        asked = true;
-        // Counts an upgrade (a bigger limit). If the ask fails, the call stops at the first limit.
-        const reask = this.allowance(claims.sub, true).then((now) => {
-          meter.left += Math.max(
-            0,
-            (now.limits.transcribe_seconds ?? 0) -
-              (start.limits.transcribe_seconds ?? 0),
-          );
-        });
-        this.ctx.waitUntil(
-          reask.catch((e) => console.error("allowance re-ask failed", e)),
-        );
-      }
-      if (meter.over) {
-        // Let Deepgram finish what it has, then close the call with the reason.
-        stopping = [4002, "transcription limit reached"];
-        upstream.send(JSON.stringify({ type: "CloseStream" }));
-      }
-    });
-    upstream.addEventListener("message", ({ data }) => {
-      try {
-        server.send(data);
-      } catch {
-        // the client is gone; its close event ends the call
-      }
-    });
-    server.addEventListener("close", () => call.end(1000, "done"));
-    server.addEventListener("error", () => call.end(1011, "client error"));
-    upstream.addEventListener("close", () =>
-      call.end(...(stopping ?? [1000, "done"])),
-    );
-    upstream.addEventListener("error", () =>
-      call.end(1011, "transcription failed"),
-    );
-
-    return new Response(null, { status: 101, webSocket: client });
-  }
-
-  private ledger(messages: LedgerMessage[]) {
-    if (!messages.length) return;
-    // At-least-once is fine: the platform drops repeats by id.
-    const send = this.env.PLATFORM_LEDGER.sendBatch(
-      messages.map((body) => ({ body })),
-    );
-    this.ctx.waitUntil(
-      send.catch((e) => console.error("ledger send failed", e)),
-    );
-  }
-}
+const MAX_INVITES_BODY_BYTES = 16 * 1024;
+/** {"clientId": "..."} with an id of at most 200 characters. */
+const MAX_DISCONNECT_BODY_BYTES = 1024;
+/** {"device": "<64 hex>"}, with room to spare. */
+const MAX_TRIAL_BODY_BYTES = 1024;
 
 /** Only the platform binds to this. It has no public route. */
 export class PlatformHooks extends WorkerEntrypoint<Env> implements Hooks {
@@ -306,29 +43,21 @@ export class PlatformHooks extends WorkerEntrypoint<Env> implements Hooks {
   }
 
   async deleteUser(userId: string) {
+    await dropReports(this.env, userId);
     await user(this.env, userId).forget();
     return { done: true as const };
   }
 
-  /** Notes live on the person's devices, so there is nothing here to export. */
-  async exportUser(_userId: string) {
-    return new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+  /** Billing changed the plan: the next request reads the new one, not the cached one (v0.25). */
+  async planChanged(userId: string, _plan: PlanChange) {
+    await user(this.env, userId).forgetAllowance();
+  }
+
+  /** Notes live on the person's devices; what is kept here is the reports they sent. */
+  async exportUser(userId: string) {
+    return exportReports(this.env, userId);
   }
 }
-
-/** Each route and the scope it needs. */
-const ROUTES: Record<string, string> = {
-  "GET /listen": "takeaway:record",
-  // The path the Takeaway apps use for hosted speech.
-  "GET /stt/listen": "takeaway:record",
-  "GET /allowance": "takeaway:read",
-  "GET /me": "takeaway:read",
-  "POST /trial": "takeaway:write",
-  "POST /signout-everywhere": "takeaway:write",
-  "DELETE /account": "takeaway:write",
-  // Hosted summaries and chat. The apps send a Messages API body.
-  "POST /llm/messages": "takeaway:write",
-};
 
 /**
  * The connector's door into Takeaway, reached only over the platform's service binding, which has
@@ -370,169 +99,368 @@ export class McpHandler extends WorkerEntrypoint<Env> {
   }
 }
 
-/** Input and output tokens of one streamed Messages API reply, cache reads and writes included. */
-export async function tokensUsed(
-  stream: ReadableStream<Uint8Array>,
-): Promise<number> {
-  let input = 0;
-  let output = 0;
-  let rest = "";
-  const count = (line: string) => {
-    if (!line.startsWith("data: ")) return;
-    try {
-      const event = JSON.parse(line.slice(6));
-      const usage = event.message?.usage ?? event.usage ?? {};
-      if (event.type === "message_start")
-        input =
-          (usage.input_tokens ?? 0) +
-          (usage.cache_creation_input_tokens ?? 0) +
-          (usage.cache_read_input_tokens ?? 0);
-      // Cumulative, so the last one wins.
-      if (usage.output_tokens !== undefined) output = usage.output_tokens;
-    } catch {
-      // Not ours to fix. The person still gets the stream.
-    }
-  };
-  const decoder = new TextDecoder();
-  for await (const chunk of stream) {
-    const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");
-    rest = lines.pop() ?? "";
-    lines.forEach(count);
-  }
-  count(rest);
-  return input + output;
+/** One request invites at most this many people; the platform also limits per day. */
+export const MAX_INVITES = 20;
+
+/** The trimmed, lower-cased, de-duplicated emails of an invite body, or null when it isn't one. */
+export function inviteEmails(body: unknown): string[] | null {
+  const list = (body as { emails?: unknown } | null)?.emails;
+  if (!Array.isArray(list) || list.length === 0 || list.length > MAX_INVITES)
+    return null;
+  if (!list.every((email) => typeof email === "string")) return null;
+  const emails = [
+    ...new Set(list.map((email: string) => email.trim().toLowerCase())),
+  ];
+  return emails.every((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+    ? emails
+    : null;
 }
 
-/** Adds the operator's key and model to the app's request, streams the reply back and meters its tokens. */
-async function llm(
-  req: Request,
-  env: Env,
-  ctx: ExecutionContext,
-  userId: string,
+/**
+ * Platform's answer about connected assistants, as is; a refusal or a failure is an error the app
+ * can tell apart, never an empty list that would read as "nothing connected".
+ */
+async function assistantsAnswer(
+  ask: () => Promise<unknown>,
 ): Promise<Response> {
-  const body = await req.json<Record<string, unknown>>().catch(() => null);
-  if (!body || typeof body !== "object" || !Array.isArray(body.messages))
-    return new Response("expected a Messages API body", { status: 400 });
-  // The model comes from this deployment's settings, and provider-run tools are not offered.
-  body.model = env.LLM_MODEL;
-  body.stream = true;
-  // The model thinks inside this budget too, so a small ask would cut the answer short.
-  body.max_tokens = Math.max(Number(body.max_tokens) || 0, 16000);
-  if (Array.isArray(body.tools))
-    body.tools = body.tools.filter(
-      (tool) => !tool?.type || tool.type === "custom",
+  let answer: unknown;
+  try {
+    answer = await ask();
+  } catch {
+    // Who or which assistant isn't logged: only that Platform failed.
+    console.error("assistants call failed");
+    return Response.json(
+      { error: "unavailable" },
+      { status: 503, headers: { "Retry-After": "60" } },
     );
-  const upstream = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify(body),
-  });
-  if (!upstream.ok || !upstream.body) {
-    // 4xx is the app's request and worth showing it. Anything else is ours, and says nothing.
-    const theirs =
-      upstream.status >= 400 &&
-      upstream.status < 500 &&
-      upstream.status !== 401;
-    return new Response(theirs ? upstream.body : "the model is unavailable", {
-      status: theirs ? upstream.status : 502,
-    });
   }
-  const [reply, counted] = upstream.body.tee();
-  ctx.waitUntil(
-    tokensUsed(counted).then(async (quantity) => {
-      if (quantity > 0)
-        await env.PLATFORM_LEDGER.send({
-          v: 1,
-          kind: "usage",
-          id: crypto.randomUUID(),
-          app: "takeaway",
-          userId,
-          metric: "ai_tokens",
-          quantity,
-          at: new Date().toISOString(),
-        });
-    }),
-  );
-  return new Response(reply, {
-    headers: {
-      "content-type": "text/event-stream",
-      "cache-control": "no-store",
-    },
-  });
+  const refused = answer as (Partial<Refused> & { refused?: boolean }) | null;
+  // An assistant's own token is answered { refused: true } (v0.27 §20): only the person may ask.
+  if (refused && typeof refused === "object" && refused.refused === true)
+    return Response.json({ error: "refused" }, { status: 403 });
+  if (refused && typeof refused === "object" && refused.ok === false)
+    return refused.reason === "signed_out"
+      ? signIn()
+      : Response.json(
+          { error: refused.reason ?? "unavailable" },
+          { status: 503 },
+        );
+  return Response.json(answer);
 }
 
-const signIn = () =>
-  new Response("sign in again", {
-    status: 401,
-    headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' },
-  });
+/** Keys fetched from the issuer after a rotation, added to the configured ones. */
+let fetchedKeys: Jwks["keys"] = [];
 
-export default {
+/**
+ * Checks a token against the configured keys and any fetched since. A key id neither knows sends
+ * this request to the issuer's JWKS, cached at Cloudflare's edge for a minute, so a rotation
+ * signs no one out and a key id nobody has can't make us fetch more than the cache does.
+ */
+async function verify(token: string, env: Env): Promise<AccessClaims> {
+  const check = () =>
+    verifyAccessToken(token, {
+      jwks: { keys: [...JSON.parse(env.PLATFORM_JWKS).keys, ...fetchedKeys] },
+      issuer: env.PLATFORM_ISSUER,
+      audience: env.AUDIENCE,
+    });
+  try {
+    return await check();
+  } catch (e) {
+    if (!(e instanceof TokenError && e.message === "unknown key")) throw e;
+  }
+  // Per request: a promise can't be shared across requests in a Worker.
+  const res = await fetch(
+    new URL("/.well-known/jwks.json", env.PLATFORM_ISSUER),
+    {
+      cf: { cacheTtl: 60, cacheEverything: true },
+      signal: AbortSignal.timeout(3000),
+    },
+  ).catch(() => null);
+  const { keys } = res?.ok
+    ? await res.json<Partial<Jwks>>().catch(() => ({}) as Partial<Jwks>)
+    : {};
+  if (Array.isArray(keys)) fetchedKeys = keys;
+  return check();
+}
+
+/**
+ * Takeaway's own sign-in clients, as the account service's contract lists them. Outside AI tools
+ * can be granted this audience too, but they reach Takeaway through the connector instead.
+ */
+const CLIENTS = new Set([
+  "takeaway-desktop",
+  "takeaway-desktop-dev",
+  "takeaway-desktop-staging",
+  "takeaway-desktop-nightly",
+  "takeaway-mobile",
+  "takeaway-mobile-dev",
+  "takeaway-mobile-staging",
+  "takeaway-web",
+]);
+
+/** What a route handler gets. */
+export interface Call {
+  req: Request;
+  env: Env;
+  ctx: ExecutionContext;
+  claims: AccessClaims;
+  token: string;
+  jobId?: string;
+}
+
+/**
+ * How a route checks that the token wasn't signed out. none: the route checks it itself, or live.
+ * kv: the KV copy first, at most about a minute behind. read: the KV copy alongside the work, for
+ * reads with no side effects. live: the KV copy, then the platform, for rare, sensitive changes.
+ */
+type Check = "none" | "kv" | "read" | "live";
+
+export interface Route {
+  scope: "takeaway:record" | "takeaway:read" | "takeaway:write";
+  check: Check;
+  limiter?: (env: Env) => RateLimit | undefined;
+  run: (c: Call) => Promise<Response>;
+}
+
+const record = (job: boolean): Route => ({
+  scope: "takeaway:record",
+  check: "none",
+  limiter: (env) => env.STT_LIMITER,
+  run: (c) => recordRoute(c.req, c.env, c.ctx, c.claims, c.token, job),
+});
+
+/**
+ * Every route, the scope it needs and what it does, in one place. A request that matches none is
+ * a 404, so a route can never fall through to another route's work.
+ */
+const ROUTES: Record<string, Route> = {
+  // A finished recording, transcribed after the meeting.
+  "POST /listen": record(false),
+  // The path the Takeaway apps use for hosted speech.
+  "POST /stt/listen": record(false),
+  // The same, as a background job the app polls, so a dropped connection or a sleep loses nothing.
+  "POST /stt/jobs": record(true),
+  "GET /stt/jobs/:id": {
+    scope: "takeaway:record",
+    check: "kv",
+    limiter: (env) => env.POLL_LIMITER,
+    run: (c) => viewPiece(c.env, c.claims.sub, c.jobId!),
+  },
+  // Live, since the app asks right after a purchase.
+  "GET /allowance": {
+    scope: "takeaway:read",
+    check: "none",
+    run: async (c) => {
+      const allowance = await user(c.env, c.claims.sub).allowanceFor(
+        c.claims,
+        true,
+      );
+      return allowance ? Response.json(allowance) : signIn();
+    },
+  },
+  "GET /me": {
+    scope: "takeaway:read",
+    check: "read",
+    run: async (c) => Response.json(await platform(c.env).user(c.claims.sub)),
+  },
+  // Referral link, counts and invite emails.
+  "GET /referrals": {
+    scope: "takeaway:read",
+    check: "read",
+    run: async (c) =>
+      Response.json(await platform(c.env).referral(c.claims.sub)),
+  },
+  // The AI assistants the person connected, and cutting one off (Platform v0.27, section 20).
+  "GET /assistants": {
+    scope: "takeaway:read",
+    check: "kv",
+    run: (c) => assistantsAnswer(() => platform(c.env).assistants(c.token)),
+  },
+  "POST /assistants/disconnect": {
+    scope: "takeaway:write",
+    check: "kv",
+    run: async (c) => {
+      const refused = unboundedBody(c.req, MAX_DISCONNECT_BODY_BYTES);
+      if (refused) return refused;
+      const { clientId } =
+        ((await c.req.json().catch(() => null)) as {
+          clientId?: unknown;
+        } | null) ?? {};
+      if (typeof clientId !== "string" || !clientId || clientId.length > 200)
+        return new Response("expected { clientId }", { status: 400 });
+      return assistantsAnswer(() =>
+        platform(c.env).disconnectAssistant(c.token, clientId),
+      );
+    },
+  },
+  // Report a problem: the person's words and, if they ticked it, the app's scrubbed logs.
+  "POST /report": {
+    scope: "takeaway:write",
+    check: "kv",
+    limiter: (env) => env.REPORT_LIMITER,
+    run: async (c) => {
+      const refused = unboundedBody(c.req, MAX_REPORT_BYTES);
+      if (refused) return refused;
+      return fileReport(c.req, c.env, c.ctx, c.claims.sub);
+    },
+  },
+  "POST /invites": {
+    scope: "takeaway:write",
+    check: "kv",
+    run: async (c) => {
+      const refused = unboundedBody(c.req, MAX_INVITES_BODY_BYTES);
+      if (refused) return refused;
+      const emails = inviteEmails(await c.req.json().catch(() => null));
+      if (!emails)
+        return new Response(
+          `expected { emails: [...] }, at most ${MAX_INVITES}`,
+          { status: 400 },
+        );
+      // The email says who it's from; the platform has no names, so it gets the account's.
+      const name =
+        (await platform(c.env).user(c.claims.sub))?.name ?? undefined;
+      return Response.json(
+        await platform(c.env).invite(c.claims.sub, emails, name || undefined),
+      );
+    },
+  },
+  "POST /signout-everywhere": {
+    scope: "takeaway:write",
+    check: "kv",
+    run: async (c) => {
+      await platform(c.env).signOutEverywhere(c.token);
+      return new Response(null, { status: 204 });
+    },
+  },
+  "POST /trial": {
+    scope: "takeaway:write",
+    check: "live",
+    run: async (c) => {
+      // {"device": "<64 hex>"} at most, or no body at all from older apps.
+      const refused = c.req.body && unboundedBody(c.req, MAX_TRIAL_BODY_BYTES);
+      if (refused) return refused;
+      const body = (await c.req.json().catch(() => ({}))) as {
+        device?: unknown;
+      } | null;
+      // Already a hash; anything else is dropped, as Platform would.
+      const device =
+        typeof body?.device === "string" && /^[0-9a-f]{64}$/.test(body.device)
+          ? body.device
+          : undefined;
+      const allowance = await user(c.env, c.claims.sub).startTrial(
+        c.claims,
+        device,
+      );
+      return allowance ? Response.json(allowance) : signIn();
+    },
+  },
+  // The token is the proof the user asked.
+  "DELETE /account": {
+    scope: "takeaway:write",
+    check: "live",
+    run: async (c) => {
+      const deleted = await platform(c.env).deleteAccount(c.token);
+      // A deleted account takes its reports with it.
+      c.ctx.waitUntil(dropReports(c.env, c.claims.sub));
+      return Response.json(deleted);
+    },
+  },
+  // Hosted summaries and chat. The apps send a Messages API body; Platform's generate answers it.
+  "POST /llm/messages": {
+    scope: "takeaway:write",
+    check: "none",
+    limiter: (env) => env.LLM_LIMITER,
+    run: (c) => llmRoute(c.req, c.env, c.ctx, c.claims, c.token),
+  },
+};
+
+/** The route for a request, or undefined. Own keys only, so no prototype name ever matches. */
+export function routeFor(
+  method: string,
+  path: string,
+): { key: string; route?: Route; jobId?: string } {
+  const jobId = path.match(/^\/stt\/jobs\/(chunk_[\w.:-]{1,120})$/)?.[1];
+  const key = `${method} ${jobId ? "/stt/jobs/:id" : path}`;
+  return {
+    key,
+    route: Object.hasOwn(ROUTES, key) ? ROUTES[key] : undefined,
+    jobId,
+  };
+}
+
+/** Runs a route behind its sign-out check. */
+export async function runChecked(route: Route, c: Call): Promise<Response> {
+  const revoked = () => revokedInKv(c.env.PLATFORM_REVOCATIONS, c.claims);
+  if (route.check === "read") {
+    // The KV read and the work start together; a signed-out token still gets nothing back, and an
+    // error from the work never hides that it was signed out.
+    const work = route.run(c).then(
+      (res) => ({ res }),
+      (err: unknown) => ({ err }),
+    );
+    const [out, done] = await Promise.all([revoked(), work]);
+    if (out) return signIn();
+    if ("err" in done) throw done.err;
+    return done.res;
+  }
+  if (route.check !== "none" && (await revoked())) return signIn();
+  if (
+    route.check === "live" &&
+    !(await platform(c.env).checkSession(c.claims)).ok
+  )
+    return signIn();
+  return route.run(c);
+}
+
+export default alertOnErrors({
   async fetch(req, env, ctx): Promise<Response> {
+    const path = new URL(req.url).pathname;
+    // Soniox's callback carries its own secret, not a person's token.
+    if (req.method === "POST" && path === "/soniox/webhook")
+      return sonioxCallback(req, env, ctx);
     let claims: AccessClaims;
     let token: string;
     try {
       token =
         req.headers.get("Authorization")?.match(/^Bearer (.+)$/)?.[1] ?? "";
-      claims = await verifyAccessToken(token, {
-        jwks: JSON.parse(env.PLATFORM_JWKS),
-        issuer: env.PLATFORM_ISSUER,
-        audience: env.AUDIENCE,
-      });
+      claims = await verify(token, env);
     } catch {
       return signIn();
     }
-    const route = `${req.method} ${new URL(req.url).pathname}`;
-    const scope = ROUTES[route];
-    if (!scope) return new Response("Not found", { status: 404 });
-    if (!claims.scope.split(" ").includes(scope)) {
-      return new Response(`needs ${scope}`, {
+    if (!CLIENTS.has(claims.client_id))
+      return new Response("only the Takeaway apps can use this API", {
+        status: 403,
+      });
+    const { route, jobId } = routeFor(req.method, path);
+    if (!route) return new Response("Not found", { status: 404 });
+    if (!claims.scope.split(" ").includes(route.scope)) {
+      return new Response(`needs ${route.scope}`, {
         status: 403,
         headers: {
-          "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${scope}"`,
+          "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${route.scope}"`,
         },
       });
     }
-    const me = user(env, claims.sub);
-
-    // Through the user's Durable Object, which hears a sign-out within seconds.
-    if (route === "GET /listen" || route === "GET /stt/listen") {
-      if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket")
-        return new Response("expected a WebSocket", { status: 426 });
-      return me.fetch(
-        new Request(req.url, {
-          headers: { Upgrade: "websocket", [CLAIMS]: JSON.stringify(claims) },
-        }),
-      );
-    }
-    if (route === "GET /allowance" || route === "POST /llm/messages") {
-      const allowance = await me.allowanceFor(claims);
-      if (!allowance) return signIn();
-      if (route === "GET /allowance") return Response.json(allowance);
-      // shortcut: the allowance is checked before the reply, not reserved, upgrade to a reservation when replies are metered as they stream.
-      if ((allowance.remaining.ai_tokens ?? 0) <= 0)
-        return new Response("no AI tokens left", { status: 402 });
-      return llm(req, env, ctx, claims.sub);
-    }
-
-    // The rest reads the KV copy, at most about a minute behind.
-    if (await revokedInKv(env.PLATFORM_REVOCATIONS, claims)) return signIn();
-    if (route === "GET /me")
-      return Response.json(await platform(env).user(claims.sub));
-    if (route === "POST /signout-everywhere") {
-      await platform(env).signOutEverywhere(token);
-      return new Response(null, { status: 204 });
-    }
-    // A plan change or deletion is rare and sensitive, so ask the platform live.
-    if (!(await platform(env).checkSession(claims)).ok) return signIn();
-    if (route === "POST /trial") {
-      const allowance = await me.startTrial(claims);
-      return allowance ? Response.json(allowance) : signIn();
-    }
-    return Response.json(await platform(env).deleteAccount(token)); // DELETE /account, the token is the proof the user asked
+    const limiter = route.limiter?.(env);
+    if (limiter && !(await limiter.limit({ key: claims.sub })).success)
+      return tooMany();
+    return runChecked(route, { req, env, ctx, claims, token, jobId });
   },
-} satisfies ExportedHandler<Env>;
+
+  async scheduled(_controller, env) {
+    await Promise.all([sweepSoniox(env), sweepReports(env)]);
+  },
+} satisfies ExportedHandler<Env>);
+
+// What tests and wrangler reach through the main module.
+export { UserState } from "./user-state";
+export {
+  LONGEST_REQUEST_MS,
+  MAX_UPLOAD_BYTES,
+  ORPHAN_AGE_MS,
+  sweepSoniox,
+  toWords,
+  transcribeWait,
+} from "./soniox";
+export { limitReached, refusedResponse, spent } from "./metering";
+export { SCOPE, outputBudget, scoped } from "./llm";

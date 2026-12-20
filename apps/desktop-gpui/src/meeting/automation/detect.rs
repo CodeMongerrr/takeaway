@@ -27,6 +27,15 @@ pub const DEFAULT_IGNORED: &[&str] = &[
     "com.descript.beachcube",
     "com.apple.VoiceMemos",
     "com.electron.aqua-voice",
+    // macOS's own Siri and dictation listeners, which report without an app bundle.
+    "corespeechd",
+    "com.apple.corespeechd",
+    "assistantd",
+    "com.apple.assistantd",
+    "com.apple.Siri",
+    "com.apple.SpeechRecognitionCore.speechrecognitiond",
+    "localspeechrecognition",
+    "com.apple.DictationIM",
     // IDE
     "dev.warp.Warp-Stable",
     "com.exafunction.windsurf",
@@ -112,6 +121,11 @@ impl Detection {
                     .insert(app.id.clone(), (now + policy.threshold, app.clone()));
             }
         }
+    }
+
+    /// Lets every app be detected again straight away.
+    pub fn forget_cooldowns(&mut self) {
+        self.cooldowns.clear();
     }
 
     pub fn mic_stopped(&mut self, apps: &[MicApp]) {
@@ -301,5 +315,22 @@ mod tests {
         assert!(ignored.is_empty() && included.is_empty());
         let (ignored, _) = toggle_excluded("us.zoom.xos", &ignored, &included);
         assert_eq!(ignored, vec!["us.zoom.xos".to_owned()]);
+    }
+
+    #[test]
+    fn sleep_forgets_cooldowns_so_a_rejoin_is_detected() {
+        let policy = Policy::default();
+        let start = Instant::now();
+        let mut detection = Detection::default();
+        detection.mic_started(&[zoom()], &policy, start);
+        let fired = start + policy.threshold;
+        assert_eq!(detection.due(fired, &policy, || false), vec![zoom()]);
+        detection.mic_stopped(&[zoom()]);
+        detection.mic_started(&[zoom()], &policy, fired);
+        assert_eq!(detection.next_deadline(), None);
+        detection.mic_stopped(&[zoom()]);
+        detection.forget_cooldowns();
+        detection.mic_started(&[zoom()], &policy, fired);
+        assert_eq!(detection.next_deadline(), Some(fired + policy.threshold));
     }
 }

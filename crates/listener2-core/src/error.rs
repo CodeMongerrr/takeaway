@@ -18,6 +18,13 @@ pub enum BatchFailure {
     ProgressiveBatchUnsupported { provider: String },
     #[error("{message}")]
     DirectRequestFailed { provider: String, message: String },
+    /// The provider answered with an error, of the kind the hosted contract gives it.
+    #[error("{message}")]
+    Rejected {
+        provider: String,
+        message: String,
+        kind: speech_client::TranscriptionErrorKind,
+    },
     #[error("{provider} transcription timed out after {timeout_seconds} seconds.")]
     DirectRequestTimedOut {
         provider: String,
@@ -47,7 +54,9 @@ impl BatchFailure {
             Self::BatchCapabilityUnsupported { .. } => BatchErrorCode::BatchCapabilityUnsupported,
             Self::DirectBatchUnsupported { .. } => BatchErrorCode::DirectBatchUnsupported,
             Self::ProgressiveBatchUnsupported { .. } => BatchErrorCode::ProgressiveBatchUnsupported,
-            Self::DirectRequestFailed { .. } => BatchErrorCode::DirectRequestFailed,
+            Self::DirectRequestFailed { .. } | Self::Rejected { .. } => {
+                BatchErrorCode::DirectRequestFailed
+            }
             Self::DirectRequestTimedOut { .. } => BatchErrorCode::TimedOut,
             Self::ProgressiveActorSpawnFailed { .. } => BatchErrorCode::ProgressiveActorSpawnFailed,
             Self::ProgressiveStartCancelled => BatchErrorCode::ProgressiveStartCancelled,
@@ -80,11 +89,53 @@ pub enum Error {
     BatchFailed(#[from] BatchFailure),
 }
 
+impl Error {
+    /// What went wrong, for deciding whether to retry: the provider's answer as the hosted
+    /// contract reads it, or `Other` for failures on this side.
+    pub fn transcription_kind(&self) -> speech_client::TranscriptionErrorKind {
+        match self {
+            Self::BatchFailed(BatchFailure::Rejected { kind, .. }) => *kind,
+            Self::Batch(error) => error.transcription_kind(),
+            _ => speech_client::TranscriptionErrorKind::Other,
+        }
+    }
+}
+
 impl Serialize for Error {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
         serializer.serialize_str(self.to_string().as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use speech_client::TranscriptionErrorKind as Kind;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_request_keeps_the_kind_its_status_and_body_say() {
+        let refused = speech_client::Error::UnexpectedStatus {
+            status: reqwest_middleware::reqwest::StatusCode::PAYMENT_REQUIRED,
+            body: r#"{"kind":"out_of_hours","message":"any words"}"#.into(),
+        };
+        assert_eq!(Error::Batch(refused).transcription_kind(), Kind::OutOfHours);
+        let rejected = BatchFailure::Rejected {
+            provider: "takeaway".into(),
+            message: "words a person reads".into(),
+            kind: Kind::RejectedFormat,
+        };
+        assert_eq!(rejected.to_string(), "words a person reads");
+        assert_eq!(
+            Error::from(rejected).transcription_kind(),
+            Kind::RejectedFormat
+        );
+        assert_eq!(
+            Error::BatchError("local".into()).transcription_kind(),
+            Kind::Other
+        );
     }
 }

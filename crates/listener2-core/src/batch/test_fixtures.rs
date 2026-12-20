@@ -1,4 +1,4 @@
-use takeaway_transcribe_core::TARGET_SAMPLE_RATE;
+use crate::batch::TARGET_SAMPLE_RATE;
 
 use super::{BatchParams, BatchProvider};
 use crate::BatchRuntime;
@@ -27,6 +27,7 @@ pub(super) fn params(provider: BatchProvider, base_url: &str, file_path: &str) -
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     }
 }
 

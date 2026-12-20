@@ -1,6 +1,6 @@
 # Takeaway API
 
-A Cloudflare Worker for people who sign in to Takeaway. It checks their access token, relays live audio to a speech provider and summary requests to a language model, and reports usage to the account service.
+A Cloudflare Worker for people who sign in to Takeaway. It checks their access token, sends finished recordings to a speech provider and summary requests to a language model, and reports usage to the account service.
 
 It stores no audio and no transcript. The endpoints are in [docs/api.md](../../docs/api.md), and how it fits with the rest is in [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
@@ -15,7 +15,7 @@ Everything below is read in `src/index.ts` and typed in `src/env.d.ts`. `wrangle
 | `PLATFORM` | Service binding to `platform-metering`, entrypoint `AppApi`, props `{ "app": "takeaway" }` | Asks the account service for a person's allowance, their profile, a trial, a session check, sign-out everywhere and account deletion |
 | `PLATFORM_LEDGER` | Queue producer, queue `platform-ledger-takeaway` | Sends usage and event messages to the account service |
 | `PLATFORM_REVOCATIONS` | KV namespace | A read-only copy of recent sign-outs, kept by the account service |
-| `USERS` | Durable Object namespace, class `UserState`, SQLite-backed | One object per person. Holds their sign-out record, caches their allowance for 5 minutes and runs their live calls |
+| `USERS` | Durable Object namespace, class `UserState`, SQLite-backed | One object per person. Holds their sign-out record and caches their allowance for 5 minutes |
 
 ### Variables
 
@@ -24,14 +24,15 @@ Everything below is read in `src/index.ts` and typed in `src/env.d.ts`. `wrangle
 | `PLATFORM_ISSUER` | The address of the account service. A token's `iss` must match it |
 | `AUDIENCE` | The address a token must be made for. A token's `aud` must match it. Build or run the Mac app with `TAKEAWAY_AUDIENCE` set to the same value |
 | `LLM_MODEL` | The model id used for hosted summaries and chat. It replaces whatever model a request names |
-| `PLATFORM_JWKS` | The account service's public signing keys, as JWKS JSON. Tokens are checked against these. Set it in your own copy of the config, or in `.dev.vars` locally |
+| `LLM_BASE_URL` | Where summary and chat requests go. Any provider that speaks the Anthropic Messages API works, such as `https://api.anthropic.com/v1` or `https://openrouter.ai/api/v1`. Defaults to Anthropic |
+| `PLATFORM_JWKS` | The account service's public signing keys, as JWKS JSON. Tokens are checked against these. A token signed with a key not listed here sends the Worker to the issuer's `/.well-known/jwks.json`, at most once a minute, so a key rotation needs no redeploy. Set it in your own copy of the config, or in `.dev.vars` locally |
 
 ### Secrets
 
 | Name | What it is for |
 | --- | --- |
-| `DEEPGRAM_API_KEY` | The key for the speech provider |
-| `ANTHROPIC_API_KEY` | The key for the model provider |
+| `SONIOX_API_KEY` | The key for the speech provider, which transcribes finished recordings |
+| `LLM_API_KEY` | The key for the model provider at `LLM_BASE_URL` |
 
 Set them with `wrangler secret put <NAME>` when deployed, and in `.dev.vars` locally. No value is in this repository.
 

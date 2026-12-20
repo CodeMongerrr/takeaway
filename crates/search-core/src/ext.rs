@@ -360,9 +360,12 @@ impl IndexState {
 
         register_tokenizers(&index);
 
+        // Every commit below reloads the reader itself, and only this process opens the index.
+        // OnCommitWithDelay would add a thread polling meta.json every 500 ms for nothing.
+        // index_query_update_delete_and_batch_lifecycle checks writes show up straight away.
         let reader = index
             .reader_builder()
-            .reload_policy(ReloadPolicy::OnCommitWithDelay)
+            .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
 
         let writer = create_index_writer(&index)?;
@@ -614,9 +617,10 @@ impl IndexState {
             let mut tie_overflow = false;
             if top_docs.len() == request.limit
                 && count > request.limit
-                && let Some((boundary_ts, _)) = top_docs.last().copied()
+                && let Some((boundary, _)) = top_docs.last().copied()
+                && let Some(boundary_ts) = boundary
             {
-                let boundary_in_top = top_docs.iter().filter(|(ts, _)| *ts == boundary_ts).count();
+                let boundary_in_top = top_docs.iter().filter(|(ts, _)| *ts == boundary).count();
                 if let Some(eq_query) = build_created_at_range_query(
                     fields.created_at,
                     &CreatedAtFilter {
@@ -632,7 +636,7 @@ impl IndexState {
                     if boundary_total > boundary_in_top {
                         tie_overflow = true;
                         for (ts, doc_address) in &top_docs {
-                            if *ts > boundary_ts {
+                            if *ts > boundary {
                                 let retrieved_doc: TantivyDocument = searcher.doc(*doc_address)?;
                                 if let Some(hit) = make_hit(1.0, &retrieved_doc) {
                                     hits.push(hit);
@@ -641,7 +645,7 @@ impl IndexState {
                         }
                         let boundary_docs = searcher.search(
                             &boundary_query,
-                            &TopDocs::with_limit(boundary_total.min(100_000)),
+                            &TopDocs::with_limit(boundary_total.min(100_000)).order_by_score(),
                         )?;
                         let mut boundary_hits = Vec::with_capacity(boundary_docs.len());
                         for (_, doc_address) in boundary_docs {
@@ -678,7 +682,7 @@ impl IndexState {
 
         let (top_docs, count) = searcher.search(
             &combined_query,
-            &(TopDocs::with_limit(request.limit), Count),
+            &(TopDocs::with_limit(request.limit).order_by_score(), Count),
         )?;
 
         let mut hits = Vec::with_capacity(top_docs.len());
@@ -769,42 +773,6 @@ impl IndexState {
         tracing::debug!(
             "Updated document '{}' in collection '{}'",
             document.id,
-            collection_name
-        );
-
-        Ok(())
-    }
-
-    pub async fn update_documents(
-        &self,
-        collection: Option<String>,
-        documents: Vec<SearchDocument>,
-    ) -> crate::Result<()> {
-        let collection_name = resolve_collection_name(collection);
-        let mut guard = self.inner.write().await;
-
-        let collection_index = guard
-            .collections
-            .get_mut(&collection_name)
-            .ok_or_else(|| crate::Error::CollectionNotFound(collection_name.clone()))?;
-
-        let fields = get_fields(&collection_index.schema);
-        let count = documents.len();
-
-        for document in documents {
-            let id_term = Term::from_field_text(fields.id, &document.id);
-            collection_index.writer.delete_term(id_term);
-
-            let doc = build_tantivy_document(&fields, &document);
-            collection_index.writer.add_document(doc)?;
-        }
-
-        collection_index.writer.commit()?;
-        collection_index.reader.reload()?;
-
-        tracing::debug!(
-            "Updated {} documents in collection '{}'",
-            count,
             collection_name
         );
 

@@ -19,7 +19,13 @@ mod badges;
 
 const DEFAULT_USER_ID: &str = "00000000-0000-0000-0000-000000000000";
 
+/// One row per transcript that has a spoken word: its meeting length is the latest word end. Words
+/// are sorted by start across both channels, so an earlier word on the other channel can end
+/// last; the latest end among the last 16 words covers any overlap a spoken word makes. Only a
+/// transcript whose last 16 words have no text or no end is scanned word by word (as all of them
+/// were: 1.88 s for 150 meeting-hours, now 0.22 s).
 const ACTIVITY_SQL: &str = "
+  SELECT session_id, started_at_ms, created_at, is_demo, duration_ms FROM (
   SELECT
     transcript.session_id,
     transcript.started_at_ms,
@@ -27,27 +33,30 @@ const ACTIVITY_SQL: &str = "
     CASE WHEN json_valid(session.event_json)
       THEN COALESCE(json_extract(session.event_json, '$.tracking_id') = 'takeaway-onboarding-demo-v1', 0)
       ELSE 0 END AS is_demo,
-    MAX(CASE
-      WHEN word.type = 'object'
-        AND json_type(word.value, '$.end_ms') IN ('integer', 'real')
-      THEN MAX(0, json_extract(word.value, '$.end_ms'))
-      ELSE 0
-    END) AS duration_ms
+    COALESCE(
+      (SELECT MAX(MAX(0, json_extract(tail.value, '$.end_ms')))
+        FROM json_each(json_extract(transcript.words_json, '$[#-1]', '$[#-2]', '$[#-3]', '$[#-4]', '$[#-5]', '$[#-6]', '$[#-7]', '$[#-8]', '$[#-9]', '$[#-10]', '$[#-11]', '$[#-12]', '$[#-13]', '$[#-14]', '$[#-15]', '$[#-16]')) AS tail
+        WHERE tail.type = 'object'
+          AND LENGTH(TRIM(COALESCE(json_extract(tail.value, '$.text'), ''))) > 0
+          AND json_type(tail.value, '$.end_ms') IN ('integer', 'real')),
+      (SELECT MAX(CASE
+          WHEN json_type(word.value, '$.end_ms') IN ('integer', 'real')
+          THEN MAX(0, json_extract(word.value, '$.end_ms'))
+          ELSE 0
+        END)
+        FROM json_each(transcript.words_json) AS word
+        WHERE word.type = 'object'
+          AND LENGTH(TRIM(COALESCE(json_extract(word.value, '$.text'), ''))) > 0)
+    ) AS duration_ms
   FROM transcripts AS transcript
   JOIN sessions AS session ON session.id = transcript.session_id
-  JOIN json_each(CASE
-    WHEN json_valid(transcript.words_json) THEN
-      CASE WHEN json_type(transcript.words_json) = 'array'
-        THEN transcript.words_json ELSE '[]' END
-    ELSE '[]'
-  END) AS word
   WHERE session.deleted_at IS NULL
     AND transcript.deleted_at IS NULL
     AND COALESCE(session.owner_user_id, '') IN (?, '', '00000000-0000-0000-0000-000000000000')
-    AND CASE WHEN word.type = 'object'
-      THEN LENGTH(TRIM(COALESCE(json_extract(word.value, '$.text'), ''))) > 0
-      ELSE 0 END
-  GROUP BY transcript.id
+    AND octet_length(transcript.words_json) > 2
+    AND json_valid(transcript.words_json)
+    AND json_type(transcript.words_json) = 'array'
+  ) WHERE duration_ms IS NOT NULL
 ";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,7 +120,8 @@ pub fn summarize(
     let mut intervals: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
     let mut starts: HashMap<&str, DateTime<Tz>> = HashMap::new();
     for record in records {
-        if record.started_at > now_ms {
+        // The onboarding welcome demo isn't the user's conversation; badges skip it too.
+        if record.is_demo || record.started_at > now_ms {
             continue;
         }
         let Some(date) = zone.timestamp_millis_opt(record.started_at).single() else {
@@ -276,9 +286,6 @@ impl InsightsView {
     fn load_badges(&mut self, cx: &mut Context<Self>) {
         let runtime = self.runtime.clone();
         let owner = self.user_id.clone();
-        let art = cx
-            .background_executor()
-            .spawn(async { badges::decode_emblems() });
         cx.spawn(async move |this, cx| {
             let collection = badges::load(&runtime, owner).await;
             let _ = this.update(cx, |this, cx| {
@@ -286,8 +293,6 @@ impl InsightsView {
                 this.collect_new(cx);
                 cx.notify();
             });
-            art.await;
-            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
@@ -481,7 +486,7 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
         (
             i18n::t_shared("A little more history will help", cx),
             i18n::t_shared(
-                "Capture at least 5 conversations in this period to see patterns.",
+                "Record, dictate, or import at least 5 conversations in this period to see patterns.",
                 cx,
             ),
         )
@@ -632,7 +637,14 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
                                                 .bg(colors.foreground.opacity(if strong { 0.7 } else { 0.2 })),
                                         ),
                                 )
-                                .child(div().w(px(40.)).flex_shrink_0().text_right().child(count.to_string()))
+                                .child(
+                                    div()
+                                        .w(px(40.))
+                                        .flex_shrink_0()
+                                        .text_right()
+                                        // An empty day shows no number rather than a zero.
+                                        .when(*count > 0, |view| view.child(count.to_string())),
+                                )
                         },
                     ))),
             )
@@ -660,13 +672,13 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
                         .child(figure(
                             i18n::t_shared("Conversations per active day", cx),
                             number(total as f64 / stats.conversation_days.max(1) as f64).into(),
-                            i18n::t_shared("Average across the capture days counted above.", cx),
+                            i18n::t_shared("Average across the active days counted above.", cx),
                         )),
                 )
             })
         })
         .child(small(i18n::t_shared(
-            "Based on captured conversations, including imported transcripts. Each conversation is counted once, on its first capture day in the selected period, using your calendar timezone. Deleted conversations are excluded.",
+            "Imported transcripts count. Each conversation counts once, on its first day in the selected period, in your calendar timezone. Deleted conversations are excluded.",
             cx,
         )))
 }
@@ -1074,16 +1086,31 @@ impl Render for InsightsView {
                 .text_color(colors.muted_foreground)
                 .child(text)
         };
+        // Never a bare zero: an empty tile says so in words.
+        let none_yet = || i18n::t("None yet", cx).to_string();
+        let count = |value: usize| {
+            if value == 0 {
+                none_yet()
+            } else {
+                value.to_string()
+            }
+        };
+        let time = if stats.hours <= 0. {
+            none_yet()
+        } else if stats.hours < 1. {
+            let minutes = ((stats.hours * 60.).round() as i64).max(1).to_string();
+            i18n::tf("{0} min", &[("0", &minutes)], cx).to_string()
+        } else {
+            let hours = number(stats.hours);
+            i18n::tf("{hours} h", &[("hours", &hours)], cx).to_string()
+        };
         let metrics = [
             (
                 i18n::t_shared("Conversations", cx),
-                stats.conversations.to_string(),
+                count(stats.conversations),
             ),
-            (i18n::t_shared("Hours transcribed", cx), number(stats.hours)),
-            (
-                i18n::t_shared("Active days", cx),
-                stats.active_days.to_string(),
-            ),
+            (i18n::t_shared("Time transcribed", cx), time),
+            (i18n::t_shared("Active days", cx), count(stats.active_days)),
         ];
         page.child(
             div()
@@ -1187,6 +1214,102 @@ mod tests {
             .timestamp_millis()
     }
 
+    /// The word-by-word query this replaced, kept to prove the totals match.
+    const WORD_BY_WORD_SQL: &str = "
+  SELECT transcript.session_id, transcript.started_at_ms, transcript.created_at, 0 AS is_demo,
+    MAX(CASE
+      WHEN word.type = 'object' AND json_type(word.value, '$.end_ms') IN ('integer', 'real')
+      THEN MAX(0, json_extract(word.value, '$.end_ms')) ELSE 0 END) AS duration_ms
+  FROM transcripts AS transcript
+  JOIN sessions AS session ON session.id = transcript.session_id
+  JOIN json_each(CASE WHEN json_valid(transcript.words_json) THEN
+      CASE WHEN json_type(transcript.words_json) = 'array' THEN transcript.words_json ELSE '[]' END
+    ELSE '[]' END) AS word
+  WHERE session.deleted_at IS NULL AND transcript.deleted_at IS NULL
+    AND COALESCE(session.owner_user_id, '') IN (?, '', '00000000-0000-0000-0000-000000000000')
+    AND CASE WHEN word.type = 'object'
+      THEN LENGTH(TRIM(COALESCE(json_extract(word.value, '$.text'), ''))) > 0 ELSE 0 END
+  GROUP BY transcript.id";
+
+    #[tokio::test]
+    async fn meeting_lengths_match_the_word_by_word_query() {
+        let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
+        takeaway_db_app::prepare_schema(&db).await.unwrap();
+        let w =
+            |text: &str, end: &str| format!(r#"{{"text":"{text}","start_ms":0,"end_ms":{end}}}"#);
+        let cases = [
+            (
+                "plain",
+                format!("[{},{}]", w("hi", "400"), w("there", "900")),
+            ),
+            // The other channel's word started earlier but ends last.
+            (
+                "overlap",
+                format!(
+                    "[{},{},{}]",
+                    w("long", "2000"),
+                    w("hi", "1200"),
+                    w("ok", "1500")
+                ),
+            ),
+            (
+                "trailing_blank",
+                format!("[{},{}]", w("hi", "400"), w(" ", "950")),
+            ),
+            (
+                "last_without_end",
+                format!(r#"[{},{{"text":"bye"}}]"#, w("hi", "700")),
+            ),
+            ("negative_end", format!("[{}]", w("hi", "-5"))),
+            ("only_blank", format!("[{}]", w("", "300"))),
+            ("empty", "[]".to_string()),
+            ("blank", String::new()),
+            ("broken", "[{".to_string()),
+            ("object", r#"{"text":"hi"}"#.to_string()),
+        ];
+        for (id, words) in &cases {
+            for sql in [
+                format!("INSERT INTO sessions (id, title) VALUES ('{id}', '')"),
+                format!(
+                    "INSERT INTO transcripts (id, session_id, words_json) VALUES ('t-{id}', '{id}', '{}')",
+                    words.replace('\'', "''")
+                ),
+            ] {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(db.pool())
+                    .await
+                    .unwrap();
+            }
+        }
+        let lengths = |sql: &'static str| {
+            let pool = db.pool().clone();
+            async move {
+                let mut rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT session_id, duration_ms FROM ({sql})"
+                )))
+                .bind("")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                rows.sort();
+                rows
+            }
+        };
+        let fast = lengths(ACTIVITY_SQL).await;
+        assert_eq!(fast, lengths(WORD_BY_WORD_SQL).await);
+        assert_eq!(
+            fast,
+            [
+                ("last_without_end", 700),
+                ("negative_end", 0),
+                ("overlap", 2000),
+                ("plain", 900),
+                ("trailing_blank", 400)
+            ]
+            .map(|(id, ms)| (id.to_string(), ms))
+        );
+    }
+
     #[test]
     fn activity_counts_sessions_once_and_merges_overlapping_transcripts() {
         let now = Utc.timestamp_millis_opt(at("2026-11-17", 12)).unwrap();
@@ -1214,5 +1337,26 @@ mod tests {
         let week = summarize(&records, now, Tz::UTC, true, Range::Days7);
         assert_eq!((week.conversations, week.active_days), (1, 1));
         assert_eq!(week.weekdays[0], (1, 1));
+    }
+
+    /// Recording in the onboarding welcome note showed two conversations after one meeting.
+    #[test]
+    fn activity_leaves_out_the_welcome_demo_like_badges() {
+        let now = Utc.timestamp_millis_opt(at("2026-11-17", 12)).unwrap();
+        let record = |id: &str, is_demo| Record {
+            session_id: id.into(),
+            started_at: at("2026-11-17", 9),
+            duration_ms: 60_000,
+            is_demo,
+        };
+        let stats = summarize(
+            &[record("welcome", true), record("meeting", false)],
+            now,
+            Tz::UTC,
+            false,
+            Range::All,
+        );
+        assert_eq!((stats.conversations, stats.active_days), (1, 1));
+        assert_eq!(stats.median_minutes, Some(1.));
     }
 }

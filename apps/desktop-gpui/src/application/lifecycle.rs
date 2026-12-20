@@ -40,6 +40,8 @@ use crate::{
 const SCHEDULE_HORIZON_DAYS: i64 = 7;
 /// How often the feed is checked.
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// The release went away between download and install.
+const WITHDRAWN: &str = "This update is no longer available.";
 const UNTITLED: [&str; 4] = [
     "untitled",
     "untitled event",
@@ -363,9 +365,9 @@ impl Lifecycle {
 }
 
 impl ApplicationView {
-    fn capture_phase(&self) -> Option<(Phase, Option<SessionId>, bool)> {
-        let update = self.services.as_ref()?.capture.take_update(u64::MAX);
-        Some((update.phase, update.session, update.degraded.is_some()))
+    fn capture_phase(&self) -> Option<(Phase, Option<SessionId>)> {
+        let update = self.services.as_ref()?.capture.take_update();
+        Some((update.phase, update.session))
     }
 
     pub fn update_menu(&self) -> UpdateMenu {
@@ -384,8 +386,20 @@ impl ApplicationView {
         })
     }
 
+    /// What holds back an install: any capture for an automatic one, but only a recording
+    /// with audio for a restart the person chose, since a start still getting ready has none.
+    fn capture_holds_install(&self, automatic: bool) -> bool {
+        if automatic {
+            self.meeting_live()
+        } else {
+            self.services
+                .as_ref()
+                .is_some_and(|services| services.capture.holds_recording())
+        }
+    }
+
     pub fn tray_model(&self) -> TrayModel {
-        let (phase, session, degraded) = self.capture_phase().unwrap_or((Phase::Idle, None, false));
+        let (phase, session) = self.capture_phase().unwrap_or((Phase::Idle, None));
         let recording = matches!(phase, Phase::Loading | Phase::Listening);
         let recording_title = self
             .lifecycle
@@ -397,7 +411,6 @@ impl ApplicationView {
         TrayModel::new(
             &TrayState {
                 recording,
-                degraded: recording && degraded,
                 update: self.lifecycle.update.clone(),
                 show_events: self.lifecycle.show_events,
                 schedule: self.lifecycle.schedule.clone(),
@@ -444,8 +457,46 @@ impl ApplicationView {
         super::lock::main_shown(cx);
     }
 
-    /// A real quit. When a draft or pending save holds it back, the main window shows why.
+    /// A real quit. When a draft or pending save holds it back, the main window shows why. A
+    /// recording asks once first; the drain then stops and saves it as usual.
     pub(super) fn quit_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let recording = !self.closing
+            && self
+                .services
+                .as_ref()
+                .is_some_and(|services| services.capture.holds_recording());
+        if recording {
+            if !self.quit_confirming {
+                self.quit_confirming = true;
+                self.show_main(window, cx);
+                let t = |msgid| crate::i18n::t(msgid, cx);
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    t("Stop recording and quit?"),
+                    Some(t("What you've recorded so far is saved.")),
+                    &[
+                        gpui::PromptButton::ok(t("Quit")),
+                        gpui::PromptButton::cancel(t("Keep recording")),
+                    ],
+                    cx,
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    let quit = answer.await == Ok(0);
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.quit_confirming = false;
+                        if quit {
+                            this.quit_confirmed(window, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
+        self.quit_confirmed(window, cx);
+    }
+
+    fn quit_confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request_quit(cx);
         if !self.closing && !self.drained {
             self.show_main(window, cx);
@@ -558,7 +609,7 @@ impl ApplicationView {
         let session = self
             .capture_phase()
             .filter(|(phase, ..)| matches!(phase, Phase::Loading | Phase::Listening))
-            .and_then(|(_, session, _)| session);
+            .and_then(|(_, session)| session);
         if self.lifecycle.recording_title.as_ref().map(|(id, _)| id) == session.as_ref() {
             return;
         }
@@ -724,6 +775,9 @@ impl ApplicationView {
                 return;
             }
         };
+        cx.background_executor()
+            .spawn(async { crate::platform::updater::remove_replaced_versions() })
+            .detach();
         cx.spawn(async move |this, cx| {
             let mut install_at_open = true;
             while let Some(next) = update_pass(&this, &updater, install_at_open, cx).await {
@@ -745,32 +799,29 @@ impl ApplicationView {
         let updater = match updater(cx) {
             Ok(updater) => updater,
             Err(error) => {
+                tracing::warn!(%error, "update check failed");
                 return notify(
-                    "Update Check Failed",
-                    format!("Failed to check for updates: {error}"),
+                    "Couldn't check for updates",
+                    "Check your connection and try again.".into(),
                     cx,
                 );
             }
         };
         let check = self.check_feed(updater, cx);
-        let check_title = crate::i18n::t("Check for Updates", cx);
+        let check_title = crate::i18n::t("Check for updates", cx);
         let download = crate::i18n::t("Download", cx);
         cx.spawn(async move |this, cx| {
             let version = match check.await {
                 Ok(Some(version)) => version,
                 Ok(None) => {
-                    alert(
-                        check_title,
-                        "There are currently no updates available.",
-                        None,
-                    )
-                    .await;
+                    alert(check_title, "You're on the latest version.", None).await;
                     return;
                 }
                 Err(error) => {
+                    tracing::warn!(%error, "update check failed");
                     alert(
-                        "Update Check Failed",
-                        &format!("Failed to check for updates: {error}"),
+                        "Couldn't check for updates",
+                        "Check your connection and try again.",
                         None,
                     )
                     .await;
@@ -778,8 +829,8 @@ impl ApplicationView {
                 }
             };
             let accepted = alert(
-                "Update Available",
-                &format!("Update v{version} is available!"),
+                "An update is ready",
+                &format!("Takeaway {version} is ready to download."),
                 Some((download, "Later")),
             )
             .await;
@@ -861,21 +912,17 @@ impl ApplicationView {
                         None
                     }
                     Err(error) => {
-                        // The toast shows the download error; the tray, a dialog.
-                        let message = if from_tray {
-                            "Failed to download update.".into()
-                        } else {
-                            error.to_string().into()
-                        };
-                        this.lifecycle.update = UpdateMenu::Failed(version, message);
+                        // An empty message reads as the toast's plain "download failed".
+                        tracing::warn!(%error, "update download failed");
+                        this.lifecycle.update = UpdateMenu::Failed(version, "".into());
                         Some(error)
                     }
                 }
             });
-            if from_tray && let Ok(Some(error)) = &failed {
+            if from_tray && let Ok(Some(_)) = &failed {
                 alert(
-                    "Update Failed",
-                    &format!("Failed to download update: {error}"),
+                    "Couldn't download the update",
+                    "Check your connection and try again.",
                     None,
                 )
                 .await;
@@ -915,8 +962,9 @@ impl ApplicationView {
             .product
             .as_ref()
             .is_some_and(|view| matches!(view.read(cx).route, ProductRoute::Onboarding));
+        let meeting_active = self.capture_holds_install(automatic);
         let installer = NativeUpdater::permit_install(InstallConditions {
-            meeting_active: self.meeting_live(),
+            meeting_active,
             onboarding,
             automatic,
         })
@@ -924,11 +972,16 @@ impl ApplicationView {
         let installer = match installer {
             Ok(installer) => installer,
             Err(error) => {
-                let message = format!("Failed to install update: {error}");
+                tracing::info!(%error, "update install deferred");
+                let message = if meeting_active {
+                    "The update installs once your meeting ends."
+                } else {
+                    "The update didn't install. Try again."
+                };
                 match source {
-                    Source::Tray => notify("Update Failed", message, cx),
+                    Source::Tray => notify("Couldn't install the update", message.into(), cx),
                     Source::Toast => super::toasts::error(message, cx),
-                    Source::Automatic => tracing::info!(%error, "automatic update deferred"),
+                    Source::Automatic => {}
                 }
                 return None;
             }
@@ -1018,15 +1071,16 @@ impl ApplicationView {
                         this.lifecycle.release = None;
                         (
                             false,
-                            Some(ServiceError::Unsupported(
-                                "This update is no longer available.".into(),
-                            )),
+                            Some(ServiceError::Unsupported(WITHDRAWN.into())),
                         )
                     }
                     Err(error) => {
                         // The verified bytes were consumed; Retry downloads the release again.
-                        this.lifecycle.update =
-                            UpdateMenu::Failed(version, error.to_string().into());
+                        tracing::warn!(%error, "update install failed");
+                        this.lifecycle.update = UpdateMenu::Failed(
+                            version,
+                            "The update didn't install. Try again.".into(),
+                        );
                         if this.writers_paused {
                             this.resume_writers(cx);
                         }
@@ -1037,12 +1091,13 @@ impl ApplicationView {
             if source == Source::Tray
                 && let Ok((_, Some(error))) = &outcome
             {
-                alert(
-                    "Update Failed",
-                    &format!("Failed to install update: {error}"),
-                    None,
-                )
-                .await;
+                // Withdrawn says so in plain words; anything else is logged above.
+                let message = if matches!(error, ServiceError::Unsupported(text) if &**text == WITHDRAWN) {
+                    WITHDRAWN
+                } else {
+                    "Try again in a moment."
+                };
+                alert("Couldn't install the update", message, None).await;
             }
             matches!(outcome, Ok((true, _)))
         }))
@@ -1052,7 +1107,7 @@ impl ApplicationView {
         !(self.closing
             || self.drained
             || self.shutdown_begun()
-            || self.meeting_live()
+            || self.capture_holds_install(automatic)
             || (automatic
                 && (self.product.is_some()
                     || self.notifications.automatic_updates() != Some(true)))
@@ -2563,7 +2618,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn capture_guards_block_start_during_pause_or_quit_and_defer_manual_update(
+    fn capture_guards_block_start_during_pause_or_quit_and_hold_automatic_update(
         cx: &mut gpui::TestAppContext,
     ) {
         use std::sync::{
@@ -2767,7 +2822,8 @@ mod tests {
             let _ = futures::executor::block_on(fixture.runtime.shutdown());
         }
 
-        // Subcase 2: manual install defers and preserves update bytes if capture starts during feed recheck.
+        // Subcase 2: a start still getting ready holds back an automatic install, not a restart
+        // the person chose.
         {
             let fixture = open_app_with_detached_note(cx);
             let mut gated = install_gated_capture(&fixture, cx);
@@ -2819,11 +2875,11 @@ mod tests {
                             .update(cx, |this, cx| this.can_install_now(false, cx))
                             .map_err(|_| ServiceError::Closed)
                     },
-                    |_| async { panic!("manual install must defer when capture goes live") },
+                    |_| async { Ok(Restart::App) },
                 )
                 .await
                 .unwrap();
-                assert_eq!(outcome, InstallOutcome::Deferred("bytes"));
+                assert_eq!(outcome, InstallOutcome::Installed(Restart::App));
                 app_for_task
                     .update(&mut cx, |this, cx| {
                         if this.writers_paused {
@@ -2854,9 +2910,10 @@ mod tests {
                     && cx.read(|cx| fixture.app_entity.read(cx).meeting_live())
             });
             cx.update(|cx| {
-                fixture
-                    .app_entity
-                    .update(cx, |app, cx| assert!(!app.can_install_now(false, cx)));
+                fixture.app_entity.update(cx, |app, cx| {
+                    assert!(app.capture_holds_install(true));
+                    assert!(!app.capture_holds_install(false) && app.can_install_now(false, cx));
+                });
             });
 
             check2_release_tx.send(()).unwrap();
@@ -3230,22 +3287,9 @@ mod tests {
             let app = fixture.app_entity.read(cx);
             assert!(!app.main_window_active);
             assert!(app.meeting_host.floating_open());
-            assert_eq!(app.meeting_host.floating_expanded(cx), Some(false));
         });
 
-        cx.update(|cx| {
-            fixture.app_entity.update(cx, |app, cx| {
-                app.meeting_host.set_floating_expanded(true, cx)
-            });
-        });
-        cx.run_until_parked();
-        let (expanded_bounds, expected_display_id) = cx.update(|cx| {
-            let expanded = fixture
-                .app_entity
-                .read(cx)
-                .meeting_host
-                .floating_expanded(cx);
-            assert_eq!(expanded, Some(true));
+        let (open_bounds, expected_display_id) = cx.update(|cx| {
             let bounds = fixture
                 .app_entity
                 .update(cx, |app, cx| app.meeting_host.floating_bounds(cx))
@@ -3265,24 +3309,19 @@ mod tests {
 
         activate(fixture.detached_window, cx);
         cx.update(|cx| {
-            let (main_active, open, expanded) = {
+            let (main_active, open) = {
                 let app = fixture.app_entity.read(cx);
-                (
-                    app.main_window_active,
-                    app.meeting_host.floating_open(),
-                    app.meeting_host.floating_expanded(cx),
-                )
+                (app.main_window_active, app.meeting_host.floating_open())
             };
             assert!(!main_active);
             assert!(open);
-            assert_eq!(expanded, Some(true));
             let bounds = fixture
                 .app_entity
                 .update(cx, |app, cx| app.meeting_host.floating_bounds(cx));
             let display_id = fixture
                 .app_entity
                 .update(cx, |app, cx| app.meeting_host.floating_display_id(cx));
-            assert_eq!(bounds, Some(expanded_bounds));
+            assert_eq!(bounds, Some(open_bounds));
             assert_eq!(display_id, expected_display_id);
         });
 
@@ -3294,7 +3333,6 @@ mod tests {
                     session,
                     Some(gpui::DisplayId::new(u64::MAX)),
                     gpui::point(gpui::px(9999.), gpui::px(9999.)),
-                    true,
                 );
             });
         });
@@ -3306,14 +3344,6 @@ mod tests {
                 .update(cx, |app, cx| app.meeting_host.floating_bounds(cx))
                 .expect("reopened on default display");
             assert_ne!(bounds.origin, gpui::point(gpui::px(9999.), gpui::px(9999.)));
-            assert_eq!(
-                fixture
-                    .app_entity
-                    .read(cx)
-                    .meeting_host
-                    .floating_expanded(cx),
-                Some(true)
-            );
         });
 
         activate(fixture.main_window, cx);
@@ -3343,610 +3373,6 @@ mod tests {
             let _ = cx.update_window(fixture.detached_window, |_, win, _| win.remove_window());
             cx.update_window(fixture.main_window, |_, win, _| win.remove_window())
         });
-        let _ = futures::executor::block_on(fixture.runtime.shutdown());
-    }
-
-    #[gpui::test]
-    fn capture_stop_runs_auto_summary_after_standalone_close_and_dispatches_note_enhanced(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use std::sync::{
-            Mutex,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        };
-
-        use futures::{SinkExt, StreamExt, channel::oneshot};
-        use wiremock::{
-            Mock, MockServer, ResponseTemplate,
-            matchers::{header, method},
-        };
-
-        struct AbortOnDrop(tokio::task::JoinHandle<()>);
-        impl Drop for AbortOnDrop {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
-        }
-
-        let _capture_lock =
-            futures::executor::block_on(crate::meeting::capture::CAPTURE_TEST_LOCK.lock());
-        let fixture = open_app_with_detached_note(cx);
-        let delivered = Arc::new(AtomicUsize::new(0));
-        let delivered_hook = delivered.clone();
-        let closing_session = SessionId("closing-eligible-session".into());
-        let finalized_sentence = "We agreed to ship the pricing update next Tuesday after legal and finance finish signing off on every enterprise billing clause across all regions and notify customers immediately after launch.";
-        let closing_transcript = json!(
-            finalized_sentence
-                .split(' ')
-                .enumerate()
-                .map(|(index, word)| {
-                    let start = (index as i64) * 200;
-                    json!({
-                        "id": format!("w-{index}"),
-                        "text": word,
-                        "start_ms": start,
-                        "end_ms": start + 150,
-                        "channel": 0
-                    })
-                })
-                .collect::<Vec<_>>()
-        )
-        .to_string();
-
-        let audio_received = Arc::new(AtomicBool::new(false));
-        let audio_received_ws = audio_received.clone();
-        let finalized_sent = Arc::new(AtomicBool::new(false));
-        let finalized_sent_ws = finalized_sent.clone();
-        let closing_sid = closing_session.clone();
-
-        let (server, stt_url, _stt_task) = futures::executor::block_on(
-            fixture
-                .runtime
-                .service(move |services| async move {
-                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                        .await
-                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-                    let stt_url = format!("http://{}", listener.local_addr().unwrap());
-                    let stt_task = tokio::spawn(async move {
-                        while let Ok((stream, _)) = listener.accept().await {
-                            let audio_received = audio_received_ws.clone();
-                            let finalized_sent = finalized_sent_ws.clone();
-                            tokio::spawn(async move {
-                                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await
-                                else {
-                                    return;
-                                };
-                                let mut sent_initial = false;
-                                while let Some(Ok(message)) = socket.next().await {
-                                    if message.is_binary() && !sent_initial {
-                                        sent_initial = true;
-                                        audio_received.store(true, Ordering::SeqCst);
-                                        // Emit only 2 words during live listening (below summary
-                                        // thresholds); the eligible transcript only arrives on
-                                        // Finalize during capture stop.
-                                        let initial = json!({
-                                            "type": "Results",
-                                            "start": 0.0,
-                                            "duration": 1.0,
-                                            "is_final": true,
-                                            "speech_final": true,
-                                            "from_finalize": false,
-                                            "channel_index": [0, 2],
-                                            "channel": {
-                                                "alternatives": [{
-                                                    "transcript": "Opening remarks",
-                                                    "confidence": 1.0,
-                                                    "words": [
-                                                        {"word": "Opening", "start": 0.0, "end": 0.4, "confidence": 1.0, "speaker": 0},
-                                                        {"word": "remarks", "start": 0.4, "end": 1.0, "confidence": 1.0, "speaker": 0}
-                                                    ]
-                                                }]
-                                            },
-                                            "metadata": {
-                                                "request_id": "fixture",
-                                                "model_uuid": "fixture",
-                                                "model_info": {"name": "fixture", "version": "1", "arch": "test"}
-                                            }
-                                        });
-                                        let _ = socket
-                                            .send(tokio_tungstenite::tungstenite::Message::Text(
-                                                initial.to_string().into(),
-                                            ))
-                                            .await;
-                                    }
-                                    if message
-                                        .to_text()
-                                        .is_ok_and(|text| text.contains("Finalize"))
-                                    {
-                                        if !finalized_sent.swap(true, Ordering::SeqCst) {
-                                            let words: Vec<_> = finalized_sentence
-                                                .split(' ')
-                                                .enumerate()
-                                                .map(|(index, word)| {
-                                                    let start = 2.0 + (index as f64) * 0.2;
-                                                    json!({
-                                                        "word": word,
-                                                        "start": start,
-                                                        "end": start + 0.15,
-                                                        "confidence": 1.0,
-                                                        "speaker": 0
-                                                    })
-                                                })
-                                                .collect();
-                                            let duration = (words.len() as f64) * 0.2;
-                                            let finalized = json!({
-                                                "type": "Results",
-                                                "start": 2.0,
-                                                "duration": duration,
-                                                "is_final": true,
-                                                "speech_final": true,
-                                                "from_finalize": false,
-                                                "channel_index": [0, 2],
-                                                "channel": {
-                                                    "alternatives": [{
-                                                        "transcript": finalized_sentence,
-                                                        "confidence": 1.0,
-                                                        "words": words
-                                                    }]
-                                                },
-                                                "metadata": {
-                                                    "request_id": "fixture",
-                                                    "model_uuid": "fixture",
-                                                    "model_info": {"name": "fixture", "version": "1", "arch": "test"}
-                                                }
-                                            });
-                                            let _ = socket
-                                                .send(tokio_tungstenite::tungstenite::Message::Text(
-                                                    finalized.to_string().into(),
-                                                ))
-                                                .await;
-                                        }
-                                        for channel in 0..2 {
-                                            let flush = json!({
-                                                "type": "Results",
-                                                "start": 10.0,
-                                                "duration": 0.0,
-                                                "is_final": true,
-                                                "speech_final": true,
-                                                "from_finalize": true,
-                                                "channel_index": [channel, 2],
-                                                "channel": {
-                                                    "alternatives": [{
-                                                        "transcript": "",
-                                                        "confidence": 1.0,
-                                                        "words": []
-                                                    }]
-                                                },
-                                                "metadata": {
-                                                    "request_id": "fixture",
-                                                    "model_uuid": "fixture",
-                                                    "model_info": {"name": "fixture", "version": "1", "arch": "test"}
-                                                }
-                                            });
-                                            let _ = socket
-                                                .send(tokio_tungstenite::tungstenite::Message::Text(
-                                                    flush.to_string().into(),
-                                                ))
-                                                .await;
-                                        }
-                                    }
-                                    if message.is_close() {
-                                        break;
-                                    }
-                                }
-                            });
-                        }
-                    });
-
-                    services
-                        .executor
-                        .execute(
-                            "DELETE FROM session_documents WHERE id = 'quit-summary'".into(),
-                            vec![],
-                        )
-                        .await
-                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-                    services
-                        .executor
-                        .execute(
-                            "INSERT INTO sessions (id, title) VALUES (?, 'Closing eligible note')"
-                                .into(),
-                            vec![json!(closing_sid)],
-                        )
-                        .await
-                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-                    services
-                        .executor
-                        .execute(
-                            "INSERT INTO transcripts (id, session_id, words_json) VALUES ('t-closing', ?, ?)"
-                                .into(),
-                            vec![json!(closing_sid), json!(closing_transcript)],
-                        )
-                        .await
-                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-                    let deepgram_config = json!({"base_url": stt_url}).to_string();
-                    services
-                        .executor
-                        .execute(
-                            "INSERT OR REPLACE INTO app_settings (id, value_json)
-                             VALUES ('current_llm_provider', '\"openai\"'),
-                                    ('current_llm_model', '\"gpt-5\"'),
-                                    ('current_stt_provider', '\"deepgram\"'),
-                                    ('current_stt_model', '\"nova-3\"'),
-                                    ('spoken_languages', '[\"en\"]'),
-                                    ('audio_retention', '\"none\"'),
-                                    ('ai_provider:stt:deepgram', ?)"
-                                .into(),
-                            vec![json!(deepgram_config)],
-                        )
-                        .await
-                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-
-                    let server = MockServer::start().await;
-                    Mock::given(method("POST"))
-                        .and(header("x-takeaway-event", "note.enhanced"))
-                        .respond_with(move |_: &wiremock::Request| {
-                            delivered_hook.fetch_add(1, Ordering::SeqCst);
-                            ResponseTemplate::new(204)
-                        })
-                        .mount(&server)
-                        .await;
-                    let secret = takeaway_db_app::generate_webhook_secret();
-                    takeaway_db_app::insert_webhook_endpoint(
-                        services.db.pool(),
-                        "hook-note-enhanced",
-                        &server.uri(),
-                        &secret,
-                        r#"["note.enhanced"]"#,
-                    )
-                    .await
-                    .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-                    Ok((server, stt_url, AbortOnDrop(stt_task)))
-                })
-                .unwrap()
-                .receive(),
-        )
-        .unwrap();
-
-        let provider_services = crate::meeting::config::ProviderServices {
-            runtime: fixture.runtime.clone(),
-            api_url: stt_url.clone(),
-            device_fingerprint: "fixture-device".into(),
-            cloud: Arc::new(|| {
-                Box::pin(async {
-                    Ok(crate::meeting::config::CloudAccess {
-                        access_token: "fixture-token".into(),
-                        user_id: "fixture-owner".into(),
-                        speech: true,
-                        language: true,
-                    })
-                })
-            }),
-            local: Arc::new(move |_| {
-                let url = stt_url.clone();
-                Box::pin(async move { Ok(url) })
-            }),
-            on_device: Arc::new(|| Box::pin(async { Default::default() })),
-            secret: Arc::new(|_, _| Box::pin(async { Ok(Some("fixture-key".into())) })),
-            secret_write: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
-        };
-        let storage = Arc::new(super::super::ProfileStorage {
-            root: fixture._profile.path().to_path_buf(),
-            vault: fixture._profile.path().to_path_buf(),
-        });
-        let capture = crate::meeting::capture::CaptureService::spawn(
-            fixture.runtime.clone(),
-            Arc::new(takeaway_audio_mock::MockAudio::new(1)),
-            storage,
-            provider_services.start_resolver(),
-        )
-        .unwrap();
-        let mut ready_rx = capture.devices().unwrap();
-        wait_until(cx, |_| ready_rx.try_recv().is_ok());
-
-        struct ControlledProvider {
-            calls: Arc<AtomicUsize>,
-            prompts: Arc<Mutex<Vec<String>>>,
-            started: Mutex<Option<oneshot::Sender<()>>>,
-            release: Mutex<Option<oneshot::Receiver<()>>>,
-        }
-        impl crate::meeting::ai::ProviderAdapter for ControlledProvider {
-            fn stream(
-                &self,
-                request: crate::meeting::ai::Request,
-            ) -> futures::future::BoxFuture<
-                'static,
-                desktop_runtime::Result<
-                    futures::stream::BoxStream<
-                        'static,
-                        desktop_runtime::Result<crate::meeting::ai::ProviderEvent>,
-                    >,
-                >,
-            > {
-                self.calls.fetch_add(1, Ordering::SeqCst);
-                let prompt = request
-                    .messages
-                    .iter()
-                    .flat_map(|message| message.parts.iter())
-                    .filter_map(|part| match part {
-                        crate::meeting::ai::Part::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.prompts.lock().unwrap().push(prompt);
-                let started = self.started.lock().unwrap().take();
-                let release = self.release.lock().unwrap().take();
-                Box::pin(async move {
-                    let first = futures::stream::once(async move {
-                        if let Some(tx) = started {
-                            let _ = tx.send(());
-                        }
-                        Ok(crate::meeting::ai::ProviderEvent::Text(
-                            "# Summary\n\n".into(),
-                        ))
-                    });
-                    let second = futures::stream::once(async move {
-                        if let Some(rx) = release {
-                            let _ = rx.await;
-                        }
-                        Ok(crate::meeting::ai::ProviderEvent::Text(
-                            "- Key decision after closing standalone window".into(),
-                        ))
-                    });
-                    Ok(first.chain(second).boxed())
-                })
-            }
-        }
-
-        let provider_calls = Arc::new(AtomicUsize::new(0));
-        let captured_prompts = Arc::new(Mutex::new(Vec::new()));
-        let (started_tx, mut started_rx) = oneshot::channel::<()>();
-        let (release_tx, release_rx) = oneshot::channel::<()>();
-        let provider: Arc<dyn crate::meeting::ai::ProviderAdapter> = Arc::new(ControlledProvider {
-            calls: provider_calls.clone(),
-            prompts: captured_prompts.clone(),
-            started: Mutex::new(Some(started_tx)),
-            release: Mutex::new(Some(release_rx)),
-        });
-        let transcribed_events = Arc::new(Mutex::new(Vec::<SessionId>::new()));
-        let transcribed_events_sub = transcribed_events.clone();
-        let capture_for_ai = capture.clone();
-        let _uploads_sub = cx.update(|cx| {
-            fixture.app_entity.update(cx, |app, _| {
-                app.services.as_mut().unwrap().capture = capture.clone();
-            });
-            cx.global_mut::<crate::meeting::MeetingServices>().capture = capture.clone();
-            let existing = cx
-                .global::<crate::meeting::ai_view::AiViewServices>()
-                .clone();
-            let ai = Arc::new(
-                crate::meeting::ai::AiServices::new(
-                    fixture.runtime.clone(),
-                    Arc::new(move |_| {
-                        let provider = provider.clone();
-                        Box::pin(async move { Ok(provider) })
-                    }),
-                    existing.ai.execute.clone(),
-                    Arc::new(move |session| capture_for_ai.is_active(session)),
-                )
-                .unwrap(),
-            );
-            cx.set_global(crate::meeting::ai_view::AiViewServices {
-                ai,
-                context: existing.context,
-                approvals: existing.approvals,
-            });
-            let uploads = crate::meeting::upload::Uploads::global(cx);
-            cx.subscribe(&uploads, move |_, event, _| {
-                if let crate::meeting::upload::UploadEvent::Transcribed(session) = event {
-                    transcribed_events_sub.lock().unwrap().push(session.clone());
-                }
-            })
-        });
-
-        // Closing skips enqueueing an automatic summary even for an eligible session; observe the
-        // Transcribed event stream, SummaryJobs, and provider calls directly rather than relying on
-        // `claim_summary` after normal subscribers could have already drained the slot.
-        fixture.app_entity.update(cx, |app, cx| {
-            app.closing = true;
-            app.capture_session = Some(closing_session.clone());
-            app.native_tick(cx);
-            app.closing = false;
-        });
-        for _ in 0..20 {
-            cx.executor().advance_clock(Duration::from_millis(5));
-            cx.run_until_parked();
-        }
-        assert!(
-            transcribed_events.lock().unwrap().is_empty(),
-            "closing must suppress capture_transcribed before any subscriber can claim it"
-        );
-        assert!(cx.read(|cx| {
-            crate::workspace::SummaryJobs::try_global(cx)
-                .is_none_or(|jobs| !jobs.read(cx).has_job(&closing_session))
-        }));
-        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
-
-        // Start a real live capture where only 2 words arrive while listening and the full
-        // eligible transcript arrives on Finalize during stop.
-        let mut start_rx = capture.start(fixture.session_id.clone()).unwrap();
-        wait_until(cx, |cx| {
-            fixture.app_entity.update(cx, |app, cx| app.native_tick(cx));
-            matches!(start_rx.try_recv(), Ok(Ok(())))
-        });
-        let store = crate::meeting::store::TranscriptStore(fixture.runtime.clone());
-        let mut live_ready = false;
-        for _ in 0..1000 {
-            cx.run_until_parked();
-            fixture.app_entity.update(cx, |app, cx| app.native_tick(cx));
-            let update = capture.take_update(u64::MAX);
-            assert_ne!(
-                update.phase,
-                crate::meeting::capture::Phase::Failed,
-                "capture failed while listening: {:?}",
-                update.error
-            );
-            if audio_received.load(Ordering::SeqCst)
-                && update.phase == crate::meeting::capture::Phase::Listening
-                && cx.read(|cx| {
-                    fixture.app_entity.read(cx).capture_session.as_ref()
-                        == Some(&fixture.session_id)
-                })
-                && futures::executor::block_on(
-                    store
-                        .load(fixture.session_id.clone(), CancellationToken::new())
-                        .unwrap()
-                        .receive(),
-                )
-                .is_ok_and(|loaded| {
-                    loaded.transcripts.iter().any(|transcript| {
-                        transcript
-                            .words
-                            .iter()
-                            .any(|word| word.text.trim() == "Opening")
-                    })
-                })
-            {
-                live_ready = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(
-            live_ready,
-            "capture did not reach live listening with journaled initial words: audio_received={}, phase={:?}, error={:?}, capture_session={:?}, loaded={:?}",
-            audio_received.load(Ordering::SeqCst),
-            capture.take_update(u64::MAX).phase,
-            capture.take_update(u64::MAX).error,
-            cx.read(|cx| fixture.app_entity.read(cx).capture_session.clone()),
-            futures::executor::block_on(
-                store
-                    .load(fixture.session_id.clone(), CancellationToken::new())
-                    .unwrap()
-                    .receive()
-            )
-            .map(|l| l
-                .transcripts
-                .into_iter()
-                .map(|t| t.words.into_iter().map(|w| w.text).collect::<Vec<_>>())
-                .collect::<Vec<_>>())
-        );
-        assert!(transcribed_events.lock().unwrap().is_empty());
-        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
-        assert!(!finalized_sent.load(Ordering::SeqCst));
-
-        // Stop the real capture: finalization persists the Finalize transcript before transitioning
-        // to Idle, then native_tick triggers auto-summary which reads that finalized transcript.
-        let mut stop_rx = capture.stop().unwrap();
-        wait_until(cx, |cx| {
-            fixture.app_entity.update(cx, |app, cx| app.native_tick(cx));
-            matches!(stop_rx.try_recv(), Ok(Ok(())))
-        });
-        wait_until(cx, |cx| {
-            cx.executor().advance_clock(Duration::from_millis(5));
-            fixture.app_entity.update(cx, |app, cx| app.native_tick(cx));
-            let update = capture.take_update(u64::MAX);
-            assert_ne!(
-                update.phase,
-                crate::meeting::capture::Phase::Failed,
-                "capture failed while finalizing: {:?}",
-                update.error
-            );
-            started_rx.try_recv().ok().flatten().is_some()
-        });
-        assert!(finalized_sent.load(Ordering::SeqCst));
-        assert_eq!(
-            transcribed_events.lock().unwrap().as_slice(),
-            std::slice::from_ref(&fixture.session_id)
-        );
-        assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
-        assert!(
-            captured_prompts
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|prompt| prompt.contains("enterprise billing clause across all regions")),
-            "auto-summary must read the final transcript persisted during capture stop finalization"
-        );
-        let ended_rows = futures::executor::block_on(
-            fixture
-                .runtime
-                .read(CancellationToken::new(), {
-                    let sid = fixture.session_id.clone();
-                    move |services| async move {
-                        services
-                            .executor
-                            .execute(
-                                "SELECT ended_at_ms FROM transcripts WHERE session_id = ? AND deleted_at IS NULL"
-                                    .into(),
-                                vec![json!(sid)],
-                            )
-                            .await
-                            .map_err(|error| ServiceError::Failed(error.to_string().into()))
-                    }
-                })
-                .unwrap()
-                .receive(),
-        )
-        .unwrap();
-        assert!(
-            ended_rows
-                .iter()
-                .any(|row| row["ended_at_ms"].as_i64().is_some()),
-            "transcript must be finalized before auto-summary starts"
-        );
-
-        let _ = cx.update(|cx| {
-            cx.update_window(fixture.detached_window, |_, win, _| win.remove_window())
-        });
-        wait_until(cx, |cx| {
-            cx.read(|cx| {
-                fixture
-                    .detached_window
-                    .downcast::<crate::note_window::NoteWindow>()
-                    .is_none_or(|w| w.read(cx).is_err())
-            })
-        });
-
-        let _ = release_tx.send(());
-        wait_until(cx, |cx| {
-            cx.executor().advance_clock(Duration::from_millis(5));
-            if delivered.load(Ordering::SeqCst) != 1 {
-                return false;
-            }
-            let sid = fixture.session_id.clone();
-            futures::executor::block_on(
-                fixture
-                    .runtime
-                    .read(CancellationToken::new(), move |services| async move {
-                        services
-                            .executor
-                            .execute(
-                                "SELECT body FROM session_documents
-                                 WHERE session_id = ? AND kind IN ('summary', 'template_output') AND deleted_at IS NULL"
-                                    .into(),
-                                vec![json!(sid)],
-                            )
-                            .await
-                            .map_err(|error| ServiceError::Failed(error.to_string().into()))
-                    })
-                    .unwrap()
-                    .receive(),
-            )
-            .is_ok_and(|rows| {
-                rows.iter().any(|row| {
-                    row["body"]
-                        .as_str()
-                        .is_some_and(|body| body.contains("Key decision after closing standalone window"))
-                })
-            })
-        });
-        assert_eq!(delivered.load(Ordering::SeqCst), 1);
-
-        drop(server);
-        let _ =
-            cx.update(|cx| cx.update_window(fixture.main_window, |_, win, _| win.remove_window()));
         let _ = futures::executor::block_on(fixture.runtime.shutdown());
     }
 
@@ -4404,6 +3830,150 @@ mod tests {
         }
     }
 
+    /// A start that fails says why in each note showing it, the detached window included,
+    /// instead of a toast in the main window.
+    #[gpui::test]
+    fn a_failed_start_shows_in_the_note_that_asked(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        let resolver: crate::meeting::capture::StartResolver = Arc::new(|_| {
+            Box::pin(async { Err(ServiceError::SignedOut("Sign in to continue".into())) })
+        });
+        let storage = Arc::new(super::super::ProfileStorage {
+            root: fixture._profile.path().to_path_buf(),
+            vault: fixture._profile.path().to_path_buf(),
+        });
+        let capture = crate::meeting::capture::CaptureService::spawn(
+            fixture.runtime.clone(),
+            Arc::new(takeaway_audio_mock::MockAudio::new(1)),
+            storage,
+            resolver,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            fixture.app_entity.update(cx, |app, _| {
+                app.services.as_mut().unwrap().capture = capture.clone();
+            });
+            cx.global_mut::<crate::meeting::MeetingServices>().capture = capture.clone();
+        });
+        let detached = cx.update(|cx| {
+            let window = fixture
+                .app_entity
+                .read(cx)
+                .note_windows
+                .get(&fixture.session_id)
+                .copied()
+                .unwrap();
+            window.update(cx, |view, _, _| view.note()).unwrap()
+        });
+        let session = fixture.session_id.clone();
+        cx.update(|cx| detached.update(cx, |note, cx| note.mark_starting(session, cx)));
+        cx.update(|cx| {
+            cx.update_window(fixture.main_window, |_, window, cx| {
+                fixture.app_entity.update(cx, |app, cx| {
+                    app.open_meeting(
+                        MeetingIntent::Start {
+                            session_id: fixture.session_id.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        });
+        wait_until(cx, |cx| {
+            cx.read(|cx| detached.read(cx).start_state() == (false, "Sign in to record"))
+        });
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A start still getting ready has no audio, and its Stop would wait behind it.
+    #[gpui::test]
+    fn quit_does_not_wait_on_a_start_still_getting_ready(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        let mut gated = install_gated_capture(&fixture, cx);
+        let _start = gated.capture.start(fixture.session_id.clone()).unwrap();
+        wait_until(cx, |cx| {
+            gated
+                .resolver_started_rx
+                .try_recv()
+                .ok()
+                .flatten()
+                .is_some()
+                && cx.read(|cx| fixture.app_entity.read(cx).meeting_live())
+        });
+        cx.update(|cx| {
+            fixture
+                .app_entity
+                .update(cx, |app, cx| app.request_quit(cx));
+        });
+        wait_until(cx, |cx| cx.read(|cx| fixture.app_entity.read(cx).drained));
+        drop(gated.resolver_release_tx.take());
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A save that never finishes holds quit before shutdown begins, where the 12-second
+    /// runtime deadline can't help; past 15 seconds the next Quit exits.
+    #[gpui::test]
+    fn quit_stuck_before_shutdown_offers_quit_anyway(cx: &mut gpui::TestAppContext) {
+        use futures::channel::oneshot;
+
+        let fixture = open_app_with_detached_note(cx);
+        let (gate_started_tx, mut gate_started_rx) = oneshot::channel::<()>();
+        let (gate_release_tx, gate_release_rx) = oneshot::channel::<()>();
+        fixture
+            .runtime
+            .submit(move |_| async move {
+                let _ = gate_started_tx.send(());
+                let _ = gate_release_rx.await;
+                Ok(())
+            })
+            .unwrap();
+        wait_until(cx, |_| gate_started_rx.try_recv().ok().flatten().is_some());
+        assert!(try_edit(
+            fixture.detached_window,
+            &fixture.detached_memo,
+            " stuck-draft",
+            cx
+        ));
+        cx.update(|cx| {
+            fixture
+                .app_entity
+                .update(cx, |app, cx| app.request_quit(cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let app = fixture.app_entity.read(cx);
+            assert!(app.closing && !app.shutdown_begun() && !app.drain_timed_out);
+        });
+
+        cx.executor().advance_clock(Duration::from_secs(16));
+        wait_until(cx, |cx| {
+            cx.read(|cx| {
+                let app = fixture.app_entity.read(cx);
+                app.closing && app.drain_timed_out && !app.drained
+            })
+        });
+        cx.read(|cx| {
+            assert!(
+                fixture
+                    .app_entity
+                    .read(cx)
+                    .toasts
+                    .read(cx)
+                    .has_active_action("quit")
+            );
+        });
+        cx.update(|cx| {
+            fixture
+                .app_entity
+                .update(cx, |app, cx| app.request_quit(cx));
+        });
+        wait_until(cx, |cx| cx.read(|cx| fixture.app_entity.read(cx).drained));
+        let _ = gate_release_tx.send(());
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
     #[test]
     fn a11y_actions_cannot_write_while_paused_and_quit_toast_stays_operable() {
         use futures::channel::oneshot;
@@ -4433,14 +4003,8 @@ mod tests {
                         .bind(crate::product::onboarding::NEEDED_KEY)
                         .execute(services.db.pool())
                         .await
-                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-                    sqlx::query(
-                        "INSERT INTO humans (id, name, pinned, pin_order) VALUES ('contact-a11y', 'Ada Lovelace', 0, NULL)",
-                    )
-                    .execute(services.db.pool())
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| ServiceError::Failed(error.to_string().into()))
+                        .map(|_| ())
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))
                 })
                 .unwrap()
                 .receive(),
@@ -4495,90 +4059,10 @@ mod tests {
 
         wait_a11y(&mut || window.update_view(|app, _, _| app.native_ready()));
 
-        // 1. Open Contacts so the contact's `a11y_press` Pin button is in the AccessKit tree.
-        window.update_view(|app, _, cx| {
-            app.workspace.update(cx, |workspace, cx| {
-                workspace.open_route(crate::workspace::navigation::Route::Contacts, false, cx);
-            });
-        });
-        let mut pin_node_id = None;
-        wait_a11y(&mut || {
-            let tree = window.draw_tree();
-            if let Some(node) = tree.try_find(accesskit::Role::Button, "Pin contact") {
-                pin_node_id = Some(node.id);
-                true
-            } else {
-                false
-            }
-        });
-        let pin_node_id = pin_node_id.expect("Pin contact a11y button should exist");
-
-        // Pause writers and verify both stale (pre-redraw) and post-redraw a11y presses cannot
-        // mutate the contact in SQLite.
-        let pause_rx = {
-            let pause = window.update_view(|app, _, cx| app.pause_writers(cx));
-            let (tx, rx) = oneshot::channel();
-            window.app.update(|cx| {
-                cx.spawn(async move |_| {
-                    let _ = tx.send(pause.await);
-                })
-                .detach();
-            });
-            rx
-        };
-        let mut pause_rx = pause_rx;
-        wait_a11y(&mut || {
-            pause_rx
-                .try_recv()
-                .ok()
-                .flatten()
-                .transpose()
-                .unwrap()
-                .is_some()
-        });
-
-        // Pre-redraw stale AccessKit action: must be blocked immediately.
-        window.press(pin_node_id);
-        let paused_tree = window.draw_tree();
-        assert!(
-            paused_tree
-                .all()
-                .into_iter()
-                .any(|node| node.role() == accesskit::Role::Group
-                    && node.raw().is_hidden()
-                    && node.raw().is_disabled()),
-            "paused content scope must be hidden and disabled in AccessKit"
-        );
-        // Post-redraw AccessKit action: still blocked.
-        window.press(pin_node_id);
-        futures::executor::block_on(runtime.flush().unwrap().receive()).unwrap();
-        let pinned_after_pause: i64 = futures::executor::block_on(
-            runtime
-                .read(CancellationToken::new(), |services| async move {
-                    let row = services
-                        .executor
-                        .execute(
-                            "SELECT pinned FROM humans WHERE id = 'contact-a11y'".into(),
-                            vec![],
-                        )
-                        .await
-                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-                    Ok(row[0]["pinned"].as_i64().unwrap_or(-1))
-                })
-                .unwrap()
-                .receive(),
-        )
-        .unwrap();
-        assert_eq!(
-            pinned_after_pause, 0,
-            "a11y press must not toggle contact pin while writers are paused"
-        );
-
-        // 2. Resume writers, open the note, capture its title TextInput node, pause again, and
-        // verify AccessKit SetValue + Blur cannot write a title rename while paused.
+        // 1. Open the note, capture its title TextInput node, pause writers, and verify
+        // AccessKit SetValue + Blur cannot write a title rename while paused.
         let sid = session_id.clone();
         window.update_view(move |app, _, cx| {
-            app.resume_writers(cx);
             app.workspace.update(cx, |workspace, cx| {
                 workspace.open_route(crate::workspace::navigation::Route::Session(sid), false, cx);
             });
@@ -4623,6 +4107,16 @@ mod tests {
                 .unwrap()
                 .is_some()
         });
+        assert!(
+            window
+                .draw_tree()
+                .all()
+                .into_iter()
+                .any(|node| node.role() == accesskit::Role::Group
+                    && node.raw().is_hidden()
+                    && node.raw().is_disabled()),
+            "paused content scope must be hidden and disabled in AccessKit"
+        );
 
         window.a11y_action(accesskit::ActionRequest {
             action: accesskit::Action::SetValue,
@@ -4660,7 +4154,7 @@ mod tests {
             "a11y SetValue + Blur must not rename note while writers are paused"
         );
 
-        // 3. During a timed-out quit drain, the quit toast's action button stays outside the
+        // 2. During a timed-out quit drain, the quit toast's action button stays outside the
         // hidden content scope and remains operable via AccessKit Click.
         let (flush_started_tx, mut flush_started_rx) = oneshot::channel::<()>();
         let (release_flush, held_flush) = oneshot::channel::<()>();
@@ -5493,5 +4987,237 @@ mod tests {
         let _ =
             cx.update(|cx| cx.update_window(main_window, |_, window, _| window.remove_window()));
         let _ = futures::executor::block_on(runtime.shutdown());
+    }
+
+    fn product_route(
+        fixture: &DetachedNoteFixture,
+        cx: &gpui::TestAppContext,
+    ) -> Option<ProductRoute> {
+        cx.read(|cx| fixture.app_entity.read(cx).product_route(cx))
+    }
+
+    fn set_account(official: bool, stored_sign_in: bool, cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if official {
+                cx.set_global(crate::product::account::Required);
+            }
+            crate::product::account::set(
+                crate::product::account::Account {
+                    stored_sign_in,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+    }
+
+    /// Signed out, by signing out or a refused refresh, an official build opens nothing but the
+    /// sign-in step: no other page, no recording. Signing in returns to the note it showed.
+    #[gpui::test]
+    fn an_official_build_signed_out_shows_only_the_sign_in_step(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        let note = cx.read(|cx| {
+            fixture
+                .app_entity
+                .read(cx)
+                .workspace
+                .read(cx)
+                .current_route()
+        });
+        set_account(true, false, cx);
+        wait_until(cx, |cx| {
+            matches!(product_route(&fixture, cx), Some(ProductRoute::SignIn))
+        });
+        let note_windows_open = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                fixture
+                    .app_entity
+                    .read(cx)
+                    .note_windows
+                    .values()
+                    .any(|window| window.read(cx).is_ok())
+            })
+        };
+        wait_until(cx, |cx| !note_windows_open(cx));
+        assert!(!cx.update(|cx| cx.windows().contains(&fixture.detached_window)));
+
+        cx.update(|cx| {
+            cx.update_window(fixture.main_window, |_, window, cx| {
+                fixture.app_entity.update(cx, |app, cx| {
+                    app.leave_product(crate::workspace::navigation::Route::Empty, cx);
+                    app.open_product(ProductRoute::Settings, window, cx);
+                    app.open_meeting(
+                        MeetingIntent::Start {
+                            session_id: fixture.session_id.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                    app.open_note_window(Some(fixture.session_id.clone()), cx);
+                });
+            })
+            .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(matches!(
+            product_route(&fixture, cx),
+            Some(ProductRoute::SignIn)
+        ));
+        assert!(!note_windows_open(cx));
+        cx.read(|cx| assert!(!fixture.app_entity.read(cx).meeting_live()));
+
+        set_account(true, true, cx);
+        wait_until(cx, |cx| product_route(&fixture, cx).is_none());
+        cx.read(|cx| {
+            assert_eq!(
+                fixture
+                    .app_entity
+                    .read(cx)
+                    .workspace
+                    .read(cx)
+                    .current_route(),
+                note
+            )
+        });
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A fresh install of an official build signs in during onboarding: leaving it signed out
+    /// lands on the sign-in step, never the app.
+    #[gpui::test]
+    fn a_fresh_official_install_cannot_leave_onboarding_signed_out(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        futures::executor::block_on(
+            fixture
+                .runtime
+                .submit(|services| async move {
+                    sqlx::query("UPDATE app_settings SET value_json = 'true' WHERE id = ?")
+                        .bind(crate::product::onboarding::NEEDED_KEY)
+                        .execute(services.db.pool())
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            fixture
+                .app_entity
+                .update(cx, |app, cx| app.open_onboarding_if_needed(cx))
+        });
+        wait_until(cx, |cx| {
+            matches!(product_route(&fixture, cx), Some(ProductRoute::Onboarding))
+        });
+        set_account(true, false, cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+        }
+        assert!(matches!(
+            product_route(&fixture, cx),
+            Some(ProductRoute::Onboarding)
+        ));
+        cx.update(|cx| {
+            fixture.app_entity.update(cx, |app, cx| {
+                app.leave_product(crate::workspace::navigation::Route::Empty, cx)
+            })
+        });
+        wait_until(cx, |cx| {
+            matches!(product_route(&fixture, cx), Some(ProductRoute::SignIn))
+        });
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// Offline, or with the platform down, the account can't load but the sign-in is kept: the
+    /// app opens as usual.
+    #[gpui::test]
+    fn an_official_build_signed_in_offline_opens_the_app(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        set_account(true, true, cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+        }
+        assert!(product_route(&fixture, cx).is_none());
+        cx.read(|cx| assert!(!cx.global::<crate::product::account::Account>().signed_in()));
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A build from source runs signed out, with its own keys.
+    #[gpui::test]
+    fn a_build_from_source_opens_signed_out(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        set_account(false, false, cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+        }
+        assert!(product_route(&fixture, cx).is_none());
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// File > New note with Settings showing made the note out of sight, so it seemed to do
+    /// nothing and left an empty note behind each time.
+    #[gpui::test]
+    fn new_note_from_the_menu_bar_leaves_settings_to_show_it(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        cx.update(|cx| {
+            cx.update_window(fixture.main_window, |_, window, cx| {
+                fixture.app_entity.update(cx, |app, cx| {
+                    app.open_product(ProductRoute::Settings, window, cx);
+                    app.native_event(crate::native_events::NativeEvent::NewNote, window, cx);
+                });
+            })
+            .unwrap();
+        });
+        let route = |cx: &mut gpui::TestAppContext| {
+            cx.read(|cx| {
+                fixture
+                    .app_entity
+                    .read(cx)
+                    .workspace
+                    .read(cx)
+                    .current_route()
+            })
+        };
+        wait_until(
+            cx,
+            |cx| matches!(route(cx), crate::workspace::navigation::Route::Session(id) if id != fixture.session_id),
+        );
+        assert!(product_route(&fixture, cx).is_none());
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
+    }
+
+    /// A sign-in refused mid-meeting lets the recording finish, then shows the sign-in step.
+    #[gpui::test]
+    fn signing_out_while_recording_waits_for_the_recording_to_end(cx: &mut gpui::TestAppContext) {
+        let fixture = open_app_with_detached_note(cx);
+        let mut gated = install_gated_capture(&fixture, cx);
+        let _start = gated.capture.start(fixture.session_id.clone()).unwrap();
+        wait_until(cx, |cx| {
+            gated
+                .resolver_started_rx
+                .try_recv()
+                .ok()
+                .flatten()
+                .is_some()
+                && cx.read(|cx| fixture.app_entity.read(cx).meeting_live())
+        });
+        let tick = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| fixture.app_entity.update(cx, |app, cx| app.native_tick(cx)))
+        };
+        tick(cx);
+        set_account(true, false, cx);
+        for _ in 0..20 {
+            cx.run_until_parked();
+        }
+        assert!(product_route(&fixture, cx).is_none());
+        cx.read(|cx| assert!(fixture.app_entity.read(cx).meeting_live()));
+
+        drop(gated.resolver_release_tx.take());
+        wait_until(cx, |cx| {
+            tick(cx);
+            matches!(product_route(&fixture, cx), Some(ProductRoute::SignIn))
+        });
+        let _ = futures::executor::block_on(fixture.runtime.shutdown());
     }
 }

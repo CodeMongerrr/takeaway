@@ -8,14 +8,11 @@ const NOTE_SURFACE_MIN_WIDTH: f32 = 500.;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Route {
+    ActionItems,
     Session(SessionId),
-    Contacts,
     Templates,
-    Automations,
     Folders,
     Folder(Arc<str>),
-    Human(Arc<str>),
-    Organization(Arc<str>),
     Empty,
     Calendar,
     Changelog,
@@ -30,7 +27,6 @@ impl Route {
     pub fn settings(section: &str) -> Self {
         match section {
             "calendar" => Self::Calendar,
-            "automations" => Self::Automations,
             "folders" => Self::Folders,
             "audio" => Self::Settings("meetings".into()),
             "personalization" => Self::Settings("dictionary".into()),
@@ -45,31 +41,13 @@ impl Route {
     }
 
     pub fn same_resource(&self, other: &Self) -> bool {
-        matches!((self, other), (Self::Settings(_), Self::Settings(_)))
-            || (self.contacts() && other.contacts())
-            || self == other
-    }
-
-    /// The app shows people and organizations inside its single contacts tab.
-    pub fn contacts(&self) -> bool {
-        matches!(
-            self,
-            Self::Contacts | Self::Human(_) | Self::Organization(_)
-        )
+        matches!((self, other), (Self::Settings(_), Self::Settings(_))) || self == other
     }
 
     pub fn custom_sidebar(&self) -> bool {
         matches!(
             self,
-            Self::Contacts
-                | Self::Human(_)
-                | Self::Organization(_)
-                | Self::Templates
-                | Self::Automations
-                | Self::Folders
-                | Self::Folder(_)
-                | Self::Calendar
-                | Self::Settings(_)
+            Self::Templates | Self::Folders | Self::Folder(_) | Self::Calendar | Self::Settings(_)
         )
     }
 
@@ -83,10 +61,9 @@ impl Route {
 
     pub fn label(&self) -> &'static str {
         match self {
+            Self::ActionItems => "Action items",
             Self::Session(_) => "Note",
-            Self::Contacts | Self::Human(_) | Self::Organization(_) => "Contacts",
             Self::Templates => "Templates",
-            Self::Automations => "Automations",
             Self::Folders => "Folders",
             Self::Folder(_) => "Folder",
             Self::Empty => "New tab",
@@ -110,11 +87,8 @@ impl Route {
                     resolved
                 }
             }
-            Self::Contacts
-            | Self::Human(_)
-            | Self::Organization(_)
+            Self::ActionItems
             | Self::Templates
-            | Self::Automations
             | Self::Folders
             | Self::Folder(_)
             | Self::Calendar
@@ -130,10 +104,9 @@ impl Route {
 
     pub fn analytics_view(&self) -> Option<&'static str> {
         Some(match self {
+            Self::ActionItems => "action_items",
             Self::Session(_) => "sessions",
-            Self::Contacts | Self::Human(_) | Self::Organization(_) => "contacts",
             Self::Templates => "templates",
-            Self::Automations => "automations",
             Self::Folders | Self::Folder(_) => "folders",
             Self::Calendar => "calendar",
             Self::Changelog => "changelog",
@@ -155,7 +128,8 @@ pub struct Tab {
     pub route: Route,
     pub pinned: bool,
     pub return_to: Option<(SlotId, Route)>,
-    history: VecDeque<Route>,
+    /// Each step keeps the origin it was opened from, so Back after travel uses the right one.
+    history: VecDeque<(Route, Option<(SlotId, Route)>)>,
     cursor: usize,
 }
 
@@ -166,7 +140,7 @@ impl Tab {
             return;
         }
         self.history.truncate(self.cursor + 1);
-        self.history.push_back(route);
+        self.history.push_back((route, self.return_to.clone()));
         if self.history.len() > MAX_HISTORY {
             self.history.pop_front();
         }
@@ -210,7 +184,7 @@ impl Navigation {
             }
             tab.route = route.clone();
             if let Some(current) = tab.history.get_mut(tab.cursor) {
-                *current = route;
+                *current = (route, tab.return_to.clone());
             }
             self.active = Some(tab.slot);
             return tab.slot;
@@ -270,7 +244,16 @@ impl Navigation {
         } else {
             tab.cursor.checked_sub(1)?
         };
-        tab.history.get(index).cloned()
+        tab.history.get(index).map(|(route, _)| route.clone())
+    }
+
+    /// An overlay's Back steps back through its own slot's history only when that step is the
+    /// screen it was opened from; Home is never in history, so it is reached by opening it.
+    pub fn overlay_back_in_history(&self) -> bool {
+        self.current().is_some_and(|tab| {
+            matches!(&tab.return_to, Some((slot, origin)) if *slot == tab.slot
+                && self.history_target(false).is_some_and(|route| route.same_resource(origin)))
+        })
     }
 
     pub fn travel(&mut self, forward: bool) -> bool {
@@ -288,6 +271,7 @@ impl Navigation {
             tab.cursor -= 1;
         }
         tab.route = route;
+        tab.return_to = tab.history[tab.cursor].1.clone();
         true
     }
 
@@ -373,9 +357,18 @@ impl Navigation {
                 .history
                 .iter()
                 .take(tab.cursor)
-                .filter(|route| route.same_resource(resource))
+                .filter(|(route, _)| route.same_resource(resource))
                 .count();
-            tab.history.retain(|route| !route.same_resource(resource));
+            tab.history
+                .retain(|(route, _)| !route.same_resource(resource));
+            for (_, origin) in &mut tab.history {
+                if origin
+                    .as_ref()
+                    .is_some_and(|(_, route)| route.same_resource(resource))
+                {
+                    *origin = None;
+                }
+            }
             tab.cursor = tab
                 .cursor
                 .saturating_sub(before)
@@ -384,7 +377,9 @@ impl Navigation {
                 tab.route = if matches!(resource, Route::Session(_)) {
                     Route::Empty
                 } else {
-                    tab.history.get(tab.cursor).cloned().unwrap_or(Route::Empty)
+                    tab.history
+                        .get(tab.cursor)
+                        .map_or(Route::Empty, |(route, _)| route.clone())
                 };
                 tab.pinned = false;
             }
@@ -426,7 +421,8 @@ pub struct SidebarState {
 impl Default for SidebarState {
     fn default() -> Self {
         Self {
-            width: 200.,
+            // Room for meeting names like "Weekly product sync" without cutting them short.
+            width: 240.,
             container_width: 0.,
             proportion: None,
             expanded: true,
@@ -463,7 +459,7 @@ impl SidebarState {
     }
 
     pub fn width(&self) -> f32 {
-        if self.can_resize() { self.width } else { 200. }
+        if self.can_resize() { self.width } else { 240. }
     }
 
     pub fn can_resize(&self) -> bool {
@@ -623,6 +619,48 @@ mod tests {
         assert_ne!(nav.current().unwrap().route, note("b"));
     }
 
+    /// The same-slot path of the shell's overlay Back.
+    fn overlay_back(nav: &mut Navigation) {
+        if nav.overlay_back_in_history() {
+            nav.travel(false);
+        } else {
+            nav.open(Route::Empty, false, false);
+        }
+    }
+
+    #[test]
+    fn overlay_back_returns_to_each_origin_in_turn() {
+        let route = |nav: &Navigation| nav.current().unwrap().route.clone();
+        let mut nav = Navigation::default();
+        nav.open(note("x"), true, false);
+        nav.open(Route::Calendar, false, false);
+        nav.open(Route::Empty, false, false);
+        nav.open(Route::Folders, false, false);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Empty);
+        // Home, Settings, Templates, Back, Back.
+        nav.open(Route::settings("audio"), false, false);
+        nav.open(Route::Templates, false, false);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::settings("audio"));
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Empty);
+        // Home, Folders, a folder, Back, Back.
+        nav.open(Route::Folders, false, false);
+        nav.open(Route::Folder("f".into()), false, false);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Folders);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Empty);
+        // Calendar, Settings, Templates, Back, Back.
+        nav.open(Route::Calendar, false, false);
+        nav.open(Route::settings("audio"), false, false);
+        nav.open(Route::Templates, false, false);
+        overlay_back(&mut nav);
+        overlay_back(&mut nav);
+        assert_eq!(route(&nav), Route::Calendar);
+    }
+
     #[test]
     fn settings_reuse_preserves_and_clears_return_origin() {
         let mut nav = Navigation::default();
@@ -653,7 +691,7 @@ mod tests {
                 sidebar.resize_container(width);
                 assert!(sidebar.expanded);
             }
-            assert_eq!(sidebar.width(), if manual { 280. } else { 200. });
+            assert_eq!(sidebar.width(), if manual { 280. } else { 240. });
             sidebar.toggle();
             for width in [500., 800.] {
                 sidebar.resize_container(width);
@@ -735,7 +773,7 @@ mod tests {
             assert!(sidebar.expanded);
         }
         for route in [
-            Route::Contacts,
+            Route::Folders,
             Route::Changelog,
             Route::Settings("app".into()),
         ] {
@@ -754,7 +792,7 @@ mod tests {
         let mut sidebar = SidebarState::default();
         sidebar.resize_container(800.);
         sidebar.resize_container(1600.);
-        assert_eq!(sidebar.width(), 200.);
+        assert_eq!(sidebar.width(), 240.);
         sidebar.resize_container(800.);
         sidebar.resize(280.);
         sidebar.resize_container(1600.);
@@ -783,11 +821,11 @@ mod tests {
         sidebar.set_route(&Route::Templates);
         assert!(sidebar.expanded);
         assert!(!sidebar.can_resize());
-        assert_eq!(sidebar.width(), 200.);
+        assert_eq!(sidebar.width(), 240.);
         sidebar.resize(350.);
         sidebar.resize_container(1600.);
-        sidebar.set_route(&Route::Contacts);
-        assert_eq!(sidebar.width(), 200.);
+        sidebar.set_route(&Route::Folders);
+        assert_eq!(sidebar.width(), 240.);
         sidebar.resize_container(800.);
         sidebar.set_route(&Route::Empty);
         assert!(!sidebar.expanded);
@@ -803,7 +841,7 @@ mod tests {
         sidebar.set_route(&Route::Calendar);
         sidebar.toggle();
         assert!(sidebar.expanded);
-        sidebar.set_route(&Route::Contacts);
+        sidebar.set_route(&Route::Folders);
         sidebar.set_route(&Route::Empty);
         assert!(!sidebar.expanded);
         sidebar.resize(50.);

@@ -13,17 +13,19 @@ use futures::{
 use gpui::{
     Animation, AnimationExt, App, Context, Entity, EventEmitter, FontWeight, Hsla, MouseButton,
     MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, Transformation, Window,
-    anchored, deferred, div, img, percentage, prelude::*, px, radians, svg,
+    anchored, deferred, div, percentage, prelude::*, px, radians, svg,
 };
 use serde_json::{Value, json};
 
 use super::{
-    calendar::parse_color,
+    calendar::calendar_color,
     calendar_accounts::{AppleAccess, CalendarAccounts, CalendarSync, SyncStatus},
     mutations::{statement, transaction},
     resource_list::{dialog_button, glass_dialog, modal},
 };
 use crate::product::local::calendar::CalendarSyncIssue;
+use crate::product::platform::{GoogleCalendar, OutlookCalendar};
+use crate::product::settings::{self, Setting};
 use crate::ui::a11y::Accessible;
 use crate::ui::theme::{Theme, radius, theme};
 
@@ -33,27 +35,46 @@ pub enum CalendarSidebarEvent {
     Connect,
 }
 
-/// The calendars this computer reads through the system calendar store.
+/// Where calendars come from: the Mac's calendar store, and the Google and Microsoft accounts
+/// linked to the sign-in.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Provider {
     Apple,
+    Google,
+    Outlook,
 }
 
 impl Provider {
     fn id(self) -> &'static str {
-        "apple"
+        match self {
+            Self::Apple => "apple",
+            Self::Google => "google",
+            Self::Outlook => "outlook",
+        }
     }
 
     fn name(self) -> &'static str {
-        "Apple Calendar"
+        match self {
+            Self::Apple => "Apple Calendar",
+            Self::Google => "Google Calendar",
+            Self::Outlook => "Outlook Calendar",
+        }
     }
 
-    pub fn visible() -> &'static [Self] {
-        if cfg!(target_os = "macos") {
-            &[Self::Apple]
+    pub fn visible() -> Vec<Self> {
+        Self::listed(crate::product::local::calendar::OUTLOOK_CALENDAR)
+    }
+
+    fn listed(outlook: bool) -> Vec<Self> {
+        let all: &[Self] = if cfg!(target_os = "macos") {
+            &[Self::Google, Self::Outlook, Self::Apple]
         } else {
-            &[]
-        }
+            &[Self::Google, Self::Outlook]
+        };
+        all.iter()
+            .copied()
+            .filter(|provider| outlook || *provider != Self::Outlook)
+            .collect()
     }
 }
 
@@ -219,52 +240,55 @@ pub fn context_menu(
 ) -> impl IntoElement {
     let on_select = Rc::new(on_select);
     deferred(
-        anchored().position(position).snap_to_window().child(
-            div()
-                .id(id)
-                .role(gpui::Role::Menu)
-                .w(px(224.))
-                .p_1()
-                .rounded(radius::LG)
-                .bg(colors.card)
-                .border_1()
-                .border_color(colors.border)
-                .text_color(colors.popover_foreground)
-                .occlude()
-                .on_mouse_down_out(move |_, window, cx| on_dismiss(&(), window, cx))
-                .children(items.into_iter().enumerate().map(|(index, item)| {
-                    let on_select = on_select.clone();
-                    div()
-                        .when(item.separator, |row| {
-                            row.child(div().my_1().h(px(1.)).bg(colors.border))
-                        })
-                        .child(
-                            div()
-                                .id(index)
-                                .a11y_menu_item(item.label.clone())
-                                .a11y_disabled(item.disabled)
-                                .h(px(30.))
-                                .px_3()
-                                .rounded(radius::CONTROL)
-                                .flex()
-                                .items_center()
-                                .text_sm()
-                                .map(|row| {
-                                    if item.disabled {
-                                        row.opacity(0.5)
-                                    } else {
-                                        row.cursor_pointer()
-                                            .hover(|style| style.bg(colors.accent))
-                                            .on_click(move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                on_select(&index, window, cx)
-                                            })
-                                    }
-                                })
-                                .child(item.label),
-                        )
-                })),
-        ),
+        anchored()
+            .position(position)
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                div()
+                    .id(id)
+                    .role(gpui::Role::Menu)
+                    .w(px(224.))
+                    .p_1()
+                    .rounded(radius::LG)
+                    .bg(colors.card)
+                    .border_1()
+                    .border_color(colors.border)
+                    .text_color(colors.popover_foreground)
+                    .occlude()
+                    .on_mouse_down_out(move |_, window, cx| on_dismiss(&(), window, cx))
+                    .children(items.into_iter().enumerate().map(|(index, item)| {
+                        let on_select = on_select.clone();
+                        div()
+                            .when(item.separator, |row| {
+                                row.child(div().my_1().h(px(1.)).bg(colors.border))
+                            })
+                            .child(
+                                div()
+                                    .id(index)
+                                    .a11y_menu_item(item.label.clone())
+                                    .a11y_disabled(item.disabled)
+                                    .h(px(30.))
+                                    .px_3()
+                                    .rounded(radius::CONTROL)
+                                    .flex()
+                                    .items_center()
+                                    .text_sm()
+                                    .map(|row| {
+                                        if item.disabled {
+                                            row.opacity(0.5)
+                                        } else {
+                                            row.cursor_pointer()
+                                                .hover(|style| style.bg(colors.accent))
+                                                .on_click(move |_, window, cx| {
+                                                    cx.stop_propagation();
+                                                    on_select(&index, window, cx)
+                                                })
+                                        }
+                                    })
+                                    .child(item.label),
+                            )
+                    })),
+            ),
     )
     .with_priority(1)
 }
@@ -277,14 +301,21 @@ pub struct CalendarSidebar {
     apple_access: AppleAccess,
     /// The Calendar permission request is in flight.
     apple_pending: bool,
+    google: GoogleCalendar,
+    /// Hidden until the account says Outlook is offered.
+    outlook: OutlookCalendar,
     /// Where the Apple Calendar Reconnect / Disconnect menu is open.
     menu: Option<Point<Pixels>>,
     permission_dialog: bool,
     sync: Entity<CalendarSync>,
     watch_cancel: CancellationToken,
     message: String,
+    /// The stored `calendar_meetings_only`, the base its switch saves against.
+    meetings_only: Option<Setting>,
     _sync: Subscription,
 }
+
+const MEETINGS_ONLY: &str = "calendar_meetings_only";
 
 impl EventEmitter<CalendarSidebarEvent> for CalendarSidebar {}
 
@@ -294,15 +325,18 @@ impl CalendarSidebar {
         Self {
             runtime,
             calendars: Arc::from([]),
-            open: Provider::visible().iter().copied().collect(),
+            open: Provider::visible().into_iter().collect(),
             pending: HashMap::new(),
             apple_access: AppleAccess::NotDetermined,
             apple_pending: false,
+            google: GoogleCalendar::SignIn,
+            outlook: OutlookCalendar::Unavailable,
             menu: None,
             permission_dialog: false,
             sync,
             watch_cancel: CancellationToken::new(),
             message: String::new(),
+            meetings_only: None,
             _sync: subscription,
         }
     }
@@ -314,9 +348,12 @@ impl CalendarSidebar {
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.refresh_apple(cx);
+        self.refresh_google(cx);
+        self.refresh_outlook(cx);
         self.watch_cancel.cancel();
         self.watch_cancel = CancellationToken::new();
         let cancel = self.watch_cancel.clone();
+        self.load_meetings_only(cancel.clone(), cx);
         let reply = self.runtime.watch_query(CALENDAR_QUERY.into(), vec![]);
         cx.spawn(async move |this, cx| {
             let mut watch = match async { reply?.receive().await }.await {
@@ -379,6 +416,105 @@ impl CalendarSidebar {
         };
     }
 
+    fn refresh_google(&mut self, cx: &mut Context<Self>) {
+        let Some(services) = self.services(cx) else {
+            return;
+        };
+        let job = services.google();
+        cx.spawn(async move |this, cx| {
+            let google = job.await;
+            let _ = this.update(cx, |this, cx| {
+                // Offline keeps what was known rather than offering to connect again.
+                if let Ok(google) = google
+                    && this.google != google
+                {
+                    let connected = matches!(google, GoogleCalendar::Token(_));
+                    this.google = google;
+                    if connected {
+                        this.sync.update(cx, |sync, cx| sync.schedule(cx));
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Connecting Google happens in the browser: signing in again when the session predates
+    /// calendar access, otherwise the account's Connect Google Calendar page.
+    fn connect_google(&mut self, cx: &mut Context<Self>) {
+        if self.google == GoogleCalendar::SignIn {
+            if let Some(account) = cx.try_global::<crate::application_services::PlatformAccount>() {
+                let job = account.sign_in();
+                cx.spawn(async move |this, cx| {
+                    let _ = job.await;
+                    let _ = this.update(cx, |this, cx| this.refresh_google(cx));
+                })
+                .detach();
+            }
+            return;
+        }
+        if let Some(url) = self
+            .services(cx)
+            .and_then(|services| services.google_connect_url())
+        {
+            cx.open_url(url.as_str());
+        }
+    }
+
+    fn refresh_outlook(&mut self, cx: &mut Context<Self>) {
+        let Some(services) = self.services(cx) else {
+            return;
+        };
+        let job = services.outlook();
+        cx.spawn(async move |this, cx| {
+            let outlook = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(outlook) = outlook
+                    && this.outlook != outlook
+                {
+                    let connected = matches!(outlook, OutlookCalendar::Token(_));
+                    this.outlook = outlook;
+                    if connected {
+                        this.sync.update(cx, |sync, cx| sync.schedule(cx));
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Like Google: sign in again when the session predates calendar access, otherwise the
+    /// account's Connect Outlook calendar page.
+    fn connect_outlook(&mut self, cx: &mut Context<Self>) {
+        if self.outlook == OutlookCalendar::SignIn {
+            if let Some(account) = cx.try_global::<crate::application_services::PlatformAccount>() {
+                let job = account.sign_in();
+                cx.spawn(async move |this, cx| {
+                    let _ = job.await;
+                    let _ = this.update(cx, |this, cx| this.refresh_outlook(cx));
+                })
+                .detach();
+            }
+            return;
+        }
+        if let Some(url) = self
+            .services(cx)
+            .and_then(|services| services.outlook_connect_url())
+        {
+            cx.open_url(url.as_str());
+        }
+    }
+
+    fn connected(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::Apple => self.apple_access == AppleAccess::Authorized,
+            Provider::Google => matches!(self.google, GoogleCalendar::Token(_)),
+            Provider::Outlook => matches!(self.outlook, OutlookCalendar::Token(_)),
+        }
+    }
+
     fn replace(&mut self, calendars: Vec<CalendarRow>) {
         self.message.clear();
         self.pending.retain(|id, enabled| {
@@ -412,6 +548,121 @@ impl CalendarSidebar {
             });
         })
         .detach();
+    }
+
+    /// Follows the stored setting while the panel is open, so the switch never saves against a
+    /// stale base.
+    fn load_meetings_only(&mut self, cancel: CancellationToken, cx: &mut Context<Self>) {
+        let reply = settings::watch(&self.runtime);
+        cx.spawn(async move |this, cx| {
+            let Ok(mut watch) = async { reply?.receive().await }.await else {
+                return;
+            };
+            while !cancel.is_cancelled() && watch.terminal_error().is_none() {
+                let setting = settings::decode(&watch.snapshots.borrow_and_update().rows)
+                    .ok()
+                    .and_then(|mut snapshot| snapshot.remove(MEETINGS_ONLY));
+                let updated = this.update(cx, |this, cx| {
+                    this.meetings_only = setting;
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+                match select(
+                    watch.snapshots.changed().boxed(),
+                    cancel.cancelled().boxed(),
+                )
+                .await
+                {
+                    Either::Left((Ok(()), _)) => {}
+                    _ => break,
+                }
+            }
+            let _ = watch.unsubscribe().await;
+        })
+        .detach();
+    }
+
+    /// The calendar's item watch reads this setting, so it reloads on its own.
+    fn toggle_meetings_only(&mut self, cx: &mut Context<Self>) {
+        let Some(base) = self.meetings_only.clone() else {
+            return;
+        };
+        let on = base.value.as_bool() != Some(false);
+        let reply = settings::save(&self.runtime, MEETINGS_ONLY.into(), base, json!(!on));
+        cx.spawn(async move |this, cx| {
+            let result = async { reply?.receive().await }.await;
+            let _ = this.update(cx, |this, cx| match result {
+                // The watch alone sets the switch: written here too, a quick change elsewhere back
+                // to the watch's last value would never reach it.
+                Ok(_) => {
+                    this.message.clear();
+                    cx.notify();
+                }
+                // The watch puts the switch back to what is stored.
+                Err(error) => {
+                    tracing::warn!(%error, "meetings-only setting not saved");
+                    this.message =
+                        crate::i18n::t("Could not change this setting. Try again.", cx).into();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn meetings_only_row(&self, colors: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let title = crate::i18n::t_resolved("Show only meetings", cx);
+        let on = self
+            .meetings_only
+            .as_ref()
+            .is_none_or(|setting| setting.value.as_bool() != Some(false));
+        let writable = self
+            .meetings_only
+            .as_ref()
+            .is_some_and(|setting| setting.source != "Managed");
+        div()
+            .mt_4()
+            .pt_3()
+            .border_t_1()
+            .border_color(colors.border)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(crate::ui::theme::MEDIUM)
+                            .child(title.text),
+                    )
+                    .child(
+                        crate::product::controls::switch(
+                            "calendar-meetings-only",
+                            on,
+                            writable,
+                            &colors,
+                            cx.listener(|this, _, _, cx| this.toggle_meetings_only(cx)),
+                        )
+                        .aria_label(title.text),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .line_height(px(16.))
+                    .text_color(colors.muted_foreground)
+                    .child(crate::i18n::t(
+                        "Hide events without a call link or other people, like travel and holidays.",
+                        cx,
+                    )),
+            )
     }
 
     fn refresh_calendars(&mut self, cx: &mut Context<Self>) {
@@ -496,8 +747,12 @@ impl CalendarSidebar {
     }
 
     fn click_provider(&mut self, provider: Provider, cx: &mut Context<Self>) {
-        if self.apple_access != AppleAccess::Authorized {
-            self.connect_apple(cx);
+        if !self.connected(provider) {
+            match provider {
+                Provider::Apple => self.connect_apple(cx),
+                Provider::Google => self.connect_google(cx),
+                Provider::Outlook => self.connect_outlook(cx),
+            }
             return;
         }
         if !self.open.remove(&provider) {
@@ -506,9 +761,18 @@ impl CalendarSidebar {
         cx.notify();
     }
 
-    fn provider_icon(provider: Provider) -> gpui::Div {
+    fn provider_icon(provider: Provider, colors: Theme) -> gpui::Div {
         let image = match provider {
-            Provider::Apple => img("workspace/AppleCalendar.png").size(px(20.)),
+            Provider::Apple | Provider::Outlook => svg()
+                .path("editor/Calendar04Icon.svg")
+                .size(px(15.))
+                .text_color(colors.foreground)
+                .into_any_element(),
+            Provider::Google => svg()
+                .path("editor/GoogleLogo.svg")
+                .size(px(15.))
+                .text_color(colors.foreground)
+                .into_any_element(),
         };
         div()
             .size(px(20.))
@@ -536,9 +800,11 @@ impl CalendarSidebar {
     }
 
     fn provider(&self, provider: Provider, colors: Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let needs_permission = self.apple_access != AppleAccess::Authorized;
+        let needs_permission = !self.connected(provider);
         let open = !needs_permission && self.open.contains(&provider);
-        let has_menu = !self.provider_menu(cx).is_empty();
+        // Google is disconnected from the account page, so only Apple has a menu here.
+        let has_menu = provider == Provider::Apple && !self.provider_menu(cx).is_empty();
+        let pending = provider == Provider::Apple && self.apple_pending;
         let group = SharedString::from(format!("calendar-provider-row:{}", provider.id()));
         let plus = |busy: bool| {
             if busy {
@@ -588,7 +854,7 @@ impl CalendarSidebar {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(Self::provider_icon(provider))
+                            .child(Self::provider_icon(provider, colors))
                             .child(
                                 div()
                                     .min_w_0()
@@ -617,15 +883,21 @@ impl CalendarSidebar {
                                 )
                                 .a11y_button(connect.0)
                                 .a11y_language(connect.1)
-                                .when(self.apple_pending, |button| button.opacity(0.5))
-                                .child(plus(self.apple_pending))
+                                .when(pending, |button| button.opacity(0.5))
+                                .child(plus(pending))
                                 .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                    move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.connect_apple(cx);
+                                        match provider {
+                                            Provider::Apple => this.connect_apple(cx),
+                                            Provider::Google => this.connect_google(cx),
+                                            Provider::Outlook => this.connect_outlook(cx),
+                                        }
                                     },
                                 )),
                             )
+                        } else if !has_menu {
+                            row
                         } else {
                             let actions =
                                 crate::i18n::t_resolved("Open calendar account actions", cx);
@@ -849,7 +1121,7 @@ impl CalendarSidebar {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let enabled = self.pending.get(&row.id).copied().unwrap_or(row.enabled);
-        let color = parse_color(&row.color).unwrap_or(colors.muted_foreground);
+        let color = calendar_color(&row.color, &colors);
         let target = row.clone();
         let row_name = if row.name.is_empty() {
             crate::i18n::t_shared("Untitled", cx)
@@ -1090,6 +1362,11 @@ impl Render for CalendarSidebar {
                     .children(
                         Provider::visible()
                             .iter()
+                            .filter(|provider| match provider {
+                                Provider::Google => self.google != GoogleCalendar::Unavailable,
+                                Provider::Outlook => self.outlook != OutlookCalendar::Unavailable,
+                                Provider::Apple => true,
+                            })
                             .map(|provider| self.provider(*provider, colors, cx)),
                     )
                     .when(!self.message.is_empty(), |view| {
@@ -1100,7 +1377,8 @@ impl Render for CalendarSidebar {
                                 .text_color(colors.muted_foreground)
                                 .child(self.message.clone()),
                         )
-                    }),
+                    })
+                    .child(self.meetings_only_row(colors, cx)),
             )
             .children(menu)
             .when(self.permission_dialog, |view| {
@@ -1112,6 +1390,14 @@ impl Render for CalendarSidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outlook_is_listed_only_while_its_flag_is_on() {
+        assert!(!Provider::visible().contains(&Provider::Outlook));
+        assert!(!Provider::listed(false).contains(&Provider::Outlook));
+        assert!(Provider::listed(true).contains(&Provider::Outlook));
+        assert!(Provider::listed(false).contains(&Provider::Google));
+    }
 
     fn row(id: &str, provider: &str, source: &str, connection: &str) -> CalendarRow {
         CalendarRow {
@@ -1165,5 +1451,105 @@ mod tests {
         assert_eq!(alone.len(), 1);
         assert_eq!(&*alone[0].source, "Apple Calendar");
         assert_eq!(alone[0].issue, Some(CalendarSyncIssue::SyncFailed));
+    }
+
+    #[test]
+    fn show_only_meetings_switch_saves_the_setting() {
+        use gpui::Role;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("calendar_meetings_only.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let view_runtime = runtime.clone();
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(300.), px(600.)),
+            |cx| cx.set_global(crate::i18n::LocaleState::new("en")),
+            move |_, cx| {
+                let sync = cx.new(|_| CalendarSync::new());
+                let mut view = CalendarSidebar::new(view_runtime, sync, cx);
+                view.load_meetings_only(CancellationToken::new(), cx);
+                view
+            },
+        );
+        let settle = |on: bool| {
+            for _ in 0..400 {
+                window.platform.dispatcher.run_until_parked();
+                if window.update_view(|view, _, _| {
+                    view.meetings_only
+                        .as_ref()
+                        .is_some_and(|setting| setting.value == json!(on))
+                }) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the switch did not settle on {on}");
+        };
+        let stored = || {
+            let runtime = runtime.clone();
+            futures::executor::block_on(
+                runtime
+                    .submit(|services| async move {
+                        services
+                            .executor
+                            .execute(
+                                "SELECT value_json FROM app_settings WHERE id = 'calendar_meetings_only'"
+                                    .into(),
+                                vec![],
+                            )
+                            .await
+                            .map_err(|error| desktop_runtime::ServiceError::Failed(error.to_string().into()))
+                    })
+                    .unwrap()
+                    .receive(),
+            )
+            .unwrap()
+            .first()
+            .and_then(|row| row["value_json"].as_str().map(str::to_owned))
+        };
+
+        // On by default, with nothing stored.
+        settle(true);
+        assert_eq!(stored(), None);
+        let switch = window
+            .draw_tree()
+            .find(Role::Switch, "Show only meetings")
+            .id;
+        window.press(switch);
+        settle(false);
+        assert_eq!(stored().as_deref(), Some("false"));
+        let switch = window
+            .draw_tree()
+            .find(Role::Switch, "Show only meetings")
+            .id;
+        window.press(switch);
+        settle(true);
+        assert_eq!(stored().as_deref(), Some("true"));
+
+        // A change made elsewhere reaches the open switch.
+        let changed = runtime.clone();
+        futures::executor::block_on(
+            changed
+                .submit(|services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "UPDATE app_settings SET value_json = 'false' WHERE id = 'calendar_meetings_only'"
+                                .into(),
+                            vec![],
+                        )
+                        .await
+                        .map_err(|error| desktop_runtime::ServiceError::Failed(error.to_string().into()))
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        settle(false);
+
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

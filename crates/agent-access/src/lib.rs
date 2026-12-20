@@ -8,7 +8,6 @@ mod transcript_render;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use specta::Type;
 use sqlx::SqlitePool;
 
 pub use proposals::{
@@ -42,7 +41,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub struct ListMeetingsInput {
@@ -60,10 +59,14 @@ pub struct ListMeetingsInput {
     pub limit: Option<u32>,
     #[schemars(description = "Number of results to skip; defaults to 0")]
     pub offset: Option<u32>,
+    /// Locked meetings still listed, as a JSON array of ids. Only the desktop chat sets it, to the
+    /// notes revealed this session.
+    #[serde(skip)]
+    pub open_locked: Option<String>,
 }
 
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub struct ListFoldersInput {
@@ -76,18 +79,14 @@ pub struct ListFoldersInput {
     pub offset: Option<u32>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct GetMeetingInput {
     #[schemars(description = "Takeaway meeting id")]
     pub meeting_id: String,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct GetMeetingTranscriptInput {
     #[schemars(description = "Takeaway meeting id")]
@@ -103,9 +102,7 @@ pub struct GetMeetingTranscriptInput {
     pub cleaned: Option<bool>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct GetRecurringMeetingHistoryInput {
     #[schemars(description = "A meeting id used to resolve its recurring series")]
@@ -115,11 +112,11 @@ pub struct GetRecurringMeetingHistoryInput {
     pub limit: Option<u32>,
     #[schemars(description = "Number of meetings to skip; defaults to 0")]
     pub offset: Option<u32>,
+    #[serde(skip)]
+    pub open_locked: Option<String>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Pagination {
     pub offset: u32,
@@ -129,9 +126,7 @@ pub struct Pagination {
     pub next_offset: Option<u32>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct MeetingListItem {
     pub id: String,
@@ -148,18 +143,14 @@ pub struct MeetingListItem {
     pub folder_path: Option<String>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct MeetingPage {
     pub meetings: Vec<MeetingListItem>,
     pub pagination: Pagination,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Folder {
     /// Slash-separated folder path used for filtering, such as `Projects/Launch`.
@@ -170,16 +161,14 @@ pub struct Folder {
     pub parent_path: Option<String>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct FolderPage {
     pub folders: Vec<Folder>,
     pub pagination: Pagination,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct TranscriptPage {
     pub meeting_id: String,
@@ -188,9 +177,7 @@ pub struct TranscriptPage {
     pub pagination: Pagination,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Document {
     pub id: String,
@@ -203,9 +190,7 @@ pub struct Document {
     pub updated_at: String,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Participant {
     pub human_id: String,
@@ -217,9 +202,7 @@ pub struct Participant {
     pub organization_name: String,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct ActionItem {
     pub id: String,
@@ -230,9 +213,7 @@ pub struct ActionItem {
     pub completed_at: Option<String>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Meeting {
     pub id: String,
@@ -256,15 +237,7 @@ pub struct Meeting {
 }
 
 #[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    Type,
-    utoipa::ToSchema,
-    sqlx::FromRow,
+    Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema, sqlx::FromRow,
 )]
 pub struct RecordingAttachment {
     pub id: String,
@@ -275,7 +248,7 @@ pub struct RecordingAttachment {
     pub sha256: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Transcript {
     pub id: String,
@@ -291,7 +264,7 @@ pub struct Transcript {
     pub speaker_hints: Vec<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct MeetingExport {
     #[serde(flatten)]
@@ -308,7 +281,7 @@ pub struct MeetingExport {
     pub speaker_context: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Type, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Speaker {
     pub human_id: String,
@@ -338,6 +311,7 @@ pub async fn list_meetings(pool: &SqlitePool, input: ListMeetingsInput) -> Resul
             query: input.query.as_deref(),
             series_id: input.series_id.as_deref(),
             folder_path: folder_path.as_deref(),
+            open_locked: input.open_locked.as_deref(),
             limit: limit + 1,
             offset,
         },
@@ -508,9 +482,29 @@ pub async fn get_recurring_meeting_history(
             folder_path: None,
             limit: Some(limit),
             offset: Some(offset),
+            open_locked: input.open_locked,
         },
     )
     .await
+}
+
+/// Fails with "not found", as for a missing meeting, unless the meeting is live and unlocked or
+/// its id is in `open`, a JSON array of revealed ids. Coding agents pass `[]`: a lock hides a
+/// note from them for good, and from the desktop chat until it is revealed.
+pub async fn readable(pool: &SqlitePool, meeting_id: &str, open: &str) -> Result<()> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT 1 FROM sessions WHERE id = ? AND deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?)))",
+    )
+    .bind(meeting_id)
+    .bind(open)
+    .fetch_optional(pool)
+    .await
+    .map_err(|source| Error::Database {
+        action: "load meeting",
+        source,
+    })?
+    .map(|_| ())
+    .ok_or_else(|| Error::NotFound(format!("meeting '{meeting_id}'")))
 }
 
 /// Local-only capture metadata. Cloud/API/MCP meeting contracts do not expose
@@ -581,7 +575,7 @@ pub async fn get_local_meeting_export(
 }
 
 pub async fn get_meeting_export(pool: &SqlitePool, meeting_id: String) -> Result<MeetingExport> {
-    let (meeting, transcript_rows, speaker_context) = tokio::try_join!(
+    let (meeting, transcript_rows, (speaker_context, has_event)) = tokio::try_join!(
         get_meeting(
             pool,
             GetMeetingInput {
@@ -601,6 +595,11 @@ pub async fn get_meeting_export(pool: &SqlitePool, meeting_id: String) -> Result
         .map(Transcript::from)
         .collect::<Vec<_>>();
     let speakers = load_speakers(pool, &meeting, &transcripts, self_human_id).await?;
+    let speaker_context = speaker_context.or_else(|| {
+        has_event
+            .then(|| calendar_call_context(&meeting.participants))
+            .flatten()
+    });
     Ok(MeetingExport {
         meeting,
         transcripts,
@@ -609,22 +608,49 @@ pub async fn get_meeting_export(pool: &SqlitePool, meeting_id: String) -> Result
     })
 }
 
-async fn load_speaker_context(pool: &SqlitePool, meeting_id: &str) -> Result<Option<Value>> {
-    let metadata_json: Option<String> =
-        sqlx::query_scalar("SELECT metadata_json FROM sessions WHERE id = ?")
-            .bind(meeting_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|source| Error::Database {
-                action: "load speaker context",
-                source,
-            })?;
-    Ok(metadata_json
+/// The stored speaker context, and whether the session belongs to a calendar event.
+async fn load_speaker_context(
+    pool: &SqlitePool,
+    meeting_id: &str,
+) -> Result<(Option<Value>, bool)> {
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT metadata_json, COALESCE(event_id, '') <> '' FROM sessions WHERE id = ?",
+    )
+    .bind(meeting_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|source| Error::Database {
+        action: "load speaker context",
+        source,
+    })?;
+    let (metadata_json, has_event) = row.unwrap_or_default();
+    let context = metadata_json
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|mut metadata| match metadata.get_mut("speaker_context") {
             Some(context) if context.is_object() => Some(context.take()),
             _ => None,
-        }))
+        });
+    Ok((context, has_event))
+}
+
+/// Same fallback as the desktop view: a calendar meeting without capture evidence is a call
+/// with its invitees, so a one-on-one names the guest.
+fn calendar_call_context(participants: &[Participant]) -> Option<Value> {
+    let mut invitees: Vec<takeaway_transcript::RenderTranscriptHuman> = Vec::new();
+    for participant in participants {
+        if !participant.human_id.is_empty()
+            && !invitees
+                .iter()
+                .any(|human| human.human_id == participant.human_id)
+        {
+            invitees.push(takeaway_transcript::RenderTranscriptHuman {
+                human_id: participant.human_id.clone(),
+                name: participant.display_name.trim().to_string(),
+            });
+        }
+    }
+    takeaway_transcript::SpeakerContext::calendar_call(invitees)
+        .and_then(|context| serde_json::to_value(context).ok())
 }
 
 async fn load_speakers(
@@ -1264,6 +1290,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn meeting_export_names_a_calendar_one_on_one_guest_without_stored_context() {
+        let db = test_db().await;
+        sqlx::query(
+            "INSERT INTO sessions (id, title, started_at, owner_user_id, event_id)
+             VALUES ('meeting-1', 'Sync', '2026-07-13', 'self-1', 'event-1')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO humans (id, name) VALUES ('self-1', 'Me'), ('human-1', 'Alice')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO session_participants (id, session_id, human_id, display_name)
+             VALUES ('participant-0', 'meeting-1', 'self-1', 'Me'),
+                    ('participant-1', 'meeting-1', 'human-1', 'Alice')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let words = serde_json::json!([
+            {"id": "w1", "text": "Hello", "start_ms": 0, "end_ms": 400, "channel": 0},
+            {"id": "w2", "text": "Hi", "start_ms": 1000, "end_ms": 1400, "channel": 1},
+        ]);
+        sqlx::query(
+            "INSERT INTO transcripts
+             (id, session_id, owner_user_id, started_at_ms, words_json, speaker_hints_json)
+             VALUES ('transcript-1', 'meeting-1', 'self-1', 0, ?, '[]')",
+        )
+        .bind(words.to_string())
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let export = get_meeting_export(db.pool(), "meeting-1".to_string())
+            .await
+            .unwrap();
+        assert!(export.speaker_context.is_some());
+        let markdown = export.to_markdown();
+        assert!(markdown.ends_with("Alice: Hi"), "{markdown}");
+    }
+
+    #[tokio::test]
     async fn operations_return_curated_meeting_data() {
         let db = test_db().await;
         sqlx::query(
@@ -1375,6 +1445,7 @@ mod tests {
                 meeting_id: "meeting-1".to_string(),
                 limit: None,
                 offset: None,
+                open_locked: None,
             },
         )
         .await
@@ -1491,6 +1562,50 @@ mod tests {
         )
         .await;
         assert!(matches!(invalid, Err(Error::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn folders_holding_only_locked_meetings_are_hidden() {
+        let db = test_db().await;
+        sqlx::query(
+            "INSERT INTO sessions (id, title, started_at, folder_path, locked)
+             VALUES
+             ('secret', 'Secret', '2026-07-03', 'Private/Lawyer', 1),
+             ('mixed-locked', 'Locked', '2026-07-02', 'Clients/ACME', 1),
+             ('mixed-open', 'Open', '2026-07-01', 'Clients/ACME', 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        // The desktop adds catalog rows for a folder and its ancestors when a user creates one.
+        sqlx::query(
+            "INSERT INTO folders (id, path) VALUES
+             ('p', 'Private'), ('l', 'Private/Lawyer'), ('s', 'Private/Lawyer/Sub'),
+             ('c', 'Clients'), ('a', 'Clients/ACME')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        // A file in the locked folder must not name it; a folder with only files still shows.
+        sqlx::query(
+            "INSERT INTO folder_attachments (id, folder_path) VALUES
+             ('pdf', 'Private/Lawyer'), ('deck', 'Shared/Decks')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let folders = list_folders(db.pool(), ListFoldersInput::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            folders
+                .folders
+                .iter()
+                .map(|folder| folder.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Clients", "Clients/ACME", "Shared", "Shared/Decks"]
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { accountValues, MIN_ACCOUNT_VALUE } from './account-values.ts';
 
 const OUT_DIR = `${homedir()}/.config/convenience-store`;
 const OUT = `${OUT_DIR}/gitleaks.toml`;
@@ -29,12 +30,11 @@ const existing = existsSync(OUT)
   ? [...readFileSync(OUT, 'utf8').matchAll(/^regex = '''\(\?i\)(.*)'''$/gm)].map((m) => m[1]!.replace(/\\(.)/g, '$1'))
   : [];
 const root = git(['rev-parse', '--show-toplevel']);
-const flatten = (v: unknown): string[] => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(flatten) : []);
 const localValues = git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'], root) // relative to the root; ignored folders fold to one line
   .split('\n')
-  .filter((f) => f.endsWith('.local.json') && !f.includes('node_modules/'))
-  .flatMap((f) => flatten(JSON.parse(readFileSync(`${root}/${f}`, 'utf8'))))
-  .filter((v) => v.length >= 8);
+  .filter((f) => /\.local\.jsonc?$/.test(f) && !f.includes('node_modules/'))
+  .flatMap((f) => accountValues(`${root}/${f}`))
+  .filter((v) => v.length >= MIN_ACCOUNT_VALUE);
 const email = git(['config', '--global', 'user.email']);
 const words = [...new Set([...existing, ...fromStdin, ...localValues, homedir(), ...(email ? [email] : [])])];
 

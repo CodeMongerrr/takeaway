@@ -19,6 +19,8 @@ use crate::ui::a11y::Accessible;
 use crate::ui::theme::{MEDIUM, radius, system_font, theme};
 
 /// How long each kind of toast stays.
+/// Where a toast's description and buttons start: the header's padding, icon and gap.
+const BODY_INDENT: f32 = 10. + 32. + 8.;
 const SUCCESS: Duration = Duration::from_millis(3_000);
 const INFO: Duration = Duration::from_millis(4_000);
 const WARNING: Duration = Duration::from_millis(6_000);
@@ -223,6 +225,8 @@ pub struct Toasts {
     items: Vec<Item>,
     hovered: bool,
     ticker: Option<Task<()>>,
+    /// Sticky notices step aside while the chat is open, so they never cover it.
+    notices_hidden: bool,
 }
 
 struct ToastStore(Entity<Toasts>);
@@ -235,6 +239,7 @@ pub fn install(cx: &mut App) -> Entity<Toasts> {
         items: Vec::new(),
         hovered: false,
         ticker: None,
+        notices_hidden: false,
     });
     cx.set_global(ToastStore(toasts.clone()));
     toasts
@@ -258,6 +263,19 @@ pub fn dismiss(id: &str, cx: &mut App) {
     store.update(cx, |toasts, cx| {
         if toasts.dismiss(id, Instant::now()) {
             toasts.watch(cx);
+            cx.notify();
+        }
+    });
+}
+
+/// Hides or restores the sticky notices; timed toasts always show.
+pub fn hide_notices(hidden: bool, cx: &mut App) {
+    let Some(store) = cx.try_global::<ToastStore>().map(|store| store.0.clone()) else {
+        return;
+    };
+    store.update(cx, |toasts, cx| {
+        if toasts.notices_hidden != hidden {
+            toasts.notices_hidden = hidden;
             cx.notify();
         }
     });
@@ -598,7 +616,7 @@ impl Toasts {
                 .flex_col()
                 .gap(px(5.))
                 .border_t_1()
-                .border_color(colors.border.opacity(0.6))
+                .border_color(colors.border)
                 .bg(colors.muted.opacity(0.5))
                 .text_color(colors.muted_foreground)
                 .text_size(px(11.))
@@ -643,12 +661,7 @@ impl Toasts {
                                 .child(crate::i18n::t(if paused { "Resume" } else { "Pause" }, cx)),
                         ),
                 )
-                .child(progress_track(
-                    progress,
-                    2.,
-                    colors.border.opacity(0.4),
-                    bar,
-                ))
+                .child(progress_track(progress, 2., colors.border, bar))
         });
         let scale = (1. - depth as f32 * STACK_SCALE_STEP).max(0.88);
         let width = (window.viewport_size().width - px(32.)).min(px(WIDTH));
@@ -671,7 +684,7 @@ impl Toasts {
             .overflow_hidden()
             .rounded(radius::XL)
             .border_1()
-            .border_color(colors.border.opacity(0.7))
+            .border_color(colors.border)
             .bg(colors.popover)
             .text_color(colors.popover_foreground)
             .when(!behind, |card| card.on_click(toggle))
@@ -708,7 +721,9 @@ impl Toasts {
                 |card, text| {
                     card.child(
                         div()
-                            .px(px(10.))
+                            // Under the title: past the 32 pt icon and its 8 pt gap.
+                            .pl(px(BODY_INDENT))
+                            .pr(px(10.))
                             .pb(px(10.))
                             .text_xs()
                             .line_height(px(16.))
@@ -725,7 +740,8 @@ impl Toasts {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .px(px(10.))
+                        .pl(px(BODY_INDENT))
+                        .pr(px(10.))
                         .pb(px(10.))
                         .children(actions),
                 )
@@ -782,22 +798,34 @@ impl Toasts {
     }
 }
 
+impl Toasts {
+    fn shown(&self) -> Vec<&Item> {
+        self.items
+            .iter()
+            .filter(|item| !(self.notices_hidden && item.toast.duration.is_none()))
+            .collect()
+    }
+}
+
 impl Render for Toasts {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
-        let start = self.items.len().saturating_sub(VISIBLE);
-        let count = self.items.len() - start;
+        let shown = self.shown();
+        let start = shown.len().saturating_sub(VISIBLE);
+        let count = shown.len() - start;
         let stacked = count > 1 && !self.hovered;
-        if self.items[start..]
+        if shown[start..]
             .iter()
             .any(|item| item.toast.gauge.is_some() || item.deadline.is_some())
         {
             window.request_animation_frame();
         }
-        let cards = (start..self.items.len())
-            .map(|index| {
-                let depth = self.items.len() - index - 1;
-                self.card(&self.items[index], depth, stacked, now, window, cx)
+        let cards = shown[start..]
+            .iter()
+            .enumerate()
+            .map(|(position, item)| {
+                let depth = count - position - 1;
+                self.card(item, depth, stacked, now, window, cx)
             })
             .collect::<Vec<_>>();
         div()
@@ -836,7 +864,22 @@ mod tests {
             items: Vec::new(),
             hovered: false,
             ticker: None,
+            notices_hidden: false,
         }
+    }
+
+    #[test]
+    fn hidden_notices_keep_timed_toasts_visible() {
+        let start = Instant::now();
+        let mut toasts = store();
+        toasts.insert(Toast::info("Set up").id("notice").sticky(), start);
+        toasts.insert(Toast::error("Failed").id("error"), start);
+        toasts.notices_hidden = true;
+        let shown = toasts.shown();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].toast.id.as_ref(), "error");
+        toasts.notices_hidden = false;
+        assert_eq!(toasts.shown().len(), 2);
     }
 
     #[test]
@@ -889,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_recovery_toast_only_exposes_discard_action_and_closes_when_activated() {
+    fn interrupted_recovery_toast_offers_dismiss_and_discard_and_closes_when_activated() {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -937,8 +980,8 @@ mod tests {
 
         let tree = window.draw_tree();
         assert!(
-            tree.try_find(Role::Button, "Dismiss").is_none(),
-            "recovery toast must not offer a Dismiss action"
+            tree.find(Role::Button, "Dismiss").clickable(),
+            "recovery toast can be put off for later"
         );
         assert!(
             tree.try_find(Role::Button, "Pause timer").is_none(),

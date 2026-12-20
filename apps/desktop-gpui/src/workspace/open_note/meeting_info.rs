@@ -67,6 +67,59 @@ impl Clock {
     }
 }
 
+impl Clock {
+    /// Sleep and user pauses together, in the order they happened.
+    pub(super) fn recording_gaps(&self, metadata_json: &str, locale: &str) -> Vec<String> {
+        let mut lines = self.gap_lines(metadata_json, locale, "sleep_gaps");
+        lines.extend(self.gap_lines(metadata_json, locale, "pause_gaps"));
+        lines.sort_by_key(|(from, _)| *from);
+        lines.into_iter().map(|(_, line)| line).collect()
+    }
+
+    fn gap_lines(
+        &self,
+        metadata_json: &str,
+        locale: &str,
+        key: &str,
+    ) -> Vec<(DateTime<Utc>, String)> {
+        let metadata: Value = serde_json::from_str(metadata_json).unwrap_or_default();
+        metadata[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|gap| {
+                let (from, to) = (
+                    parse_time(gap["from"].as_str()?)?,
+                    parse_time(gap["to"].as_str()?)?,
+                );
+                // A gap across midnight dates both ends, or it reads as a few hours.
+                let dated = self.day(from) != self.day(to);
+                let (formatted_from, formatted_to) =
+                    (self.format(from, dated), self.format(to, dated));
+                // "6:42–6:47 PM" when both share AM or PM.
+                let formatted_from =
+                    match (formatted_from.split_once(' '), formatted_to.split_once(' ')) {
+                        (Some((time, start)), Some((_, end))) if !dated && start == end => {
+                            time.to_owned()
+                        }
+                        _ => formatted_from,
+                    };
+                let range = format!("{formatted_from}\u{2013}{formatted_to}");
+                let line = if key == "sleep_gaps" {
+                    crate::i18n::tf_for(
+                        locale,
+                        "Recording paused {range} (Mac was asleep)",
+                        &[("range", &range)],
+                    )
+                } else {
+                    crate::i18n::tf_for(locale, "Recording paused {range}", &[("range", &range)])
+                };
+                Some((from, line))
+            })
+            .collect()
+    }
+}
+
 fn parse_time(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .map(|date| date.with_timezone(&Utc))
@@ -164,6 +217,11 @@ impl Event {
             description: text("description"),
         })
     }
+
+    /// What Join opens: only a link that passes the meeting-link allowlist.
+    fn join_link(&self) -> Option<String> {
+        crate::meeting::automation::notify::safe_meeting_link(&self.meeting_link)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,7 +275,6 @@ pub(super) fn options(input: &str, humans: &[Candidate], added: &[Arc<str>]) -> 
 }
 
 pub enum MeetingInfoEvent {
-    OpenContact(Arc<str>),
     OpenTemplates,
     /// The note's date was saved, which also moved its revision.
     DateChanged,
@@ -917,7 +974,8 @@ impl MeetingInfo {
         let muted = colors.muted_foreground;
         let location = (!event.location.is_empty() && url::Url::parse(&event.location).is_err())
             .then(|| event.location.clone());
-        let link = (!event.meeting_link.is_empty()).then(|| event.meeting_link.clone());
+        // A link that fails the meeting-link allowlist gets no Join button.
+        let link = event.join_link();
         div()
             .flex()
             .flex_col()
@@ -929,7 +987,7 @@ impl MeetingInfo {
                     .font_weight(MEDIUM)
                     .text_color(colors.foreground)
                     .child(if event.title.is_empty() {
-                        "Untitled Event".to_owned()
+                        "Untitled event".to_owned()
                     } else {
                         event.title.clone()
                     }),
@@ -1155,7 +1213,6 @@ impl MeetingInfo {
                             }))
                             .children(self.participants.iter().filter(|p| !p.name.is_empty()).map(
                                 |participant| {
-                                    let open = participant.human.clone();
                                     let removed = participant.clone();
                                     let enhancing =
                                         self.enhancing.as_ref() == Some(&participant.human);
@@ -1164,7 +1221,7 @@ impl MeetingInfo {
                                             "participant:{}",
                                             participant.id
                                         )))
-                                        .a11y_button(participant.name.clone())
+                                        .a11y_text(participant.name.clone())
                                         .flex()
                                         .items_center()
                                         .gap_1()
@@ -1172,14 +1229,10 @@ impl MeetingInfo {
                                         .py(px(2.))
                                         .rounded(radius::ROUND)
                                         .bg(chip_bg)
-                                        .hover(move |style| {
-                                            style.bg(colors.foreground.opacity(0.15))
-                                        })
                                         .text_xs()
                                         .line_height(px(16.))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(colors.secondary_foreground)
-                                        .cursor_pointer()
                                         .when(enhancing, |chip| {
                                             chip.shadow(vec![gpui::BoxShadow {
                                                 color: colors.ring.opacity(0.2),
@@ -1189,11 +1242,6 @@ impl MeetingInfo {
                                                 inset: false,
                                             }])
                                         })
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            if !open.is_empty() {
-                                                cx.emit(MeetingInfoEvent::OpenContact(open.clone()))
-                                            }
-                                        }))
                                         .child(SharedString::from(participant.name.clone()))
                                         .when(
                                             enhanceable && !participant.human.is_empty(),
@@ -1278,17 +1326,9 @@ impl MeetingInfo {
                                     .child(self.input.clone()),
                             ),
                     )
+                    // In flow, so the popover grows to hold the list instead of spilling past it.
                     .when(self.dropdown && typed && !options.is_empty(), |view| {
-                        view.child(
-                            div().absolute().top_full().left_0().child(
-                                gpui::deferred(
-                                    gpui::anchored()
-                                        .snap_to_window()
-                                        .child(self.dropdown_view(&options, selected, colors, cx)),
-                                )
-                                .with_priority(3),
-                            ),
-                        )
+                        view.child(self.dropdown_view(&options, selected, colors, cx))
                     }),
             )
             .into_any_element()
@@ -1547,28 +1587,53 @@ fn round_button(id: &'static str, path: &'static str, colors: Theme) -> gpui::St
         )
 }
 
-fn description(text: &str, colors: Theme) -> impl IntoElement {
-    let parts = description_parts(text);
-    let mut runs = Vec::new();
+/// A link as one short line: no scheme, the path cut to fit 40 characters. The host always
+/// shows in full, since descriptions come from outside senders. Clicking opens the full URL.
+fn short_link(url: &str) -> String {
+    let bare = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    if bare.chars().count() <= 40 {
+        return bare.to_owned();
+    }
+    let host = bare.find(['/', '?', '#']).map_or(bare, |end| &bare[..end]);
+    let room = 39usize.saturating_sub(host.chars().count());
+    host.chars()
+        .chain(bare[host.len()..].chars().take(room.max(1)))
+        .chain(['\u{2026}'])
+        .collect()
+}
+
+/// The description as drawn, and each link's range in it with the full URL it opens.
+pub(crate) fn description_links(text: &str) -> (String, Vec<(std::ops::Range<usize>, String)>) {
     let mut links = Vec::new();
     let mut flat = String::new();
-    for (part, link) in parts {
+    for (part, link) in description_parts(text) {
         let start = flat.len();
-        flat.push_str(&part);
         if link {
-            links.push((start..flat.len(), part.clone()));
+            flat.push_str(&short_link(&part));
+            links.push((start..flat.len(), part));
+        } else {
+            flat.push_str(&part);
         }
-        runs.push((start..flat.len(), link));
     }
+    (flat, links)
+}
+
+pub(crate) fn description(text: &str, colors: Theme) -> impl IntoElement {
+    let (flat, links) = description_links(text);
+    // Links take the accent, like links everywhere else in the app.
     let highlights = links
         .iter()
         .map(|(range, _)| {
             (
                 range.clone(),
                 gpui::HighlightStyle {
+                    color: Some(colors.primary),
                     underline: Some(gpui::UnderlineStyle {
                         thickness: px(1.),
-                        color: Some(colors.muted_foreground),
+                        color: Some(colors.primary),
                         wavy: false,
                     }),
                     ..Default::default()
@@ -1769,6 +1834,82 @@ mod tests {
     }
 
     #[test]
+    fn links_show_as_one_short_line() {
+        assert_eq!(short_link("https://meet.example/x"), "meet.example/x");
+        assert_eq!(
+            short_link("https://checkin.example-air.com/manage-booking/K7Q2LM?lastName=Rivera"),
+            "checkin.example-air.com/manage-booking/\u{2026}"
+        );
+        // A long host shows in full; only the path is cut.
+        assert_eq!(
+            short_link("https://accounts.google.com.session-verify.attacker.example/x/y/z"),
+            "accounts.google.com.session-verify.attacker.example/\u{2026}"
+        );
+        assert_eq!(
+            short_link("https://a-very-long-subdomain.session-verify.attacker.example?x=1"),
+            "a-very-long-subdomain.session-verify.attacker.example?\u{2026}"
+        );
+    }
+
+    #[test]
+    fn sleep_gaps_read_in_local_time() {
+        let clock = Clock {
+            use_24_hour_time: false,
+            timezone: Some(chrono_tz::America::New_York),
+        };
+        let metadata = r#"{"speaker_context":{},"sleep_gaps":[
+            {"from":"2026-12-16T23:42:00Z","to":"2026-12-16T23:47:00Z"},
+            {"from":"2026-12-16T16:58:00Z","to":"2026-12-16T17:03:00Z"},
+            {"from":"bad","to":"2026-12-16T17:03:00Z"}]}"#;
+        assert_eq!(
+            clock.recording_gaps(metadata, "en"),
+            [
+                "Recording paused 11:58 AM\u{2013}12:03 PM (Mac was asleep)",
+                "Recording paused 6:42\u{2013}6:47 PM (Mac was asleep)",
+            ]
+        );
+        let clock = Clock {
+            use_24_hour_time: true,
+            ..clock
+        };
+        assert_eq!(
+            clock.recording_gaps(metadata, "en")[0],
+            "Recording paused 11:58\u{2013}12:03 (Mac was asleep)"
+        );
+        // Overnight: 9:00 AM one day to 10:00 AM the next.
+        assert_eq!(
+            clock.recording_gaps(
+                r#"{"sleep_gaps":[{"from":"2026-12-16T14:00:00Z","to":"2026-12-17T15:00:00Z"}]}"#,
+                "en"
+            ),
+            ["Recording paused Dec 16, 2026 09:00\u{2013}Dec 17, 2026 10:00 (Mac was asleep)"]
+        );
+        assert!(clock.recording_gaps("{}", "en").is_empty());
+        assert!(clock.recording_gaps("not json", "en").is_empty());
+    }
+
+    #[test]
+    fn user_pauses_join_sleep_gaps_in_recording_order() {
+        let clock = Clock {
+            use_24_hour_time: false,
+            timezone: Some(chrono_tz::America::New_York),
+        };
+        let metadata = r#"{"pause_gaps":[
+            {"from":"2026-12-16T17:00:00Z","to":"2026-12-16T17:03:00Z"},
+            {"from":"2026-12-16T23:50:00Z","to":"2026-12-16T23:52:00Z"}],
+            "sleep_gaps":[{"from":"2026-12-16T23:42:00Z","to":"2026-12-16T23:47:00Z"}]}"#;
+        assert_eq!(
+            clock.recording_gaps(metadata, "en"),
+            [
+                "Recording paused 12:00\u{2013}12:03 PM",
+                "Recording paused 6:42\u{2013}6:47 PM (Mac was asleep)",
+                "Recording paused 6:50\u{2013}6:52 PM",
+            ]
+        );
+        assert!(clock.recording_gaps("not json", "en").is_empty());
+    }
+
+    #[test]
     fn event_details_follow_their_formats() {
         let clock = Clock {
             use_24_hour_time: false,
@@ -1794,6 +1935,22 @@ mod tests {
                 (" Thanks".to_owned(), false)
             ]
         );
+    }
+
+    #[test]
+    fn join_opens_only_a_link_that_passes_the_allowlist() {
+        let event = |link: &str| Event {
+            meeting_link: link.into(),
+            ..Event::default()
+        };
+        assert_eq!(
+            event("https://meet.google.com/abc-defg-hij")
+                .join_link()
+                .as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+        assert_eq!(event("https://meet-google.example/login").join_link(), None);
+        assert_eq!(event("").join_link(), None);
     }
 
     #[test]

@@ -27,8 +27,6 @@ use crate::{
     },
 };
 
-const GUIDE_URL: &str = "https://github.com/The-Convenience-Store/takeaway";
-
 /// The page's local services, installed once the native services start.
 #[derive(Clone)]
 pub struct Developers {
@@ -97,12 +95,13 @@ pub struct DevelopersView {
     cli: Load<CliStatus>,
     installing: bool,
     agents: Vec<SkillAgentStatus>,
-    skill_menu: bool,
-    adding_skill: bool,
+    connecting: Option<SkillAgent>,
     webhooks: Vec<WebhookInfo>,
     created_secret: Option<String>,
     creating_webhook: bool,
     testing: bool,
+    webhook_on_completed: bool,
+    webhook_on_enhanced: bool,
     webhook_url: Entity<TextInput>,
     loaded_local: bool,
     _subscriptions: Vec<Subscription>,
@@ -123,12 +122,13 @@ impl DevelopersView {
             cli: Load::Pending,
             installing: false,
             agents: Vec::new(),
-            skill_menu: false,
-            adding_skill: false,
+            connecting: None,
             webhooks: Vec::new(),
             created_secret: None,
             creating_webhook: false,
             testing: false,
+            webhook_on_completed: true,
+            webhook_on_enhanced: false,
             webhook_url,
             loaded_local: false,
             _subscriptions: subscriptions,
@@ -223,14 +223,22 @@ impl DevelopersView {
         };
         self.installing = true;
         self.run(
-            developers.blocking(|tools| tools.install_cli()),
+            developers.blocking(|tools| {
+                let status = tools.install_cli()?;
+                let on_path = status.state != CliState::Installed || tools.on_login_path();
+                Ok((status, on_path))
+            }),
             |this, result, cx| {
                 this.installing = false;
                 match result {
-                    Ok(status) => {
+                    Ok((status, on_path)) => {
                         if status.state == CliState::Installed {
                             let (message, locale) = i18n::tf_resolved(
-                                "{0} is ready to use",
+                                if on_path {
+                                    "{0} is ready to use"
+                                } else {
+                                    "{0} is installed. To run it in a terminal, add ~/.local/bin to your PATH."
+                                },
                                 &[("0", status.command_name.as_str())],
                                 cx,
                             );
@@ -312,40 +320,29 @@ impl DevelopersView {
         );
     }
 
-    fn add_skill(&mut self, agents: Vec<SkillAgent>, cx: &mut Context<Self>) {
+    fn connect(&mut self, agent: SkillAgent, cx: &mut Context<Self>) {
         let Some(developers) = cx.try_global::<Developers>().cloned() else {
             return;
         };
-        self.skill_menu = false;
-        self.adding_skill = true;
+        self.connecting = Some(agent);
         self.run(
-            developers.blocking(move |tools| {
-                agents
-                    .into_iter()
-                    .map(|agent| tools.install_skill(agent))
-                    .collect::<std::result::Result<Vec<_>, _>>()
-            }),
-            |this, result, cx| {
-                this.adding_skill = false;
+            developers.blocking(move |tools| tools.connect_agent(agent)),
+            move |this, result, cx| {
+                this.connecting = None;
                 match result {
-                    Ok(added) => {
-                        let (message, locale) = match added.as_slice() {
-                            [one] => i18n::tf_resolved(
-                                "Takeaway skill added to {0}",
-                                &[("0", one.agent.display_name())],
-                                cx,
-                            ),
-                            many => i18n::tf_resolved(
-                                "Takeaway skill added to {0} agents",
-                                &[("0", &many.len().to_string())],
-                                cx,
-                            ),
-                        };
+                    Ok(_) => {
+                        let (message, locale) = i18n::tf_resolved(
+                            "{0} is connected. Restart it to use Takeaway.",
+                            &[("0", agent.display_name())],
+                            cx,
+                        );
                         this.toast_resolved(Tone::Success, message, locale, cx);
                     }
                     Err(error) => this.toast(Tone::Error, error.to_string(), cx),
                 }
-                this.load_agents(cx);
+                // The CLI may have been installed on the way.
+                this.loaded_local = false;
+                this.load_local(cx);
             },
             cx,
         );
@@ -374,11 +371,26 @@ impl DevelopersView {
         if url.is_empty() || self.creating_webhook {
             return;
         }
+        let mut events = Vec::new();
+        if self.webhook_on_completed {
+            events.push("meeting.completed".to_owned());
+        }
+        if self.webhook_on_enhanced {
+            events.push("note.enhanced".to_owned());
+        }
+        if events.is_empty() {
+            self.toast(
+                Tone::Error,
+                i18n::t("Choose at least one post-meeting moment.", cx).to_owned(),
+                cx,
+            );
+            return;
+        }
         self.webhook_url
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.creating_webhook = true;
         self.run(
-            developers.db(move |pool| async move { webhooks::create(&pool, &url, &[]).await }),
+            developers.db(move |pool| async move { webhooks::create(&pool, &url, &events).await }),
             |this, result, cx| {
                 this.creating_webhook = false;
                 match result {
@@ -579,7 +591,7 @@ fn agent_icon(agent: SkillAgent, dark: bool, colors: &Theme) -> AnyElement {
 }
 
 impl DevelopersView {
-    fn cli_section(&mut self, colors: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn cli_section(&mut self, colors: &Theme, cx: &mut Context<Self>) -> Div {
         let status = match &self.cli {
             Load::Ready(status) => Some(status.clone()),
             _ => None,
@@ -683,13 +695,23 @@ impl DevelopersView {
                 .children(detail),
             button(
                 "install-cli",
-                Variant::Primary,
+                // Reinstalling is a secondary action; only the first install stays filled.
+                if mcp_ready {
+                    Variant::Outline
+                } else {
+                    Variant::Primary
+                },
                 can_install && !self.installing,
                 colors,
             )
             .map(|button| {
                 if self.installing {
-                    button.child(spinner("cli-installing", 14., colors.primary_foreground))
+                    let tint = if mcp_ready {
+                        colors.foreground
+                    } else {
+                        colors.primary_foreground
+                    };
+                    button.child(spinner("cli-installing", 14., tint))
                 } else if replace_with_backup {
                     button.child(i18n::t("Replace (keep backup)", cx))
                 } else if mcp_ready {
@@ -743,133 +765,65 @@ impl DevelopersView {
             .flex_col()
             .gap_4()
             .child(controls::section_title(i18n::t("CLI & MCP", cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(cli)
-                    .child(mcp)
-                    .child(self.skills_row(colors, window, cx)),
-            )
+            .child(div().flex().flex_col().gap_4().child(cli).child(mcp))
     }
 
-    fn skills_row(&mut self, colors: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let enabled = !self.agents.is_empty() && !self.adding_skill;
-        let add_skill_to = i18n::t_resolved("Add skill to…", cx);
-        let trigger = button("add-skill", Variant::Outline, enabled, colors)
-            .a11y_button(add_skill_to.text)
-            .a11y_language(add_skill_to.locale)
-            .map(|button| {
-                if self.adding_skill {
-                    button.child(spinner("skill-installing", 14., colors.foreground))
-                } else {
-                    button.child(add_skill_to.text).child(controls::icon(
-                        "product/ArrowDown01Icon.svg",
-                        14.,
-                        colors.foreground,
-                    ))
-                }
-            })
-            .when(enabled, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| {
-                    this.skill_menu = !this.skill_menu;
-                    cx.notify();
-                }))
-            });
-        row(
-            div()
-                .child(label(i18n::t("Agent skills", cx)))
-                .child(small(colors).mt_1().child(i18n::t(
-                    "Teach coding agents when and how to use the Takeaway CLI and MCP",
-                    cx,
-                ))),
-            div().relative().child(trigger).child(controls::dropdown(
-                "add-skill-menu",
-                self.skill_menu.then(|| self.skill_menu(colors, cx)),
-                true,
-                |this: &mut Self| this.skill_menu = false,
-                window,
-                cx,
-            )),
-        )
-    }
-
-    fn skill_menu(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+    fn agents_section(&mut self, colors: &Theme, cx: &mut Context<Self>) -> Div {
         let dark = colors.background.l < 0.5;
-        let detected = self
-            .agents
-            .iter()
-            .filter(|agent| agent.detected)
-            .map(|agent| agent.agent)
-            .collect::<Vec<_>>();
-        let accent = colors.accent;
-        let item = |id: ElementId, enabled: bool| {
-            div()
-                .id(id)
-                .px_3()
-                .py(px(6.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .rounded(radius::CONTROL)
-                .text_sm()
-                .line_height(px(20.))
-                .when(!enabled, |item| item.opacity(0.5))
-                .when(enabled, |item| item.hover(move |style| style.bg(accent)))
-        };
-        let all_enabled = !detected.is_empty();
+        let busy = self.connecting.is_some();
         div()
-            .mt_1()
-            .w(px(208.))
-            .p(px(2.))
-            .rounded(radius::XL)
-            .border_1()
-            .border_color(colors.app_floating_border)
-            .bg(colors.app_floating_chrome)
-            .text_color(colors.popover_foreground)
-            .occlude()
-            .child(
-                div()
-                    .p(px(6.))
-                    .rounded(radius::LG)
-                    .border_1()
-                    .border_color(colors.app_floating_border)
-                    .bg(colors.app_floating_panel)
-                    .flex()
-                    .flex_col()
-                    .child(
-                        item("skill-all".into(), all_enabled)
-                            .child(i18n::t("Install to all agents", cx))
-                            .when(all_enabled, |item| {
-                                item.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.add_skill(detected.clone(), cx)
-                                }))
-                            }),
-                    )
-                    .child(div().mx(px(-4.)).my_1().h(px(1.)).bg(colors.muted))
-                    .children(self.agents.iter().map(|status| {
-                        let agent = status.agent;
-                        item(
-                            SharedString::from(format!("skill-{agent:?}")).into(),
-                            status.detected,
-                        )
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(controls::section_title(i18n::t("Coding agents", cx)))
+            .child(small(colors).child(i18n::t(
+                "Connect an agent and it can search, read and import your meetings.",
+                cx,
+            )))
+            .children(self.agents.iter().map(|status| {
+                let agent = status.agent;
+                let connecting = self.connecting == Some(agent);
+                let ready = status.connected && status.installed;
+                let detail = if !status.detected {
+                    i18n::t_shared("Not found on this Mac", cx)
+                } else if ready {
+                    i18n::t_shared("Connected", cx)
+                } else {
+                    i18n::t_shared("Not connected", cx)
+                };
+                let enabled = status.detected && !busy;
+                let action = i18n::t_resolved(if ready { "Reconnect" } else { "Connect" }, cx);
+                row(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
                         .child(agent_icon(agent, dark, colors))
-                        .child(div().flex_1().child(agent.display_name()))
-                        .when(status.installed, |item| {
-                            item.child(controls::icon(
-                                "product/CheckIcon.svg",
-                                14.,
-                                colors.popover_foreground,
-                            ))
-                        })
-                        .when(status.detected, |item| {
-                            item.on_click(
-                                cx.listener(move |this, _, _, cx| this.add_skill(vec![agent], cx)),
-                            )
-                        })
-                    })),
-            )
+                        .child(
+                            div()
+                                .child(label(agent.display_name()))
+                                .child(small(colors).child(detail)),
+                        ),
+                    button(
+                        SharedString::from(format!("connect-{agent:?}")),
+                        Variant::Outline,
+                        enabled,
+                        colors,
+                    )
+                    .a11y_button(format!("{} {}", action.text, agent.display_name()))
+                    .a11y_language(action.locale)
+                    .map(|button| {
+                        if connecting {
+                            button.child(spinner("agent-connecting", 14., colors.foreground))
+                        } else {
+                            button.child(action.text)
+                        }
+                    })
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(move |this, _, _, cx| this.connect(agent, cx)))
+                    }),
+                )
+            }))
     }
 
     fn created(
@@ -916,6 +870,26 @@ impl DevelopersView {
     }
 
     fn webhooks_section(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+        let completed_label = i18n::t_resolved("After a meeting", cx);
+        let enhanced_label = i18n::t_resolved("After notes are enhanced", cx);
+        let trigger_button = |id: &'static str,
+                              label: &crate::i18n::LocalizedText,
+                              checked: bool,
+                              colors: &Theme| {
+            let text = label.text;
+            button(
+                id,
+                if checked {
+                    Variant::Primary
+                } else {
+                    Variant::Outline
+                },
+                true,
+                colors,
+            )
+            .a11y_pressed(text, checked)
+            .child(text)
+        };
         div()
             .flex()
             .flex_col()
@@ -923,6 +897,57 @@ impl DevelopersView {
             .child(controls::section_title(i18n::t("Webhooks", cx)))
             .child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(small(colors).child(i18n::t(
+                        "Post-meeting automation: send the meeting notes and summaries, participants, action items, and transcript text to your endpoint. Locked notes are never sent.",
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .text_color(colors.muted_foreground)
+                                    .child(i18n::t("Send to this endpoint", cx)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        trigger_button(
+                                            "webhook-trigger-completed",
+                                            &completed_label,
+                                            self.webhook_on_completed,
+                                            colors,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.webhook_on_completed = !this.webhook_on_completed;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        trigger_button(
+                                            "webhook-trigger-enhanced",
+                                            &enhanced_label,
+                                            self.webhook_on_enhanced,
+                                            colors,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.webhook_on_enhanced = !this.webhook_on_enhanced;
+                                            cx.notify();
+                                        })),
+                                    ),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1091,10 +1116,11 @@ impl Render for DevelopersView {
                                 14.,
                                 colors.foreground,
                             ))
-                            .on_click(|_, _, cx| cx.open_url(GUIDE_URL)),
+                            .on_click(|_, _, cx| cx.open_url(crate::platform::package::DOCS_URL)),
                     ),
             )
-            .child(self.cli_section(&colors, window, cx))
+            .child(self.agents_section(&colors, cx))
+            .child(self.cli_section(&colors, cx))
             .child(self.webhooks_section(&colors, cx))
     }
 }

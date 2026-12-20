@@ -246,6 +246,10 @@ pub trait RealtimeSttAdapter: Clone + Default + Send + Sync + 'static {
 }
 
 pub trait BatchSttAdapter: Clone + Default + Send + Sync + 'static {
+    /// Takeaway's own hosted API, which wants each piece named by its digest and sent as MP3 or
+    /// WAV. Checked by the compiler, never by matching a provider's name or URL.
+    const HOSTED: bool = false;
+
     fn provider_name(&self) -> &'static str {
         "unknown"
     }
@@ -704,6 +708,9 @@ impl AdapterKind {
             // Muse caps requests at 10 minutes / 32 MB. Segments are re-encoded to
             // 16 kHz mono s16 WAV (~19 MB per 590 s), so only the duration binds.
             Self::Meta => (u64::MAX, Duration::from_secs(590)),
+            // The hosted API caps uploads at 95 MiB, just under Cloudflare's 100 MB body limit.
+            // An hour of the recorder's stereo MP3 is ~55 MiB; an hour of mono segment ~28 MiB.
+            Self::Takeaway => (95 * 1024 * 1024, Duration::from_secs(60 * 60)),
             _ => return None,
         };
 
@@ -869,16 +876,6 @@ impl AdapterKind {
     }
 
     pub fn recommended_model_live(
-        &self,
-        languages: &[takeaway_language::Language],
-    ) -> Option<&'static str> {
-        match self {
-            Self::Deepgram => DeepgramAdapter::recommended_model_live(languages),
-            _ => None,
-        }
-    }
-
-    pub fn recommended_model_batch(
         &self,
         languages: &[takeaway_language::Language],
     ) -> Option<&'static str> {

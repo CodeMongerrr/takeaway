@@ -51,9 +51,10 @@ pub fn description(text: impl Into<SharedString>, colors: &Theme) -> Stateful<Di
         .child(text)
 }
 
-/// A setting row: a title and description on the left, the control on the right.
-/// `fixed` keeps the control column at `CONTROL_WIDTH`; otherwise it fits the control. A screen
-/// reader meets it as a group named by the title, so its control has that context.
+/// A setting row: a title, with its description behind an (i) beside it, on the left and the
+/// control on the right. `fixed` keeps the control column at `CONTROL_WIDTH`; otherwise it fits
+/// the control. A screen reader meets it as a group named by the title and hears the
+/// description too.
 pub fn setting_row(
     title: impl Into<SharedString>,
     detail: Option<SharedString>,
@@ -76,22 +77,18 @@ pub fn setting_row(
             div()
                 .flex_1()
                 .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
                 .child(
                     div()
-                        .when(detail.is_some(), |view| view.mb_1())
                         .text_sm()
                         .line_height(px(20.))
                         .font_weight(crate::ui::theme::MEDIUM)
-                        .child(title),
+                        .child(title.clone()),
                 )
                 .when_some(detail, |view, detail| {
-                    view.child(
-                        div()
-                            .text_xs()
-                            .line_height(px(16.))
-                            .text_color(colors.muted_foreground)
-                            .child(detail),
-                    )
+                    view.child(info(format!("setting-info:{title}"), detail, colors))
                 }),
         )
         .child(
@@ -104,13 +101,53 @@ pub fn setting_row(
         )
 }
 
+/// An (i) that shows `text` while the pointer rests on it.
+pub fn info(id: impl Into<ElementId>, text: SharedString, colors: &Theme) -> Stateful<Div> {
+    let tip = InfoTip {
+        text,
+        colors: *colors,
+    };
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_default()
+        .opacity(0.7)
+        .hover(|style| style.opacity(1.))
+        .child(icon("InfoIcon.svg", 14., colors.muted_foreground))
+        .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+}
+
+#[derive(Clone)]
+struct InfoTip {
+    text: SharedString,
+    colors: Theme,
+}
+
+impl Render for InfoTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(280.))
+            .px_3()
+            .py_2()
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(self.colors.border)
+            .bg(self.colors.popover)
+            .shadow_md()
+            .text_xs()
+            .line_height(px(16.))
+            .text_color(self.colors.popover_foreground)
+            .child(self.text.clone())
+    }
+}
+
 /// The indented group for dependent settings.
 pub fn nested(colors: &Theme) -> Div {
     div()
         .ml_3()
         .pl_4()
         .border_l_2()
-        .border_color(colors.muted)
+        .border_color(colors.border)
         .flex()
         .flex_col()
         .gap_4()
@@ -139,7 +176,7 @@ pub fn switch(
         .border_color(if checked {
             colors.primary
         } else {
-            colors.border
+            colors.input
         })
         .bg(if checked {
             colors.primary
@@ -147,10 +184,12 @@ pub fn switch(
             colors.muted
         })
         .when(checked, |view| view.pl(px(20.)))
+        // A white knob in both themes, like a Mac switch; Night's black text colour on the
+        // light-blue track read as a hole.
         .child(div().size(px(20.)).rounded(radius::CONTROL).bg(if checked {
-            colors.primary_foreground
+            gpui::white()
         } else {
-            colors.background
+            colors.input
         }))
         .when(!enabled, |view| view.opacity(0.5))
         .when(enabled, |view| view.cursor_pointer().on_click(on_click))
@@ -354,14 +393,15 @@ pub fn dropdown_focusing<T: 'static>(
                             gpui::Anchor::TopLeft
                         })
                         .snap_to_window_with_margin(px(8.))
-                        .child(
+                        .child(crate::ui::motion::fade(
+                            "dropdown-fade",
                             div()
                                 .id("dropdown")
                                 .track_focus(&focus)
                                 .min_w(trigger)
                                 .on_key_down(on_key)
                                 .child(menu),
-                        ),
+                        )),
                 )
                 .with_priority(1),
             )

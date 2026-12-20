@@ -176,9 +176,9 @@ fn canonical_database_writes_are_durable_independent_and_conflict_checked() {
         ));
         save(
             &fixture.runtime,
-            "live_caption_position".into(),
-            original["live_caption_position"].clone(),
-            json!("bottomCenter"),
+            "week_start".into(),
+            original["week_start"].clone(),
+            json!("tuesday"),
         )
         .unwrap()
         .receive()
@@ -186,7 +186,7 @@ fn canonical_database_writes_are_durable_independent_and_conflict_checked() {
         .unwrap();
         let current = fixture.snapshot().await;
         assert_eq!(current["export_directory"].value, "/notes");
-        assert_eq!(current["live_caption_position"].value, "bottomCenter");
+        assert_eq!(current["week_start"].value, "tuesday");
         drop(
             save(
                 &fixture.runtime,
@@ -205,7 +205,7 @@ fn canonical_database_writes_are_durable_independent_and_conflict_checked() {
         fixture.runtime = runtime;
         let reopened = fixture.snapshot().await;
         assert_eq!(reopened["export_directory"].value, "/admitted-write");
-        assert_eq!(reopened["live_caption_position"].value, "bottomCenter");
+        assert_eq!(reopened["week_start"].value, "tuesday");
     });
 }
 
@@ -463,4 +463,13 @@ fn apply_stored_preferences_keeps_english_for_another_main_language(cx: &mut gpu
         "Main language"
     );
     block_on(runtime.shutdown()).unwrap();
+}
+
+#[test]
+fn recording_others_starts_only_once_someone_turns_it_on() {
+    let snapshot = decode(&[]).unwrap();
+    assert_eq!(
+        snapshot["auto_start_scheduled_meetings"].value,
+        json!(false)
+    );
 }

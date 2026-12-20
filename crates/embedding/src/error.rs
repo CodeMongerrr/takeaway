@@ -4,6 +4,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Asset(#[from] takeaway_asset_download::Error),
+
     #[cfg(feature = "onnx")]
     #[error(transparent)]
     TakeawayOnnxError(#[from] takeaway_onnx::Error),

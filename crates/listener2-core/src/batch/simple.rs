@@ -1,8 +1,10 @@
 mod direct;
 mod google_cloud;
+mod hosted;
 mod local;
 
 pub(super) use direct::{CHANNEL_SPLIT_METADATA_KEY, run_direct_batch_for_adapter_kind};
+pub use hosted::{FRESH_TOKEN, RETRANSCRIBE, TokenSource};
 pub(super) use local::{
     ChannelCollapse, ResampledChannelFile, resample_audio_to_channel_files_until,
     resample_audio_to_channel_files_with, run_apple_speech_batch, run_soniqo_batch,
@@ -14,9 +16,8 @@ use super::upload::segment_plan;
 use direct::{
     DIRECT_BATCH_TIMEOUT_CEILING, DIRECT_BATCH_TIMEOUT_FLOOR, RATE_LIMIT_BASE_DELAY,
     RATE_LIMIT_MAX_DELAY, direct_batch_timeout_for_audio, merge_channel_responses,
-    merge_segment_responses, prepare_takeaway_batch_upload, rate_limit_retry_delay,
-    run_channel_split_batch, run_direct_batch, run_direct_batch_with_timeout,
-    uploads_channels_separately,
+    merge_segment_responses, rate_limit_retry_delay, run_channel_split_batch, run_direct_batch,
+    run_direct_batch_with_timeout, uploads_channels_separately,
 };
 #[cfg(test)]
 use local::{
@@ -28,5 +29,7 @@ use local::{
     soniqo_diarization_plan_within_limit, soniqo_diarization_speaker_count, soniqo_language_hint,
 };
 
+#[cfg(test)]
+mod faults;
 #[cfg(test)]
 mod tests;

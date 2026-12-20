@@ -231,6 +231,7 @@ struct NotificationPayload: Codable {
   let options: [String]?
   let footer: NotificationFooter?
   let icon: NotificationIcon?
+  var accentColor: String? = nil
 
   var isPersistent: Bool {
     return timeoutSeconds <= 0
@@ -249,8 +250,14 @@ struct NotificationPayload: Codable {
     return !options.isEmpty
   }
 
+  /// The two-minute meeting reminder, drawn in the brand kit with its own buttons.
+  var isEventReminder: Bool {
+    if case .some(.calendarEvent) = source { return true }
+    return false
+  }
+
   var hasExpandableContent: Bool {
-    if case .some(.calendarEvent) = source {
+    if isEventReminder {
       return false
     }
 

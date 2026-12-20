@@ -36,9 +36,9 @@ pub const PAGES: &[Page] = &[
             "Automatically install updates",
             "Show app in Dock",
             "Show tray icon",
+            "Show in menu bar",
             "Language & region",
             "Main language",
-            "Use main language for summaries",
             "Additional spoken languages",
             "Timezone",
             "Week starts on",
@@ -58,7 +58,13 @@ pub const PAGES: &[Page] = &[
         "App",
         "Billing",
         "product/CreditCardIcon.svg",
-        &["Your plan", "Manage billing", "Add payment method"],
+        &[
+            "Your plan",
+            "Manage billing",
+            "Choose a plan",
+            "Change plan",
+            "Refresh plan",
+        ],
     ),
     page_entry(
         "insights",
@@ -81,7 +87,6 @@ pub const PAGES: &[Page] = &[
             "App icon",
             "Notes list",
             "Folder",
-            "Tags",
         ],
     ),
     page_entry(
@@ -91,7 +96,7 @@ pub const PAGES: &[Page] = &[
         "product/BellIcon.svg",
         &[
             "Disable all notifications",
-            "Summary complete",
+            "Notes ready",
             "Event notifications",
             "Recording status prompts",
             "Completion sound",
@@ -107,7 +112,14 @@ pub const PAGES: &[Page] = &[
         "AI",
         "Transcription",
         "product/AudioWaveformIcon.svg",
-        &["Configure providers", "API key"],
+        &[
+            "Configure providers",
+            "API key",
+            "Use on-device",
+            "On-device",
+            "Use your own key",
+            "Manage local models",
+        ],
     ),
     page_entry(
         "dictation",
@@ -117,9 +129,8 @@ pub const PAGES: &[Page] = &[
         &[
             "Enable dictation",
             "Microphone",
-            "Live transcript preview",
             "Hands-free dictation",
-            "Click here, then use your dictation shortcut.",
+            "Click here, then press your dictation shortcut.",
             "Last dictation",
         ],
     ),
@@ -128,14 +139,20 @@ pub const PAGES: &[Page] = &[
         "AI",
         "Intelligence",
         "product/SparkleIcon.svg",
-        &["Configure providers", "API key"],
+        &[
+            "Configure providers",
+            "API key",
+            "Use on-device",
+            "On-device",
+            "Use your own key",
+        ],
     ),
     page_entry(
         "dictionary",
         "AI",
         "Dictionary",
         "product/BookOpen01Icon.svg",
-        &["Add names, jargon, or product terms to prefer"],
+        &["Add a name, acronym, or product term"],
     ),
     page_entry(
         "meetings",
@@ -148,14 +165,13 @@ pub const PAGES: &[Page] = &[
             "Join scheduled meetings",
             "Stop when meeting ends",
             "Post recording disclosure in meeting chat",
-            "Capture meeting chat in Memos",
-            "Capture shared screens in Memos",
-            "Show floating bar",
+            "Capture meeting chat in My notes",
+            "Capture shared screens in My notes",
+            "Show the recording bar",
             "Recording shortcut",
             "Microphone",
             "Audio file retention",
             "Choose how long recordings stay on this device.",
-            "Remember speakers",
         ],
     ),
     page_entry(
@@ -173,24 +189,10 @@ pub const PAGES: &[Page] = &[
         &[],
     ),
     page_entry(
-        "contacts",
-        "Workspace",
-        "Contacts",
-        "workspace/UsersIcon.svg",
-        &[],
-    ),
-    page_entry(
         "templates",
         "Workspace",
         "Templates",
         "workspace/FileTextIcon.svg",
-        &[],
-    ),
-    page_entry(
-        "automations",
-        "Workspace",
-        "Automations",
-        "workspace/ZapIcon.svg",
         &[],
     ),
     page_entry(
@@ -207,7 +209,6 @@ pub const PAGES: &[Page] = &[
         "product/ShieldCheckIcon.svg",
         &[
             "Lock app",
-            "Share usage data",
             "Send sanitized crash and error reports to help improve Takeaway.",
         ],
     ),
@@ -231,21 +232,11 @@ pub const PAGES: &[Page] = &[
             "Webhooks",
         ],
     ),
-    page_entry(
-        "changelog",
-        "Advanced",
-        "Release notes",
-        "workspace/FileTextIcon.svg",
-        &[],
-    ),
 ];
 
 /// Pages that open a workspace view instead of a settings page.
 pub fn opens_workspace(page: Page) -> bool {
-    matches!(
-        page.id,
-        "folders" | "calendar" | "contacts" | "templates" | "automations"
-    )
+    matches!(page.id, "folders" | "calendar" | "templates")
 }
 
 pub fn page(id: &str) -> Page {
@@ -320,7 +311,13 @@ mod tests {
         assert_eq!(found("dock"), ["app"]);
         assert_eq!(found(" 24-HOUR "), ["appearance"]);
         assert_eq!(found("api key"), ["transcription", "intelligence"]);
+        assert_eq!(found("change plan"), ["billing"]);
+        assert_eq!(found("refresh plan"), ["billing"]);
+        assert_eq!(found("on-device"), ["transcription", "intelligence"]);
+        assert_eq!(found("own key"), ["transcription", "intelligence"]);
         assert_eq!(found("advanced lock"), ["privacy"]);
+        // Keywords are static and keyless builds hide the usage data switch.
+        assert!(!found("usage data").contains(&"privacy"));
         assert_eq!(
             found("microphone"),
             ["notifications", "dictation", "meetings", "permissions"]

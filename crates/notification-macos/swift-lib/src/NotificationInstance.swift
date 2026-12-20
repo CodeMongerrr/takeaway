@@ -10,6 +10,8 @@ class NotificationInstance {
   private var dismissStartTime: Date?
 
   var key: String { payload.key }
+  /// Read once: a reminder lives a few minutes.
+  lazy var brand = Brand.current()
 
   var isExpanded: Bool = false
   var isAnimating: Bool = false
@@ -102,6 +104,7 @@ class NotificationInstance {
       scheduleStartedDismiss()
     } else {
       compactMessageLabel?.stringValue = compactScheduleText(remaining)
+      compactMessageLabel?.setAccessibilityLabel(compactMessageLabel?.stringValue)
       timerLabel?.stringValue = expandedScheduleText(remaining)
     }
   }
@@ -122,9 +125,15 @@ class NotificationInstance {
     scheduleDismissTimer(after: delay)
   }
 
+  /// "Starts in 2 minutes", kept live.
+  static func startsInText(_ remaining: TimeInterval) -> String {
+    if remaining < 60 { return "Starts in under a minute" }
+    let minutes = Int((remaining / 60).rounded())
+    return minutes == 1 ? "Starts in 1 minute" : "Starts in \(minutes) minutes"
+  }
+
   private func compactScheduleText(_ remaining: TimeInterval) -> String {
-    let minutes = max(1, Int(ceil(remaining / 60)))
-    return "Starting in \(minutes) minute\(minutes == 1 ? "" : "s")"
+    Self.startsInText(remaining)
   }
 
   private func expandedScheduleText(_ remaining: TimeInterval) -> String {

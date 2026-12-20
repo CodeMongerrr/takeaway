@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use desktop_runtime::{CancellationToken, Reply, Result, RuntimeHandle, ServiceError};
+use desktop_runtime::{CancellationToken, Reply, Result, RuntimeHandle, ServiceError, SessionId};
 use serde_json::{Value, json};
 
 use crate::meeting::config::{ProviderKind, SecretResolver};
@@ -89,10 +89,60 @@ pub struct ChatMessage {
     pub created_at: Option<DateTime<Utc>>,
     /// Mentions sent with a user message, from its `metadata.contextRefs`.
     pub refs: Vec<ContextRef>,
+    /// The note open when this exchange ran, from its `metadata.contextSession`.
+    pub context_session: Option<SessionId>,
+}
+
+/// Remove `[cite:<source_id>]` tokens the model uses to reference verified transcript sources.
+pub(crate) fn strip_source_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[cite:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "[cite:".len()..];
+        if let Some(end) = after.find(']') {
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The source IDs explicitly cited by `[cite:<source_id>]` tokens in model text.
+pub(crate) fn source_marker_ids(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[cite:") {
+        let after = &rest[start + "[cite:".len()..];
+        let Some(end) = after.find(']') else {
+            break;
+        };
+        let id = after[..end].trim();
+        if !id.is_empty() && !ids.iter().any(|known| known == id) {
+            ids.push(id.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    ids
 }
 
 impl ChatMessage {
+    /// User-entered text is preserved exactly; assistant citation markers are hidden from
+    /// display, copying and provider history.
     pub fn text(&self) -> String {
+        let raw = self.raw_text();
+        if self.user {
+            raw
+        } else {
+            strip_source_markers(&raw)
+        }
+    }
+
+    /// The stored text, including assistant citation markers for source-card validation.
+    pub fn raw_text(&self) -> String {
         self.parts
             .iter()
             .filter_map(|part| match part {
@@ -131,6 +181,7 @@ impl ChatMessage {
                 .collect(),
             created_at: Some(Utc::now()),
             refs: Vec::new(),
+            context_session: None,
         }
     }
 
@@ -142,6 +193,10 @@ impl ChatMessage {
     }
 }
 
+/// A meeting's chat shares its note's id; it stays hidden while the note is deleted, or locked and
+/// not revealed. Binds `crate::meeting::access::param()`.
+const NOTE_READABLE: &str = "NOT EXISTS (SELECT 1 FROM sessions AS s WHERE s.id = g.id AND (s.deleted_at IS NOT NULL OR (s.locked <> 0 AND s.id NOT IN (SELECT value FROM json_each(?)))))";
+
 /// The general scope excludes groups whose messages were sent from automations.
 const GENERAL_SCOPE: &str = "NOT EXISTS (SELECT 1 FROM chat_messages AS m WHERE m.chat_group_id = g.id AND m.deleted_at IS NULL AND CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json, '$.chatScope') ELSE NULL END = 'automations')";
 
@@ -150,8 +205,8 @@ pub fn recent_groups(runtime: &RuntimeHandle, limit: u32) -> Result<Reply<Vec<Ch
         let rows = services
             .executor
             .execute(
-                format!("SELECT g.id, g.title, g.created_at FROM chat_groups AS g WHERE g.deleted_at IS NULL AND {GENERAL_SCOPE} ORDER BY g.created_at DESC, g.id DESC LIMIT ?"),
-                vec![json!(limit)],
+                format!("SELECT g.id, g.title, g.created_at FROM chat_groups AS g WHERE g.deleted_at IS NULL AND {GENERAL_SCOPE} AND {NOTE_READABLE} ORDER BY g.created_at DESC, g.id DESC LIMIT ?"),
+                vec![crate::meeting::access::param(), json!(limit)],
             )
             .await
             .map_err(failure)?;
@@ -175,8 +230,8 @@ pub fn messages(
         let rows = services
             .executor
             .execute(
-                "SELECT id, role, content, parts_json, metadata_json, created_at FROM chat_messages WHERE chat_group_id = ? AND deleted_at IS NULL ORDER BY created_at, rowid".into(),
-                vec![json!(group)],
+                format!("SELECT m.id, m.role, m.content, m.parts_json, m.metadata_json, m.created_at FROM chat_messages AS m, (SELECT ? AS id) AS g WHERE m.chat_group_id = g.id AND m.deleted_at IS NULL AND {NOTE_READABLE} ORDER BY m.created_at, m.rowid"),
+                vec![json!(group), crate::meeting::access::param()],
             )
             .await
             .map_err(failure)?;
@@ -213,12 +268,18 @@ fn message(row: &Value) -> Option<ChatMessage> {
             })
         })
         .collect();
+    let context_session = metadata["contextSession"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| SessionId(id.to_owned().into()));
     let mut message = ChatMessage {
         id: row["id"].as_str()?.to_owned(),
         user,
         parts,
         created_at: timestamp(&row["created_at"]),
         refs,
+        context_session,
     };
     if !message.renderable() {
         if content.trim().is_empty() {
@@ -358,15 +419,19 @@ async fn provider_config(runtime: &RuntimeHandle, provider: &str) -> Result<Valu
         .await
 }
 
-/// Records the user message's scope, time and mentions.
+/// Records the user message's scope, time, mentions and current note context.
 pub fn set_metadata(
     runtime: &RuntimeHandle,
     message: String,
     refs: &[ContextRef],
+    context_session: Option<SessionId>,
 ) -> Result<Reply<()>> {
     let mut metadata = json!({"chatScope": "general", "createdAt": Utc::now().timestamp_millis()});
     if !refs.is_empty() {
         metadata["contextRefs"] = Value::Array(refs.iter().map(ContextRef::to_json).collect());
+    }
+    if let Some(session) = context_session {
+        metadata["contextSession"] = json!(session.0.to_string());
     }
     runtime.submit(move |services| async move {
         services
@@ -417,7 +482,7 @@ pub fn mention_context(
             MentionKind::Folder => {
                 const LIMIT: usize = 50;
                 let folder = reference.id.clone();
-                let sessions = run("SELECT id, title, created_at FROM sessions WHERE deleted_at IS NULL AND (folder_path = ?1 OR substr(folder_path, 1, length(?1) + 1) = ?1 || '/') ORDER BY created_at DESC, id", vec![json!(folder)]).await.map_err(failure)?;
+                let sessions = run("SELECT id, title, created_at FROM sessions WHERE deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?2))) AND (folder_path = ?1 OR substr(folder_path, 1, length(?1) + 1) = ?1 || '/') ORDER BY created_at DESC, id", vec![json!(folder), crate::meeting::access::param()]).await.map_err(failure)?;
                 let materials = run("SELECT id, filename FROM folder_attachments WHERE folder_path = ? AND deleted_at IS NULL ORDER BY filename, id LIMIT 100", vec![json!(folder)]).await.map_err(failure)?;
                 let instructions = run("SELECT instructions FROM folders WHERE path = ? AND deleted_at IS NULL", vec![json!(folder)]).await.map(|rows| rows.first().map(|row| text(row, "instructions")).unwrap_or_default()).unwrap_or_default();
                 let count = sessions.len();
@@ -499,6 +564,44 @@ mod tests {
         assert!(message(&row("assistant", " ", r#"[{"type":"step-start"}]"#)).is_none());
         let fallback = message(&row("assistant", "Saved text", "not json")).unwrap();
         assert_eq!(fallback.text(), "Saved text");
+    }
+
+    #[test]
+    fn history_hides_the_chat_of_a_locked_note_until_it_is_revealed() {
+        futures::executor::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+                database: directory.path().join("chat.sqlite"),
+            })
+            .unwrap();
+            ready.receive().await.unwrap();
+            runtime
+                .submit(|services| async move {
+                    services.executor.execute_transaction(vec![
+                        statement("INSERT INTO sessions (id, owner_user_id, title, locked) VALUES ('locked-chat', 'owner-1', 'Locked title', 1)", vec![], Some(1)),
+                        statement("INSERT INTO chat_groups (id, owner_user_id, title) VALUES ('locked-chat', 'owner-1', 'Locked title')", vec![], Some(1)),
+                        statement("INSERT INTO chat_messages (id, chat_group_id, owner_user_id, role, parts_json, metadata_json) VALUES ('m1', 'locked-chat', 'owner-1', 'user', '[{\"type\":\"text\",\"text\":\"secret\"}]', '{}')", vec![], Some(1)),
+                    ]).await.map_err(failure)
+                })
+                .unwrap()
+                .receive()
+                .await
+                .unwrap();
+            let visible = || async {
+                let groups = recent_groups(&runtime, 5).unwrap().receive().await.unwrap();
+                let thread = messages(&runtime, "locked-chat".into(), CancellationToken::new())
+                    .unwrap()
+                    .receive()
+                    .await
+                    .unwrap();
+                (groups.len(), thread.len())
+            };
+            assert_eq!(visible().await, (0, 0));
+            crate::meeting::access::open("locked-chat");
+            assert_eq!(visible().await, (1, 1));
+            crate::meeting::access::close("locked-chat");
+            runtime.shutdown().await.unwrap();
+        });
     }
 
     #[test]
@@ -604,5 +707,73 @@ mod tests {
             );
             runtime.shutdown().await.unwrap();
         });
+    }
+
+    #[test]
+    fn user_message_keeps_citation_markers_verbatim() {
+        let raw = "Keep [cite:s1] and [cite: s2 ] and [cite:unterminated";
+        let message = ChatMessage {
+            id: "m1".into(),
+            user: true,
+            parts: vec![Display::Text(raw.into())],
+            created_at: None,
+            refs: Vec::new(),
+            context_session: None,
+        };
+        assert_eq!(message.text(), raw);
+    }
+
+    #[test]
+    fn assistant_message_hides_citation_markers_and_keeps_the_rest() {
+        let message = ChatMessage {
+            id: "m2".into(),
+            user: false,
+            parts: vec![Display::Text(
+                "Answer [cite:s1] with [cite:s2] details [cite:unterminated".into(),
+            )],
+            created_at: None,
+            refs: Vec::new(),
+            context_session: None,
+        };
+        assert_eq!(
+            message.text(),
+            "Answer  with  details [cite:unterminated"
+        );
+    }
+
+    fn stored_row(metadata: &str) -> Value {
+        json!({
+            "id": "m1",
+            "role": "user",
+            "content": "Who owns the follow-up?",
+            "created_at": "2026-12-20T10:00:00Z",
+            "parts_json": "[]",
+            "metadata_json": metadata,
+        })
+    }
+
+    #[test]
+    fn a_chat_saved_before_the_note_context_field_still_loads() {
+        let old = message(&stored_row(
+            r#"{"chatScope":"general","createdAt":1,"contextRefs":[{"kind":"session","sessionId":"s1","source":"manual"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(old.context_session, None);
+        assert_eq!(old.refs.len(), 1);
+        let empty = message(&stored_row("")).unwrap();
+        assert_eq!(empty.context_session, None);
+        assert_eq!(empty.text(), "Who owns the follow-up?");
+    }
+
+    #[test]
+    fn the_note_context_field_adds_to_a_chat_without_changing_what_else_it_reads() {
+        // An app that doesn't know contextSession reads only the keys it knows (chatScope,
+        // contextRefs), so a downgrade ignores the new key.
+        let with = message(&stored_row(
+            r#"{"chatScope":"general","createdAt":1,"contextSession":"s9","contextRefs":[{"kind":"session","sessionId":"s1","source":"manual"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(with.context_session.as_ref().map(|id| id.0.as_ref()), Some("s9"));
+        assert_eq!(with.refs.len(), 1);
     }
 }

@@ -33,7 +33,7 @@ pub(super) async fn plan_openai_segments(
         return Ok(None);
     };
 
-    let upload = split_batch_upload(file_path, segment_duration, provider).await?;
+    let upload = split_batch_upload(file_path, segment_duration, None, provider).await?;
 
     Ok(Some(SegmentedPlan {
         upload,
@@ -373,7 +373,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let upload = split_batch_upload(source.to_str().unwrap(), Duration::from_secs(1), "openai")
+        let upload = split_batch_upload(source.to_str().unwrap(), Duration::from_secs(1), None, "openai")
             .await
             .unwrap();
         assert_eq!(upload.paths().len(), 3);

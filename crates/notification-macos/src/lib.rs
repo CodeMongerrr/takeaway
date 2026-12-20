@@ -10,6 +10,8 @@ swift!(fn _show_notification(json_payload: &SRString) -> Bool);
 
 swift!(fn _dismiss_all_notifications() -> Bool);
 
+swift!(fn _dismiss_notification(key: &SRString) -> Bool);
+
 macro_rules! define_notification_callback {
     ($static_name:ident, $setup_fn:ident, $extern_fn:ident) => {
         static $static_name: Mutex<Option<Box<dyn Fn(String, i32) + Send + Sync>>> =
@@ -87,6 +89,7 @@ struct NotificationPayload<'a> {
     options: Option<&'a [String]>,
     footer: Option<&'a NotificationFooter>,
     icon: Option<&'a NotificationIcon>,
+    accent_color: Option<&'a str>,
 }
 
 fn resolve_default_icon(
@@ -129,6 +132,7 @@ pub fn show(notification: &takeaway_notification_interface::Notification) {
         options: notification.options.as_deref(),
         footer: notification.footer.as_ref(),
         icon: notification.icon.as_ref(),
+        accent_color: notification.accent_color.as_deref(),
     };
 
     let json = serde_json::to_string(&payload).unwrap();
@@ -136,6 +140,13 @@ pub fn show(notification: &takeaway_notification_interface::Notification) {
 
     unsafe {
         _show_notification(&json_str);
+    }
+}
+
+pub fn dismiss(key: &str) {
+    let key = SRString::from(key);
+    unsafe {
+        _dismiss_notification(&key);
     }
 }
 

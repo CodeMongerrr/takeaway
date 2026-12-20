@@ -5,7 +5,10 @@
 //! scope the capture already had.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{
+    Arc, Mutex, MutexGuard, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, StreamExt};
@@ -14,7 +17,9 @@ use takeaway_audio::meeting::{
     CaptureScope, EngineAvailability, MeetingCaptureControl, MeetingCaptureEngine,
     MeetingCaptureEvent, MeetingCaptureRequest, MeetingEventStream, ScopeRequest,
 };
-use takeaway_audio::{AudioProvider, CaptureConfig, CaptureStream, Error};
+use takeaway_audio::{
+    AudioProvider, CaptureConfig, CaptureEvent, CaptureFrame, CaptureStream, Error,
+};
 
 use super::{MeetingRuntime, staging};
 
@@ -33,6 +38,8 @@ struct Route {
     engine: CaptureEngine,
     scope: Option<CaptureScope>,
     controls: Vec<Arc<dyn MeetingCaptureControl>>,
+    /// Shared by every in-process stream of this capture, including a device-driven reopen.
+    in_process_paused: Arc<AtomicBool>,
     order: u64,
 }
 
@@ -79,13 +86,13 @@ impl MeetingAudioRouter {
         Some(ended)
     }
 
-    /// True only when this capture is current on the native engine and has an open helper.
+    /// True while this current capture has an open native helper or in-process stream.
     pub fn can_pause(&self, capture: &CaptureIdentity) -> bool {
         self.current_control(capture).is_some()
     }
 
-    /// Pauses the capture's helper and resolves on its acknowledgement, with the runtime already
-    /// paused. In-process, stale or finished captures are refused without touching anything.
+    /// Pauses the capture and resolves on the native helper's acknowledgement; an in-process
+    /// capture switches to clock-padding gaps immediately. Stale or finished captures are refused.
     pub fn pause(&self, capture: &CaptureIdentity) -> BoxFuture<'static, Result<(), Error>> {
         self.toggle(capture, true)
     }
@@ -94,17 +101,20 @@ impl MeetingAudioRouter {
         self.toggle(capture, false)
     }
 
-    fn current_control(&self, capture: &CaptureIdentity) -> Option<Arc<dyn MeetingCaptureControl>> {
+    fn current_control(&self, capture: &CaptureIdentity) -> Option<PauseControl> {
         use takeaway_audio::meeting::CaptureAuthority;
 
         if !self.runtime.is_current(capture) {
             return None;
         }
-        self.routes()
-            .1
-            .get(&capture.capture_id)
-            .filter(|route| route.engine == CaptureEngine::Helper)
-            .and_then(|route| route.controls.last().cloned())
+        let routes = self.routes();
+        let route = routes.1.get(&capture.capture_id)?;
+        match route.engine {
+            CaptureEngine::Helper => route.controls.last().cloned().map(PauseControl::Helper),
+            CaptureEngine::InProcess => {
+                Some(PauseControl::InProcess(route.in_process_paused.clone()))
+            }
+        }
     }
 
     fn toggle(
@@ -128,10 +138,10 @@ impl MeetingAudioRouter {
             if already {
                 return Ok(());
             }
-            if paused {
-                control.pause().await?;
-            } else {
-                control.resume().await?;
+            match (control, paused) {
+                (PauseControl::Helper(control), true) => control.pause().await?,
+                (PauseControl::Helper(control), false) => control.resume().await?,
+                (PauseControl::InProcess(flag), paused) => flag.store(paused, Ordering::Release),
             }
             runtime
                 .set_paused(&capture, paused)
@@ -225,6 +235,7 @@ impl MeetingAudioRouter {
                 engine,
                 scope: None,
                 controls: Vec::new(),
+                in_process_paused: Arc::new(AtomicBool::new(false)),
                 order: *counter,
             },
         );
@@ -308,6 +319,27 @@ impl MeetingAudioRouter {
         open: impl FnOnce() -> Result<CaptureStream, Error>,
     ) -> Result<CaptureStream, Error> {
         let stream = open()?;
+        let paused = self
+            .routes()
+            .1
+            .get(&capture.capture_id)
+            .map(|route| route.in_process_paused.clone())
+            .unwrap_or_default();
+        // The pause belongs to the capture, not to one device stream. A reopened stream therefore
+        // starts in the same state and shares later toggles with the router.
+        if self
+            .runtime
+            .active()
+            .is_some_and(|active| active.identity == *capture && active.paused)
+        {
+            paused.store(true, Ordering::Release);
+        }
+        let stream = stream.map_events(move |event| match event {
+            CaptureEvent::Frame(frame) if paused.load(Ordering::Acquire) => {
+                CaptureEvent::Gap(silent_frame(&frame))
+            }
+            event => event,
+        });
         self.runtime
             .confirm(
                 capture,
@@ -383,7 +415,34 @@ impl MeetingAudioRouter {
                 tracing::warn!(%error, "native_meeting_staging_remove_failed");
             }
         }
+        self.sweep_staging();
         adopted.len()
+    }
+
+    /// Removes raw staging no route still owns: what a crash, force quit or discarded recording
+    /// left behind. Active captures and ended ones awaiting adoption keep theirs.
+    pub fn sweep_staging(&self) -> Vec<String> {
+        // Read before the routes: a capture that starts while the sweep runs was created after
+        // this, so it is left alone even though the snapshot below doesn't know it.
+        let started = super::now_ms();
+        let routed: std::collections::HashSet<String> = self.routes().1.keys().cloned().collect();
+        let active = self
+            .runtime
+            .active()
+            .map(|active| active.identity.capture_id);
+        let removed = staging::sweep_staging(
+            self.runtime.staging_root(),
+            active.as_deref(),
+            |staged| staged.created_at_ms < started && !routed.contains(&staged.capture.capture_id),
+            staging::STAGING_MAX_AGE,
+        );
+        match removed {
+            Ok(removed) => removed,
+            Err(error) => {
+                tracing::warn!(%error, "native_meeting_staging_sweep_failed");
+                Vec::new()
+            }
+        }
     }
 
     fn trim_routes(&self) {
@@ -411,6 +470,22 @@ impl MeetingAudioRouter {
             .1
             .get(&capture.capture_id)
             .map(|route| route.engine)
+    }
+}
+
+enum PauseControl {
+    Helper(Arc<dyn MeetingCaptureControl>),
+    InProcess(Arc<AtomicBool>),
+}
+
+/// A pause discards device audio but keeps its duration in the recording, exactly like the native
+/// helper's clock padding. Transcript offsets and the saved audio therefore stay aligned.
+fn silent_frame(frame: &CaptureFrame) -> CaptureFrame {
+    let silence = |samples: &Arc<[f32]>| Arc::<[f32]>::from(vec![0.0; samples.len()]);
+    CaptureFrame {
+        raw_mic: silence(&frame.raw_mic),
+        raw_speaker: silence(&frame.raw_speaker),
+        aec_mic: frame.aec_mic.as_ref().map(silence),
     }
 }
 

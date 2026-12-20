@@ -116,6 +116,8 @@ fn safe_identifier(value: &str) -> Option<&str> {
     (!value.is_empty()
         && value.len() <= 128
         && !looks_like_absolute_path(value)
+        // A URL fits the characters below; module paths keep their "::".
+        && !value.contains("://")
         && value
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || "_.:/-".contains(character)))
@@ -194,6 +196,7 @@ fn sanitize_context(key: &str, context: &mut Context, home_dir: Option<&str>) ->
     match context {
         Context::Device(device) => {
             device.name = None;
+            device.model = None;
             device.other.clear();
         }
         Context::Os(os) => os.other.clear(),
@@ -584,6 +587,30 @@ mod tests {
     use super::*;
     use ::sentry::protocol::{Breadcrumb, Exception, Frame, LogEntry, OsContext, Request, User};
     use serde_json::json;
+
+    #[test]
+    fn a_url_message_and_the_device_model_are_not_kept() {
+        let mut event = Event {
+            message: Some("https://example.com/notes/q4-review".into()),
+            ..Default::default()
+        };
+        event.contexts.insert(
+            "device".into(),
+            Context::Device(Box::new(::sentry::protocol::DeviceContext {
+                model: Some("Mac15,9".into()),
+                ..Default::default()
+            })),
+        );
+        let json = serde_json::to_string(&sanitize_sentry_event_with_home(event, None)).unwrap();
+        assert!(
+            !json.contains("example.com") && !json.contains("Mac15,9"),
+            "{json}"
+        );
+        assert_eq!(
+            safe_identifier("desktop_gpui::meeting"),
+            Some("desktop_gpui::meeting")
+        );
+    }
 
     #[test]
     fn sanitize_strips_pii_and_keeps_safe_gpui_tags() {

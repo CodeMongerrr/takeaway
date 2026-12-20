@@ -151,16 +151,17 @@ pub fn mentions(
 ) -> futures::future::BoxFuture<'static, Result<Vec<MentionItem>>> {
     let runtime = runtime.clone();
     Box::pin(async move {
+        // Folders holding only locked notes stay hidden, as in the chat library.
         let folders = runtime
             .read(cancel.clone(), |services| async move {
-                services.executor.execute("SELECT folder_path FROM sessions WHERE deleted_at IS NULL AND folder_path != '' UNION SELECT folder_path FROM folder_attachments WHERE deleted_at IS NULL AND folder_path != '' UNION SELECT path FROM folders WHERE deleted_at IS NULL AND path != ''".into(), vec![]).await.map_err(failure)
+                services.executor.execute(crate::workspace::chat_folders::CHAT_LIBRARY_SQL.into(), vec![crate::meeting::access::param(), "[]".into()]).await.map_err(failure)
             })?
             .receive()
             .await?;
         let folders = folder_paths(
             folders
                 .iter()
-                .filter_map(|row| row.as_object()?.values().next()?.as_str()),
+                .filter_map(|row| row["folder_path"].as_str()),
         );
         let needle = search_query.trim().to_lowercase();
         if !needle.is_empty() {
@@ -182,7 +183,7 @@ pub fn mentions(
                     limit: LIMIT,
                     options: SearchOptions::default(),
                 },
-                cancel,
+                cancel.clone(),
             )
             .await
             {
@@ -196,12 +197,34 @@ pub fn mentions(
                     Vec::new()
                 }
             };
+            // The index holds locked notes' titles; keep only sessions readable right now.
+            let session_ids: Vec<String> = hits
+                .iter()
+                .filter(|hit| MentionKind::parse(&hit.document.doc_type) == Some(MentionKind::Session))
+                .map(|hit| hit.document.id.clone())
+                .collect();
+            let readable: std::collections::HashSet<String> = if session_ids.is_empty() {
+                Default::default()
+            } else {
+                runtime
+                    .read(cancel, move |services| async move {
+                        services.executor.execute("SELECT id FROM sessions WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?1)) AND (locked = 0 OR id IN (SELECT value FROM json_each(?2)))".into(), vec![json!(session_ids).to_string().into(), crate::meeting::access::param()]).await.map_err(failure)
+                    })?
+                    .receive()
+                    .await?
+                    .iter()
+                    .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                    .collect()
+            };
             let mut groups: Vec<Vec<MentionItem>> = Vec::new();
             let mut order: Vec<MentionKind> = Vec::new();
             for hit in hits {
                 let Some(kind) = MentionKind::parse(&hit.document.doc_type) else {
                     continue;
                 };
+                if kind == MentionKind::Session && !readable.contains(&hit.document.id) {
+                    continue;
+                }
                 let position = order
                     .iter()
                     .position(|seen| *seen == kind)
@@ -224,7 +247,7 @@ pub fn mentions(
         }
         let rows = runtime
             .read(cancel, |services| async move {
-                services.executor.execute("SELECT * FROM (SELECT 'session' AS kind, id, title AS label FROM sessions WHERE deleted_at IS NULL AND title != '' ORDER BY created_at, id LIMIT 5) UNION ALL SELECT * FROM (SELECT 'human', id, name FROM humans WHERE deleted_at IS NULL AND name != '' ORDER BY name, email, id LIMIT 5) UNION ALL SELECT * FROM (SELECT 'organization', id, name FROM organizations WHERE deleted_at IS NULL AND name != '' ORDER BY name, id LIMIT 5)".into(), vec![]).await.map_err(failure)
+                services.executor.execute("SELECT * FROM (SELECT 'session' AS kind, id, title AS label FROM sessions WHERE deleted_at IS NULL AND title != '' AND (locked = 0 OR id IN (SELECT value FROM json_each(?1))) ORDER BY created_at, id LIMIT 5) UNION ALL SELECT * FROM (SELECT 'human', id, name FROM humans WHERE deleted_at IS NULL AND name != '' ORDER BY name, email, id LIMIT 5) UNION ALL SELECT * FROM (SELECT 'organization', id, name FROM organizations WHERE deleted_at IS NULL AND name != '' ORDER BY name, id LIMIT 5)".into(), vec![crate::meeting::access::param()]).await.map_err(failure)
             })?
             .receive()
             .await?;
@@ -413,6 +436,45 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err, ServiceError::Cancelled));
 
+            runtime.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn locked_titles_and_folders_never_appear_in_either_mention_list() {
+        futures::executor::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+                database: directory.path().join("locked.sqlite"),
+            })
+            .unwrap();
+            ready.receive().await.unwrap();
+            let run = |sql: &'static str| {
+                runtime
+                    .submit(move |services| async move {
+                        services.executor.execute(sql.into(), vec![]).await.map_err(failure)
+                    })
+                    .unwrap()
+                    .receive()
+            };
+            run("INSERT INTO sessions (id, title, folder_path, locked, created_at, updated_at) VALUES \
+                 ('open', 'Zephyr roadmap', 'Open', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'), \
+                 ('secret', 'Zephyr layoffs', 'Zephyr Secret', 1, '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')").await.unwrap();
+            runtime.sync_search().unwrap().receive().await.unwrap();
+            let ids = |items: &[MentionItem]| items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+
+            let found = mentions(&runtime, "zephyr".into(), CancellationToken::new()).await.unwrap();
+            assert_eq!(ids(&found), ["open"], "{found:?}");
+            let listed = mentions(&runtime, String::new(), CancellationToken::new()).await.unwrap();
+            assert!(!ids(&listed).contains(&"secret".into()) && !ids(&listed).contains(&"Zephyr Secret".into()), "{listed:?}");
+            assert!(ids(&listed).contains(&"open".into()));
+
+            crate::meeting::access::open("secret");
+            let found = mentions(&runtime, "zephyr".into(), CancellationToken::new()).await.unwrap();
+            assert!(ids(&found).contains(&"secret".into()) && ids(&found).contains(&"Zephyr Secret".into()), "{found:?}");
+            let listed = mentions(&runtime, String::new(), CancellationToken::new()).await.unwrap();
+            assert!(ids(&listed).contains(&"secret".into()));
+            crate::meeting::access::close("secret");
             runtime.shutdown().await.unwrap();
         });
     }

@@ -108,7 +108,17 @@ impl Playback {
                 let mut player: Option<Player> = None;
                 let mut device = None;
                 loop {
-                    let command = receiver.recv_timeout(Duration::from_millis(100));
+                    // Only playing audio has a position to track; otherwise sleep until a command.
+                    let playing = player
+                        .as_ref()
+                        .is_some_and(|sink| !sink.is_paused() && !sink.empty());
+                    let command = if playing {
+                        receiver.recv_timeout(Duration::from_millis(100))
+                    } else {
+                        receiver
+                            .recv()
+                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                    };
                     // Opening only decodes; the output device connects on first play, so
                     // viewing a note never holds an audio device.
                     let mut connect = |player: &mut Option<Player>| -> Result<()> {
@@ -147,7 +157,10 @@ impl Playback {
                                     ..Snapshot::default()
                                 };
                             }
-                            decode_waveform(&path).map(|(waveform, duration)| {
+                            decode_waveform(&path).map(|(waveform, decoded)| {
+                                let duration = shown_duration(decoded, || {
+                                    source_from_path(&path).ok()?.total_duration()
+                                });
                                 let mut state =
                                     shared.lock().unwrap_or_else(|poison| poison.into_inner());
                                 state.path = Some(path);
@@ -329,6 +342,17 @@ pub fn decode_waveform(path: &std::path::Path) -> Result<(Arc<[[f32; 2]]>, Durat
     ))
 }
 
+/// The decoder ends quietly on a bad first packet; the container's length then stands in so
+/// the player doesn't read 00:00 for a recording that has audio. Playback only: capture
+/// appends at the frame-exact length, so it keeps `decode_waveform`'s own.
+fn shown_duration(decoded: Duration, container: impl FnOnce() -> Option<Duration>) -> Duration {
+    if decoded.is_zero() {
+        container().unwrap_or_default()
+    } else {
+        decoded
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +396,34 @@ mod tests {
         let player = Player::connect_new(&mixer);
         player.set_speed(3.);
         assert_eq!(player.speed(), 3.);
+    }
+
+    #[test]
+    fn an_idle_player_still_stops_and_seeks_at_once() {
+        let playback = Playback::spawn().unwrap();
+        // Nothing plays, so the thread is parked in recv() rather than polling.
+        std::thread::sleep(Duration::from_millis(250));
+        for command in [Command::Seek(Duration::from_secs(1)), Command::Stop] {
+            let previous = playback.snapshot().revision;
+            let sent = std::time::Instant::now();
+            playback.send(command).unwrap();
+            wait_for_revision(&playback, previous);
+            assert!(sent.elapsed() < Duration::from_millis(500));
+        }
+    }
+
+    #[test]
+    fn zero_decoded_frames_fall_back_to_the_container_length() {
+        let header = || Some(Duration::from_secs(404));
+        assert_eq!(
+            shown_duration(Duration::ZERO, header),
+            Duration::from_secs(404)
+        );
+        assert_eq!(shown_duration(Duration::ZERO, || None), Duration::ZERO);
+        // Decoded frames are exact, so they win whenever there are any.
+        assert_eq!(
+            shown_duration(Duration::from_secs(2), header),
+            Duration::from_secs(2)
+        );
     }
 }

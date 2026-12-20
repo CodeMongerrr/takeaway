@@ -6,32 +6,36 @@
 // Run before any push: pnpm check:clean   (--no-local-values where no *.local.json exists, like CI)
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
+import { accountValues, MIN_ACCOUNT_VALUE } from './account-values.ts';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8' }).trim() + '/';
-const git = (args: string[]) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+// A pre-push hook runs with GIT_DIR (and in a worktree, more) set; left in, git takes the
+// current folder as the root and finds no local files. Git finds the repo from the checkout.
+const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX'].includes(k)));
+const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8', env: GIT_ENV }).trim() + '/';
+const git = (args: string[]) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: GIT_ENV });
 const problems: string[] = [];
 
-// 1. Exact values from the ignored *.local.json files (account id, subdomain, resource ids…).
+// 1. Exact values from the ignored *.local.json(c) files (account id, subdomain, resource ids…).
 const localFiles = git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory']) // ignored folders fold to one line
   .split('\n')
-  .filter((f) => f.endsWith('.local.json') && !f.includes('node_modules/'));
+  .filter((f) => /\.local\.jsonc?$/.test(f) && !f.includes('node_modules/'));
 if (!localFiles.length && !process.argv.includes('--no-local-values')) {
   console.log('CANNOT CHECK: no *.local.json here, so account details can’t be looked for. Pass --no-local-values to run without them.');
   process.exit(2);
 }
-const flatten = (v: unknown): string[] =>
-  typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(flatten) : [];
-const exact = [...new Set(localFiles.flatMap((f) => flatten(JSON.parse(readFileSync(`${ROOT}${f}`, 'utf8')))))].filter((v) => v.length >= 6);
+const exact = [...new Set(localFiles.flatMap((f) => accountValues(`${ROOT}${f}`)))].filter((v) => v.length >= MIN_ACCOUNT_VALUE);
 
 // 2. Secret shapes. Written so the patterns can't match their own source line.
-// Allowed email domains: the reserved example.com, example.org and example.net, .invalid,
+// Allowed email domains: the reserved example.com, example.org and example.net, the reserved
+// .example, .invalid and .test top-level domains (RFC 2606, never deliverable),
 // the company's own, GitHub noreply, localhost.
-const ALLOWED_EMAIL = /^(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)|theconveniencestore\.ai|users\.noreply\.github\.com)$|\.invalid$|^localhost$/i;
+const ALLOWED_EMAIL = /^(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)|theconveniencestore\.ai|users\.noreply\.github\.com)$|\.(?:example|invalid|test)$|^localhost$/i;
 const RETINA = /^[23]x\.(?:png|jpe?g|gif|webp|avif|svg|icns|ico|pdf)$/i;
 // A licence text is someone else's wording, so it can't carry a marker, and its copyright line often has the author's email.
-const LICENCE_FILE = /^(?:LICEN[SC]E|NOTICE|COPYING)(?:[.-].*)?$|^OFL\.txt$/i;
+// THIRD_PARTY_LICENSES.md collects other projects' copyright lines; a partial diff of it can't show its markers.
+const LICENCE_FILE = /^(?:THIRD_PARTY_LICEN[SC]ES\.md|(?:LICEN[SC]E|NOTICE|COPYING)(?:[.-].*)?|OFL\.txt)$/i;
 const PLACEHOLDER_PERSON = /^(user|username|name|me|you|alice|bob|jane|john|someone|example|test|tester|runner)$/i;
 /** Real ids and keys use many different characters. 'ffff…' and '0000…0001' in tests don't. */
 const varied = (hex: string) => new Set(hex.toLowerCase()).size >= 6;
@@ -104,6 +108,8 @@ function scan(text: string, where: string): string[] {
       if (open) out.push(`${where}:${open} ${START} with no ${END}`);
       open = 0;
     }
+    // A hunk header ends with a cut-off copy of a context line; every line is scanned in full where it was added.
+    if (where === 'history' && line.startsWith('@@ ')) return;
     if (line.includes(END)) {
       open = 0;
       return;
@@ -160,9 +166,10 @@ for (const f of files) {
   problems.push(...scan(text, f));
 }
 
-// 4. Commit identities: only noreply or @localhost. The email itself isn't printed.
+// 4. Commit identities: only noreply or @localhost. GitHub signs the merge commit CI checks out of a PR
+// with its own noreply address, allowed too. The email itself isn't printed.
 const emails = [...new Set(git(['log', '--all', '--format=%ae%n%ce']).split('\n').filter(Boolean))];
-const badEmails = emails.filter((e) => !/(@users\.noreply\.github\.com|@localhost)$/.test(e)).length;
+const badEmails = emails.filter((e) => !/(@users\.noreply\.github\.com|@localhost|^noreply@github\.com)$/.test(e)).length;
 if (badEmails) problems.push(`history: ${badEmails} commit email(s) that aren't noreply or @localhost`);
 
 // 5. History: every diff (merge commits too, with -m), every commit message, every file name ever committed.

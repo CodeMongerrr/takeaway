@@ -11,6 +11,7 @@ use desktop_gpui::{
     ui::theme::UiFonts,
 };
 use desktop_runtime::{Profile, RuntimeHandle, Startup};
+use futures::StreamExt;
 use gpui::AppContext;
 use takeaway_desktop_identity::Locations;
 use tracing_subscriber::prelude::*;
@@ -89,6 +90,7 @@ fn main() -> anyhow::Result<()> {
         .with(desktop_gpui::telemetry::sentry_tracing_layer().with_filter(sentry_filter))
         .init();
     desktop_gpui::telemetry::init_analytics(storage.channel, &storage.root);
+    desktop_gpui::platform::assets::start(&storage.root);
     let events = NativeEvents::default();
     // Before the runtime takes the profile, which the running instance holds.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -111,7 +113,10 @@ fn main() -> anyhow::Result<()> {
     };
     let (runtime, ready) = RuntimeHandle::start_with(Profile { database }, startup)?;
     let zoom = desktop_gpui::zoom::Zoom::load(storage.root.join("zoom.json"));
-    let application = zoom.application().with_assets(Assets);
+    let application = launch::keep_profile_on_restart(
+        zoom.application().with_assets(Assets),
+        std::env::args_os().skip(1),
+    );
     events.install(&application);
     // A `--profile` run of a channel build leaves the installed app's link handler alone.
     if let Some(channel) = storage.channel {
@@ -147,6 +152,15 @@ fn main() -> anyhow::Result<()> {
                 .options(None, cx)
                 .expect("valid default window"),
             move |window, cx| {
+                // For measuring cold launch from outside: `open --env TAKEAWAY_LAUNCH_TRACE=1`.
+                if std::env::var_os("TAKEAWAY_LAUNCH_TRACE").is_some() {
+                    window.on_next_frame(|_, _| {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default();
+                        eprintln!("takeaway-first-frame-ms {}", now.as_millis());
+                    });
+                }
                 let root =
                     cx.new(|cx| ApplicationView::new(runtime.clone(), ready, storage, window, cx));
                 let root_weak = root.downgrade();
@@ -161,10 +175,25 @@ fn main() -> anyhow::Result<()> {
         match result {
             Ok(main) => {
                 cx.spawn(async move |cx| {
+                    let mut wake = desktop_gpui::platform::wake::receiver();
+                    let mut animating = true;
                     loop {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(100))
-                            .await;
+                        // The recording icon animates, and Linux pumps GTK for the tray here;
+                        // otherwise sleep until a wake, with a slow fallback for anything that
+                        // changes without one.
+                        let period = if animating { 100 } else { 1_000 };
+                        let timer = cx
+                            .background_executor()
+                            .timer(std::time::Duration::from_millis(period));
+                        match wake.as_mut().filter(|_| !animating) {
+                            Some(wake) => {
+                                futures::future::select(timer, wake.next()).await;
+                            }
+                            None => timer.await,
+                        }
+                        if let Some(wake) = &mut wake {
+                            desktop_gpui::platform::wake::clear(wake);
+                        }
                         let done = cx.update(|cx| {
                             let Ok((tray, update)) = main.update(cx, |view, _, cx| {
                                 view.native_tick(cx);
@@ -192,6 +221,12 @@ fn main() -> anyhow::Result<()> {
                                 cx,
                             );
                             events.poll(&mut handles, &tray, main, cx);
+                            // shortcut: Linux keeps 100 ms while a tray exists; wire glib to
+                            // wake() if idle CPU on Linux matters.
+                            animating = matches!(
+                                tray.icon,
+                                desktop_gpui::platform::tray::TrayIcon::Recording(_)
+                            ) || (cfg!(target_os = "linux") && handles.tray.is_some());
                             false
                         });
                         if done {
@@ -203,6 +238,7 @@ fn main() -> anyhow::Result<()> {
             }
             Err(error) => {
                 tracing::error!(%error, "native window could not open");
+                desktop_gpui::platform::terminate::drained();
                 cx.quit();
             }
         }

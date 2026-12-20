@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::meeting_speakers::{MeetingSpeakerEvidence, NamedVoice, VoiceKey, VoiceWord};
 use crate::{ChannelProfile, RenderTranscriptHuman, RenderedTranscriptSegment, SegmentWord};
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SpeakerContext {
     pub intervals: Vec<SpeakerContextInterval>,
     /// Platform evidence per capture of this session. Malformed entries are dropped on read.
@@ -15,7 +15,7 @@ pub struct SpeakerContext {
     pub meetings: Vec<MeetingSpeakerEvidence>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SpeakerContextInterval {
     pub start_ms: i64,
     pub end_ms: i64,
@@ -28,7 +28,7 @@ pub struct SpeakerContextInterval {
     pub participants: Vec<RenderTranscriptHuman>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeakerResolutionReason {
     PersonalMicrophone,
@@ -41,7 +41,7 @@ pub enum SpeakerResolutionReason {
     MeetingOneOnOne,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvisionalSpeakerLabel {
     pub name: String,
     pub human_id: Option<String>,
@@ -68,6 +68,25 @@ pub fn segment_options_for_assignments(
 }
 
 impl SpeakerContext {
+    /// A calendar meeting recorded without capture evidence (hosted transcripts) is still a call
+    /// with its invitees, so a one-on-one can name the guest.
+    pub fn calendar_call(participants: Vec<RenderTranscriptHuman>) -> Option<Self> {
+        (!participants.is_empty()).then(|| Self {
+            intervals: vec![SpeakerContextInterval {
+                start_ms: 0,
+                end_ms: i64::MAX,
+                active_call: false,
+                calendar_call: true,
+                mic_isolated: None,
+                shared_microphone: false,
+                title: String::new(),
+                self_names: Vec::new(),
+                participants,
+            }],
+            meetings: Vec::new(),
+        })
+    }
+
     /// A stored `speaker_context` value, keeping what is valid: malformed or empty intervals and
     /// malformed meeting evidence are dropped instead of failing the whole context.
     pub fn from_stored_value(value: &serde_json::Value) -> Self {

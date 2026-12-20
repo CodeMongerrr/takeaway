@@ -1,3 +1,6 @@
+//! The two-minute meeting reminder with demo data, as the app sends it.
+//! `NOTIFICATION_APPEARANCE=dark` shows Night, `NOTIFICATION_SECONDS` sets how long it stays up
+//! (default 100) and `NOTIFICATION_NO_LINK=1` shows the variant for an event with no safe link.
 mod common;
 
 use notification_macos::*;
@@ -21,56 +24,35 @@ fn main() {
             println!("collapsed_timeout: {}", id);
         });
 
-        let participants = vec![
-            Participant {
-                name: None,
-                email: "someone@example.com".to_string(),
-                status: ParticipantStatus::Accepted,
-            },
-            Participant {
-                name: Some("John Smith".to_string()),
-                email: "john@team.example.com".to_string(),
-                status: ParticipantStatus::Accepted,
-            },
-            Participant {
-                name: Some("Morgan Lee".to_string()),
-                email: "morganlee@team.example.com".to_string(),
-                status: ParticipantStatus::Maybe,
-            },
-            Participant {
-                name: Some("Tony Stark".to_string()),
-                email: "tony@team.example.com".to_string(),
-                status: ParticipantStatus::Declined,
-            },
-        ];
-
-        let event_details = EventDetails {
-            what: "Discovery call - Apple <> Takeaway".to_string(),
-            timezone: Some("America/Cupertino".to_string()),
-            location: Some("https://zoom.us/j/123456789".to_string()),
-        };
-
         let start_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64
-            + 70;
+            + 120;
+        let linked = std::env::var_os("NOTIFICATION_NO_LINK").is_none();
 
         let notification = Notification::builder()
-            .key("event:apple-discovery-call")
-            .title("Test Notification")
-            .message("")
+            .key("event-weekly-design-review")
+            .title("Weekly design review")
+            .message("10:00 – 10:30 AM")
             .source(NotificationSource::CalendarEvent {
-                event_id: "apple-discovery-call".to_string(),
+                event_id: "weekly-design-review".to_string(),
             })
-            .participants(participants)
-            .event_details(event_details)
-            .action_label("Open Takeaway")
+            .action_label(if linked {
+                "Join and record"
+            } else {
+                "Start recording"
+            })
+            .action(NotificationAction::JoinAndRecord)
             .start_time(start_time)
             .build();
 
         show(&notification);
-        std::thread::sleep(Duration::from_secs(100));
+        let seconds = std::env::var("NOTIFICATION_SECONDS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(100);
+        std::thread::sleep(Duration::from_secs(seconds));
         std::process::exit(0);
     });
 }

@@ -2,12 +2,13 @@
 name = "audio-interface"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+publish = false
 
 [features]
 default = ["rodio"]
-rodio = ["dep:dasp", "dep:rodio"]
+rodio = ["dep:rodio"]
 
 [dependencies]
-dasp = { workspace = true, optional = true }
 futures-util = { workspace = true }
 rodio = { workspace = true, optional = true }

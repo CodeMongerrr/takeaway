@@ -6,13 +6,13 @@ mod calendar_ops;
 mod calendar_sync_ops;
 mod calendar_types;
 mod capture_lifecycle_ops;
+mod capture_usage_ops;
 mod contact_ops;
 mod event_ops;
 mod event_types;
 mod folder_catalog_ops;
 mod managed_settings;
 mod meeting_notice_ops;
-mod pilot_usage_ops;
 mod session_audio_ops;
 mod session_content_ops;
 mod session_hold;
@@ -38,13 +38,13 @@ pub use calendar_ops::*;
 pub use calendar_sync_ops::*;
 pub use calendar_types::*;
 pub use capture_lifecycle_ops::*;
+pub use capture_usage_ops::*;
 pub use contact_ops::*;
 pub use event_ops::*;
 pub use event_types::*;
 pub use folder_catalog_ops::*;
 pub use managed_settings::*;
 pub use meeting_notice_ops::*;
-pub use pilot_usage_ops::*;
 pub use session_audio_ops::*;
 pub use session_content_ops::*;
 pub use session_hold::*;
@@ -79,6 +79,14 @@ pub const APP_MIGRATION_STEPS: &[takeaway_db_migrate::MigrationStep] = &[
     takeaway_db_migrate::MigrationStep {
         id: "20261206000100_default_templates",
         sql: include_str!("../migrations/20261206000100_default_templates.sql"),
+    },
+    takeaway_db_migrate::MigrationStep {
+        id: "20261212000000_recording_import_source",
+        sql: include_str!("../migrations/20261212000000_recording_import_source.sql"),
+    },
+    takeaway_db_migrate::MigrationStep {
+        id: "20261212000100_sentence_case_templates",
+        sql: include_str!("../migrations/20261212000100_sentence_case_templates.sql"),
     },
 ];
 

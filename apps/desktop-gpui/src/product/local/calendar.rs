@@ -14,6 +14,24 @@ use uuid::Uuid;
 use super::failure;
 use crate::product::services::Scope;
 
+/// How long a calendar request may wait to connect, or wait for its next bytes. Per read, not for
+/// the whole request, so a long page that keeps arriving is never cut off; a connection that goes
+/// quiet (dead after sleep, a captive portal) gives up and the next sync tries again, rather than
+/// holding every later sync behind it forever.
+const REQUEST_TIMEOUT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(500)
+} else {
+    std::time::Duration::from_secs(30)
+};
+
+fn calendar_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(REQUEST_TIMEOUT)
+        .read_timeout(REQUEST_TIMEOUT)
+        .build()
+        .unwrap_or_default()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalendarSyncIssue {
     SyncFailed,
@@ -48,7 +66,19 @@ impl ConnectionSyncIssues {
 pub struct CalendarService {
     page: Arc<Mutex<(Scope, usize)>>,
     sync_issues: Arc<Mutex<BTreeMap<String, ConnectionSyncIssues>>>,
+    /// The platform sign-in, which hands out Google and Outlook calendar tokens.
+    google: Option<Arc<crate::product::platform::Platform>>,
+    http: reqwest::Client,
 }
+
+/// The one Google connection: the calendars of the Google account linked to the sign-in.
+pub const GOOGLE_CONNECTION: &str = "google";
+/// The one Outlook connection, the same way.
+pub const OUTLOOK_CONNECTION: &str = "outlook";
+/// Outlook is dormant (owner 12-10, hidden 12-17); set true to bring it back.
+/// While false, Outlook reads as unavailable: no sidebar row, no onboarding button, no sync.
+/// A connection made earlier is left alone on the account and its cached events stay put.
+pub const OUTLOOK_CALENDAR: bool = false;
 
 impl CalendarService {
     pub fn connection_key(provider: CalendarProviderType, connection: &str) -> String {
@@ -282,6 +312,163 @@ impl CalendarService {
         Self {
             page: Arc::new(Mutex::new((Scope::default(), 0))),
             sync_issues: Arc::new(Mutex::new(BTreeMap::new())),
+            google: None,
+            http: calendar_http(),
+        }
+    }
+
+    pub fn with_google(mut self, platform: Arc<crate::product::platform::Platform>) -> Self {
+        self.google = Some(platform);
+        self
+    }
+
+    /// Whether a Google Calendar is connected to the signed-in account.
+    pub async fn google_calendar(&self) -> Result<crate::product::platform::GoogleCalendar> {
+        match &self.google {
+            Some(platform) => platform.google_calendar().await,
+            None => Ok(crate::product::platform::GoogleCalendar::SignIn),
+        }
+    }
+
+    /// Where to send the person to connect a Google Calendar.
+    pub fn google_connect_url(&self) -> Option<reqwest::Url> {
+        self.google
+            .as_ref()
+            .and_then(|platform| platform.google_connect_url().ok())
+    }
+
+    /// Whether an Outlook calendar is connected to the signed-in account.
+    pub async fn outlook_calendar(&self) -> Result<crate::product::platform::OutlookCalendar> {
+        if !OUTLOOK_CALENDAR {
+            return Ok(crate::product::platform::OutlookCalendar::Unavailable);
+        }
+        match &self.google {
+            Some(platform) => platform.outlook_calendar().await,
+            None => Ok(crate::product::platform::OutlookCalendar::SignIn),
+        }
+    }
+
+    /// Where to send the person to connect an Outlook calendar.
+    pub fn outlook_connect_url(&self) -> Option<reqwest::Url> {
+        self.google
+            .as_ref()
+            .and_then(|platform| platform.outlook_connect_url().ok())
+    }
+
+    /// Every page of a Microsoft Graph list, read with a fresh token, times in UTC.
+    async fn outlook_pages(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>> {
+        use crate::product::platform::OutlookCalendar;
+        let Some(platform) = &self.google else {
+            return Err(failure("Sign in to read your Outlook calendar."));
+        };
+        let OutlookCalendar::Token(token) = platform.outlook_calendar().await? else {
+            return Err(failure("Outlook calendar isn't connected."));
+        };
+        let mut address =
+            reqwest::Url::parse(&format!("{}{path}", takeaway_calendar::outlook::API))
+                .map_err(|_| failure("Invalid Outlook calendar address"))?;
+        address.query_pairs_mut().extend_pairs(query);
+        let mut pages = Vec::new();
+        loop {
+            if cancel.is_cancelled() {
+                return Err(ServiceError::Cancelled);
+            }
+            let response = self
+                .http
+                .get(address)
+                .bearer_auth(&token)
+                .header("Prefer", "outlook.timezone=\"UTC\"")
+                .send()
+                .await
+                .map_err(|_| failure("Takeaway couldn't reach Outlook."))?;
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                // Revoked: the next sync asks the platform, which then says it's gone.
+                platform.forget_outlook_calendar().await;
+                return Err(failure("Outlook calendar access ended. Connect it again."));
+            }
+            if !response.status().is_success() {
+                return Err(failure("Outlook calendar didn't answer. Try again soon."));
+            }
+            let page: Value = response
+                .json()
+                .await
+                .map_err(|_| failure("Outlook sent an answer Takeaway couldn't read."))?;
+            // The token only goes back to Graph itself, wherever the next link points.
+            let next = page["@odata.nextLink"]
+                .as_str()
+                .filter(|next| next.starts_with(takeaway_calendar::outlook::API))
+                .and_then(|next| reqwest::Url::parse(next).ok());
+            pages.push(page);
+            // shortcut: stops after 20 pages, far past a month of any calendar.
+            match next {
+                Some(next) if pages.len() < 20 => address = next,
+                _ => return Ok(pages),
+            }
+        }
+    }
+
+    /// Every page of a Google Calendar API list, read with a fresh token.
+    async fn google_pages(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>> {
+        use crate::product::platform::GoogleCalendar;
+        let Some(platform) = &self.google else {
+            return Err(failure("Sign in to read Google Calendar."));
+        };
+        let GoogleCalendar::Token(token) = platform.google_calendar().await? else {
+            return Err(failure("Google Calendar isn't connected."));
+        };
+        let url = format!("{}{path}", takeaway_calendar::google::API);
+        let mut pages = Vec::new();
+        let mut next: Option<String> = None;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(ServiceError::Cancelled);
+            }
+            let mut address = reqwest::Url::parse(&url)
+                .map_err(|_| failure("Invalid Google Calendar address"))?;
+            {
+                let mut pairs = address.query_pairs_mut();
+                for (key, value) in query {
+                    pairs.append_pair(key, value);
+                }
+                if let Some(next) = &next {
+                    pairs.append_pair("pageToken", next);
+                }
+            }
+            let response = self
+                .http
+                .get(address)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|_| failure("Takeaway couldn't reach Google Calendar."))?;
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                // Revoked: the next sync asks the platform, which then says it's gone.
+                platform.forget_google_calendar().await;
+                return Err(failure("Google Calendar access ended. Connect it again."));
+            }
+            if !response.status().is_success() {
+                return Err(failure("Google Calendar didn't answer. Try again soon."));
+            }
+            let page: Value = response
+                .json()
+                .await
+                .map_err(|_| failure("Google Calendar sent an answer Takeaway couldn't read."))?;
+            next = page["nextPageToken"].as_str().map(str::to_owned);
+            pages.push(page);
+            // shortcut: stops after 20 pages (50k events), far past a month of any calendar.
+            if next.is_none() || pages.len() >= 20 {
+                return Ok(pages);
+            }
         }
     }
 
@@ -348,9 +535,12 @@ impl CalendarService {
                         .and_then(|row| row["id"].as_str())
                         .map(str::to_owned)
                         .unwrap_or_else(|| Uuid::new_v4().to_string());
-                    let enabled = existing.first().is_some_and(|row| {
-                        row["deleted_at"].is_null() && row["enabled"].as_i64() == Some(1)
-                    });
+                    // A calendar seen before keeps its switch; a new primary calendar starts on,
+                    // so connecting Google needs no further setup.
+                    let enabled = match existing.first() {
+                        Some(row) => row["deleted_at"].is_null() && row["enabled"].as_i64() == Some(1),
+                        None => calendar.is_primary == Some(true),
+                    };
                     statements.push(DbStatement {
                         expected_rows_affected: None,
                         sql: "INSERT INTO calendars (id,tracking_id_calendar,name,enabled,provider,source,color,connection_id) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,source=excluded.source,color=excluded.color,enabled=excluded.enabled,connection_id=excluded.connection_id,deleted_at=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')".into(),
@@ -387,6 +577,47 @@ impl CalendarService {
             .await
     }
 
+    /// Google access ended (disconnected at the account page or revoked at Google): deletes
+    /// every cached Google event and its hidden flag, like `discover` does for a removed
+    /// calendar but for good. Notes made from those events keep their own copy, and calendar
+    /// rows stay so connecting again keeps each calendar's switch.
+    pub async fn forget_google(&self, runtime: &RuntimeHandle) -> Result<()> {
+        const GOOGLE: &str = "(provider='google' OR calendar_id IN (SELECT id FROM calendars WHERE provider='google'))";
+        let mut statements = Vec::new();
+        for (setting, key, column) in [
+            ("ignored_events", "$.tracking_id", "tracking_id_event"),
+            ("ignored_recurring_series", "$.id", "recurrence_series_id"),
+        ] {
+            // Never fails on a malformed list, so the events below always go.
+            let list = "json_each(CASE WHEN json_valid(app_settings.value_json) AND json_type(app_settings.value_json)='array' THEN app_settings.value_json ELSE '[]' END)";
+            let google_entry = format!(
+                "coalesce(CASE WHEN item.type='object' THEN json_extract(item.value,'{key}') END,'') IN (SELECT {column} FROM events WHERE {GOOGLE} AND {column}<>'')"
+            );
+            // shortcut: a list holding anything but objects (never written by the app) is left as is.
+            statements.push(DbStatement {
+                expected_rows_affected: None,
+                sql: format!("UPDATE app_settings SET value_json=(SELECT json_group_array(json(item.value)) FROM {list} AS item WHERE NOT {google_entry}),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id='{setting}' AND id NOT IN (SELECT id FROM managed_app_settings) AND NOT EXISTS(SELECT 1 FROM {list} AS item WHERE item.type<>'object') AND EXISTS(SELECT 1 FROM {list} AS item WHERE {google_entry})"),
+                params: vec![],
+            });
+        }
+        statements.push(DbStatement {
+            expected_rows_affected: None,
+            sql: format!("DELETE FROM events WHERE {GOOGLE}"),
+            params: vec![],
+        });
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute_transaction(statements)
+                    .await
+                    .map_err(failure)?;
+                Ok(())
+            })?
+            .receive()
+            .await
+    }
+
     pub async fn toggle(
         &self,
         runtime: &RuntimeHandle,
@@ -396,7 +627,7 @@ impl CalendarService {
         self.apply_selection(runtime, id, None, None, cancel).await
     }
 
-    /// Refetches the calendar's events in `range`, or a week back and a month ahead.
+    /// Refetches the calendar's events in `range`, or the default window.
     pub async fn refresh(
         &self,
         runtime: &RuntimeHandle,
@@ -440,10 +671,7 @@ impl CalendarService {
         let enabled = desired.unwrap_or(!previous);
         let provider = super::parse_provider(row["provider"].as_str().unwrap_or(""))?;
         let connection_id = row["connection_id"].as_str().unwrap_or("").to_owned();
-        let (from, to) = range.unwrap_or_else(|| {
-            let from = Utc::now() - chrono::Duration::days(7);
-            (from, from + chrono::Duration::days(37))
-        });
+        let (from, to) = range.unwrap_or_else(|| default_window(Utc::now()));
         let events = if enabled {
             self.events(
                 provider,
@@ -538,6 +766,22 @@ impl CalendarService {
         if cancel.is_cancelled() {
             return Err(ServiceError::Cancelled);
         }
+        if provider == CalendarProviderType::Google {
+            let pages = self
+                .google_pages("/users/me/calendarList", &[], &cancel)
+                .await?;
+            return Ok(pages
+                .iter()
+                .flat_map(takeaway_calendar::google::calendars_from_json)
+                .collect());
+        }
+        if provider == CalendarProviderType::Outlook {
+            let pages = self.outlook_pages("/me/calendars", &[], &cancel).await?;
+            return Ok(pages
+                .iter()
+                .flat_map(takeaway_calendar::outlook::calendars_from_json)
+                .collect());
+        }
         takeaway_calendar::list_calendars(provider).map_err(failure)
     }
 
@@ -549,6 +793,41 @@ impl CalendarService {
     ) -> Result<Vec<CalendarEvent>> {
         if cancel.is_cancelled() {
             return Err(ServiceError::Cancelled);
+        }
+        if provider == CalendarProviderType::Google {
+            let calendar = filter.calendar_tracking_id;
+            let path = format!(
+                "/calendars/{}/events",
+                url::form_urlencoded::byte_serialize(calendar.as_bytes()).collect::<String>()
+            );
+            let query = [
+                ("timeMin", filter.from.to_rfc3339()),
+                ("timeMax", filter.to.to_rfc3339()),
+                ("singleEvents", "true".to_owned()),
+                ("maxResults", "2500".to_owned()),
+            ];
+            let pages = self.google_pages(&path, &query, &cancel).await?;
+            return Ok(pages
+                .iter()
+                .flat_map(|page| takeaway_calendar::google::events_from_json(&calendar, page))
+                .collect());
+        }
+        if provider == CalendarProviderType::Outlook {
+            let calendar = filter.calendar_tracking_id;
+            let path = format!(
+                "/me/calendars/{}/calendarView",
+                url::form_urlencoded::byte_serialize(calendar.as_bytes()).collect::<String>()
+            );
+            let query = [
+                ("startDateTime", filter.from.to_rfc3339()),
+                ("endDateTime", filter.to.to_rfc3339()),
+                ("$top", "1000".to_owned()),
+            ];
+            let pages = self.outlook_pages(&path, &query, &cancel).await?;
+            return Ok(pages
+                .iter()
+                .flat_map(|page| takeaway_calendar::outlook::events_from_json(&calendar, page))
+                .collect());
         }
         takeaway_calendar::list_events(provider, filter).map_err(failure)
     }
@@ -609,9 +888,159 @@ ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded
     }))
 }
 
+/// A week back and about four months ahead, so Home and the next months never wait on the
+/// calendar view fetching the month it shows.
+fn default_window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+    (
+        now - chrono::Duration::days(7),
+        now + chrono::Duration::days(120),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O18: a calendar server that takes the connection and never answers ends within the
+    /// timeout, so the next sync can run.
+    #[tokio::test]
+    async fn a_calendar_request_that_stalls_ends_within_its_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // Accepts, reads nothing, answers nothing, and keeps the socket open.
+        let held = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                kept.push(socket);
+            }
+        });
+        let started = std::time::Instant::now();
+        let asked = tokio::time::timeout(
+            REQUEST_TIMEOUT * 10,
+            // The service's own client, the one both syncs use.
+            CalendarService::new()
+                .http
+                .get(format!(
+                    "http://{address}/calendar/v3/users/me/calendarList"
+                ))
+                .send(),
+        )
+        .await
+        .expect("the request ends by its own timeout, not the test's");
+        assert!(asked.is_err_and(|error| error.is_timeout()));
+        assert!(
+            started.elapsed() < REQUEST_TIMEOUT * 4,
+            "{:?}",
+            started.elapsed()
+        );
+        held.abort();
+    }
+
+    /// Settings › Calendar lists exactly these providers, and Outlook isn't one.
+    #[test]
+    fn settings_calendar_offers_no_outlook() {
+        assert!(!takeaway_calendar::available_providers().contains(&CalendarProviderType::Outlook));
+    }
+
+    /// While the flag is off, Outlook reads as unavailable, so it is neither offered nor synced.
+    #[tokio::test]
+    async fn outlook_reads_unavailable_only_while_dormant() {
+        let outlook = CalendarService::new().outlook_calendar().await.unwrap();
+        assert_eq!(
+            outlook == crate::product::platform::OutlookCalendar::Unavailable,
+            !OUTLOOK_CALENDAR
+        );
+    }
+
+    /// Synced on 14 Dec, the old month-ahead window left January empty after the 13th.
+    #[test]
+    fn default_window_reaches_four_months_ahead() {
+        let now = Utc::now();
+        let (from, to) = default_window(now);
+        assert_eq!(now - from, chrono::Duration::days(7));
+        assert!(to - now >= chrono::Duration::days(119));
+    }
+
+    #[tokio::test]
+    async fn forgetting_google_deletes_its_events_and_hidden_flags_but_keeps_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: root.path().join("test.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let seed = [
+            "INSERT INTO calendars (id,provider,enabled) VALUES ('g','google',1),('a','apple',1)",
+            "INSERT INTO events (id,calendar_id,provider,tracking_id_event,recurrence_series_id,title,deleted_at) VALUES
+                ('g1','g','google','gt1','gs','Google planning',NULL),
+                ('g2','g','google','gt2','','Old Google event','2026-09-01T00:00:00Z'),
+                ('a1','a','apple','at1','as','Apple standup',NULL)",
+            r#"INSERT INTO app_settings (id,value_json) VALUES
+                ('ignored_events','[{"tracking_id":"gt1","last_seen":"x"},{"tracking_id":"at1","last_seen":"x"},{"last_seen":"x"}]'),
+                ('ignored_recurring_series','[{"id":"gs","last_seen":"x"},"legacy"]')"#,
+            "INSERT INTO sessions (id,title,event_id) VALUES ('note','Google planning','g1')",
+        ];
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute_transaction(
+                        seed.into_iter()
+                            .map(|sql| DbStatement {
+                                expected_rows_affected: None,
+                                sql: sql.into(),
+                                params: vec![],
+                            })
+                            .collect(),
+                    )
+                    .await
+                    .map_err(failure)
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        CalendarService::new()
+            .forget_google(&runtime)
+            .await
+            .unwrap();
+        let read = |sql: &'static str| {
+            let reply = runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(sql.into(), vec![])
+                        .await
+                        .map_err(failure)
+                })
+                .unwrap();
+            async move { reply.receive().await.unwrap() }
+        };
+        let events = read("SELECT id FROM events ORDER BY id").await;
+        assert_eq!(events, vec![json!({"id":"a1"})]);
+        let settings =
+            read("SELECT value_json FROM app_settings WHERE id LIKE 'ignored_%' ORDER BY id").await;
+        let lists: Vec<Value> = settings
+            .iter()
+            .map(|row| serde_json::from_str(row["value_json"].as_str().unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            lists,
+            vec![
+                json!([{"tracking_id":"at1","last_seen":"x"},{"last_seen":"x"}]),
+                json!([{"id":"gs","last_seen":"x"},"legacy"]),
+            ]
+        );
+        assert_eq!(
+            read("SELECT id FROM sessions WHERE deleted_at IS NULL").await,
+            vec![json!({"id":"note"})]
+        );
+        assert_eq!(
+            read("SELECT count(*) AS n FROM calendars").await,
+            vec![json!({"n":2})]
+        );
+        runtime.shutdown().await.unwrap();
+    }
 
     #[tokio::test]
     async fn event_aliases_preserve_ignore_state_and_unrecognized_fields() {

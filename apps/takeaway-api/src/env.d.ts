@@ -12,11 +12,27 @@ declare namespace Cloudflare {
     /** The platform's public signing keys, as JWKS JSON. */
     PLATFORM_JWKS: string;
     AUDIENCE: string;
-    DEEPGRAM_API_KEY: string;
-    ANTHROPIC_API_KEY: string;
+    /** The key for Soniox, which transcribes finished recordings. */
+    SONIOX_API_KEY: string;
+    /** What Soniox's job callback must carry; without it, background jobs settle by poll and sweep. */
+    SONIOX_WEBHOOK_SECRET?: string;
+    /** A Soniox file model other than the default. */
+    SONIOX_MODEL?: string;
+    LLM_API_KEY: string;
+    /** Where Anthropic Messages API requests go. Defaults to Anthropic itself. */
+    LLM_BASE_URL?: string;
     /** The model behind hosted summaries and chat. */
     LLM_MODEL: string;
     USERS: DurableObjectNamespace<import("./index").UserState>;
+    /** Per-user request caps from wrangler.jsonc. A copy without them runs uncapped. */
+    STT_LIMITER?: RateLimit;
+    LLM_LIMITER?: RateLimit;
+    POLL_LIMITER?: RateLimit;
+    REPORT_LIMITER?: RateLimit;
+    /** Report a problem, kept 30 days. A copy without it answers /report with 404. */
+    REPORTS?: R2Bucket;
+    /** "1": every AI request asks for zero data retention, as Platform does (owner 12-17). */
+    ZERO_RETENTION?: string;
   }
 }
 interface Env extends Cloudflare.Env {}

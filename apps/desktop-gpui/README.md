@@ -1,6 +1,6 @@
 # Takeaway for Mac
 
-This is the Mac app. It is written in Rust on GPUI. It records a meeting, shows the live transcript and keeps the notes, the clean copy and the summary.
+This is the Mac app. It is written in Rust on GPUI. It records a meeting, transcribes it when the meeting ends and keeps your notes, the clean copy and the clean notes.
 
 The app is its own Cargo workspace, with the `desktop-gpui` package and the `runtime/` crate, its own `Cargo.lock` and its own `rust-toolchain.toml`. Run every `cargo` command below from this folder.
 
@@ -25,7 +25,7 @@ A build from source is a sandbox run. It keeps everything in one profile folder 
 cargo run --locked -- --profile /absolute/path/to/profile
 ```
 
-A packaged build is a channel run. The channel is compiled in from `TAKEAWAY_CHANNEL` and is one of `stable`, `nightly`, `staging` or `dev`. A channel run keeps its data in that channel's own folders, which `crates/desktop-identity` names. `--profile` still selects a sandbox, even in a channel build. A `stable` or `nightly` build must be a release build and a `dev` build must be a debug build, or the app refuses to start. `src/launch.rs` holds these rules.
+A packaged build is a channel run. The channel is compiled in from `TAKEAWAY_CHANNEL` and is one of `stable`, `nightly`, `staging` or `dev`. A channel run keeps its data in that channel's own folders, which `crates/desktop-identity` names. `--profile` still selects a sandbox, even in a channel build. A `stable` or `nightly` build must be a release build and a `dev` build must be a debug build, or the app refuses to start. `src/launch.rs` holds these rules. A `staging` or `stable` build with hosted sign-in opens only once someone signs in, whatever AI they use. Other builds run without an account.
 
 ## Environment variables
 
@@ -45,10 +45,10 @@ Read when the app runs.
 
 | Variable | What it does |
 | --- | --- |
-| `TAKEAWAY_ISSUER_URL`, `TAKEAWAY_API_URL`, `TAKEAWAY_AUDIENCE` | The same three values. A value set at run time wins over the built-in one |
+| `TAKEAWAY_ISSUER_URL`, `TAKEAWAY_API_URL`, `TAKEAWAY_AUDIENCE` | The same three values. A value set at run time wins over the built-in one, except in staging and stable builds, which use only the built-in values |
 | `TAKEAWAY_NATIVE_RESOURCES` | One folder to read icons, notification icons and the bundled CLI from |
 | `TAKEAWAY_MEETING_CAPTURE_HELPER` | The path of a `takeaway-meeting-capture` executable to record with |
-| `TAKEAWAY_NATIVE_UPDATE_URL` | An update feed address to check |
+| `TAKEAWAY_NATIVE_UPDATE_URL` | An update feed address to check, for release rehearsals. Updates must still carry the build's signature |
 | `TAKEAWAY_DISABLE_SENTRY` | Turns crash reporting off when set |
 
 Usage data and crash reports are off until the person turns them on in the app.
@@ -124,9 +124,11 @@ To sign, drop `--no-sign` and set these.
 | --- | --- |
 | `APPLE_SIGNING_IDENTITY` | The identity `codesign` signs with. `-` signs ad hoc |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarize the app when all three are set |
-| `UPDATER_SIGNING_PRIVATE_KEY` | Signs the update archive, through `crates/updater-core` |
+| `UPDATER_SIGNING_PRIVATE_KEY` | Signs the update archive, through `crates/updater-core`. Without it, `bundle` reads the login Keychain item `takeaway-updater-signing` whose account is the channel |
 
-Pass `--team-id` to `verify` to require that Developer ID team. The channel configs name no update feed, so a build from them does not update itself.
+Pass `--team-id` to `verify` to require that Developer ID team.
+
+Staging builds update themselves. They read `https://takeaway-staging.theconveniencestore.ai/latest.json`, and only an archive signed with the key whose public half is in `packaging/config/desktop.conf.staging.json` installs. A signed staging bundle also writes `bundle/update/`, which holds `latest.json` and `Takeaway-Staging.app.tar.gz`. Upload both beside the DMG, and raise `--version` for every build you publish. Stable Mac builds update the same way from `https://takeaway-downloads.theconveniencestore.ai/latest.json`, with the production key whose public half is in `packaging/config/desktop.conf.stable-macos.json`. A signed stable bundle writes `latest.json` and `Takeaway.app.tar.gz`, which `packaging/publish-production.sh` uploads. Nightly builds, and stable builds for Windows and Linux, do not update themselves.
 
 The packaging tests run without a build.
 
@@ -141,7 +143,7 @@ python3 -m unittest discover -s packaging -p 'test_*.py'
 | `src/main.rs`, `src/launch.rs` | Start-up, launch arguments, sandbox or channel |
 | `src/application/`, `src/workspace/` | The window, navigation, the note list and the note view |
 | `src/editor/` | The note editor |
-| `src/meeting/` | Recording, the live transcript and the recorder |
+| `src/meeting/` | Recording, transcription after the meeting and the recording bar |
 | `src/chat/` | Chat about a meeting |
 | `src/dictation/` | Dictation |
 | `src/product/` | Settings, onboarding, on-device models, providers and account |

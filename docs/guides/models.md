@@ -25,28 +25,31 @@ On-device transcription keeps audio on your Mac. Soniqo requires Apple Silicon. 
 
 Select **Delete** on the same row to remove a model.
 
-For summaries on your Mac, choose Apple Intelligence, Ollama or LM Studio in **Intelligence**. None of them needs a key. On-device models can take a few minutes to warm up before summary text appears.
+For summaries on your Mac, choose Apple Intelligence, Ollama or LM Studio in **Intelligence**. Apple Intelligence needs macOS 26 on a Mac that supports it, with Apple Intelligence turned on in System Settings. Ollama and LM Studio need their own app running on your Mac with a model loaded. None of them needs a key. On-device models can take a few minutes to warm up before summary text appears.
 
 ## Add a provider key
 
 1. Open **Settings** and choose **Transcription** or **Intelligence**.
-2. Under **Configure providers**, find the provider and select its card.
-3. Fill in **API key**. Most cards also show a **Base URL**.
-4. Press Return to save. The key is kept in the system keyring.
-5. Under **Model being used**, pick the provider, then pick a model.
+2. If Takeaway is in use, select **Use your own key**.
+3. Under **Configure providers**, find the provider and select its card.
+4. Fill in **API key**. Most cards also show a **Base URL**.
+5. Press Return to save. The key is kept in your Mac's Keychain.
+6. Under **Model being used**, pick the provider, then pick a model.
 
 ## Providers in the list
 
-In **Transcription**, **Configure providers** lists Deepgram, AssemblyAI, OpenAI, OpenRouter, Alibaba Cloud Model Studio, Z.AI, SiliconFlow, Google Gemini, Google Cloud Speech-to-Text, Amazon Transcribe, Azure AI Speech, ElevenLabs, Soniox, Meta Muse, Speechmatics, Groq, Mistral, Rev AI, Gladia, Cartesia, Cloudflare Workers AI, Together AI, xAI, Smallest AI, Wispr Flow, Inworld, Gradium, Modulate, Alebex, NVIDIA Speech NIM, Amazon Bedrock, Nari Labs, pyannoteAI, Cohere, AquaVoice and Custom.
+In **Transcription**, **Configure providers** lists Deepgram, AssemblyAI, OpenAI, OpenRouter, Z.AI, SiliconFlow, Google Gemini, Google Cloud Speech-to-Text, Amazon Transcribe, Azure AI Speech, ElevenLabs, Soniox, Meta Muse, Speechmatics, Groq, Mistral, Rev AI, Gladia, Cartesia, Cloudflare Workers AI, Together AI, xAI, Smallest AI, Amazon Bedrock, pyannoteAI, Cohere and Custom.
 
 In **Intelligence**, it lists OpenAI, Anthropic, Google Gemini, OpenRouter, Venice, Moonshot AI, Z.AI, DeepSeek, Alibaba Cloud Model Studio, SiliconFlow, Amazon Bedrock, Azure OpenAI, Google Vertex AI, Azure AI Foundry, Groq, Ollama, xAI, Mistral, Meta Muse, Together AI, Cohere, Fireworks AI, Cloudflare Workers AI, Cerebras, LM Studio, Unsloth and Custom.
 
-## Signing in is optional
+## Use Takeaway's own models
 
-Takeaway is also a provider under **Model being used** on both pages. Sign in to use it for cloud transcription and AI models. In **Intelligence**, the Takeaway provider also needs a plan. With this provider, your audio and transcripts go to our servers and to the speech and AI providers we use.
+The Takeaway app you download needs a free Takeaway account, even if you only use your own key or an on-device model. Your own key or an on-device model works without a paid plan. A build made from source needs no account. Once you've signed in, Takeaway keeps working offline.
+
+Takeaway is also a provider under **Model being used** on both pages. Your 14-day free trial or a plan covers Takeaway's transcription and AI. In **Intelligence**, Auto picks the model for you, or you can choose one from the list. See [Account and plans](account.md). With this provider, your audio and transcripts go to our servers and to the speech and AI providers we use.
 
 1. Open **Settings** and choose **Account**.
 2. Select **Get started**. Your browser opens.
 3. Sign in, then press Allow to come back to Takeaway.
 
-After **Sign out**, you need to sign in again to use cloud transcription and AI models. See [Privacy](privacy.md).
+After **Sign out**, Takeaway shows the sign-in screen until you sign in again. See [Privacy](privacy.md).

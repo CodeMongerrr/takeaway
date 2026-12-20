@@ -2,12 +2,16 @@
 name = "desktop-gpui"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 
 # Upstream GPUI needs a newer toolchain than the repository workspace, so the native app
 # keeps its own workspace and lockfile. Shared crates are path dependencies.
 [workspace]
 members = [".", "runtime"]
+
+[workspace.package]
+license = "AGPL-3.0-only"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -16,13 +20,11 @@ block2 = "0.6"
 chrono = "0.4"
 chrono-tz = "0.10"
 dirs = "6.0.0"
-futures-util = "0.3.31"
 hound = "3.5.1"
 image = { version = "0.25.10", default-features = false, features = ["webp"] }
 keyring = "4.1.4"
 objc2 = "0.6"
 objc2-av-foundation = "0.3.2"
-posthog-rs = "0.5"
 ractor = "0.15.10"
 regex = "1.12"
 reqwest = "0.13"
@@ -31,13 +33,11 @@ sentry = "=0.42.0"
 serde = "1"
 serde_json = "1"
 sha2 = "0.11"
-specta = "2.0.0-rc.22"
 speech-client = { path = "../../crates/speech-client", package = "speech-client" }
 speech-interface = { path = "../../crates/speech-interface", package = "speech-interface" }
 sqlx = { version = "=0.9.0-alpha.1", default-features = false }
 swift-rs = "1.0.9"
 sys-locale = "0.3.2"
-sysinfo = "0.38"
 takeaway-agent-access = { path = "../../crates/agent-access", package = "agent-access" }
 takeaway-analytics = { path = "../../crates/analytics", package = "analytics" }
 takeaway-apple-calendar = { path = "../../crates/apple-calendar", package = "apple-calendar" }
@@ -52,7 +52,10 @@ takeaway-db-app = { path = "../../crates/db-app", package = "db-app" }
 takeaway-db-core = { path = "../../crates/db-core", package = "db-core" }
 takeaway-db-execute = { path = "../../crates/db-execute", package = "db-execute" }
 takeaway-db-reactive = { path = "../../crates/db-reactive", package = "db-reactive" }
+takeaway-asset-download = { path = "../../crates/asset-download", package = "asset-download" }
 takeaway-desktop-identity = { path = "../../crates/desktop-identity", package = "desktop-identity" }
+takeaway-embedding = { path = "../../crates/embedding", package = "embedding" }
+takeaway-pyannote-local = { path = "../../crates/pyannote-local", package = "pyannote-local" }
 takeaway-detect = { path = "../../crates/detect", package = "detect" }
 takeaway-dictation-ui-macos = { path = "../../crates/dictation-ui-macos", package = "dictation-ui-macos" }
 takeaway-export-core = { path = "../../crates/export-core", package = "export-core" }
@@ -63,11 +66,8 @@ takeaway-http = { path = "../../crates/http", package = "takeaway-http-utils" }
 takeaway-language = { path = "../../crates/language", package = "language" }
 takeaway-listener-core = { path = "../../crates/listener-core", package = "listener-core" }
 takeaway-listener2-core = { path = "../../crates/listener2-core", package = "listener2-core" }
-takeaway-local-llm-core = { path = "../../crates/local-llm-core", package = "local-llm-core" }
 takeaway-local-model = { path = "../../crates/local-model", package = "local-model" }
-takeaway-local-stt-core = { path = "../../crates/local-stt-core", package = "local-stt-core" }
 takeaway-meeting-import = { path = "../../crates/meeting-import", package = "meeting-import" }
-takeaway-model-downloader = { path = "../../crates/model-downloader", package = "model-downloader" }
 takeaway-notification-interface = { path = "../../crates/notification-interface", package = "notification-interface" }
 takeaway-search-core = { path = "../../crates/search-core", package = "search-core" }
 takeaway-shortcut-macos = { path = "../../crates/shortcut-macos", package = "shortcut-macos" }
@@ -94,6 +94,61 @@ wiremock = "0.6"
 opt-level = 1
 debug = false
 
+# Measured 12-16 on an M-series Mac (6 jobs, busy machine), binary before bundling:
+#   no LTO, unstripped (installed staging)   232 MB
+#   thin LTO, stripped                       205.3 MB, 1974 s, rustc peak RSS 5.2 GB
+#   fat LTO, stripped                        187.6 MB, 1689 s, rustc peak RSS 8.1 GB
+# Fat is smaller, but its 8.1 GB peak is over a standard macOS runner's 7 GB, so release CI
+# would swap or fail. Line tables plus packed split debuginfo give a dSYM that release
+# scripts archive (packaging/archive-dsym.sh), so stripped crash reports still symbolicate.
+[profile.release]
+lto = "thin"
+# One unit: LLVM sees each crate whole, so it inlines and drops more. Peak rustc RSS is checked
+# against the 7 GB runner.
+codegen-units = 1
+debug = "line-tables-only"
+split-debuginfo = "packed"
+strip = "symbols"
+
+# PDF export, plugins, image decoding and prompt templates run rarely and never on a hot path:
+# optimise them for size.
+# `image` itself stays at full speed: frame signatures got 65% slower and JPEG encode 13% at "s".
+[profile.release.package.typst-library]
+opt-level = "s"
+[profile.release.package.typst-layout]
+opt-level = "s"
+[profile.release.package.typst-pdf]
+opt-level = "s"
+[profile.release.package.wasmi]
+opt-level = "s"
+[profile.release.package.hayro]
+opt-level = "s"
+[profile.release.package.hayro-interpret]
+opt-level = "s"
+[profile.release.package.hayro-syntax]
+opt-level = "s"
+[profile.release.package.hayro-font]
+opt-level = "s"
+[profile.release.package.hayro-svg]
+opt-level = "s"
+[profile.release.package.hayro-write]
+opt-level = "s"
+[profile.release.package.hayagriva]
+opt-level = "s"
+[profile.release.package.citationberg]
+opt-level = "s"
+[profile.release.package.krilla]
+opt-level = "s"
+# 0.45.1 only: typst and krilla. gpui draws every icon through 0.46, which stays at full speed.
+[profile.release.package."usvg@0.45.1"]
+opt-level = "s"
+[profile.release.package.exr]
+opt-level = "s"
+[profile.release.package.tiff]
+opt-level = "s"
+[profile.release.package.minijinja]
+opt-level = "s"
+
 [dependencies]
 anyhow = { workspace = true }
 arboard = { version = "=3.6.1", features = ["wayland-data-control"] }
@@ -105,7 +160,6 @@ desktop-runtime = { path = "runtime" }
 dirs = { workspace = true }
 flate2 = "=1.1.9"
 futures = "0.3"
-futures-util = { workspace = true }
 global-hotkey = "=0.8.0"
 # crates.io 0.2.2 predates upstream's AccessKit integration and platform split; pin the
 # official source instead. Bump every revision together with rust-toolchain.toml.
@@ -143,7 +197,10 @@ takeaway-calendar = { workspace = true }
 takeaway-calendar-interface = { workspace = true }
 takeaway-db-app = { workspace = true }
 takeaway-db-execute = { workspace = true }
+takeaway-asset-download = { workspace = true }
 takeaway-desktop-identity = { workspace = true }
+takeaway-embedding = { workspace = true }
+takeaway-pyannote-local = { workspace = true }
 takeaway-detect = { workspace = true, features = ["list", "mic", "screen", "sleep"] }
 takeaway-export-core = { workspace = true }
 takeaway-fs-sync-core = { workspace = true }
@@ -153,13 +210,9 @@ takeaway-http = { workspace = true }
 takeaway-language = { workspace = true }
 takeaway-listener-core = { workspace = true }
 takeaway-listener2-core = { workspace = true }
-takeaway-local-llm-core = { workspace = true }
 takeaway-local-model = { workspace = true }
-takeaway-local-stt-core = { workspace = true }
 takeaway-meeting-import = { workspace = true }
-takeaway-model-downloader = { workspace = true }
 takeaway-notification-interface = { workspace = true }
-takeaway-search-core = { workspace = true }
 takeaway-storage = { workspace = true }
 takeaway-template-app = { workspace = true }
 takeaway-tiptap = { workspace = true }
@@ -169,6 +222,7 @@ takeaway-transcript = { workspace = true }
 takeaway-transcription-core = { workspace = true }
 takeaway-user-error = { workspace = true }
 tar = "=0.4.46"
+zstd = { version = "=0.13.3", default-features = false }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
 tokio-util = { workspace = true }
@@ -189,6 +243,7 @@ harness = false
 flate2 = "=1.1.9"
 
 [dev-dependencies]
+takeaway-db-core = { workspace = true }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "053d91cb14b5fd138f221ec02bd76efb15e7b2af", features = ["test-support"] }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "053d91cb14b5fd138f221ec02bd76efb15e7b2af", features = ["font-kit", "test-support"] }
 # The accessibility tests' windowless platform implements GPUI's window-handle traits.
@@ -210,11 +265,12 @@ libloading = "0.8.9"
 takeaway-notification-linux = { path = "../../crates/notification-linux", package = "notification-linux" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+takeaway-listener2-core = { workspace = true, features = ["coreml"] }
+security-framework = "3.7"
 block2 = { workspace = true }
 objc2 = { workspace = true }
 objc2-av-foundation = { workspace = true }
 takeaway-apple-calendar = { workspace = true }
-takeaway-apple-todo = { path = "../../crates/apple-todo", package = "apple-todo" }
 takeaway-bundle = { workspace = true }
 takeaway-dictation-ui-macos = { workspace = true }
 takeaway-shortcut-macos = { workspace = true }

@@ -41,9 +41,34 @@ pub const AUDIO_EXTENSIONS: [&str; 9] = [
 const TRANSCRIPT_EXTENSIONS: [&str; 2] = ["vtt", "srt"];
 const EMPTY_TRANSCRIPT: &str = "No speech was detected in the audio.";
 const INCOMPLETE_TRANSCRIPT: &str = "The new transcription returned much less text. Your saved transcript and recording were kept. Try transcribing again.";
-const NO_PROVIDER: &str =
-    "STT connection is not available. Please configure your speech-to-text provider.";
+const NO_PROVIDER: &str = "Transcription isn't set up yet. Choose a service in Settings.";
+/// Ends the line shown when a provider refused its key; such errors offer transcription settings.
+const KEY_REJECTED: &str = "didn't accept your API key.";
 const MISSING_RECORDING: &str = "Recording not found. It may have been deleted.";
+
+/// What Retranscribe sends.
+#[derive(Debug, PartialEq, Eq)]
+enum Source {
+    /// The whole recording, as a new, billed transcript.
+    Audio,
+    /// Only its chunks are left: sent as recovery sends them; billed when the person asked past
+    /// the free re-run limit, otherwise a retry that reuses what came back.
+    Chunks {
+        billed: bool,
+    },
+    Missing,
+}
+
+/// `paid`: the note gave up on the free re-run limit, so it has left the waiting notes but its
+/// chunks are still there (an interrupted capture, which is what reaches the limit).
+fn source(audio: bool, paid: bool, waiting: bool) -> Source {
+    match (audio, paid, waiting) {
+        (true, _, _) => Source::Audio,
+        (false, true, _) => Source::Chunks { billed: true },
+        (false, false, true) => Source::Chunks { billed: false },
+        (false, false, false) => Source::Missing,
+    }
+}
 const SYNTHETIC_TEXT_WORD_SECONDS: f64 = 0.4;
 /// The mixed-capture channel profile, the channel of imported subtitle cues.
 const MIXED_CAPTURE: f64 = 2.;
@@ -146,44 +171,19 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
               -> BoxFuture<'static, Result<Transcription>> {
             let services = services.clone();
             Box::pin(async move {
-                let request = crate::dictation::transcribe::Request {
-                    preferences: config::preferences(&services.runtime).await?,
-                };
-                let target = crate::dictation::transcribe::target(&services, &request).await?;
-                if let Some(replaced) = &target.replaced {
-                    warn(replaced.clone());
-                }
-                let (_, participants, mut keywords) =
-                    services.session_hints(session.clone()).await?;
-                keywords.extend(request.keywords());
-                normalize_keywords(&mut keywords);
-                let speakers = participants.iter().collect::<HashSet<_>>().len() as u32;
-                let provider = target.provider.to_string();
-                let model = target.model.clone();
-                let params = BatchParams {
-                    session_id: session.0.to_string(),
-                    provider: target.provider,
-                    file_path: path
-                        .to_str()
-                        .ok_or_else(|| failure("Audio path is not valid UTF-8."))?
-                        .into(),
-                    model: Some(target.model),
-                    base_url: target.base_url,
-                    api_key: target.api_key,
-                    languages: request.languages(),
-                    keywords,
-                    num_speakers: (speakers > 1).then_some(speakers),
-                    min_speakers: None,
-                    max_speakers: None,
-                    known_speakers: Vec::new(),
-                };
+                let (params, provider, model) =
+                    upload_params(&services, &session, &path, &warn).await?;
                 let batch = Arc::new(Batch {
                     cancellation: cancellation.clone(),
                     progress,
                 });
+                // Each hosted segment asks for its own token, as the first one only lives minutes.
+                let fresh = super::hosted::fresh_tokens(services.clone());
+                let run =
+                    takeaway_listener2_core::FRESH_TOKEN.scope(fresh, run_batch(batch, params));
                 let output = tokio::select! {
                     _ = cancellation.cancelled() => return Err(ServiceError::Cancelled),
-                    result = run_batch(batch, params) => result.map_err(failure)?,
+                    result = run => result.map_err(super::hosted::transcription_failure)?,
                 };
                 Ok(Transcription {
                     response: output.response,
@@ -193,6 +193,48 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
             })
         },
     )
+}
+
+/// What one upload or Re-transcribe sends. A note that recorded a pause or a sleep asks hosted
+/// transcription to leave that silence out.
+pub(super) async fn upload_params(
+    services: &ProviderServices,
+    session: &SessionId,
+    path: &Path,
+    warn: &Warn,
+) -> Result<(BatchParams, String, String)> {
+    let request = crate::dictation::transcribe::Request {
+        preferences: config::preferences(&services.runtime).await?,
+    };
+    let target = crate::dictation::transcribe::target(services, &request).await?;
+    if let Some(replaced) = &target.replaced {
+        warn(replaced.clone());
+    }
+    let (_, participants, mut keywords) = services.session_hints(session.clone()).await?;
+    keywords.extend(request.keywords());
+    normalize_keywords(&mut keywords);
+    let speakers = participants.iter().collect::<HashSet<_>>().len() as u32;
+    let provider = target.provider.to_string();
+    let model = target.model.clone();
+    let params = BatchParams {
+        session_id: session.0.to_string(),
+        provider: target.provider,
+        file_path: path
+            .to_str()
+            .ok_or_else(|| failure("Audio path is not valid UTF-8."))?
+            .into(),
+        model: Some(target.model),
+        base_url: target.base_url,
+        api_key: target.api_key,
+        languages: request.languages(),
+        keywords,
+        num_speakers: (speakers > 1).then_some(speakers),
+        min_speakers: None,
+        max_speakers: None,
+        known_speakers: Vec::new(),
+        trim_pauses: services.has_recording_gaps(session.clone()).await,
+    };
+    Ok((params, provider, model))
 }
 
 struct Batch {
@@ -618,7 +660,10 @@ pub async fn transcribe(
         return Err(ServiceError::Cancelled);
     }
     let provider_for_event = output.provider.clone();
-    let (words, hints) = stored_words(&output.response, &output.provider);
+    let (mut words, mut hints) = stored_words(&output.response, &output.provider);
+    if output.response.results.channels.len() == 1 {
+        mark_shared_track(&mut words, &mut hints);
+    }
     if words.is_empty() {
         crate::telemetry::track(
             "transcription_failed",
@@ -804,6 +849,46 @@ fn timing_source(response: &Response, channel: usize) -> Option<String> {
             )
         })
         .map(Into::into)
+}
+
+/// One audio track with more than one voice is a shared room or an imported file, not your
+/// microphone alone: move it to the mixed channel so each diarized speaker keeps a label
+/// instead of everyone reading as "You".
+fn mark_shared_track(words: &mut [StoredTranscriptWord], hints: &mut [StoredSpeakerHint]) {
+    let speaker = |hint: &StoredSpeakerHint| {
+        let value = match &hint.value {
+            Value::String(text) => serde_json::from_str::<Value>(text).ok()?,
+            value => value.clone(),
+        };
+        (hint.hint_type == "provider_speaker_index")
+            .then(|| value.get("speaker_index").and_then(Value::as_i64))
+            .flatten()
+    };
+    let speakers: std::collections::BTreeSet<i64> = hints.iter().filter_map(speaker).collect();
+    // Words already split into mic (0) and system audio (1) are not one mixed track.
+    if speakers.len() < 2 || words.iter().any(|word| word.channel == Some(1.0)) {
+        return;
+    }
+    for word in words.iter_mut() {
+        if word.channel.unwrap_or(0.0) == 0.0 {
+            word.channel = Some(2.0);
+        }
+    }
+    for hint in hints.iter_mut().filter(|hint| speaker(hint).is_some()) {
+        let as_text = hint.value.is_string();
+        let mut value = match &hint.value {
+            Value::String(text) => serde_json::from_str::<Value>(text).unwrap_or_default(),
+            value => value.clone(),
+        };
+        if value.get("channel").and_then(Value::as_i64) == Some(0) {
+            value["channel"] = json!(2);
+        }
+        hint.value = if as_text {
+            Value::String(value.to_string())
+        } else {
+            value
+        };
+    }
 }
 
 /// Transforms a batch response: each channel's first alternative, provider words spaced as in the
@@ -1135,6 +1220,9 @@ pub struct Uploads {
     /// Summaries to generate after a transcript landed, by whether only an empty summary is
     /// replaced.
     summaries: HashMap<SessionId, bool>,
+    /// Recordings sleep ended: their clean notes are written once a transcript lands, when
+    /// capture ends or when a later retry transcribes what was waiting.
+    auto_notes: HashSet<SessionId>,
     next_run: u64,
 }
 
@@ -1201,6 +1289,28 @@ impl Uploads {
         self.summaries.remove(session)
     }
 
+    pub fn mark_auto_notes(&mut self, session: SessionId) {
+        self.auto_notes.insert(session);
+    }
+
+    /// A new recording run is the user's own; it never inherits an earlier sleep's mark.
+    pub fn forget_auto_notes(&mut self, session: &SessionId) {
+        self.auto_notes.remove(session);
+    }
+
+    pub fn wants_auto_notes(&self, session: &SessionId) -> bool {
+        self.auto_notes.contains(session)
+    }
+
+    /// A waiting transcription succeeded: a marked session's summary request is queued once.
+    pub fn retried(&mut self, session: &SessionId, cx: &mut Context<Self>) -> bool {
+        let marked = self.auto_notes.remove(session);
+        if marked {
+            self.transcribed(session.clone(), true, cx);
+        }
+        marked
+    }
+
     /// Requests automatic summary generation once live capture has persisted its transcript.
     pub fn capture_transcribed(&mut self, session: SessionId, cx: &mut Context<Self>) {
         self.transcribed(session, true, cx);
@@ -1253,12 +1363,12 @@ impl Uploads {
         cx: &mut Context<Self>,
     ) {
         let (label, extensions, prompt) = if audio {
-            ("Audio", &AUDIO_EXTENSIONS[..], "Upload Audio")
+            ("Audio", &AUDIO_EXTENSIONS[..], "Upload audio")
         } else {
             (
                 "Transcript",
                 &TRANSCRIPT_EXTENSIONS[..],
-                "Upload Transcript",
+                "Upload transcript",
             )
         };
         let request = Picker {
@@ -1358,17 +1468,64 @@ impl Uploads {
         session: SessionId,
         cx: &mut Context<Self>,
     ) {
+        // Past the free re-run limit: a real, billed Retranscribe. Any other note that gave up
+        // gets a plain retry, which reuses what came back and bills nothing new.
+        // A note whose paid run already started (and failed, or still runs: `start` refuses a
+        // second while one runs) is asked for again as a paid run, never a free retry.
+        let paid = crate::application::retry::take_paid_only(&session, cx)
+            || crate::application::retry::paid_run(&session, cx);
+        if !paid && crate::application::retry::retry_if_gave_up(&session, cx) {
+            return;
+        }
         let Some(services) = cx.try_global::<MeetingServices>() else {
+            crate::application::retry::end_paid_run(&session, cx);
             return;
         };
         let Ok(audio) = services.capture.audio_path(session.clone()) else {
+            crate::application::retry::end_paid_run(&session, cx);
             return;
         };
+        let vault = services.vault.clone();
         let runtime = runtime.clone();
         cx.spawn(async move |this, cx| {
             let audio = audio.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |this, cx| {
+                // Only the recording's chunks are left: transcribe those, as recovery does.
+                let waiting = crate::application::retry::Waiting::of(&session, cx).is_some();
+                if let Source::Chunks { billed } = source(audio.is_some(), paid, waiting)
+                    && let Some(providers) =
+                        cx.try_global::<super::config::ProviderServices>().cloned()
+                {
+                    let resolver = providers.recovery_resolver();
+                    this.start(
+                        &runtime,
+                        session,
+                        Phase::Transcribing,
+                        true,
+                        cx,
+                        move |host, session, _, _| {
+                            Box::pin(async move {
+                                // A billed run says so, as the full-audio path does.
+                                let recovered = takeaway_listener2_core::RETRANSCRIBE
+                                    .scope(
+                                        billed,
+                                        super::recovery::recover_session(
+                                            &host.runtime,
+                                            vault,
+                                            host.activities.clone(),
+                                            resolver,
+                                            session,
+                                        ),
+                                    )
+                                    .await?;
+                                recovered.map_or(Ok(()), |capture| capture.result)
+                            })
+                        },
+                    );
+                    return;
+                }
                 let Some(audio) = audio else {
+                    crate::application::retry::end_paid_run(&session, cx);
                     toasts::show(
                         toasts::Toast::error(MISSING_RECORDING)
                             .id(format!("transcript-regenerate-audio-missing-{}", session.0)),
@@ -1385,7 +1542,18 @@ impl Uploads {
                     move |host, session, updates, cancellation| {
                         Box::pin(async move {
                             let _lease = host.activities.acquire(session.clone())?;
-                            transcribe_and_retain(&host, session, audio, updates, cancellation)
+                            // The person asked for a new transcript: the hosted API bills it as new work.
+                            takeaway_listener2_core::RETRANSCRIBE
+                                .scope(
+                                    true,
+                                    transcribe_and_retain(
+                                        &host,
+                                        session,
+                                        audio,
+                                        updates,
+                                        cancellation,
+                                    ),
+                                )
                                 .await
                         })
                     },
@@ -1418,7 +1586,7 @@ impl Uploads {
             Ok(host) => host,
             Err(error) => {
                 self.jobs
-                    .insert(session, Job::Failed(error.to_string().into()));
+                    .insert(session, Job::Failed(message(&error).into()));
                 cx.notify();
                 return;
             }
@@ -1503,6 +1671,9 @@ impl Uploads {
             .runs
             .remove(session)
             .is_some_and(|run| run.retranscribe);
+        if retranscribe {
+            crate::application::retry::kick(cx);
+        }
         match result {
             Ok(()) => {
                 self.jobs.remove(session);
@@ -1510,6 +1681,8 @@ impl Uploads {
             }
             Err(ServiceError::Cancelled) => {
                 self.jobs.remove(session);
+                // A stopped paid run won't finish: hand the note back to the retry loop.
+                crate::application::retry::end_paid_run(session, cx);
             }
             Err(error) => {
                 let message = message(&error);
@@ -1695,7 +1868,7 @@ fn drop_overlay(colors: Theme) -> impl IntoElement {
         .overflow_hidden()
         .border_1()
         .border_dashed()
-        .border_color(colors.border.opacity(0.7))
+        .border_color(colors.border)
         .bg(colors.background)
         .text_color(colors.muted_foreground)
         .child(
@@ -1735,7 +1908,7 @@ fn drop_overlay(colors: Theme) -> impl IntoElement {
                 .gap_3()
                 .rounded(radius::XL)
                 .border_1()
-                .border_color(colors.border.opacity(0.7))
+                .border_color(colors.border)
                 .bg(colors.card.opacity(0.95))
                 .px_4()
                 .py_3()
@@ -1803,14 +1976,165 @@ async fn transcribe_and_retain(
 }
 
 fn message(error: &ServiceError) -> String {
-    match error {
+    let text = match error {
         ServiceError::Failed(message) => message.to_string(),
         error => error.to_string(),
+    };
+    if let Some(limit) = crate::product::account::limit_message(&text) {
+        return limit;
     }
+    let lower = text.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if has(&[
+        "api key",
+        "401",
+        "403",
+        "unauthorized",
+        "forbidden",
+        "authenticat",
+    ]) {
+        tracing::warn!(error = %text, "transcription provider refused the key");
+        let provider = crate::product::provider_catalog::STT
+            .iter()
+            .find(|provider| !provider.built_in && lower.contains(&provider.name.to_lowercase()))
+            .map_or("Your transcription service", |provider| provider.name);
+        return format!("{provider} {KEY_REJECTED}");
+    }
+    // A provider's raw status line means nothing to a person.
+    if text.contains("unexpected response status") || text.contains("UnexpectedStatus") {
+        tracing::warn!(error = %text, "transcription failed");
+        return "Transcription didn't work this time. Try again in a moment.".to_owned();
+    }
+    text
+}
+
+/// Whether a failed transcription is fixed in transcription settings.
+pub fn needs_settings(message: &str) -> bool {
+    message == NO_PROVIDER || message.ends_with(KEY_REJECTED)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retranscribe_past_the_rerun_limit_sends_the_chunks_billed() {
+        use super::{Source, source};
+        // Review 12-20: an interrupted capture has only chunks, and once it gives up it leaves
+        // the waiting notes. Past the limit it must still go, billed, not "Recording not found".
+        assert_eq!(source(false, true, false), Source::Chunks { billed: true });
+        // A waiting note's chunks are a retry that reuses what came back.
+        assert_eq!(source(false, false, true), Source::Chunks { billed: false });
+        assert_eq!(source(true, true, false), Source::Audio);
+        assert_eq!(source(false, false, false), Source::Missing);
+    }
+
+    #[test]
+    fn a_refused_key_names_the_provider_without_codes() {
+        let shown = super::message(&super::failure("Deepgram rejected the API key (401)."));
+        assert_eq!(shown, "Deepgram didn't accept your API key.");
+        assert!(super::needs_settings(&shown));
+        assert!(!super::needs_settings(super::EMPTY_TRANSCRIPT));
+    }
+
+    #[test]
+    fn an_app_wide_pause_says_it_is_not_their_doing() {
+        let body = r#"{"error":"app_paused","resetsAt":"2026-12-14T00:00:00.000Z"}"#;
+        let shown = super::message(&super::failure(format!(
+            "UnexpectedStatus {{ status: 503, body: {body:?} }}"
+        )));
+        assert!(
+            shown.starts_with("Takeaway is paused for everyone until "),
+            "{shown}"
+        );
+        assert!(shown.ends_with("It isn't anything you did."), "{shown}");
+    }
+
+    #[test]
+    fn one_track_with_two_voices_is_not_all_you() {
+        let word = |id: &str| StoredTranscriptWord {
+            id: id.into(),
+            text: Some("hi".into()),
+            start_ms: None,
+            end_ms: None,
+            channel: Some(0.0),
+            speaker: None,
+            metadata: None,
+        };
+        let hint = |id: &str, speaker: i64| StoredSpeakerHint {
+            id: id.into(),
+            word_id: Some(id.into()),
+            hint_type: "provider_speaker_index".into(),
+            value: Value::String(
+                json!({"provider": "takeaway", "channel": 0, "speaker_index": speaker}).to_string(),
+            ),
+        };
+        let mut words = vec![word("a"), word("b")];
+        let mut hints = vec![hint("a", 0), hint("b", 1)];
+        mark_shared_track(&mut words, &mut hints);
+        assert!(words.iter().all(|word| word.channel == Some(2.0)));
+        assert!(hints[1].value.as_str().unwrap().contains("\"channel\":2"));
+
+        // One voice on one track stays yours.
+        let mut words = vec![word("a"), word("b")];
+        let mut hints = vec![hint("a", 0), hint("b", 0)];
+        mark_shared_track(&mut words, &mut hints);
+        assert!(words.iter().all(|word| word.channel == Some(0.0)));
+    }
+
+    #[test]
+    fn attributed_hosted_words_keep_you_and_name_the_guest() {
+        let word = |text: &str, start: f64, channel: i32, speaker: usize| Word {
+            word: text.to_lowercase(),
+            start,
+            end: start + 0.4,
+            confidence: 1.,
+            channel,
+            speaker: Some(speaker),
+            punctuated_word: Some(text.into()),
+        };
+        // A hosted 1:1 after loudness attribution: one transcript channel, two voices.
+        let response = Response {
+            metadata: json!({}),
+            results: Results {
+                channels: vec![Channel {
+                    alternatives: vec![Alternatives {
+                        transcript: "Hello Hi back".into(),
+                        confidence: 1.,
+                        words: vec![
+                            word("Hello", 0.0, 0, 0),
+                            word("Hi", 1.0, 1, 1),
+                            word("back", 1.5, 1, 1),
+                        ],
+                    }],
+                }],
+            },
+        };
+        let (mut words, mut hints) = stored_words(&response, "takeaway");
+        mark_shared_track(&mut words, &mut hints);
+        let input =
+            takeaway_transcript::render_input_from_stored(Some(1_765_000_000_000), &words, &hints)
+                .unwrap();
+        let person = |id: &str, name: &str| takeaway_transcript::RenderTranscriptHuman {
+            human_id: id.into(),
+            name: name.into(),
+        };
+        let segments = crate::meeting::speaker::render_transcript_segments(
+            takeaway_transcript::RenderTranscriptRequest {
+                speaker_context: takeaway_transcript::SpeakerContext::calendar_call(vec![
+                    person("h-me", "Jane"),
+                    person("h-guest", "Priya"),
+                ]),
+                preview: None,
+                transcripts: vec![input],
+                participant_human_ids: vec![],
+                self_human_id: Some("h-me".into()),
+                humans: vec![person("h-me", "Jane")],
+            },
+            true,
+        );
+        let labels: Vec<_> = segments.iter().map(|s| s.speaker_label.as_str()).collect();
+        assert_eq!(labels, ["Jane", "Priya"]);
+    }
+
     use super::*;
     use desktop_runtime::Profile;
     use speech_interface::batch::{Alternatives, Channel, Results, Word};
@@ -2495,6 +2819,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_stopped_paid_run_goes_back_and_a_failed_one_shows_its_own_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::retry::{PaidRuns, paid_run};
+        let (stopped, failed) = (SessionId("stopped".into()), SessionId("failed".into()));
+        let run = |id| Run {
+            id,
+            cancellation: CancellationToken::new(),
+            retranscribe: true,
+        };
+        cx.update(|cx| cx.set_global(PaidRuns([stopped.clone(), failed.clone()].into())));
+        let uploads = cx.new(|_| {
+            let mut uploads = Uploads::default();
+            uploads.runs.insert(stopped.clone(), run(1));
+            uploads.runs.insert(failed.clone(), run(2));
+            uploads
+        });
+        uploads.update(cx, |uploads, cx| {
+            uploads.finish(&stopped, 1, Err(ServiceError::Cancelled), cx);
+            uploads.finish(&failed, 2, Err(failure("No hours left.")), cx);
+        });
+        cx.update(|cx| {
+            // Stopped: back to the retry loop, not a blank note.
+            assert!(!paid_run(&stopped, cx));
+            // Failed: its own error shows, and the next press is a paid run again.
+            assert!(paid_run(&failed, cx));
+        });
+        uploads.read_with(cx, |uploads, _| {
+            assert_eq!(uploads.job(&stopped), None);
+            assert!(matches!(uploads.job(&failed), Some(Job::Failed(_))));
+        });
+    }
+
+    #[gpui::test]
     fn clear_failed_removes_only_failed_jobs(cx: &mut gpui::TestAppContext) {
         let failed = SessionId("failed".into());
         let running = SessionId("running".into());
@@ -2548,5 +2906,26 @@ mod tests {
             cx.update(|cx| uploads.update(cx, |uploads, _| uploads.claim_summary(&session))),
             None
         );
+    }
+
+    #[gpui::test]
+    fn a_sleep_ended_recording_gets_notes_when_its_retry_lands(cx: &mut gpui::TestAppContext) {
+        let uploads = cx.update(Uploads::global);
+        let (slept, other) = (SessionId("slept".into()), SessionId("other".into()));
+        cx.update(|cx| {
+            uploads.update(cx, |uploads, cx| {
+                uploads.mark_auto_notes(slept.clone());
+                assert!(!uploads.retried(&other, cx));
+                assert!(uploads.retried(&slept, cx));
+                assert_eq!(uploads.claim_summary(&slept), Some(true));
+                // Once only.
+                assert!(!uploads.retried(&slept, cx));
+                // A later run in the same note is the user's own.
+                uploads.mark_auto_notes(slept.clone());
+                uploads.forget_auto_notes(&slept);
+                assert!(!uploads.retried(&slept, cx));
+                assert_eq!(uploads.claim_summary(&other), None);
+            });
+        });
     }
 }

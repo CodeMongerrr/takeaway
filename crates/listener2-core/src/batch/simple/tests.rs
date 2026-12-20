@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{Router, extract::State, http::StatusCode};
-use speech_client::BatchSttAdapter;
+use speech_client::{AdapterKind, BatchSttAdapter};
 use speech_interface::batch::Response;
 use tokio::sync::Notify;
 
-use takeaway_transcribe_core::TARGET_SAMPLE_RATE;
+use crate::batch::TARGET_SAMPLE_RATE;
 
 use super::super::BatchParams;
 use super::*;
@@ -192,7 +192,7 @@ fn write_test_wav(path: &Path) {
     writer.finalize().unwrap();
 }
 
-fn write_test_wav_samples(path: &Path, samples: usize) {
+pub(super) fn write_test_wav_samples(path: &Path, samples: usize) {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: TARGET_SAMPLE_RATE,
@@ -220,6 +220,75 @@ fn direct_timeout_scales_with_audio_duration_and_is_bounded() {
         direct_batch_timeout_for_audio(Some(Duration::from_secs(24 * 60 * 60))),
         DIRECT_BATCH_TIMEOUT_CEILING
     );
+}
+
+#[test]
+fn the_app_waits_past_the_hosted_apis_least_wait_and_an_upload() {
+    assert!(DIRECT_BATCH_TIMEOUT_FLOOR > Duration::from_secs(15 * 60));
+}
+
+#[test]
+fn a_piece_keeps_its_chunk_key_across_retries_and_another_piece_gets_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, again, other) = (
+        dir.path().join("a.mp3"),
+        dir.path().join("b.mp3"),
+        dir.path().join("c.mp3"),
+    );
+    std::fs::write(&first, b"the same audio").unwrap();
+    std::fs::write(&again, b"the same audio").unwrap();
+    std::fs::write(&other, b"other audio").unwrap();
+    let key = |path: &Path| super::hosted::chunk_key("rec 1/../é", path.to_str().unwrap()).unwrap();
+    assert_eq!(key(&first), key(&again));
+    assert_ne!(key(&first), key(&other));
+    assert!(key(&first).starts_with("chunk_rec1.._"));
+    // The digest the server checks: SHA-256 of "the same audio", first 32 hex (128 bits).
+    assert!(
+        key(&first).ends_with(concat!("_ef8f5c4d11553afc", "3dcf044e114335ed")),
+        "{}",
+        key(&first)
+    );
+    let long = super::hosted::chunk_key(&"x".repeat(500), first.to_str().unwrap()).unwrap();
+    assert!(long.len() <= 102);
+    assert!(
+        long.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
+    );
+    assert!(super::hosted::chunk_key("rec", "/no/such/file").is_none());
+}
+
+#[test]
+fn only_mp3_and_wav_go_to_the_hosted_api_as_they_are() {
+    use super::hosted::takes_as_is as hosted_takes_as_is;
+    assert!(hosted_takes_as_is("/rec/audio.mp3"));
+    assert!(hosted_takes_as_is("/rec/staged.WAV"));
+    for path in ["/rec/audio.ogg", "/rec/audio.m4a", "/rec/audio"] {
+        assert!(!hosted_takes_as_is(path), "{path}");
+    }
+}
+
+#[test]
+fn stereo_goes_to_the_hosted_api_as_mono_and_mono_mp3_or_wav_as_it_is() {
+    use super::hosted::reencodes as hosted_reencodes;
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, channels: u16| {
+        let path = dir.path().join(name);
+        let spec = hound::WavSpec {
+            channels,
+            sample_rate: TARGET_SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for _ in 0..TARGET_SAMPLE_RATE * u32::from(channels) {
+            writer.write_sample(0i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    assert!(hosted_reencodes(&write("stereo.wav", 2)));
+    assert!(!hosted_reencodes(&write("mono.wav", 1)));
+    assert!(hosted_reencodes("/rec/audio.ogg"));
 }
 
 #[test]
@@ -251,6 +320,22 @@ fn segments_only_when_a_provider_limit_is_exceeded() {
             limit(size, Duration::from_secs(60))
         ),
         Some(Duration::from_secs(60))
+    );
+}
+
+#[test]
+fn a_long_takeaway_recording_is_split_instead_of_refused() {
+    let source = tempfile::Builder::new().suffix(".mp3").tempfile().unwrap();
+    write_test_wav_samples(source.path(), TARGET_SAMPLE_RATE as usize);
+    let path = source.path().to_str().unwrap();
+    let limit = AdapterKind::Takeaway.batch_upload_limit(None);
+    assert_eq!(
+        segment_plan(path, Some(Duration::from_secs(30 * 60)), limit),
+        None
+    );
+    assert_eq!(
+        segment_plan(path, Some(Duration::from_secs(2 * 60 * 60)), limit),
+        Some(Duration::from_secs(60 * 60))
     );
 }
 
@@ -389,6 +474,7 @@ async fn oversized_audio_is_uploaded_one_segment_at_a_time() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
 
     let output = run_direct_batch::<RecordingAdapter>(
@@ -415,36 +501,6 @@ async fn oversized_audio_is_uploaded_one_segment_at_a_time() {
     assert_eq!(alternative.words[0].start, 0.25);
     assert_eq!(alternative.words[2].start, 2.25);
     assert!(source.path().exists());
-}
-
-#[tokio::test]
-async fn compresses_oversized_wav_before_takeaway_upload() {
-    let source = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
-    write_test_wav_samples(source.path(), TARGET_SAMPLE_RATE as usize);
-    let source_size = std::fs::metadata(source.path()).unwrap().len();
-    let max_bytes = source_size / 2;
-
-    let upload = prepare_takeaway_batch_upload(source.path().to_str().unwrap(), max_bytes)
-        .await
-        .unwrap();
-
-    assert_eq!(upload.path().extension().unwrap(), "mp3");
-    assert!(std::fs::metadata(upload.path()).unwrap().len() <= max_bytes);
-    assert!(source.path().exists());
-}
-
-#[tokio::test]
-async fn keeps_takeaway_uploads_that_fit_without_reencoding() {
-    let source = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
-    write_test_wav(source.path());
-    let source_path = source.path().to_path_buf();
-    let max_bytes = std::fs::metadata(&source_path).unwrap().len();
-
-    let upload = prepare_takeaway_batch_upload(source_path.to_str().unwrap(), max_bytes)
-        .await
-        .unwrap();
-
-    assert_eq!(upload.path(), source_path);
 }
 
 #[tokio::test]
@@ -476,6 +532,7 @@ async fn direct_provider_timeout_cancels_non_responding_request() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let request = tokio::spawn(run_direct_batch_with_timeout::<HangingHttpAdapter>(
         "hanging-http",
@@ -533,6 +590,7 @@ async fn rate_limited_direct_request_is_retried_until_it_succeeds() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
 
     let started = tokio::time::Instant::now();
@@ -660,16 +718,10 @@ fn soniqo_chunk_strategy_preserves_each_model_input_contract() {
         );
     }
 
-    for model in [
-        takeaway_transcribe_soniqo::SoniqoModel::Omnilingual,
-        takeaway_transcribe_soniqo::SoniqoModel::Qwen3Small,
-        takeaway_transcribe_soniqo::SoniqoModel::Qwen3Large,
-    ] {
-        assert_eq!(
-            soniqo_chunk_strategy(model),
-            SoniqoChunkStrategy::SpeechAware
-        );
-    }
+    assert_eq!(
+        soniqo_chunk_strategy(takeaway_transcribe_soniqo::SoniqoModel::Omnilingual),
+        SoniqoChunkStrategy::SpeechAware
+    );
 }
 
 #[test]
@@ -1204,6 +1256,7 @@ async fn stereo_recording_is_uploaded_one_channel_at_a_time() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let listen_params = speech_interface::ListenParams {
         channels: 2,
@@ -1262,6 +1315,7 @@ async fn channel_split_stops_before_uploading_when_cancelled() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let listen_params = speech_interface::ListenParams {
         channels: 2,
@@ -1354,6 +1408,7 @@ async fn channel_split_drop_aborts_in_flight_split_and_cleans_up_temp_files() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let listen_params = speech_interface::ListenParams {
         channels: 2,
@@ -1401,4 +1456,494 @@ async fn channel_split_drop_aborts_in_flight_split_and_cleans_up_temp_files() {
         vec![source_path],
         "aborted split must clean up temporary channel files"
     );
+}
+
+#[derive(Clone, Default)]
+struct NamingProxy {
+    names: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+/// Plays the hosted API: notes each piece's name, never answers the first, answers the rest.
+async fn naming_proxy(
+    State(state): State<NamingProxy>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let first = {
+        let mut names = state.names.lock().unwrap();
+        let name = headers
+            .get("x-takeaway-chunk")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        names.push(name.to_owned());
+        names.len() == 1
+    };
+    if first {
+        pending::<()>().await;
+    }
+    axum::Json(serde_json::json!({ "metadata": {}, "results": { "channels": [] } })).into_response()
+}
+
+#[tokio::test]
+async fn a_hosted_piece_retried_after_a_timeout_carries_the_same_name() {
+    let state = NamingProxy::default();
+    let app = Router::new()
+        .fallback(naming_proxy)
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let audio = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    write_test_wav(audio.path());
+    let params = BatchParams {
+        session_id: "timeout-test".to_string(),
+        provider: super::super::BatchProvider::Takeaway,
+        file_path: audio.path().to_string_lossy().into_owned(),
+        model: None,
+        base_url: format!("http://{address}/stt"),
+        api_key: "test".to_string(),
+        languages: vec![],
+        keywords: vec![],
+        num_speakers: None,
+        min_speakers: None,
+        max_speakers: None,
+        known_speakers: vec![],
+        trim_pauses: false,
+    };
+    let attempt = || {
+        run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
+            "takeaway",
+            params.clone(),
+            speech_interface::ListenParams::default(),
+            Duration::from_secs(1),
+        )
+    };
+    assert!(attempt().await.is_err(), "the first try times out");
+    attempt().await.unwrap();
+    let names = state.names.lock().unwrap().clone();
+    assert_eq!(names.len(), 2);
+    assert!(names[0].starts_with("chunk_timeout-test_"), "{names:?}");
+    assert_eq!(names[0], names[1]);
+    server.abort();
+}
+
+#[test]
+fn only_the_takeaway_adapter_is_hosted_by_its_type() {
+    use speech_client::{BatchSttAdapter, DeepgramAdapter, TakeawayAdapter};
+    let dir = tempfile::tempdir().unwrap();
+    let stereo = dir.path().join("stereo.ogg");
+    std::fs::write(&stereo, b"not read").unwrap();
+    let limit = speech_client::AdapterKind::Takeaway.batch_upload_limit(None);
+    let path = stereo.to_str().unwrap();
+    const _: () = assert!(TakeawayAdapter::HOSTED && !DeepgramAdapter::HOSTED);
+    assert!(super::hosted::segments::<TakeawayAdapter>(path, limit).is_some());
+    assert!(super::hosted::segments::<DeepgramAdapter>(path, limit).is_none());
+}
+
+#[derive(Clone, Default)]
+struct KeepingProxy {
+    /// Each request's piece name and whether it asked to retranscribe.
+    seen: Arc<std::sync::Mutex<Vec<(String, bool)>>>,
+    /// Requests to answer with a 502, by their order.
+    fail: Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+async fn keeping_proxy(
+    State(state): State<KeepingProxy>,
+    headers: axum::http::HeaderMap,
+    // Read whole, as a server does, so the client never writes into a closed socket.
+    _body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let index = {
+        let mut seen = state.seen.lock().unwrap();
+        seen.push((
+            header("x-takeaway-chunk").unwrap_or_default(),
+            header("x-takeaway-retranscribe").as_deref() == Some("1"),
+        ));
+        seen.len() - 1
+    };
+    if state.fail.lock().unwrap().contains(&index) {
+        return (StatusCode::BAD_GATEWAY, r#"{"kind":"provider_down"}"#).into_response();
+    }
+    axum::Json(serde_json::json!({ "metadata": {}, "results": { "channels": [] } })).into_response()
+}
+
+async fn serve_keeping_proxy(state: KeepingProxy) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new().fallback(keeping_proxy).with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{address}/stt"), server)
+}
+
+fn hosted_params(base_url: String, file_path: &Path) -> BatchParams {
+    BatchParams {
+        session_id: "keep-test".to_string(),
+        provider: super::super::BatchProvider::Takeaway,
+        file_path: file_path.to_string_lossy().into_owned(),
+        model: None,
+        base_url,
+        api_key: "test".to_string(),
+        languages: vec![],
+        keywords: vec![],
+        num_speakers: None,
+        min_speakers: None,
+        max_speakers: None,
+        known_speakers: vec![],
+        trim_pauses: false,
+    }
+}
+
+/// Three seconds of a rising tone, so no two one-second segments are the same bytes (identical
+/// audio shares a name).
+fn rising_tone(audio: &Path) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: TARGET_SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(audio, spec).unwrap();
+    for i in 0..TARGET_SAMPLE_RATE * 3 {
+        let pitch = 200.0 + i as f32 / 100.0;
+        let t = i as f32 / TARGET_SAMPLE_RATE as f32;
+        writer
+            .write_sample((8000.0 * (t * pitch * std::f32::consts::TAU).sin()) as i16)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+#[tokio::test]
+async fn a_retranscribe_that_fails_part_way_bills_its_finished_segments_once() {
+    // The retry after the failed Retranscribe: another Retranscribe, then a plain retry.
+    for again in [true, false] {
+        let state = KeepingProxy::default();
+        let (base, server) = serve_keeping_proxy(state.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("audio.wav");
+        rising_tone(&audio);
+        let run = |retranscribe: bool| {
+            let run = super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+                "takeaway",
+                hosted_params(base.clone(), &audio),
+                speech_interface::ListenParams::default(),
+                Duration::from_secs(1),
+                Duration::from_secs(30),
+            );
+            async move {
+                match retranscribe {
+                    true => super::super::RETRANSCRIBE.scope(true, run).await,
+                    false => run.await,
+                }
+            }
+        };
+        // A plain run stops at segment 2, leaving segment 1's old transcript kept.
+        state.fail.lock().unwrap().push(1);
+        assert!(run(false).await.is_err());
+        // The Retranscribe sends all three as new work, and segment 3 fails once.
+        state.fail.lock().unwrap().push(4);
+        assert!(run(true).await.is_err());
+        run(again).await.unwrap();
+        let seen = state.seen.lock().unwrap().clone();
+        let names: Vec<&str> = seen.iter().map(|(name, _)| name.as_str()).collect();
+        let fresh: Vec<bool> = seen.iter().map(|(_, fresh)| *fresh).collect();
+        assert_eq!(names.len(), 6, "{seen:?}");
+        assert_eq!(fresh[..5], [false, false, true, true, true], "{seen:?}");
+        assert_eq!((names[2], names[3]), (names[0], names[1]));
+        // Only segment 3 goes again; segments 1 and 2 were billed once by the Retranscribe.
+        assert_eq!((names[5], fresh[5]), (names[4], again), "{seen:?}");
+        assert!(!dir.path().join("audio.wav.kept").exists());
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_retried_hosted_recording_never_sends_a_segment_that_already_came_back() {
+    let state = KeepingProxy::default();
+    // The second segment fails the first time round.
+    state.fail.lock().unwrap().push(1);
+    let (base, server) = serve_keeping_proxy(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    rising_tone(&audio);
+    let run = || {
+        super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+            "takeaway",
+            hosted_params(base.clone(), &audio),
+            speech_interface::ListenParams::default(),
+            Duration::from_secs(1),
+            Duration::from_secs(30),
+        )
+    };
+    let first = run().await;
+    assert!(first.is_err(), "{:?}", state.seen.lock().unwrap());
+    run().await.unwrap();
+    let names: Vec<String> = state
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    // First pass: segment 1, segment 2 (failed). Retry: segment 2, segment 3 only.
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(names[1], names[2]);
+    assert_eq!(names.iter().filter(|name| **name == names[0]).count(), 1);
+    assert!(!dir.path().join("audio.wav.kept").exists());
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_signed_out_hosted_answer_says_sign_in_and_keeps_its_kind() {
+    let app = Router::new()
+        .fallback(|_body: axum::body::Bytes| async { (StatusCode::UNAUTHORIZED, "sign in again") });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    write_test_wav_samples(&audio, TARGET_SAMPLE_RATE as usize);
+    let error = run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
+        "takeaway",
+        hosted_params(format!("http://{address}/stt"), &audio),
+        speech_interface::ListenParams::default(),
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.transcription_kind(),
+        speech_client::TranscriptionErrorKind::SignedOut
+    );
+    let words = error.to_string();
+    assert!(words.contains("Sign in to continue."), "{words}");
+    assert!(!words.contains("API key"), "{words}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn each_hosted_segment_goes_with_a_fresh_token() {
+    let tokens = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = tokens.clone();
+    let app = Router::new().fallback(
+        move |headers: axum::http::HeaderMap, _body: axum::body::Bytes| {
+            let seen = seen.clone();
+            async move {
+                // No device identifier goes to the hosted API: nothing reads one (O27).
+                assert!(!headers.contains_key("x-device-fingerprint"));
+                seen.lock().unwrap().push(
+                    headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                axum::Json(serde_json::json!({ "metadata": {}, "results": { "channels": [] } }))
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    rising_tone(&audio);
+    let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let source: super::super::TokenSource = Arc::new(move |_| {
+        let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move { speech_client::Renewal::Token(format!("fresh-{n}")) })
+    });
+    super::super::FRESH_TOKEN
+        .scope(
+            source,
+            super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+                "takeaway",
+                hosted_params(format!("http://{address}/stt"), &audio),
+                speech_interface::ListenParams::default(),
+                Duration::from_secs(1),
+                Duration::from_secs(30),
+            ),
+        )
+        .await
+        .unwrap();
+    // Three one-second segments, each sent with its own token, never the run's first one.
+    let tokens = tokens.lock().unwrap().clone();
+    assert_eq!(
+        tokens
+            .iter()
+            .filter(|t| t.starts_with("Bearer fresh-"))
+            .count(),
+        tokens.len(),
+        "{tokens:?}"
+    );
+    let distinct: std::collections::HashSet<_> = tokens.iter().collect();
+    assert_eq!(distinct.len(), 3, "{tokens:?}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn kept_segments_ask_for_no_token() {
+    let state = KeepingProxy::default();
+    state.fail.lock().unwrap().push(1);
+    let (base, server) = serve_keeping_proxy(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    rising_tone(&audio);
+    let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = issued.clone();
+    let source: super::super::TokenSource = Arc::new(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { speech_client::Renewal::Token("fresh".to_owned()) })
+    });
+    let run = || {
+        super::super::FRESH_TOKEN.scope(
+            source.clone(),
+            super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+                "takeaway",
+                hosted_params(base.clone(), &audio),
+                speech_interface::ListenParams::default(),
+                Duration::from_secs(1),
+                Duration::from_secs(30),
+            ),
+        )
+    };
+    // Segment 2 fails: two segments asked for a token.
+    assert!(run().await.is_err());
+    assert_eq!(issued.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // The retry keeps segment 1, so only segments 2 and 3 ask.
+    run().await.unwrap();
+    assert_eq!(issued.load(std::sync::atomic::Ordering::SeqCst), 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_retranscribe_asks_the_hosted_api_for_new_work_and_starts_from_no_kept_segments() {
+    let state = KeepingProxy::default();
+    let (base, server) = serve_keeping_proxy(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    write_test_wav_samples(&audio, TARGET_SAMPLE_RATE as usize);
+    let plain = run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
+        "takeaway",
+        hosted_params(base.clone(), &audio),
+        speech_interface::ListenParams::default(),
+        Duration::from_secs(30),
+    );
+    plain.await.unwrap();
+    let again = super::super::RETRANSCRIBE.scope(
+        true,
+        run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
+            "takeaway",
+            hosted_params(base, &audio),
+            speech_interface::ListenParams::default(),
+            Duration::from_secs(30),
+        ),
+    );
+    again.await.unwrap();
+    let seen = state.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen.iter().map(|(_, again)| *again).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(seen[0].0, seen[1].0);
+    server.abort();
+}
+
+/// Two seconds of tone, six seconds of exact silence (a pause), two more seconds of tone.
+fn paused_tone(audio: &Path) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: TARGET_SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(audio, spec).unwrap();
+    let rate = TARGET_SAMPLE_RATE;
+    for i in 0..rate * 10 {
+        let paused = (rate * 2..rate * 8).contains(&i);
+        let t = i as f32 / rate as f32;
+        let sample = if paused {
+            0
+        } else {
+            (8000.0 * (t * 440.0 * std::f32::consts::TAU).sin()) as i16
+        };
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+#[tokio::test]
+async fn a_paused_recording_uploads_without_its_paused_minutes_and_keeps_its_clock() {
+    use takeaway_audio_utils::Source;
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let seen = bodies.clone();
+    let app = Router::new().fallback(move |body: axum::body::Bytes| {
+        let seen = seen.clone();
+        async move {
+            seen.lock().unwrap().push(body.to_vec());
+            // One word half a second into whatever piece it was sent.
+            axum::Json(serde_json::json!({
+                "metadata": {},
+                "results": { "channels": [{ "alternatives": [{
+                    "transcript": "word",
+                    "confidence": 1.0,
+                    "words": [{ "word": "word", "start": 0.5, "end": 1.0, "confidence": 1.0, "channel": 0 }]
+                }]}]}
+            }))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    paused_tone(&audio);
+    let mut params = hosted_params(format!("http://{address}/stt"), &audio);
+    params.trim_pauses = true;
+
+    let output = super::direct::run_direct_batch::<speech_client::TakeawayAdapter>(
+        "takeaway",
+        params,
+        speech_interface::ListenParams::default(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let uploaded: f64 = bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(index, body)| {
+            let path = dir.path().join(format!("sent-{index}.mp3"));
+            std::fs::write(&path, body).unwrap();
+            let source = takeaway_audio_utils::source_from_path(&path).unwrap();
+            let rate = f64::from(u32::from(source.sample_rate()));
+            let channels = usize::from(u16::from(source.channels())).max(1);
+            takeaway_audio_utils::mono_frames(source, channels).count() as f64 / rate
+        })
+        .sum();
+    assert!(uploaded < 4.5, "paused seconds were uploaded: {uploaded}s of 10s");
+    let starts: Vec<f64> = output.response.results.channels[0].alternatives[0]
+        .words
+        .iter()
+        .map(|word| word.start)
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert!((starts[0] - 0.5).abs() < 1e-3, "{starts:?}");
+    assert!((starts[1] - 8.5).abs() < 1e-3, "after the pause, on the recording's clock: {starts:?}");
+    server.abort();
 }

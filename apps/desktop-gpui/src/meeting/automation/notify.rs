@@ -1,14 +1,17 @@
-//! Notification payloads, the Notifications settings policy, the five-minute event reminders and
+//! Notification payloads, the Notifications settings policy, the two-minute event reminders and
 //! where a notification's buttons lead.
 
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use desktop_runtime::SessionId;
 use serde_json::Value;
 use takeaway_notification_interface::{
-    Notification, NotificationAction, NotificationActionMenu, NotificationContext,
-    NotificationFooter, NotificationSource,
+    Notification, NotificationAction, NotificationContext, NotificationFooter, NotificationSource,
 };
 
 use super::{
@@ -20,7 +23,7 @@ use crate::{
     product::settings::{self, Snapshot},
 };
 
-const REMINDER_WINDOW: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
+const REMINDER_WINDOW: chrono::TimeDelta = chrono::TimeDelta::minutes(2);
 const REMINDER_TTL: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
 const BRIEF: Duration = Duration::from_secs(15);
 
@@ -160,9 +163,9 @@ pub fn summary_ready_for_locale(
     let title = title.trim();
     Notification::builder()
         .key(format!("summary-ready:{}:{nonce}", session.0))
-        .title(crate::i18n::t_static(locale, "Summary ready"))
+        .title(crate::i18n::t_static(locale, "Your notes are ready"))
         .message(if title.is_empty() {
-            crate::i18n::t_static(locale, "Your summary is ready.").to_owned()
+            crate::i18n::t_static(locale, "Ready to read in Takeaway.").to_owned()
         } else {
             crate::i18n::tf_for(locale, "\"{title}\" is ready to read.", &[("title", title)])
         })
@@ -174,29 +177,135 @@ pub fn summary_ready_for_locale(
         .build()
 }
 
+/// The wake banner's button that resumes recording into the same note; its Open note
+/// button and the banner itself open the note.
+const RESUME_LABEL: Option<&'static str> = Some("Resume recording");
+const RESUME_PREFIX: &str = "resume-after-sleep:";
+
+/// Sleep ended a recording; on wake this says so, and that what was recorded is kept.
+pub fn stopped_for_sleep(session: &SessionId) -> Notification {
+    stopped_for_sleep_with(session, RESUME_LABEL)
+}
+
+fn stopped_for_sleep_with(session: &SessionId, resume: Option<&'static str>) -> Notification {
+    let locale = crate::i18n::active_locale();
+    let key = match resume {
+        Some(_) => format!("{RESUME_PREFIX}{}", session.0),
+        None => format!("stopped-for-sleep:{}", session.0),
+    };
+    Notification::builder()
+        .key(key)
+        .title(crate::i18n::t_static(locale, "Recording stopped"))
+        .message(crate::i18n::t_static(
+            locale,
+            "Your Mac went to sleep. What was recorded is saved.",
+        ))
+        .timeout(BRIEF)
+        .source(NotificationSource::Session {
+            session_id: session.0.to_string(),
+        })
+        .action_label(crate::i18n::t_static(
+            locale,
+            resume.unwrap_or("Open Takeaway"),
+        ))
+        .footer(NotificationFooter {
+            text: String::new(),
+            action_label: crate::i18n::t_static(locale, "Open note").to_owned(),
+            icon: None,
+        })
+        .build()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ReminderEvent {
     pub id: String,
     pub title: String,
     pub start: DateTime<Utc>,
+    pub end: Option<DateTime<Utc>>,
     pub meeting_link: String,
 }
 
-/// Events already reminded about, so each start is announced once.
+/// The event's link when it passes the meeting-link allowlist; nothing else is ever opened.
+pub fn safe_meeting_link(link: &str) -> Option<String> {
+    takeaway_calendar::parse_meeting_link(link.trim())
+}
+
+/// "8:30 – 10:00 PM", "11:30 AM – 12:30 PM" or "20:30 – 22:00", in local time.
+fn time_range(start: DateTime<Utc>, end: Option<DateTime<Utc>>, clock_24: bool) -> String {
+    let start = start.with_timezone(&chrono::Local);
+    let end = end
+        .map(|end| end.with_timezone(&chrono::Local))
+        .filter(|end| *end > start);
+    if clock_24 {
+        let start = start.format("%H:%M").to_string();
+        return match end {
+            Some(end) => format!("{start} – {}", end.format("%H:%M")),
+            None => start,
+        };
+    }
+    match end {
+        Some(end) if start.format("%p").to_string() == end.format("%p").to_string() => {
+            format!("{} – {}", start.format("%-I:%M"), end.format("%-I:%M %p"))
+        }
+        Some(end) => format!(
+            "{} – {}",
+            start.format("%-I:%M %p"),
+            end.format("%-I:%M %p")
+        ),
+        None => start.format("%-I:%M %p").to_string(),
+    }
+}
+
+/// Events already reminded about, so each start is announced once, kept in the profile so a
+/// relaunch or a calendar sync does not announce it again.
 #[derive(Default)]
 pub struct Reminders {
     notified: HashMap<String, DateTime<Utc>>,
+    path: Option<PathBuf>,
 }
 
 impl Reminders {
-    pub fn due(&mut self, events: &[ReminderEvent], now: DateTime<Utc>) -> Vec<Notification> {
-        self.due_for_locale(events, now, crate::i18n::active_locale())
+    /// Blocks on the file system; a missing or unreadable file starts empty.
+    pub fn load(path: PathBuf) -> Self {
+        let notified = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<HashMap<String, i64>>(&bytes).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, at)| Some((key, DateTime::from_timestamp_millis(at)?)))
+            .collect();
+        Self {
+            notified,
+            path: Some(path),
+        }
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else { return };
+        let notified: HashMap<&str, i64> = self
+            .notified
+            .iter()
+            .map(|(key, at)| (key.as_str(), at.timestamp_millis()))
+            .collect();
+        if let Err(error) = std::fs::write(path, serde_json::json!(notified).to_string()) {
+            tracing::warn!(%error, "reminders not saved");
+        }
+    }
+
+    pub fn due(
+        &mut self,
+        events: &[ReminderEvent],
+        now: DateTime<Utc>,
+        clock_24: bool,
+    ) -> Vec<Notification> {
+        self.due_for_locale(events, now, clock_24, crate::i18n::active_locale())
     }
 
     pub fn due_for_locale(
         &mut self,
         events: &[ReminderEvent],
         now: DateTime<Utc>,
+        clock_24: bool,
         locale: &str,
     ) -> Vec<Notification> {
         self.notified.retain(|_, at| now - *at <= REMINDER_TTL);
@@ -212,41 +321,33 @@ impl Reminders {
                 continue;
             }
             self.notified.insert(key.clone(), now);
-            let minutes = (until.num_milliseconds() + 59_999) / 60_000;
-            let link = !event.meeting_link.trim().is_empty();
-            let mut notification = Notification::builder()
+            // The live "Starts in 2 minutes" is drawn by the notification itself.
+            let notification = Notification::builder()
                 .key(key)
                 .title(if event.title.is_empty() {
-                    crate::i18n::t_static(locale, "Upcoming event")
+                    crate::i18n::t_static(locale, "Up next")
                 } else {
                     event.title.as_str()
                 })
-                .message(if minutes == 1 {
-                    crate::i18n::t_static(locale, "Starting in 1 minute").to_owned()
-                } else {
-                    let minutes = minutes.to_string();
-                    crate::i18n::tf_for(
-                        locale,
-                        "Starting in {minutesUntil} minutes",
-                        &[("minutesUntil", &minutes)],
-                    )
-                })
+                .message(time_range(event.start, event.end, clock_24))
                 .source(NotificationSource::CalendarEvent {
                     event_id: event.id.clone(),
                 })
                 .start_time(event.start.timestamp())
-                .action_label(if link {
-                    crate::i18n::t_static(locale, "Join & record")
-                } else {
-                    crate::i18n::t_static(locale, "Start recording")
-                })
+                .action_label(crate::i18n::t_static(
+                    locale,
+                    if safe_meeting_link(&event.meeting_link).is_some() {
+                        "Join and record"
+                    } else {
+                        "Start recording"
+                    },
+                ))
                 .action(NotificationAction::JoinAndRecord)
                 .build();
-            notification.action_menu = link.then(|| NotificationActionMenu {
-                label: crate::i18n::t_static(locale, "Open meeting").into(),
-                action: NotificationAction::OpenMeeting,
-            });
             due.push(notification);
+        }
+        if !due.is_empty() {
+            self.save();
         }
         due
     }
@@ -257,6 +358,8 @@ impl Reminders {
 pub enum Step {
     Nothing,
     OpenSession(SessionId),
+    /// Opens the note and records into it again.
+    Resume(SessionId),
     /// The event's note (or a new note), listening when `listen` holds or, unless set, once
     /// the event has started.
     Listen {
@@ -284,6 +387,14 @@ pub fn respond(action: Action, context: &NotificationContext) -> (bool, Step) {
         Some(NotificationSource::MicDetected { app_ids, .. }) => app_ids.clone(),
         _ => Vec::new(),
     };
+    // The resume button records again; clicking the banner itself only opens the note.
+    if matches!(action, Action::Accept)
+        && context.action.is_none()
+        && context.key.starts_with(RESUME_PREFIX)
+        && let Some(NotificationSource::Session { session_id }) = source
+    {
+        return (true, Step::Resume(SessionId(session_id.as_str().into())));
+    }
     match (action, context.action) {
         (Action::Accept | Action::Option(_), Some(chosen)) => {
             let step = match source {
@@ -320,14 +431,15 @@ pub fn respond(action: Action, context: &NotificationContext) -> (bool, Step) {
                 listen: Some(true),
             },
         ),
-        (Action::Footer, _) => (
-            false,
-            if triggers.is_empty() {
-                Step::Nothing
-            } else {
-                Step::Ignore(triggers)
-            },
-        ),
+        (Action::Footer, _) => match source {
+            // The wake banner's Open note button.
+            Some(NotificationSource::Session { session_id }) => (
+                true,
+                Step::OpenSession(SessionId(session_id.as_str().into())),
+            ),
+            _ if triggers.is_empty() => (false, Step::Nothing),
+            _ => (false, Step::Ignore(triggers)),
+        },
         (Action::Dismiss | Action::Timeout, _) => (false, Step::Nothing),
     }
 }
@@ -375,31 +487,124 @@ mod tests {
     }
 
     #[test]
-    fn event_reminders_fire_once_inside_five_minutes_and_rearm_for_a_moved_start() {
+    fn event_reminders_fire_once_inside_two_minutes_and_rearm_for_a_moved_start() {
         let now = Utc::now();
         let event = ReminderEvent {
             id: "event-1".into(),
             title: String::new(),
             start: now + chrono::TimeDelta::seconds(61),
-            meeting_link: "https://meet.google.com/abc".into(),
+            end: Some(now + chrono::TimeDelta::minutes(31)),
+            meeting_link: "https://meet.google.com/abc-defg-hij".into(),
         };
         let far = ReminderEvent {
             id: "event-2".into(),
-            start: now + chrono::TimeDelta::minutes(6),
+            start: now + chrono::TimeDelta::minutes(3),
             ..event.clone()
         };
         let mut reminders = Reminders::default();
-        let due = reminders.due(&[event.clone(), far], now);
+        let due = reminders.due_for_locale(&[event.clone(), far], now, true, "en");
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].message, "Starting in 2 minutes");
+        let local =
+            |at: DateTime<Utc>| at.with_timezone(&chrono::Local).format("%H:%M").to_string();
+        assert_eq!(
+            due[0].message,
+            format!("{} – {}", local(event.start), local(event.end.unwrap()))
+        );
+        assert_eq!(due[0].action_label.as_deref(), Some("Join and record"));
         assert_eq!(due[0].action, Some(NotificationAction::JoinAndRecord));
-        assert!(due[0].action_menu.is_some());
-        assert!(reminders.due(std::slice::from_ref(&event), now).is_empty());
+        assert_eq!(due[0].start_time, Some(event.start.timestamp()));
+        assert!(
+            reminders
+                .due(std::slice::from_ref(&event), now, false)
+                .is_empty()
+        );
         let moved = ReminderEvent {
-            start: event.start + chrono::TimeDelta::minutes(1),
+            start: event.start + chrono::TimeDelta::seconds(30),
             ..event
         };
-        assert_eq!(reminders.due(&[moved], now).len(), 1);
+        assert_eq!(reminders.due(&[moved], now, false).len(), 1);
+    }
+
+    #[test]
+    fn a_shown_or_dismissed_reminder_stays_shown_across_a_relaunch_and_a_resync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reminders.json");
+        let now = Utc::now();
+        let event = ReminderEvent {
+            id: "event-1".into(),
+            title: "Weekly design review".into(),
+            start: now + chrono::TimeDelta::seconds(110),
+            end: None,
+            meeting_link: "https://meet.google.com/abc-defg-hij".into(),
+        };
+        let mut first = Reminders::load(path.clone());
+        assert_eq!(first.due(std::slice::from_ref(&event), now, false).len(), 1);
+        let calendar = NotificationContext {
+            key: "event-1".into(),
+            source: Some(NotificationSource::CalendarEvent {
+                event_id: "event-1".into(),
+            }),
+            action: Some(NotificationAction::JoinAndRecord),
+        };
+        assert_eq!(respond(Action::Dismiss, &calendar), (false, Step::Nothing));
+        drop(first);
+
+        // A relaunch a minute later, after a sync rewrote the row with the same id and start.
+        let later = now + chrono::TimeDelta::seconds(60);
+        let resynced = ReminderEvent {
+            title: "Weekly design review (updated)".into(),
+            ..event.clone()
+        };
+        let mut relaunched = Reminders::load(path.clone());
+        assert!(relaunched.due(&[resynced], later, false).is_empty());
+        assert!(Reminders::default().due(&[event], later, false).len() == 1);
+
+        std::fs::write(&path, "not json").unwrap();
+        assert!(Reminders::load(path).notified.is_empty());
+    }
+
+    #[test]
+    fn join_and_record_needs_a_link_that_passes_the_allowlist() {
+        assert_eq!(
+            safe_meeting_link(" https://meet.google.com/abc-defg-hij ").as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+        assert_eq!(safe_meeting_link("https://meet-google.example/login"), None);
+        assert_eq!(safe_meeting_link("javascript:alert(1)"), None);
+        assert_eq!(safe_meeting_link(""), None);
+
+        let now = Utc::now();
+        let event = |id: &str, link: &str| ReminderEvent {
+            id: id.into(),
+            title: "Weekly design review".into(),
+            start: now + chrono::TimeDelta::seconds(90),
+            end: None,
+            meeting_link: link.into(),
+        };
+        let due = Reminders::default().due_for_locale(
+            &[
+                event("good", "https://meet.google.com/abc-defg-hij"),
+                event("phish", "https://meet-google.example/login"),
+                event("none", ""),
+            ],
+            now,
+            false,
+            "en",
+        );
+        let labels: Vec<_> = due
+            .iter()
+            .map(|notification| notification.action_label.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            ["Join and record", "Start recording", "Start recording"]
+        );
+        assert!(
+            due.iter()
+                .all(|notification| notification.title == "Weekly design review"
+                    && notification.accent_color.is_none()
+                    && notification.action_menu.is_none())
+        );
     }
 
     #[test]
@@ -460,5 +665,44 @@ mod tests {
     fn notifications_format_placeholders_and_localize_actions() {
         let summary = summary_ready_for_locale(&SessionId("s1".into()), "Weekly Sync", "n1", "en");
         assert_eq!(summary.message, "\"Weekly Sync\" is ready to read.");
+    }
+
+    #[test]
+    fn resume_after_sleep_opens_the_note_listening() {
+        let session = SessionId("s1".into());
+        let context = |notification: &Notification| NotificationContext {
+            key: notification.key.clone().unwrap(),
+            source: notification.source.clone(),
+            action: None,
+        };
+        let resume = stopped_for_sleep_with(&session, Some("Open Takeaway"));
+        assert_eq!(
+            respond(Action::Accept, &context(&resume)),
+            (true, Step::Resume(session.clone()))
+        );
+        // Clicking the banner itself only opens the note.
+        assert_eq!(
+            respond(Action::Confirm, &context(&resume)),
+            (true, Step::OpenSession(session.clone()))
+        );
+        // The shipped banner's button says so and resumes.
+        let shipped = stopped_for_sleep(&session);
+        assert_eq!(shipped.action_label.as_deref(), Some("Resume recording"));
+        assert_eq!(
+            respond(Action::Accept, &context(&shipped)),
+            (true, Step::Resume(session.clone()))
+        );
+        // Its second button opens the note without recording.
+        assert_eq!(
+            shipped
+                .footer
+                .as_ref()
+                .map(|footer| footer.action_label.as_str()),
+            Some("Open note")
+        );
+        assert_eq!(
+            respond(Action::Footer, &context(&shipped)),
+            (true, Step::OpenSession(session))
+        );
     }
 }

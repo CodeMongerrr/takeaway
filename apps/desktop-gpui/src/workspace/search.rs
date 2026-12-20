@@ -40,13 +40,18 @@ pub enum Row {
         note: Note,
         recent: bool,
     },
+    /// A note whose transcript or notes contain the query, with the matching line.
+    Match {
+        note: Note,
+        snippet: Arc<str>,
+    },
     /// The gap closing a group that another group follows.
     Gap,
 }
 
 impl Row {
     pub fn selectable(&self) -> bool {
-        matches!(self, Self::Page(_) | Self::Note { .. })
+        matches!(self, Self::Page(_) | Self::Note { .. } | Self::Match { .. })
     }
 
     /// cmdk's item value, so a selection survives a reload of the same results.
@@ -58,6 +63,10 @@ impl Row {
                 Route::Session(id) => format!("session-{}", id.0),
                 _ => return None,
             },
+            Self::Match { note, .. } => match &note.route {
+                Route::Session(id) => format!("match-{}", id.0),
+                _ => return None,
+            },
             Self::Heading { .. } | Self::Gap => return None,
         })
     }
@@ -67,7 +76,7 @@ impl Row {
     pub fn destination(&self) -> Option<(Route, bool)> {
         match self {
             Self::Page(page) => Some((page_route(*page), true)),
-            Self::Note { note, .. } => Some((note.route.clone(), false)),
+            Self::Note { note, .. } | Self::Match { note, .. } => Some((note.route.clone(), false)),
             Self::Heading { .. } | Self::Gap => None,
         }
     }
@@ -82,10 +91,9 @@ fn page_route(page: Page) -> Route {
     match page.id {
         "settings" => Route::Settings("app".into()),
         "folders" => Route::Folders,
+        "action-items" => Route::ActionItems,
         "calendar" => Route::Calendar,
-        "contacts" => Route::Contacts,
         "templates" => Route::Templates,
-        "automations" => Route::Automations,
         "changelog" => Route::Changelog,
         id => Route::Settings(id.into()),
     }
@@ -198,6 +206,93 @@ pub fn rows_for_locale(
     rows
 }
 
+/// Adds the notes whose content matched, after the title results, leaving out notes the
+/// title results already list.
+pub fn with_content_matches(mut rows: Vec<Row>, matches: Vec<(Note, Arc<str>)>) -> Vec<Row> {
+    let listed = |note: &Note| {
+        rows.iter()
+            .any(|row| matches!(row, Row::Note { note: shown, .. } if shown.route == note.route))
+    };
+    let matches: Vec<_> = matches
+        .into_iter()
+        .filter(|(note, _)| !listed(note))
+        .collect();
+    if matches.is_empty() {
+        return rows;
+    }
+    let separator = !rows.is_empty();
+    if separator {
+        rows.push(Row::Gap);
+    }
+    rows.push(Row::Heading {
+        label: "In meetings",
+        separator,
+    });
+    rows.extend(
+        matches
+            .into_iter()
+            .map(|(note, snippet)| Row::Match { note, snippet }),
+    );
+    rows
+}
+
+/// What the dialog says when nothing is listed: content search may still find something.
+pub fn empty_text(content_pending: bool) -> &'static str {
+    if content_pending {
+        "Searching…"
+    } else {
+        "No results found."
+    }
+}
+
+/// Byte ranges in `text` where a word starts with any word of `query`, ignoring case, sorted
+/// and merged.
+/// Matches compare whole characters, so ranges always fall on character boundaries.
+pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    for word in query.split_whitespace() {
+        let word: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
+        let mut before = None;
+        for (start, ch) in text.char_indices() {
+            let inside_word = before.is_some_and(char::is_alphanumeric);
+            before = Some(ch);
+            if inside_word {
+                continue;
+            }
+            if let Some(end) = match_at(text, start, &word) {
+                ranges.push(start..end);
+            }
+        }
+    }
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+/// Where `word` (already lowercased) ends if it starts at `start`, on a character boundary.
+fn match_at(text: &str, start: usize, word: &[char]) -> Option<usize> {
+    let mut want = word.iter();
+    let mut next = want.next();
+    for (offset, ch) in text[start..].char_indices() {
+        if next.is_none() {
+            return Some(start + offset);
+        }
+        for lower in ch.to_lowercase() {
+            if next != Some(&lower) {
+                return None;
+            }
+            next = want.next();
+        }
+    }
+    next.is_none().then_some(text.len())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Move {
     Next,
@@ -276,6 +371,7 @@ mod tests {
                 }
                 Row::Page(page) => format!("page:{}", page.id),
                 Row::Note { note, .. } => format!("{}", note.title),
+                Row::Match { note, .. } => format!("match:{}", note.title),
                 Row::Gap => "gap".into(),
             })
             .collect()
@@ -297,9 +393,7 @@ mod tests {
                 "--Go to",
                 "page:folders",
                 "page:calendar",
-                "page:contacts",
                 "page:templates",
-                "page:automations",
                 "page:settings",
                 "gap",
                 "--All notes",
@@ -315,7 +409,7 @@ mod tests {
             "pages open a new tab"
         );
         assert_eq!(
-            rows[12].destination(),
+            rows[10].destination(),
             Some((Route::Session(SessionId("a".into())), false))
         );
     }
@@ -338,14 +432,10 @@ mod tests {
             ["All notes", "Roadmap review"]
         );
         let settings = rows(&library(), &[], "settings");
-        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 17);
+        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 16);
         assert_eq!(
             settings[1].destination(),
             Some((Route::Settings("app".into()), true))
-        );
-        assert_eq!(
-            rows(&library(), &[], "release notes")[1].destination(),
-            Some((Route::Changelog, true))
         );
         assert!(rows(&library(), &recent, "nothing like this").is_empty());
     }
@@ -357,13 +447,13 @@ mod tests {
         assert_eq!(first, Some(1));
         assert_eq!(step(&rows, first, Move::Previous), first);
         assert_eq!(step(&rows, first, Move::Next), Some(4));
-        assert_eq!(step(&rows, Some(4), Move::NextGroup), Some(12));
-        assert_eq!(step(&rows, Some(12), Move::PreviousGroup), Some(4));
+        assert_eq!(step(&rows, Some(4), Move::NextGroup), Some(10));
+        assert_eq!(step(&rows, Some(10), Move::PreviousGroup), Some(4));
         assert_eq!(step(&rows, Some(4), Move::PreviousGroup), Some(1));
-        assert_eq!(step(&rows, Some(14), Move::NextGroup), Some(14));
-        assert_eq!(step(&rows, Some(4), Move::Last), Some(14));
-        assert_eq!(step(&rows, Some(14), Move::Next), Some(14));
-        assert_eq!(step(&rows, Some(14), Move::First), Some(1));
+        assert_eq!(step(&rows, Some(12), Move::NextGroup), Some(12));
+        assert_eq!(step(&rows, Some(4), Move::Last), Some(12));
+        assert_eq!(step(&rows, Some(12), Move::Next), Some(12));
+        assert_eq!(step(&rows, Some(12), Move::First), Some(1));
     }
 
     #[test]
@@ -375,5 +465,68 @@ mod tests {
             );
             assert!(outline(&rows_for_locale(&[], &[], "회의", locale)).is_empty());
         }
+    }
+
+    #[test]
+    fn match_ranges_ignore_case_and_stay_on_character_boundaries() {
+        assert_eq!(
+            match_ranges("Two Blockers, one blocker", "blocker"),
+            [4..11, 18..25]
+        );
+        // Every word of the query, merged where they overlap.
+        assert_eq!(match_ranges("ship the release", "the ship"), [0..4, 5..8]);
+        assert_eq!(match_ranges("roadmap", "road roadm"), vec![0..5]);
+        // Only where a word starts: "the" never lights up inside "other".
+        assert_eq!(match_ranges("other theme, the", "the"), [6..9, 13..16]);
+        // Multi-byte text: byte offsets, never inside a character.
+        let text = "Café Zoë ÜBER über";
+        let ranges = match_ranges(text, "über");
+        assert_eq!(ranges.len(), 2);
+        for range in &ranges {
+            assert_eq!(text[range.clone()].to_lowercase(), "über");
+        }
+        assert_eq!(&text[match_ranges(text, "zoë")[0].clone()], "Zoë");
+        // A letter whose lowercase is two characters never matches half of itself.
+        assert!(match_ranges("İ", "i").is_empty());
+        assert!(match_ranges("anything", "  ").is_empty());
+        assert!(match_ranges("", "x").is_empty());
+    }
+
+    #[test]
+    fn content_matches_follow_titles_without_repeating_them() {
+        let notes = library();
+        let rows = rows(&notes, &[], "roadmap");
+        let shown = notes
+            .iter()
+            .find(|note| note.title.as_ref() == "Roadmap review")
+            .unwrap()
+            .clone();
+        let other = notes
+            .iter()
+            .find(|note| note.title.as_ref() != "Roadmap review")
+            .unwrap()
+            .clone();
+        let rows = with_content_matches(
+            rows,
+            vec![
+                (shown, "already listed".into()),
+                (other.clone(), "said roadmap".into()),
+            ],
+        );
+        let matches: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Match { note, snippet } => Some((note.title.clone(), snippet.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(matches, vec![(other.title, "said roadmap".into())]);
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            Row::Heading {
+                label: "In meetings",
+                ..
+            }
+        )));
     }
 }

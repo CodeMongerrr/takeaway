@@ -1,4 +1,5 @@
 mod accumulator;
+mod attribute;
 mod bleed;
 mod consolidate;
 mod diarize;
@@ -14,15 +15,18 @@ use speech_client::{AdapterKind, OpenAIAdapter};
 
 use crate::{BatchEvent, BatchRuntime};
 
+pub(crate) const TARGET_SAMPLE_RATE: u32 = 16_000;
+
+use attribute::attribute_mixed_channels;
 use bleed::suppress_cross_channel_bleed;
 use consolidate::consolidate_hosted_speakers;
 pub use diarize::KnownSpeaker;
 use diarize::apply_local_diarization;
 use progressive::run_progressive_batch_session;
+pub use simple::{FRESH_TOKEN, RETRANSCRIBE, TokenSource};
 use simple::{run_apple_speech_batch, run_direct_batch_for_adapter_kind, run_soniqo_batch};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, strum::Display, strum::EnumString)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub enum BatchProvider {
@@ -112,7 +116,6 @@ impl BatchProvider {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct BatchParams {
     pub session_id: String,
     pub provider: BatchProvider,
@@ -136,10 +139,13 @@ pub struct BatchParams {
     /// provider.
     #[serde(default)]
     pub known_speakers: Vec<KnownSpeaker>,
+    /// The recording has pauses in it: a hosted upload leaves them out, and its words are put
+    /// back on the recording's clock.
+    #[serde(default)]
+    pub trim_pauses: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum BatchRunMode {
     Direct,
@@ -147,7 +153,6 @@ pub enum BatchRunMode {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct BatchRunOutput {
     pub session_id: String,
     pub mode: BatchRunMode,
@@ -276,6 +281,7 @@ async fn run_batch_inner(
     }?;
 
     let (runtime, params, listen_params) = post_process;
+    attribute_mixed_channels(&params, &listen_params, &mut output.response).await;
     suppress_cross_channel_bleed(&mut output.response);
     apply_local_diarization(runtime.clone(), &params, &listen_params, &mut output).await;
     consolidate_hosted_speakers(runtime, &params, &listen_params, &mut output).await;
@@ -321,7 +327,9 @@ fn build_listen_params(
         min_speakers: params.min_speakers,
         max_speakers: params.max_speakers,
         mic_num_speakers: None,
-        custom_query: None,
+        // Lets the hosted API count each meeting once, however many chunks it arrives in.
+        custom_query: matches!(params.provider, BatchProvider::Takeaway)
+            .then(|| [("meeting_id".to_string(), params.session_id.clone())].into()),
     }
 }
 
@@ -420,6 +428,7 @@ mod tests {
             min_speakers: None,
             max_speakers: None,
             known_speakers: vec![],
+            trim_pauses: false,
         }
     }
 
@@ -437,6 +446,15 @@ mod tests {
         assert_eq!(listen_params.channels, 2);
         assert_eq!(listen_params.sample_rate, 48_000);
         assert!(listen_params.custom_query.is_none());
+    }
+
+    #[test]
+    fn hosted_uploads_name_their_meeting() {
+        let params = batch_params(BatchProvider::Takeaway, "https://api.takeaway.invalid");
+        let query = build_listen_params(&params, 1, 16_000)
+            .custom_query
+            .unwrap();
+        assert_eq!(query.get("meeting_id"), Some(&params.session_id));
     }
 
     #[test]
@@ -573,7 +591,8 @@ mod tests {
             }
         });
 
-        let app = axum::Router::new().fallback(move || {
+        // Reads the upload whole, as a server does, so the client never writes into a closed socket.
+        let app = axum::Router::new().fallback(move |_upload: axum::body::Bytes| {
             let body = deepgram_body.clone();
             async move { axum::Json(body) }
         });

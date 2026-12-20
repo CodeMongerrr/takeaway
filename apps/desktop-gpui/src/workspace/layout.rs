@@ -1,96 +1,30 @@
-use gpui::{Context, MouseButton, Render, SharedString, Window, canvas, div, prelude::*, px};
+use gpui::{Context, MouseButton, Render, Window, canvas, div, prelude::*, px};
 
 use super::{
     navigation::Route,
-    shell::{Navigate, WorkspaceAction, WorkspaceView},
+    shell::{WorkspaceAction, WorkspaceView},
 };
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::{radius, system_font, theme};
+use crate::ui::theme::{system_font, theme};
 
 impl WorkspaceView {
-    fn empty_action(
-        id: &'static str,
-        label: crate::i18n::LocalizedText,
-        keys: &'static str,
-        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let colors = theme(window);
-        let modifier = if cfg!(target_os = "macos") {
-            "⌘"
-        } else {
-            "Ctrl"
-        };
-        let group = SharedString::from(format!("empty-action:{id}"));
-        div()
-            .id(id)
-            .a11y_button(label.text)
-            .a11y_language(label.locale)
-            .aria_keyshortcuts(format!("{modifier} {keys}"))
-            .group(group.clone())
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_8()
-            .px_4()
-            .py_2()
-            .rounded(radius::CONTROL)
-            .text_sm()
-            .line_height(px(20.))
-            .text_color(colors.foreground)
-            .cursor_pointer()
-            .hover(|style| style.bg(colors.accent))
-            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
-            .child(label.text)
-            .child(
-                div()
-                    .id("keys")
-                    .relative()
-                    .h(px(20.))
-                    .min_w(px(20.))
-                    .px_1()
-                    .rounded(radius::SM)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.muted)
-                    .text_color(colors.muted_foreground)
-                    .text_xs()
-                    .line_height(px(12.))
-                    .font_weight(crate::ui::theme::MEDIUM)
-                    // The key lifts while its row is hovered and presses in while clicked.
-                    .group_hover(group.clone(), move |style| style.top(px(-2.)))
-                    .group_active(group, |style| style.top(px(2.)))
-                    .child(format!("{modifier} {keys}")),
-            )
-    }
-}
-
-impl WorkspaceView {
-    /// The confirmation dialog for deleting a multi-selection.
+    /// The confirmation dialog for deleting one note or a multi-selection.
     fn delete_confirmation(
         &self,
-        count: usize,
+        ids: &[desktop_runtime::SessionId],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         use super::resource_list::{dialog_button, glass_dialog};
         let colors = theme(window);
-        let (title, title_locale) = if count == 1 {
-            let resolved = crate::i18n::t_resolved("Delete 1 selected note?", cx);
-            (resolved.text.to_owned(), resolved.locale)
-        } else {
-            let count = count.to_string();
-            crate::i18n::tf_resolved(
-                "Delete {pendingDeleteCount} selected notes?",
-                &[("pendingDeleteCount", count.as_str())],
-                cx,
-            )
+        let title = match ids {
+            [id] => self.note_title(id),
+            _ => None,
         };
-        let description = crate::i18n::t_resolved("You can undo this action for a short time.", cx);
+        let (title, title_locale) =
+            delete_title(crate::i18n::current_locale(cx), ids.len(), title.as_deref());
+        let description =
+            crate::i18n::t_resolved("Its transcript, recording and chat are deleted too.", cx);
         let cancel = crate::i18n::t_resolved("Cancel", cx);
         let delete = crate::i18n::t_resolved("Delete", cx);
         crate::i18n::locale_scope(
@@ -149,6 +83,29 @@ impl WorkspaceView {
         .into_any_element()
     }
 }
+/// The delete confirmation's title: one note by name, or how many.
+fn delete_title(locale: &str, count: usize, title: Option<&str>) -> (String, &'static str) {
+    match title.map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) if count == 1 => {
+            // Long imported meeting titles would push the buttons down the fixed-width dialog.
+            let title = super::open_note::brief::truncate(title, 60, "…");
+            crate::i18n::tf_resolved_for(locale, "Delete “{title}”?", &[("title", &title)])
+        }
+        _ if count == 1 => {
+            let resolved = crate::i18n::t_resolved_for(locale, "Delete this note?");
+            (resolved.text.to_owned(), resolved.locale)
+        }
+        _ => {
+            let count = count.to_string();
+            crate::i18n::tf_resolved_for(
+                locale,
+                "Delete {pendingDeleteCount} notes?",
+                &[("pendingDeleteCount", count.as_str())],
+            )
+        }
+    }
+}
+
 impl WorkspaceView {
     fn edit_review(
         &mut self,
@@ -189,18 +146,14 @@ impl Render for WorkspaceView {
                 self.folders
                     .update(cx, |folders, cx| folders.render_nav(window, cx)),
             ),
-            Route::Automations => Some(
-                self.automations
-                    .update(cx, |automations, cx| automations.render_nav(window, cx)),
-            ),
             _ => None,
         };
-        let contacts = self.contacts.clone().filter(|_| route.contacts());
         // The app keeps the chrome row clear of the traffic lights at any zoom.
         let sidebar_width = self
             .sidebar
             .width()
             .max(f32::from(crate::zoom::sidebar_min_width(cx)));
+        let home = (route == Route::Empty).then(|| self.home(window, cx));
         let sidebar = if route == Route::Calendar {
             div()
                 .w(px(sidebar_width))
@@ -214,14 +167,6 @@ impl Render for WorkspaceView {
                 .h_full()
                 .flex_shrink_0()
                 .child(nav)
-        } else if let Some(contacts) = &contacts {
-            let list = contacts.read(cx).list();
-            list.update(cx, |list, cx| list.set_width(sidebar_width, cx));
-            div()
-                .w(px(sidebar_width))
-                .h_full()
-                .flex_shrink_0()
-                .child(list)
         } else {
             div()
                 .w(px(sidebar_width))
@@ -232,13 +177,9 @@ impl Render for WorkspaceView {
                 .gap_1()
                 .child(self.sidebar_header(window, cx))
                 .child(super::sidebar::brand_bar(theme(window)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(self.library.clone()),
-                )
+                .child(self.sidebar_nav(window, cx))
+                .child(div().flex_1())
+                .child(self.sidebar_footer(window, cx))
         };
         let surface = div()
             .flex_1()
@@ -259,7 +200,8 @@ impl Render for WorkspaceView {
             .when(self.sidebar.expanded, |surface| {
                 surface.border_l_1().border_color(colors.border)
             })
-            .child(
+            .child(crate::ui::motion::enter(
+                gpui::SharedString::from(format!("page-{route:?}")),
                 div()
                     .flex()
                     .flex_col()
@@ -273,7 +215,6 @@ impl Render for WorkspaceView {
                         |view, content| view.child(content),
                     )
                     .when(self.route_content.is_none(), |view| match &route {
-                        _ if contacts.is_some() => view.child(contacts.clone().unwrap()),
                         Route::Session(_) => {
                             let expanded = self.sidebar.expanded;
                             self.note
@@ -281,80 +222,14 @@ impl Render for WorkspaceView {
                             view.child(self.note.clone())
                         }
                         Route::Calendar => view.child(self.calendar.clone()),
+                        Route::ActionItems => view.child(self.action_items.clone()),
                         Route::Templates => view.child(self.templates.clone()),
                         Route::Folders | Route::Folder(_) => view.child(self.folders.clone()),
-                        Route::Automations => view.child(self.automations.clone()),
                         // The app renders nothing for a daily summary tab.
                         Route::DailySummary(_) => view,
                         Route::Edit(id) => view.child(self.edit_review(id.clone(), cx)),
                         Route::Changelog => view.child(self.changelog(window, cx)),
-                        Route::Empty => view.child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                // A painting as a full-bleed band above the launcher. Notes,
-                                // transcripts and the list stay flat.
-                                .when_some(crate::product::art::EMPTY.as_ref(), |column, art| {
-                                    column.child(
-                                        div()
-                                            .w_full()
-                                            .h(gpui::relative(0.42))
-                                            .flex_none()
-                                            .overflow_hidden()
-                                            .child(crate::product::art::panel(art)),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .min_w(px(280.))
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(Self::empty_action(
-                                                    "New note",
-                                                    crate::i18n::t_resolved("New note", cx),
-                                                    "N",
-                                                    |this, cx| this.create(false, cx),
-                                                    window,
-                                                    cx,
-                                                ))
-                                                .child(Self::empty_action(
-                                                    "Start recording",
-                                                    crate::i18n::t_resolved("Start recording", cx),
-                                                    "⇧ N",
-                                                    |this, cx| this.create(true, cx),
-                                                    window,
-                                                    cx,
-                                                ))
-                                                .child(div().my_1().h(px(1.)).bg(colors.accent))
-                                                .child(Self::empty_action(
-                                                    "Settings",
-                                                    crate::i18n::t_resolved("Settings", cx),
-                                                    ",",
-                                                    |this, cx| {
-                                                        this.navigate(
-                                                            Navigate::Open(
-                                                                Route::settings("app"),
-                                                                false,
-                                                            ),
-                                                            cx,
-                                                        )
-                                                    },
-                                                    window,
-                                                    cx,
-                                                )),
-                                        ),
-                                ),
-                        ),
+                        Route::Empty => view.children(home),
                         Route::Settings(_) => view.child(
                             div()
                                 .p_6()
@@ -367,8 +242,9 @@ impl Render for WorkspaceView {
                             route.localized_label(cx).text
                         ))),
                     }),
-            )
-            .children(crate::chat::overlay(&self.chat, &route, window, cx));
+            ))
+            .children(crate::chat::overlay(&self.chat, &route, window, cx))
+            .children(self.invite.as_ref().map(|(dialog, _)| dialog.clone()));
         div()
             .id("workspace")
             .size_full()
@@ -464,18 +340,36 @@ impl Render for WorkspaceView {
                 .absolute()
                 .size_full(),
             )
-            .when_some(
-                self.confirm_delete.as_ref().map(|ids| ids.len()),
-                |view, count| {
-                    view.child(super::resource_list::modal(
-                        window,
-                        self.delete_confirmation(count, window, cx),
-                    ))
-                },
-            )
+            .when_some(self.confirm_delete.clone(), |view, ids| {
+                view.child(super::resource_list::modal(
+                    window,
+                    self.delete_confirmation(&ids, window, cx),
+                ))
+            })
             // Deferred so the dialog's backdrop also covers application toasts.
             .when(self.picker_open, |view| {
                 view.child(gpui::deferred(self.picker.clone()))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delete_title;
+
+    #[test]
+    fn the_delete_confirm_names_a_single_note() {
+        let title = |count, name| delete_title("en", count, name).0;
+        assert_eq!(
+            title(1, Some("Weekly product sync")),
+            "Delete “Weekly product sync”?"
+        );
+        assert_eq!(title(1, Some("  ")), "Delete this note?");
+        assert_eq!(title(1, None), "Delete this note?");
+        // A title with braces is shown as typed.
+        assert_eq!(title(1, Some("Plan {q1}")), "Delete “Plan {q1}”?");
+        assert_eq!(title(3, Some("ignored")), "Delete 3 notes?");
+        let long = title(1, Some(&"Quarterly planning ".repeat(10)));
+        assert!(long.ends_with("…”?") && long.chars().count() < 75, "{long}");
     }
 }

@@ -1,12 +1,8 @@
 //! The live meeting as the note, its transcript and the floating bar see it, reduced to what
 //! they render.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
 use desktop_runtime::SessionId;
 use gpui::{App, AppContext, Context, Entity, Global, SharedString};
-use takeaway_listener_core::{DegradedError, LiveTranscriptSegment};
 
 use super::capture::{CaptureService, CaptureUpdate, Health, Phase};
 
@@ -20,30 +16,16 @@ pub enum SessionMode {
     Finalizing,
 }
 
-/// How the capture is shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CaptureMode {
-    #[default]
-    Live,
-    /// Batch transcription by choice: audio is recorded and transcribed after stopping.
-    RecordOnly,
-    /// Live transcription was requested but fell back to recording only.
-    FallbackRecordOnly,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveMeeting {
     pub session: SessionId,
     pub mode: SessionMode,
     /// `hypot(mic, speaker)` of the 0–1 channel levels, capped at 1.
     pub amplitude: f32,
-    pub capture: CaptureMode,
     /// A capture-health warning such as "Microphone unavailable".
     pub warning: Option<SharedString>,
-    /// Why the live transcript is paused, while audio keeps being saved.
-    pub paused: Option<SharedString>,
-    /// Live segments in time order, partial words included.
-    pub segments: Arc<[Arc<LiveTranscriptSegment>]>,
+    /// The user paused recording; resume keeps the same note and transcript timeline.
+    pub paused: bool,
 }
 
 impl LiveMeeting {
@@ -52,10 +34,8 @@ impl LiveMeeting {
             session,
             mode,
             amplitude: 0.,
-            capture: CaptureMode::Live,
             warning: None,
-            paused: None,
-            segments: Arc::from([]),
+            paused: false,
         }
     }
 
@@ -67,8 +47,6 @@ impl LiveMeeting {
 #[derive(Default)]
 pub struct LiveState {
     current: Option<LiveMeeting>,
-    segments: BTreeMap<String, Arc<LiveTranscriptSegment>>,
-    revision: u64,
 }
 
 struct LiveGlobal(Entity<LiveState>);
@@ -104,15 +82,13 @@ impl LiveState {
 
     /// Replaces the live meeting outright; the capture poll uses `sync` instead.
     pub fn set(&mut self, live: Option<LiveMeeting>, cx: &mut Context<Self>) {
-        self.segments.clear();
         self.current = live;
         cx.notify();
     }
 
     /// Folds the capture's latest state in, notifying observers only when something changed.
     pub fn sync(&mut self, capture: &CaptureService, cx: &mut Context<Self>) {
-        let update = capture.take_update(self.revision);
-        self.revision = update.revision;
+        let update = capture.take_update();
         let next = self.apply(update);
         if next != self.current {
             self.current = next;
@@ -127,143 +103,50 @@ impl LiveState {
             Phase::Idle | Phase::Loading | Phase::Failed => SessionMode::Inactive,
         };
         let session = update.session.filter(|_| mode != SessionMode::Inactive);
-        let Some(session) = session else {
-            self.segments.clear();
-            return None;
-        };
-        if update.resync || self.current.as_ref().map(|live| &live.session) != Some(&session) {
-            self.segments.clear();
-        }
-        let changed = !update.changes.is_empty();
-        for (id, segment) in update.changes {
-            match segment {
-                Some(segment) => self.segments.insert(id, segment),
-                None => self.segments.remove(&id),
-            };
-        }
-        let segments = match &self.current {
-            Some(current) if !changed && current.session == session => current.segments.clone(),
-            _ => {
-                let mut segments: Vec<_> = self.segments.values().cloned().collect();
-                segments.sort_by(|a, b| {
-                    (a.start_ms, a.end_ms, &a.id).cmp(&(b.start_ms, b.end_ms, &b.id))
-                });
-                segments.into()
-            }
-        };
+        let session = session?;
         let (mic, speaker) = update.amplitude;
         let level = |value: u16| (f32::from(value) / 1000.).clamp(0., 1.);
-        let active = mode == SessionMode::Active;
-        let interrupted = active
-            && update.requested_live == Some(true)
-            && (update.live_active == Some(false) || update.degraded.is_some() || update.stalled);
         Some(LiveMeeting {
             session,
             mode,
             amplitude: level(mic).hypot(level(speaker)).min(1.),
-            capture: match (update.live_active, update.requested_live) {
-                (Some(false), Some(true)) => CaptureMode::FallbackRecordOnly,
-                (Some(false), _) => CaptureMode::RecordOnly,
-                _ => CaptureMode::Live,
-            },
             warning: capture_warning(&update.health, update.audio_interrupted).map(Into::into),
-            paused: interrupted.then(|| {
-                paused_message(update.degraded.as_ref(), &update.provider, online()).into()
-            }),
-            segments,
+            paused: update.paused,
         })
     }
 }
 
 /// The warning for the capture's health, if any.
 pub fn capture_warning(health: &Health, interrupted: bool) -> Option<&'static str> {
-    let warning =
-        if health.unavailable || (health.mic == Some(false) && health.speaker == Some(false)) {
-            "No audio is being captured"
-        } else if health.mic == Some(false) {
-            if health.speaker == Some(true) {
-                "Microphone unavailable. System audio continues"
-            } else {
-                "Microphone unavailable"
-            }
-        } else if health.speaker == Some(false) {
-            if health.mic == Some(true) {
-                "System audio unavailable. Microphone capture continues"
-            } else {
-                "System audio unavailable"
-            }
-        } else if interrupted {
-            "Audio capture was interrupted"
+    let warning = if health.disk_full {
+        "Your disk is full, so audio isn't being saved. Free up space to record."
+    } else if health.unavailable || (health.mic == Some(false) && health.speaker == Some(false)) {
+        "No audio is being captured"
+    } else if health.mic == Some(false) {
+        if health.speaker == Some(true) {
+            "Microphone unavailable. System audio continues"
         } else {
-            return None;
-        };
+            "Microphone unavailable"
+        }
+    } else if health.speaker == Some(false) {
+        if health.mic == Some(true) {
+            "System audio unavailable. Microphone capture continues"
+        } else {
+            "System audio unavailable"
+        }
+    } else if interrupted {
+        "Audio capture was interrupted"
+    } else if health.disk_low {
+        "Your disk is almost full. Free up space to keep recording."
+    } else {
+        return None;
+    };
     Some(warning)
-}
-
-const LOCAL_PROVIDERS: [&str; 3] = ["soniqo", "apple_speech", "local_file"];
-
-/// Whether the system has a network route. A UDP
-/// `connect` only consults the routing table; nothing is sent.
-pub fn online() -> bool {
-    std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|socket| socket.connect("1.1.1.1:53"))
-        .is_ok()
-}
-
-/// The message shown while the live transcript is paused.
-pub fn paused_message(degraded: Option<&DegradedError>, provider: &str, online: bool) -> String {
-    let cloud = provider == "takeaway";
-    let local = LOCAL_PROVIDERS.contains(&provider);
-    let name = crate::product::provider_catalog::STT
-        .iter()
-        .find(|info| info.id == provider)
-        .map(|info| info.name)
-        .unwrap_or("the transcription service");
-    let provider_side = |message: &str| {
-        let lower = message.to_lowercase();
-        lower.contains("provider error")
-            || message.contains("code=Some(4")
-            || message.split_once(": ").is_some_and(|(prefix, _)| {
-                !prefix.is_empty()
-                    && prefix
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-            })
-    };
-    let cause = match degraded {
-        _ if !online && !local => "you're offline".to_owned(),
-        Some(DegradedError::AuthenticationFailed { .. }) if cloud => {
-            "Takeaway couldn't verify your account".to_owned()
-        }
-        Some(DegradedError::AuthenticationFailed { .. }) => format!("{name} rejected your API key"),
-        Some(DegradedError::ProviderConfiguration { .. }) if cloud => {
-            "our speech-to-text provider rejected the request".to_owned()
-        }
-        Some(DegradedError::ProviderConfiguration { .. }) => {
-            format!("{name} rejected the transcription settings")
-        }
-        Some(DegradedError::StreamError { message }) if provider_side(message) => {
-            if cloud {
-                "our speech-to-text provider is having an outage".to_owned()
-            } else {
-                format!("{name} is having an outage")
-            }
-        }
-        Some(_) if cloud => "Takeaway's transcription server is having issues".to_owned(),
-        Some(_) if local => "the local transcription model stopped responding".to_owned(),
-        Some(_) => format!("Takeaway can't reach {name}"),
-        None if cloud => "Takeaway's transcription server stopped sending words".to_owned(),
-        None => format!("{name} stopped sending words"),
-    };
-    format!(
-        "Live transcript paused because {cause}. Your audio is still being saved, and the missing part will be filled in from the recording."
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use takeaway_transcript::{ChannelProfile, SegmentKey};
 
     fn update(phase: Phase) -> CaptureUpdate {
         CaptureUpdate {
@@ -272,32 +155,12 @@ mod tests {
             status: "".into(),
             error: None,
             amplitude: (0, 0),
-            changes: Default::default(),
             revision: 1,
-            resync: false,
             health: Health::default(),
             audio_interrupted: false,
-            requested_live: Some(true),
-            live_active: Some(true),
-            degraded: None,
-            stalled: false,
-            provider: "deepgram".into(),
+            paused: false,
+            provider: "takeaway".into(),
         }
-    }
-
-    fn segment(id: &str, start_ms: i64) -> Option<Arc<LiveTranscriptSegment>> {
-        Some(Arc::new(LiveTranscriptSegment {
-            id: id.into(),
-            key: SegmentKey {
-                channel: ChannelProfile::DirectMic,
-                speaker_index: None,
-                speaker_human_id: None,
-            },
-            start_ms,
-            end_ms: start_ms + 100,
-            text: String::new(),
-            words: Vec::new(),
-        }))
     }
 
     #[test]
@@ -307,83 +170,40 @@ mod tests {
 
         let mut listening = update(Phase::Listening);
         listening.amplitude = (600, 800);
-        listening.changes = [
-            ("b".into(), segment("b", 2000)),
-            ("a".into(), segment("a", 0)),
-        ]
-        .into();
         listening.health = Health {
             mic: Some(false),
             speaker: Some(true),
-            unavailable: false,
+            ..Health::default()
         };
         let live = state.apply(listening).unwrap();
         assert_eq!(live.mode, SessionMode::Active);
         assert!((live.amplitude - 1.).abs() < 1e-6);
-        let order: Vec<_> = live
-            .segments
-            .iter()
-            .map(|segment| segment.id.as_str())
-            .collect();
-        assert_eq!(order, ["a", "b"]);
         assert_eq!(
             live.warning.as_deref(),
             Some("Microphone unavailable. System audio continues")
         );
-        assert_eq!(
-            (live.capture, live.paused.clone()),
-            (CaptureMode::Live, None)
-        );
-        state.current = Some(live);
 
-        let mut stalled = update(Phase::Listening);
-        stalled.live_active = Some(false);
-        stalled.changes = [("a".into(), None)].into();
-        let live = state.apply(stalled).unwrap();
-        assert_eq!(live.capture, CaptureMode::FallbackRecordOnly);
-        assert_eq!(live.segments.len(), 1);
-        assert!(
-            live.paused
-                .as_deref()
-                .unwrap_or_default()
-                .starts_with("Live transcript paused because Deepgram stopped sending words.")
+        // The disk filling up is a warning, not an interruption, until audio stops saving.
+        let mut low = update(Phase::Listening);
+        low.health.disk_low = true;
+        assert_eq!(
+            state.apply(low).unwrap().warning.as_deref(),
+            Some("Your disk is almost full. Free up space to keep recording.")
         );
-        state.current = Some(live.clone());
+        let mut full = update(Phase::Listening);
+        full.health.disk_full = true;
+        assert_eq!(
+            state.apply(full).unwrap().warning.as_deref(),
+            Some("Your disk is full, so audio isn't being saved. Free up space to record.")
+        );
+
+        let mut paused = update(Phase::Listening);
+        paused.paused = true;
+        assert!(state.apply(paused).unwrap().paused);
 
         let finalizing = state.apply(update(Phase::Finalizing)).unwrap();
         assert_eq!(finalizing.mode, SessionMode::Finalizing);
-        assert_eq!(finalizing.segments, live.segments);
+        assert_eq!(finalizing.warning, None);
         assert_eq!(state.apply(update(Phase::Idle)), None);
-        assert!(state.segments.is_empty());
-    }
-
-    #[test]
-    fn paused_message_names_what_failed() {
-        let outage = DegradedError::StreamError {
-            message: "deepgram: overloaded".into(),
-        };
-        assert!(
-            paused_message(Some(&outage), "deepgram", true)
-                .contains("because Deepgram is having an outage.")
-        );
-        let auth = DegradedError::AuthenticationFailed {
-            provider: "takeaway".into(),
-        };
-        assert!(
-            paused_message(Some(&auth), "takeaway", true)
-                .contains("because Takeaway couldn't verify your account.")
-        );
-        assert!(
-            paused_message(Some(&DegradedError::ConnectionTimeout), "soniqo", true)
-                .contains("the local transcription model stopped responding")
-        );
-        // Offline names the cause for cloud providers; a local model needs no network.
-        assert!(
-            paused_message(Some(&outage), "deepgram", false)
-                .starts_with("Live transcript paused because you're offline.")
-        );
-        assert!(paused_message(None, "soniqo", false).ends_with(
-            "stopped sending words. Your audio is still being saved, and the missing part will be filled in from the recording."
-        ));
     }
 }

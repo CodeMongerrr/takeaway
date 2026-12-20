@@ -1,17 +1,23 @@
 ---
 title: Recording a meeting
 order: 20
-summary: Start and stop a recording, follow the live transcript, and let your calendar or meeting detection start it for you.
+summary: Start and stop a recording, get the transcript when the meeting ends, and let your calendar or meeting detection start it for you.
 ---
 
 ## No bot joins the call
 
 Takeaway records your microphone and the sound your Mac plays. That covers your voice and everyone else on the call. Allow the microphone and system audio when asked.
 
+## Ask before you record
+
+Recording laws differ by place. In many places, including several US states and the EU, you need everyone's permission before you record a call. Tell everyone on the call before you start, and stop if anyone says no.
+
+Takeaway helps by posting a short note in the meeting chat when it starts recording. It reads _I'm using Takeaway to record and transcribe this meeting._ It is on unless you turn off **Post recording disclosure in meeting chat** in **Settings**, under **Meetings**. Capturing the meeting chat or shared screens records other people's content too, so the same care applies.
+
 ## Start a recording
 
-1. When no note is open, choose **Start recording**. Takeaway creates a note and starts listening.
-2. To record into a note that is already open, press **Record** at the top of the note.
+1. Choose **Start a new meeting** from the Takeaway icon in the menu bar. Takeaway creates a note and starts listening. Or choose **New note**, then press **Record** at the top of the note.
+2. To record into a note that is already open, press **Record** at the top of the note. To add more to a finished note, choose **Resume recording** from the note's menu.
 
 You can also set a keyboard shortcut that starts a recording from any app. Open **Settings**, go to **Meetings**, and set **Recording shortcut**.
 
@@ -19,23 +25,49 @@ You can also set a keyboard shortcut that starts a recording from any app. Open 
 
 Press **Stop** at the top of the note.
 
-## Follow the live transcript
+With **Stop when meeting ends** turned on, Takeaway can also stop for you. When the call app lets go of the microphone, Takeaway checks again five seconds later. If the call has clearly ended, it stops. This works for recordings you started by hand too, and for calls in your browser, such as Meet.
 
-Words appear while people speak. The note opens on **My notes** so you can type your own notes at the same time. Open **Full transcript** to read along.
+If Takeaway is unsure, it asks **Did your meeting end?** and says it will stop listening in 30 seconds.
 
-With **Show floating bar** turned on in **Settings** under **Meetings**, a small bar stays on screen and shows the latest lines.
+- Press **Stop** to stop now.
+- Do nothing and it stops when the countdown ends.
+- If the call picks the microphone back up, Takeaway keeps recording.
 
-If the live transcript is paused, Takeaway tells you why. Your audio is still being saved, and the missing part is filled in from the recording.
+## If your Mac sleeps
+
+When your Mac goes to sleep, the recording stops. What was recorded is saved, and Takeaway still writes the transcript and clean notes for it.
+
+When your Mac wakes, a notification says **Recording stopped**. Choose **Resume recording** to carry on in the same note, or **Open note** to see it. The note then shows a line such as **Recording paused 6:42–6:47 PM (Mac was asleep)**, so you can see the gap.
+
+## Record without internet
+
+Once you've signed in, you can record with no internet. Takeaway records as usual.
+
+With Takeaway's own transcription, the note says **Waiting to transcribe. You're offline, so it starts when you're back online.** Takeaway tries again by itself while the app is open. The audio stays on your Mac until it's transcribed, even with **Don't save** chosen. An on-device model doesn't need the internet at all.
+
+## The transcript arrives when the meeting ends
+
+Takeaway records during the call and transcribes the recording as soon as you stop, with who said what. The note opens on **My notes** so you can type your own notes while you talk.
+
+With **Show the recording bar** turned on in **Settings** under **Meetings**, a small bar stays on screen so you can see Takeaway is recording and stop it in one click.
+
+With **Don't save** chosen for recordings, the audio is kept only until it is transcribed, then deleted.
 
 ## Calendar events
 
-With **Event notifications** turned on in **Settings** under **Notifications**, Takeaway reminds you in the five minutes before a calendar event starts. The reminder has a **Join & record** button for events with a meeting link, and a **Start recording** button for events without one. **Open meeting** opens the call without recording. The note takes the event's name.
+With **Event notifications** turned on in **Settings** under **Notifications**, Takeaway reminds you two minutes before a calendar event starts. The reminder has a **Join and record** button for events with a meeting link from a known call app, and a **Start recording** button for any other event. **Dismiss** closes it, and it doesn't come back for that meeting. The note takes the event's name.
 
 **Settings** under **Meetings** has three switches for this.
 
-- **Start when meeting begins** starts recording when a calendar meeting with a link begins.
-- **Join scheduled meetings** also opens the meeting link for you.
-- **Stop when meeting ends** stops recording when the calling app lets go of the microphone. If Takeaway is unsure, it asks first and stops after 30 seconds.
+- **Start when meeting begins** is off until you turn it on. Then it starts recording when a calendar meeting with a link begins.
+- **Join scheduled meetings** works with the switch above and also opens the meeting link for you.
+- **Stop when meeting ends** stops recording when the call ends, in a call app or in Meet in your browser. If Takeaway is unsure, it asks first and stops after 30 seconds. See [Stop a recording](#stop-a-recording).
+
+## Your calendar
+
+The calendar shows only meetings at first. In the calendar sidebar, **Show only meetings** is on. It hides events without a call link or other people, like travel and holidays. Turn it off to see every event.
+
+Takeaway loads your events from about a week back to four months ahead. Move to a later month and it loads that month too.
 
 ## Meeting detection
 

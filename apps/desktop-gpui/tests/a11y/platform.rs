@@ -39,6 +39,8 @@ pub struct A11yPlatform {
     pub opened_urls: RefCell<Vec<String>>,
     /// The app asked to quit.
     pub quit: std::cell::Cell<bool>,
+    /// The arguments of each restart the app asked for.
+    pub restarts: RefCell<Vec<Vec<std::ffi::OsString>>>,
     scale_factor: f32,
 }
 
@@ -59,6 +61,7 @@ impl A11yPlatform {
             clipboard: RefCell::default(),
             opened_urls: RefCell::default(),
             quit: Default::default(),
+            restarts: RefCell::default(),
             scale_factor,
         })
     }
@@ -140,7 +143,9 @@ impl Platform for A11yPlatform {
         self.quit.set(true);
     }
 
-    fn restart(&self, _: Option<PathBuf>, _: Vec<std::ffi::OsString>) {}
+    fn restart(&self, _: Option<PathBuf>, arguments: Vec<std::ffi::OsString>) {
+        self.restarts.borrow_mut().push(arguments);
+    }
 
     fn activate(&self, _: bool) {}
 

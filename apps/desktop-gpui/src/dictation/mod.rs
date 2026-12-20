@@ -33,6 +33,9 @@ use overlay::{BarEvent, DictationBar, Panel};
 use recorder::{Recorder, Update};
 use shortcut::{ConfigureOutcome, ShortcutEvent, Shortcuts};
 
+/// Off for the 14 Dec release; dictation inserts the final transcript without it.
+const LIVE_PREVIEW: bool = false;
+
 const MISSING_PORTAL_TRIGGER_ERROR: &str = "Your desktop did not assign a key for the dictation shortcut. Retry setup and approve it in the system prompt.";
 
 /// What the Dictation settings page reads, and its requests.
@@ -306,12 +309,13 @@ fn failed(message: impl Into<String>) -> ServiceError {
 }
 
 fn message(error: &ServiceError) -> SharedString {
-    match error {
-        ServiceError::Failed(message) | ServiceError::Unsupported(message) => {
-            message.to_string().into()
-        }
-        error => error.to_string().into(),
-    }
+    let text = match error {
+        ServiceError::Failed(message) | ServiceError::Unsupported(message) => message.to_string(),
+        error => error.to_string(),
+    };
+    crate::product::account::limit_message(&text)
+        .unwrap_or(text)
+        .into()
 }
 
 impl Dictation {
@@ -581,7 +585,8 @@ impl Dictation {
         self.controller
             .set_hands_free(self.flag("dictation_hands_free"));
 
-        if !enabled {
+        // A signed-out official build shows only the sign-in step, so the shortcut lets go too.
+        if !enabled || crate::product::account::gated(cx) {
             self.access.disable();
             self.disarm(cx);
             return;
@@ -1012,7 +1017,7 @@ impl Dictation {
             return;
         };
         let owner = format!("system-dictation:{}", uuid::Uuid::new_v4());
-        let live_preview = self.flag("dictation_live_preview");
+        let live_preview = LIVE_PREVIEW && self.flag("dictation_live_preview");
         let microphone = self.text("microphone_device");
         let panel = Panel {
             owner: owner.clone(),
@@ -1725,7 +1730,6 @@ mod tests {
             providers: ProviderServices {
                 runtime: runtime.clone(),
                 api_url: String::new(),
-                device_fingerprint: String::new(),
                 cloud: Arc::new(move || Box::pin(async move { Err(offline()) })),
                 local: Arc::new(move |_| Box::pin(async move { Err(offline()) })),
                 on_device: Arc::new(|| Box::pin(async { Default::default() })),
@@ -1752,7 +1756,19 @@ mod tests {
     }
 
     #[test]
-    fn dictation_listens_when_enabled_outside_meetings_without_an_account() {
+    fn an_app_wide_pause_says_until_when() {
+        let body = r#"{"error":"app_paused"}"#;
+        let shown = message(&failed(format!(
+            "UnexpectedStatus {{ status: 503, body: {body:?} }}"
+        )));
+        assert!(
+            shown.starts_with("Takeaway is paused for everyone until "),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn dictation_listens_when_enabled_outside_meetings() {
         assert!(armed(true, false, false));
         assert!(!armed(false, false, false));
         assert!(!armed(true, true, false));
@@ -1862,6 +1878,7 @@ mod tests {
                         created_at: None,
                     }),
                     claims: Some(Claims::stocked()),
+                    stored_sign_in: true,
                 },
                 cx,
             );
@@ -2156,6 +2173,7 @@ mod tests {
                         created_at: None,
                     }),
                     claims: Some(Claims::stocked()),
+                    stored_sign_in: true,
                 },
                 cx,
             );
@@ -2244,6 +2262,27 @@ mod tests {
             assert_eq!(status.error, None);
         });
 
+        // An official build signed out lets go of the shortcut; signing in takes it back.
+        let set_signed_in = |stored_sign_in: bool, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.set_global(account::Required);
+                account::set(
+                    Account {
+                        stored_sign_in,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        set_signed_in(false, cx);
+        assert!(!dictation.read_with(cx, |this, _| this.is_armed()));
+        status.read_with(cx, |status, _| assert!(!status.ready));
+        set_signed_in(true, cx);
+        assert!(dictation.read_with(cx, |this, _| this.is_armed()));
+        assert_eq!(spy.configure_calls.load(Ordering::SeqCst), 4);
+
         drop(dictation);
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
@@ -2267,7 +2306,6 @@ mod tests {
         ProviderServices {
             runtime,
             api_url: String::new(),
-            device_fingerprint: String::new(),
             cloud: Arc::new(move || Box::pin(async move { Err(offline()) })),
             local: Arc::new(move |_| Box::pin(async move { Err(offline()) })),
             on_device: Arc::new(|| Box::pin(async { Default::default() })),

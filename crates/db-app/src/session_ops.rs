@@ -74,6 +74,9 @@ pub async fn list_sessions(
 ) -> Result<Vec<SessionListItem>, sqlx::Error> {
     let mut query = QueryBuilder::<Sqlite>::new(SESSION_LIST_COLUMNS);
     query.push(" WHERE deleted_at IS NULL");
+    query.push(" AND (locked = 0 OR id IN (SELECT value FROM json_each(");
+    query.push_bind(input.open_locked.unwrap_or("[]"));
+    query.push(")))");
 
     if let Some(search) = input.query.map(str::trim).filter(|query| !query.is_empty()) {
         query.push(" AND (instr(lower(title), lower(");
@@ -112,13 +115,27 @@ pub async fn list_sessions(
         .await
 }
 
+/// Folder paths for agents. A lock hides a note from agents, so locked meetings add no path,
+/// and a catalog or attachment folder on the same branch as a locked meeting is left out too: its
+/// name, or a subfolder's, would otherwise reveal the folder that holds the locked note.
 pub async fn list_folder_paths(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT folder_path FROM sessions WHERE deleted_at IS NULL AND folder_path != ''
+        "SELECT folder_path FROM sessions
+           WHERE deleted_at IS NULL AND folder_path != '' AND locked = 0
          UNION
-         SELECT folder_path FROM folder_attachments WHERE deleted_at IS NULL AND folder_path != ''
-         UNION
-         SELECT path FROM folders WHERE deleted_at IS NULL AND path != ''
+         SELECT path FROM (
+           SELECT folder_path AS path FROM folder_attachments
+             WHERE deleted_at IS NULL AND folder_path != ''
+           UNION
+           SELECT path FROM folders WHERE deleted_at IS NULL AND path != ''
+         ) AS folder
+           WHERE NOT EXISTS (
+               SELECT 1 FROM sessions AS locked_session
+               WHERE locked_session.deleted_at IS NULL AND locked_session.locked = 1
+                 AND locked_session.folder_path != ''
+                 AND (locked_session.folder_path = folder.path
+                      OR substr(locked_session.folder_path, 1, length(folder.path) + 1) = folder.path || '/'
+                      OR substr(folder.path, 1, length(locked_session.folder_path) + 1) = locked_session.folder_path || '/'))
          ORDER BY 1",
     )
     .fetch_all(pool)
@@ -252,6 +269,7 @@ pub async fn list_recurring_sessions(
             query: None,
             series_id: Some(&series_id),
             folder_path: None,
+            open_locked: None,
             limit,
             offset: 0,
         },
@@ -324,7 +342,8 @@ pub async fn list_session_proposals(
     offset: u32,
 ) -> Result<Vec<SessionProposalRow>, sqlx::Error> {
     let mut query = QueryBuilder::<Sqlite>::new(SESSION_PROPOSAL_COLUMNS);
-    query.push(" WHERE 1 = 1");
+    // Proposals carry note text, and only coding agents list them, which never see a locked note.
+    query.push(" WHERE session_id NOT IN (SELECT id FROM sessions WHERE locked != 0)");
     if let Some(session_id) = session_id {
         query.push(" AND session_id = ");
         query.push_bind(session_id);
@@ -431,6 +450,7 @@ mod tests {
                 query: Some(" alpha "),
                 series_id: Some("series-a"),
                 folder_path: None,
+                open_locked: None,
                 limit: 1,
                 offset: 0,
             },
@@ -443,6 +463,7 @@ mod tests {
                 query: Some("alpha"),
                 series_id: Some("series-a"),
                 folder_path: None,
+                open_locked: None,
                 limit: 1,
                 offset: 1,
             },
@@ -455,6 +476,7 @@ mod tests {
                 query: Some("old"),
                 series_id: None,
                 folder_path: None,
+                open_locked: None,
                 limit: 10,
                 offset: 0,
             },
@@ -495,6 +517,7 @@ mod tests {
                 query: None,
                 series_id: None,
                 folder_path: Some("Projects/Launch"),
+                open_locked: None,
                 limit: 10,
                 offset: 0,
             },

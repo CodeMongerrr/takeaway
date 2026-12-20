@@ -53,8 +53,8 @@ async fn folder_sessions(
         for row in rows(
             runtime,
             cancellation,
-            "SELECT id, title, created_at, event_json, locked FROM sessions WHERE deleted_at IS NULL AND (folder_path = ?1 OR substr(folder_path, 1, length(?1) + 1) = ?1 || '/') ORDER BY created_at DESC",
-            vec![json!(folder)],
+            "SELECT id, title, created_at, event_json FROM sessions WHERE deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?2))) AND (folder_path = ?1 OR substr(folder_path, 1, length(?1) + 1) = ?1 || '/') ORDER BY created_at DESC",
+            vec![json!(folder), super::access::param()],
         )
         .await?
         {
@@ -165,37 +165,8 @@ pub async fn search_meetings(
                 .map(|(row, at)| json!({"id": row["id"], "title": row["title"], "excerpt": "", "score": 0, "created_at": at}))
                 .collect::<Vec<_>>()
         } else {
-            let locked_ids = sessions
-                .iter()
-                .filter(|(row, _)| row["locked"].as_i64().unwrap_or(0) != 0)
-                .map(|(row, _)| text(row, "id"))
-                .collect::<HashSet<_>>();
-            let unlocked_ids = sessions
-                .iter()
-                .filter(|(row, _)| row["locked"].as_i64().unwrap_or(0) == 0)
-                .map(|(row, _)| text(row, "id"))
-                .collect();
-            let mut notes = load_notes(runtime, unlocked_ids, &cancellation).await?;
-            // Locked sessions stay title-searchable without loading or revealing note bodies.
-            for (row, _) in &sessions {
-                let id = text(row, "id");
-                if locked_ids.contains(&id) {
-                    let title = text(row, "title");
-                    notes.push(NoteFile {
-                        session_id: id,
-                        title: if title.trim().is_empty() {
-                            "Untitled".into()
-                        } else {
-                            title.trim().to_owned()
-                        },
-                        date: None,
-                        event_name: None,
-                        event_id: None,
-                        participants: Vec::new(),
-                        sections: Vec::new(),
-                    });
-                }
-            }
+            let ids = sessions.iter().map(|(row, _)| text(row, "id")).collect();
+            let notes = load_notes(runtime, ids, &cancellation).await?;
             let mut found = notes
                 .iter()
                 .filter_map(|note| search_note(note, query.trim()))
@@ -209,15 +180,11 @@ pub async fn search_meetings(
                         .iter()
                         .find(|(row, _)| row["id"] == found.session_id.as_str())
                         .map_or(0, |(_, at)| *at);
-                    let excerpt = if locked_ids.contains(&found.session_id) {
-                        String::new()
-                    } else {
-                        found
-                            .snippets
-                            .first()
-                            .map(|snippet| snippet.1.clone())
-                            .unwrap_or_default()
-                    };
+                    let excerpt = found
+                        .snippets
+                        .first()
+                        .map(|snippet| snippet.1.clone())
+                        .unwrap_or_default();
                     json!({
                         "id": found.session_id,
                         "title": found.title,
@@ -249,15 +216,29 @@ pub async fn search_meetings(
                 doc_type: Some("session".into()),
                 facet: None,
             },
-            limit,
+            // Fetch extra so the notes dropped below still leave `limit` results.
+            limit: crate::chat::search::LIMIT,
             options: SearchOptions::default(),
         },
-        cancellation,
+        cancellation.clone(),
     )
     .await?
     .hits;
+    // The index may be stale; the database decides which notes chat may name.
+    let ids = hits.iter().map(|hit| &hit.document.id).collect::<Vec<_>>();
+    let readable = rows(
+        runtime,
+        &cancellation,
+        "SELECT id FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) AND deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?2)))",
+        vec![json!(serde_json::to_string(&ids).map_err(failure)?), super::access::param()],
+    )
+    .await?
+    .iter()
+    .map(|row| text(row, "id"))
+    .collect::<HashSet<_>>();
     let results = hits
         .into_iter()
+        .filter(|hit| readable.contains(&hit.document.id))
         .take(limit)
         .map(|hit| {
             json!({
@@ -296,14 +277,19 @@ async fn load_notes(
                 if check.is_cancelled() {
                     return Err(ServiceError::Cancelled);
                 }
-                let meeting = match takeaway_agent_access::get_meeting(
-                    services.db.pool(),
-                    takeaway_agent_access::GetMeetingInput {
-                        meeting_id: id.clone(),
-                    },
-                )
-                .await
-                {
+                let meeting = match super::tools::readable(services.db.pool(), &id).await {
+                    Ok(()) => {
+                        takeaway_agent_access::get_meeting(
+                            services.db.pool(),
+                            takeaway_agent_access::GetMeetingInput {
+                                meeting_id: id.clone(),
+                            },
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let meeting = match meeting {
                     Ok(meeting) => meeting,
                     Err(takeaway_agent_access::Error::NotFound(_)) => continue,
                     Err(error) => return Err(failure(error)),
@@ -555,8 +541,9 @@ pub async fn search_meeting_content(
         Some(ids) => ids,
         None => active_sessions(runtime, &cancellation).await?,
     };
-    let scanned = ids.len();
     let notes = load_notes(runtime, ids, &cancellation).await?;
+    // Readable notes only, so the count can't reveal a hidden locked note.
+    let scanned = notes.len();
     let mut found = notes
         .iter()
         .filter_map(|note| search_note(note, trimmed))
@@ -692,6 +679,8 @@ pub async fn contacts(
     Ok(json!({"query": query, "results": results}))
 }
 
+/// Calendar events matching `query`, newest first. Events the user deleted (hidden) never
+/// reach the AI.
 pub async fn calendar_events(
     runtime: &RuntimeHandle,
     query: String,
@@ -702,8 +691,8 @@ pub async fn calendar_events(
     let found = rows(
         runtime,
         &cancellation,
-        "SELECT event.id, event.title, event.started_at, event.ended_at, event.location, event.meeting_link, event.description, CASE WHEN json_valid(event.participants_json) AND json_type(event.participants_json) = 'array' THEN json_array_length(event.participants_json) ELSE 0 END AS participant_count, COALESCE((SELECT session.id FROM sessions AS session WHERE session.deleted_at IS NULL AND (session.event_id = event.id OR (event.tracking_id_event <> '' AND session.external_event_id = event.tracking_id_event) OR (json_valid(session.event_json) AND json_extract(session.event_json, '$.tracking_id') = event.tracking_id_event AND json_extract(session.event_json, '$.calendar_id') = event.calendar_id)) ORDER BY session.created_at, session.id LIMIT 1), '') AS linked_session_id FROM events AS event WHERE event.deleted_at IS NULL AND (?1 = '' OR instr(lower(event.title || char(10) || event.location || char(10) || event.meeting_link || char(10) || event.description), ?1) > 0) ORDER BY julianday(event.started_at) DESC, event.id LIMIT ?2",
-        vec![json!(needle), json!(limit)],
+        "SELECT event.id, event.title, event.started_at, event.ended_at, event.location, event.meeting_link, event.description, CASE WHEN json_valid(event.participants_json) AND json_type(event.participants_json) = 'array' THEN json_array_length(event.participants_json) ELSE 0 END AS participant_count, COALESCE((SELECT session.id FROM sessions AS session WHERE session.deleted_at IS NULL AND (session.locked = 0 OR session.id IN (SELECT value FROM json_each(?3))) AND (session.event_id = event.id OR (event.tracking_id_event <> '' AND session.external_event_id = event.tracking_id_event) OR (json_valid(session.event_json) AND json_extract(session.event_json, '$.tracking_id') = event.tracking_id_event AND json_extract(session.event_json, '$.calendar_id') = event.calendar_id)) ORDER BY session.created_at, session.id LIMIT 1), '') AS linked_session_id FROM events AS event WHERE event.deleted_at IS NULL AND NOT (event.tracking_id_event <> '' AND EXISTS(SELECT 1 FROM app_settings a, json_each(CASE WHEN json_valid(a.value_json) AND json_type(a.value_json) = 'array' THEN a.value_json ELSE '[]' END) ignored WHERE ignored.type = 'object' AND ((a.id = 'ignored_events' AND json_extract(ignored.value, '$.tracking_id') = event.tracking_id_event) OR (a.id = 'ignored_recurring_series' AND event.recurrence_series_id <> '' AND json_extract(ignored.value, '$.id') = event.recurrence_series_id)))) AND (?1 = '' OR instr(lower(event.title || char(10) || event.location || char(10) || event.meeting_link || char(10) || event.description), ?1) > 0) ORDER BY julianday(event.started_at) DESC, event.id LIMIT ?2",
+        vec![json!(needle), json!(limit), super::access::param()],
     )
     .await?;
     let results = found
@@ -768,6 +757,50 @@ mod tests {
             ("Participants".into(), "Ana Kim".into())
         );
         assert!(search_note(&note("Sync", &[("Raw note", "nothing")]), "budget").is_none());
+    }
+
+    #[tokio::test]
+    async fn calendar_search_leaves_out_hidden_events() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("calendar.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        runtime
+            .submit(|services| async move {
+                for sql in [
+                    "INSERT INTO events (id, tracking_id_event, recurrence_series_id, title, started_at) VALUES
+                        ('shown', 't-shown', '', 'Sync', '2026-09-01T10:00:00Z'),
+                        ('hidden', 't-hidden', '', 'Sync', '2026-09-02T10:00:00Z'),
+                        ('series', 't-series', 's-weekly', 'Sync', '2026-09-03T10:00:00Z')",
+                    r#"INSERT INTO app_settings (id, value_json) VALUES
+                        ('ignored_events', '[{"tracking_id":"t-hidden","last_seen":"2026-09-02"}]'),
+                        ('ignored_recurring_series', '[{"id":"s-weekly","last_seen":"2026-09-03"}]')"#,
+                ] {
+                    services
+                        .executor
+                        .execute(sql.into(), vec![])
+                        .await
+                        .map_err(failure)?;
+                }
+                Ok(())
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let found = calendar_events(&runtime, "sync".into(), 8, CancellationToken::new())
+            .await
+            .unwrap();
+        let ids: Vec<_> = found["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].clone())
+            .collect();
+        assert_eq!(ids, ["shown"]);
+        runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -970,7 +1003,7 @@ mod tests {
             .collect();
         assert_eq!(top_ids, vec!["new-5", "new-4", "new-3", "new-2", "new-1"]);
 
-        // Large tool limits are capped to MAX_MEETINGS_LIMIT (10) before calling Tantivy.
+        // Large tool limits are capped to MAX_MEETINGS_LIMIT (10).
         let capped = search_meetings(
             &runtime,
             String::new(),
@@ -999,7 +1032,7 @@ mod tests {
         .unwrap();
         assert!(zero["results"].as_array().unwrap().is_empty());
 
-        // Locking new-5 without syncing hides its body excerpt and body-only matches immediately.
+        // Locking new-5 without syncing hides it from every search immediately.
         runtime
             .submit(|services| async move {
                 services
@@ -1026,8 +1059,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(locked_date["results"][0]["id"], "new-5");
-        assert_eq!(locked_date["results"][0]["excerpt"], "");
+        // The index still holds new-5, but a locked note is never named.
+        assert_eq!(locked_date["results"][0]["id"], "new-4");
         let locked_body = search_meetings(
             &runtime,
             "Confidential".into(),

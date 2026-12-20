@@ -7,7 +7,7 @@ use takeaway_agent_access::{DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT};
 #[derive(Debug, Parser)]
 #[command(
     name = "takeaway",
-    version = crate::VERSION,
+    version = crate::version_line(),
     about = "Access Takeaway from the command line"
 )]
 pub struct Args {
@@ -46,7 +46,7 @@ impl Args {
                 MeetingCommand::InitializeManaged => "meetings_initialize_managed",
                 MeetingCommand::HoldList { .. } => "meetings_hold_list",
                 MeetingCommand::HoldExport { .. } => "meetings_hold_export",
-                MeetingCommand::PilotUsage { .. } => "meetings_pilot_usage",
+                MeetingCommand::Usage { .. } => "meetings_usage",
                 MeetingCommand::Import { .. } => "meetings_import",
                 MeetingCommand::ImportStatus { .. } => "meetings_import_status",
                 MeetingCommand::List { .. } => "meetings_list",
@@ -163,7 +163,7 @@ pub enum MeetingCommand {
     /// Read durable status for a recording import
     ImportStatus { id: String },
     /// Read local capture intervals without meeting content or identifiers
-    PilotUsage {
+    Usage {
         #[arg(long)]
         from_ms: i64,
         #[arg(long)]
@@ -425,7 +425,11 @@ mod tests {
 
     #[test]
     fn public_docs_and_skill_cover_the_command_contract() {
-        let docs = include_str!("../../../docs/reference/cli.mdx");
+        // A command counts as documented on the user page or the admin page.
+        let docs = concat!(
+            include_str!("../../../docs/reference/cli.mdx"),
+            include_str!("../../../docs/reference/managed-capture.mdx"),
+        );
         let skill = concat!(
             include_str!("../../../skills/takeaway/references/cli.md"),
             include_str!("../../../skills/takeaway/references/setup.md"),

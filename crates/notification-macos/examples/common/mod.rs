@@ -33,12 +33,17 @@ pub fn run_app(f: impl FnOnce() + Send + 'static) {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
-    if let Some(appearance) = NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")) {
+    let name = if std::env::var("NOTIFICATION_APPEARANCE").as_deref() == Ok("dark") {
+        ns_string!("NSAppearanceNameDarkAqua")
+    } else {
+        ns_string!("NSAppearanceNameAqua")
+    };
+    if let Some(appearance) = NSAppearance::appearanceNamed(name) {
         app.setAppearance(Some(&appearance));
     }
 
     let delegate = AppDelegate::new(mtm);
-    app.setDelegate(Some(&ProtocolObject::from_ref(&*delegate)));
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
     std::thread::spawn(f);
 

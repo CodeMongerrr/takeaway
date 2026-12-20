@@ -17,9 +17,6 @@ msgstr "(default)"
 msgid "1 day"
 msgstr "1 day"
 
-msgid "1 day left"
-msgstr "1 day left"
-
 msgid "1 min"
 msgstr "1 min"
 
@@ -56,9 +53,6 @@ msgstr "5 sec"
 msgid "7 days"
 msgstr "7 days"
 
-msgid "A Markdown file with the note, summary, and transcript."
-msgstr "A Markdown file with the note, summary, and transcript."
-
 msgid "A few short steps, then your first meeting."
 msgstr "A few short steps, then your first meeting."
 
@@ -68,11 +62,14 @@ msgstr "A little more history will help"
 msgid "A to Z"
 msgstr "A to Z"
 
-msgid "AI step"
-msgstr "AI step"
+msgid "About you"
+msgstr "About you"
 
-msgid "AI-generated summary of all interactions and notes with this contact will appear here. This will synthesize key discussion points, action items, and relationship context across all meetings and notes."
-msgstr "AI-generated summary of all interactions and notes with this contact will appear here. This will synthesize key discussion points, action items, and relationship context across all meetings and notes."
+msgid "Add a work or school email"
+msgstr "Add a work or school email"
+
+msgid "Add work or school email"
+msgstr "Add work or school email"
 
 msgid "API key"
 msgstr "API key"
@@ -85,12 +82,6 @@ msgstr "Accessibility"
 
 msgid "Account"
 msgstr "Account"
-
-msgid "Acme"
-msgstr "Acme"
-
-msgid "Action"
-msgstr "Action"
 
 msgid "Active days"
 msgstr "Active days"
@@ -110,26 +101,8 @@ msgstr "Add \"{0}\""
 msgid "Add API key"
 msgstr "Add API key"
 
-msgid "Add a payment method before it ends to keep your plan without an interruption."
-msgstr "Add a payment method before it ends to keep your plan without an interruption."
-
-msgid "Add a trigger and actions. Chat on the right can help you refine the workflow."
-msgstr "Add a trigger and actions. Chat on the right can help you refine the workflow."
-
-msgid "Add a trigger, then stack actions."
-msgstr "Add a trigger, then stack actions."
-
-msgid "Add an action"
-msgstr "Add an action"
-
-msgid "Add at least one configured action before enabling."
-msgstr "Add at least one configured action before enabling."
-
 msgid "Add context for this folder"
 msgstr "Add context for this folder"
-
-msgid "Add email"
-msgstr "Add email"
 
 msgid "Add file"
 msgstr "Add file"
@@ -137,32 +110,8 @@ msgstr "Add file"
 msgid "Add language"
 msgstr "Add language"
 
-msgid "Add names, jargon, or product terms to prefer"
-msgstr "Add names, jargon, or product terms to prefer"
-
-msgid "Add notes about this contact..."
-msgstr "Add notes about this contact..."
-
-msgid "Add organization"
-msgstr "Add organization"
-
-msgid "Add payment method"
-msgstr "Add payment method"
-
-msgid "Add person"
-msgstr "Add person"
-
 msgid "Add repository"
 msgstr "Add repository"
-
-msgid "Add skill to…"
-msgstr "Add skill to…"
-
-msgid "Add step"
-msgstr "Add step"
-
-msgid "Add teammate names, acronyms, company jargon, and product terms."
-msgstr "Add teammate names, acronyms, company jargon, and product terms."
 
 msgid "Add to folder"
 msgstr "Add to folder"
@@ -178,15 +127,6 @@ msgstr "Admin"
 
 msgid "Advanced"
 msgstr "Advanced"
-
-msgid "After recording"
-msgstr "After recording"
-
-msgid "After the meeting ends"
-msgstr "After the meeting ends"
-
-msgid "After the meeting summary is ready"
-msgstr "After the meeting summary is ready"
 
 msgid "Agent skills"
 msgstr "Agent skills"
@@ -206,6 +146,9 @@ msgstr "All time"
 msgid "Allow"
 msgstr "Allow"
 
+msgid "Allow the microphone to start. The other two are recommended."
+msgstr "Allow the microphone to start. The other two are recommended."
+
 msgid "Allowed"
 msgstr "Allowed"
 
@@ -215,8 +158,8 @@ msgstr "Always on top"
 msgid "Always send"
 msgstr "Always send"
 
-msgid "Analyzing structure..."
-msgstr "Analyzing structure..."
+msgid "An agent wants to import {file}"
+msgstr "An agent wants to import {file}"
 
 msgid "Animals & nature"
 msgstr "Animals & nature"
@@ -238,6 +181,51 @@ msgstr "Apple Calendar connected"
 
 msgid "Apply to all"
 msgstr "Apply to all"
+
+msgid "Apply"
+msgstr "Apply"
+
+msgid "Check for updates"
+msgstr "Check for updates"
+
+msgid "Choose a plan before your trial ends to keep transcripts and notes."
+msgstr "Choose a plan before your trial ends to keep transcripts and notes."
+
+msgid "Coming up"
+msgstr "Coming up"
+
+msgid "Delete this recording for good?"
+msgstr "Delete this recording for good?"
+
+msgid "Delete “{title}”?"
+msgstr "Delete “{title}”?"
+
+msgid "Five free hours are ready. Add a work or school email and get thirty."
+msgstr "Five free hours are ready. Add a work or school email and get thirty."
+
+msgid "Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow."
+msgstr "Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow."
+
+msgid "It hasn't been transcribed, and there's no other copy."
+msgstr "It hasn't been transcribed, and there's no other copy."
+
+msgid "Keep"
+msgstr "Keep"
+
+msgid "Keep going"
+msgstr "Keep going"
+
+msgid "Keep recording"
+msgstr "Keep recording"
+
+msgid "Manage team"
+msgstr "Manage team"
+
+msgid "Me"
+msgstr "Me"
+
+msgid "Proposed change"
+msgstr "Proposed change"
 
 msgid "Apply to memo"
 msgstr "Apply to memo"
@@ -269,14 +257,14 @@ msgstr "Authenticate to continue."
 msgid "Authenticating…"
 msgstr "Authenticating…"
 
+msgid "Auto picks the sections that fit each meeting. It writes a heading for each topic with a few clear points under it, and ends with next steps when someone owns a task or a deadline."
+msgstr "Auto picks the sections that fit each meeting. It writes a heading for each topic with a few clear points under it, and ends with next steps when someone owns a task or a deadline."
+
 msgid "Auto-add"
 msgstr "Auto-add"
 
 msgid "Auto-add future meetings?"
 msgstr "Auto-add future meetings?"
-
-msgid "Automate what happens before, during, or after meetings based on the conditions you choose."
-msgstr "Automate what happens before, during, or after meetings based on the conditions you choose."
 
 msgid "Automatically install updates"
 msgstr "Automatically install updates"
@@ -284,38 +272,11 @@ msgstr "Automatically install updates"
 msgid "Automatically put all future instances of this recurring meeting into a folder."
 msgstr "Automatically put all future instances of this recurring meeting into a folder."
 
-msgid "Automation deleted"
-msgstr "Automation deleted"
-
-msgid "Automation disabled"
-msgstr "Automation disabled"
-
-msgid "Automation draft saved"
-msgstr "Automation draft saved"
-
-msgid "Automation enabled"
-msgstr "Automation enabled"
-
-msgid "Automation removed"
-msgstr "Automation removed"
-
-msgid "Automations"
-msgstr "Automations"
-
-msgid "Average across the capture days counted above."
-msgstr "Average across the capture days counted above."
-
 msgid "Back"
 msgstr "Back"
 
 msgid "Base URL"
 msgstr "Base URL"
-
-msgid "Based on captured conversations, including imported transcripts. Each conversation is counted once, on its first capture day in the selected period, using your calendar timezone. Deleted conversations are excluded."
-msgstr "Based on captured conversations, including imported transcripts. Each conversation is counted once, on its first capture day in the selected period, using your calendar timezone. Deleted conversations are excluded."
-
-msgid "Based on the conversation so far, suggest a few questions I could ask next."
-msgstr "Based on the conversation so far, suggest a few questions I could ask next."
 
 msgid "Beta"
 msgstr "Beta"
@@ -362,29 +323,23 @@ msgstr "Capture 250 conversations. Your own library of shared knowledge."
 msgid "Capture 50 conversations. A growing collection of ideas and decisions."
 msgstr "Capture 50 conversations. A growing collection of ideas and decisions."
 
-msgid "Capture at least 5 conversations in this period to see patterns."
-msgstr "Capture at least 5 conversations in this period to see patterns."
-
 msgid "Capture conversations in 12 different weeks. A little at a time, at your own pace."
 msgstr "Capture conversations in 12 different weeks. A little at a time, at your own pace."
 
 msgid "Capture conversations in 4 different weeks. They don't need to be consecutive."
 msgstr "Capture conversations in 4 different weeks. They don't need to be consecutive."
 
-msgid "Capture meeting chat in Memos"
-msgstr "Capture meeting chat in Memos"
+msgid "Capture meeting chat in My notes"
+msgstr "Capture meeting chat in My notes"
 
-msgid "Capture shared screens in Memos"
-msgstr "Capture shared screens in Memos"
+msgid "Capture shared screens in My notes"
+msgstr "Capture shared screens in My notes"
 
 msgid "Capture your first conversation. Every collection starts somewhere."
 msgstr "Capture your first conversation. Every collection starts somewhere."
 
 msgid "Change auto-add folder"
 msgstr "Change auto-add folder"
-
-msgid "Change photo"
-msgstr "Change photo"
 
 msgid "Change speaker"
 msgstr "Change speaker"
@@ -413,17 +368,11 @@ msgstr "Choose a file format and what to include."
 msgid "Choose a plan"
 msgstr "Choose a plan"
 
+msgid "Choose a plan or add your own LLM API key to generate a summary from this transcript."
+msgstr "Choose a plan or add your own LLM API key to generate a summary from this transcript."
+
 msgid "Choose a plan to use this provider."
 msgstr "Choose a plan to use this provider."
-
-msgid "Choose a starter from the sidebar, or create a workflow and add steps."
-msgstr "Choose a starter from the sidebar, or create a workflow and add steps."
-
-msgid "Choose an export folder first."
-msgstr "Choose an export folder first."
-
-msgid "Choose at least one section to export."
-msgstr "Choose at least one section to export."
 
 msgid "Choose export folder"
 msgstr "Choose export folder"
@@ -455,9 +404,6 @@ msgstr "Clear search"
 msgid "Clear selection"
 msgstr "Clear selection"
 
-msgid "Click here, then use your dictation shortcut."
-msgstr "Click here, then use your dictation shortcut."
-
 msgid "Close"
 msgstr "Close"
 
@@ -467,9 +413,6 @@ msgstr "Close chat"
 msgid "Closed"
 msgstr "Closed"
 
-msgid "Collect action items"
-msgstr "Collect action items"
-
 msgid "Collected"
 msgstr "Collected"
 
@@ -478,9 +421,6 @@ msgstr "Collected badges stay yours on this device, even when you delete a note 
 
 msgid "Collected {0}"
 msgstr "Collected {0}"
-
-msgid "Combine metadata, summary, notes, and transcript."
-msgstr "Combine metadata, summary, notes, and transcript."
 
 msgid "Company"
 msgstr "Company"
@@ -508,12 +448,6 @@ msgstr "Connect Apple Calendar"
 
 msgid "Connect {0}"
 msgstr "Connect {0}"
-
-msgid "Connecting"
-msgstr "Connecting"
-
-msgid "Contact options"
-msgstr "Contact options"
 
 msgid "Contacts"
 msgstr "Contacts"
@@ -566,12 +500,6 @@ msgstr "Could not export. Check the export location in Settings and try again."
 msgid "Could not restore deleted note"
 msgstr "Could not restore deleted note"
 
-msgid "Could not save the automation draft"
-msgstr "Could not save the automation draft"
-
-msgid "Could not save the automation setting"
-msgstr "Could not save the automation setting"
-
 msgid "Could not save the folder."
 msgstr "Could not save the folder."
 
@@ -580,9 +508,6 @@ msgstr "Could not start voice input"
 
 msgid "Could not transcribe voice input"
 msgstr "Could not transcribe voice input"
-
-msgid "Could not update the automation"
-msgstr "Could not update the automation"
 
 msgid "Could not update the note date."
 msgstr "Could not update the note date."
@@ -628,9 +553,6 @@ msgstr "Create your account"
 
 msgid "Created"
 msgstr "Created"
-
-msgid "Created {createdAt}"
-msgstr "Created {createdAt}"
 
 msgid "Creating brief..."
 msgstr "Creating brief..."
@@ -680,17 +602,11 @@ msgstr "Default template {title}"
 msgid "Delete"
 msgstr "Delete"
 
-msgid "Delete 1 selected note?"
-msgstr "Delete 1 selected note?"
-
-msgid "Delete Selected ({sessionCount})"
-msgstr "Delete Selected ({sessionCount})"
+msgid "Delete selected ({sessionCount})"
+msgstr "Delete selected ({sessionCount})"
 
 msgid "Delete all recurring events"
 msgstr "Delete all recurring events"
-
-msgid "Delete automation"
-msgstr "Delete automation"
 
 msgid "Delete event"
 msgstr "Delete event"
@@ -707,8 +623,11 @@ msgstr "Delete note"
 msgid "Delete this event"
 msgstr "Delete this event"
 
-msgid "Delete {pendingDeleteCount} selected notes?"
-msgstr "Delete {pendingDeleteCount} selected notes?"
+msgid "Delete this note?"
+msgstr "Delete this note?"
+
+msgid "Delete {pendingDeleteCount} notes?"
+msgstr "Delete {pendingDeleteCount} notes?"
 
 msgid "Describe the template purpose..."
 msgstr "Describe the template purpose..."
@@ -782,8 +701,8 @@ msgstr "Draft a follow-up email for my most recent meeting."
 msgid "Draft a follow-up email to the participants"
 msgstr "Draft a follow-up email to the participants"
 
-msgid "Draft follow-up email."
-msgstr "Draft follow-up email."
+msgid "Draft follow-up email"
+msgstr "Draft follow-up email"
 
 msgid "Duplicate"
 msgstr "Duplicate"
@@ -802,6 +721,9 @@ msgstr "Edit date"
 
 msgid "Email"
 msgstr "Email"
+
+msgid "Email support"
+msgstr "Email support"
 
 msgid "Emojis"
 msgstr "Emojis"
@@ -842,23 +764,11 @@ msgstr "Every conversation adds to your story."
 msgid "Exclude apps from detection"
 msgstr "Exclude apps from detection"
 
-msgid "Expected output"
-msgstr "Expected output"
-
 msgid "Export"
 msgstr "Export"
 
-msgid "Export every meeting as Markdown"
-msgstr "Export every meeting as Markdown"
-
-msgid "Export folder"
-msgstr "Export folder"
-
 msgid "Export location"
 msgstr "Export location"
-
-msgid "Export the meeting as Markdown"
-msgstr "Export the meeting as Markdown"
 
 msgid "Exporting..."
 msgstr "Exporting..."
@@ -878,11 +788,8 @@ msgstr "File"
 msgid "File format"
 msgstr "File format"
 
-msgid "Filename"
-msgstr "Filename"
-
-msgid "Find key decisions."
-msgstr "Find key decisions."
+msgid "Find key decisions"
+msgstr "Find key decisions"
 
 msgid "Finding your rhythm"
 msgstr "Finding your rhythm"
@@ -917,9 +824,6 @@ msgstr "Folders"
 msgid "Food & drink"
 msgstr "Food & drink"
 
-msgid "For enabled notifications"
-msgstr "For enabled notifications"
-
 msgid "Forever"
 msgstr "Forever"
 
@@ -938,17 +842,68 @@ msgstr "Future meetings"
 msgid "General"
 msgstr "General"
 
-msgid "Generate summary"
-msgstr "Generate summary"
+msgid "Recording stopped"
+msgstr "Recording stopped"
+
+msgid "Searching…"
+msgstr "Searching…"
+
+msgid "See plans"
+msgstr "See plans"
+
+msgid "Stop recording and quit?"
+msgstr "Stop recording and quit?"
+
+msgid "Takeaway's AI sees this when you mention yourself in chat."
+msgstr "Takeaway's AI sees this when you mention yourself in chat."
+
+msgid "This email can't start a hosted trial"
+msgstr "This email can't start a hosted trial"
+
+msgid "This Mac or email already had a free trial"
+msgstr "This Mac or email already had a free trial"
+
+msgid "Use on-device"
+msgstr "Use on-device"
+
+msgid "Waiting to transcribe"
+msgstr "Waiting to transcribe"
+
+msgid "Waiting to transcribe. Sign in to start."
+msgstr "Waiting to transcribe. Sign in to start."
+
+msgid "Waiting to transcribe. You're offline, so it starts when you're back online."
+msgstr "Waiting to transcribe. You're offline, so it starts when you're back online."
+
+msgid "We'll send a link. Your trial grows once you tap it."
+msgstr "We'll send a link. Your trial grows once you tap it."
+
+msgid "What you've recorded so far is saved."
+msgstr "What you've recorded so far is saved."
+
+msgid "Recommended. Adds everyone else on the call."
+msgstr "Recommended. Adds everyone else on the call."
+
+msgid "Recommended. Adds the meeting controls and the visible chat."
+msgstr "Recommended. Adds the meeting controls and the visible chat."
+
+msgid "Takeaway can read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar."
+msgstr "Takeaway can read your Google calendars and their events, such as titles, times, attendees and meeting links. Takeaway uses them to show upcoming meetings, remind you before they start and name your notes. Its AI provider sees them only to write your notes and answer your questions, never to train AI. Takeaway never changes your calendar."
+
+msgid "Tell people on the call when you record them. Some places require their consent."
+msgstr "Tell people on the call when you record them. Some places require their consent."
+
+msgid "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
+msgstr "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
+
+msgid "Write my notes"
+msgstr "Write my notes"
 
 msgid "Generating title..."
 msgstr "Generating title..."
 
 msgid "Generating transcript..."
 msgstr "Generating transcript..."
-
-msgid "Get started"
-msgstr "Get started"
 
 msgid "Global shortcut to start a new meeting recording."
 msgstr "Global shortcut to start a new meeting recording."
@@ -995,11 +950,8 @@ msgstr "Hello, Takeaway"
 msgid "Help"
 msgstr "Help"
 
-msgid "Hi, I'm Takeaway AI. Set up a language model and I'll be ready to help."
-msgstr "Hi, I'm Takeaway AI. Set up a language model and I'll be ready to help."
-
-msgid "Hide preview"
-msgstr "Hide preview"
+msgid "Hi, I'm Takeaway AI. Sign in to start your free trial and I'll be ready to help."
+msgstr "Hi, I'm Takeaway AI. Sign in to start your free trial and I'll be ready to help."
 
 msgid "Hide sidebar"
 msgstr "Hide sidebar"
@@ -1016,14 +968,17 @@ msgstr "History"
 msgid "History {0}/{1}"
 msgstr "History {0}/{1}"
 
-msgid "Hours transcribed"
-msgstr "Hours transcribed"
+msgid "Time transcribed"
+msgstr "Time transcribed"
 
 msgid "How much the model thinks before answering. Default leaves it to the provider."
 msgstr "How much the model thinks before answering. Default leaves it to the provider."
 
 msgid "Icons"
 msgstr "Icons"
+
+msgid "Import"
+msgstr "Import"
 
 msgid "Importing audio..."
 msgstr "Importing audio..."
@@ -1043,9 +998,6 @@ msgstr "In {totalSeconds}s"
 msgid "Include"
 msgstr "Include"
 
-msgid "Include meeting ID"
-msgstr "Include meeting ID"
-
 msgid "Includes imported transcripts. Deleted conversations are excluded."
 msgstr "Includes imported transcripts. Deleted conversations are excluded."
 
@@ -1061,9 +1013,6 @@ msgstr "Insights"
 msgid "Install"
 msgstr "Install"
 
-msgid "Install to all agents"
-msgstr "Install to all agents"
-
 msgid "Installed"
 msgstr "Installed"
 
@@ -1073,11 +1022,14 @@ msgstr "Intelligence"
 msgid "It couldn't be sent. Try again."
 msgstr "It couldn't be sent. Try again."
 
+msgid "Its transcript, recording and chat are deleted too."
+msgstr "Its transcript, recording and chat are deleted too."
+
 msgid "Job title"
 msgstr "Job title"
 
-msgid "Join & record"
-msgstr "Join & record"
+msgid "Join and record"
+msgstr "Join and record"
 
 msgid "Join scheduled meetings"
 msgstr "Join scheduled meetings"
@@ -1085,17 +1037,8 @@ msgstr "Join scheduled meetings"
 msgid "Keep this version"
 msgstr "Keep this version"
 
-msgid "Keyboard cancel shortcut is not assigned by your desktop. Use the Cancel button to cancel dictation."
-msgstr "Keyboard cancel shortcut is not assigned by your desktop. Use the Cancel button to cancel dictation."
-
 msgid "Language & region"
 msgstr "Language & region"
-
-msgid "Language & transcription"
-msgstr "Language & transcription"
-
-msgid "Language model needed"
-msgstr "Language model needed"
 
 msgid "Languages"
 msgstr "Languages"
@@ -1109,15 +1052,6 @@ msgstr "Last dictation"
 msgid "Last import added {0} and left {1} unchanged"
 msgstr "Last import added {0} and left {1} unchanged"
 
-msgid "Last run failed {relative}. {0}"
-msgstr "Last run failed {relative}. {0}"
-
-msgid "Last run {relative}. {0}"
-msgstr "Last run {relative}. {0}"
-
-msgid "Leave blank to use the meeting date and title."
-msgstr "Leave blank to use the meeting date and title."
-
 msgid "Less"
 msgstr "Less"
 
@@ -1127,20 +1061,14 @@ msgstr "Light"
 msgid "LinkedIn"
 msgstr "LinkedIn"
 
-msgid "List action items so far."
-msgstr "List action items so far."
-
-msgid "List action items."
-msgstr "List action items."
+msgid "List action items"
+msgstr "List action items"
 
 msgid "Listening…"
 msgstr "Listening…"
 
 msgid "Little steps worth keeping. Collect them at your own pace."
 msgstr "Little steps worth keeping. Collect them at your own pace."
-
-msgid "Live transcript preview"
-msgstr "Live transcript preview"
 
 msgid "Living library"
 msgstr "Living library"
@@ -1187,20 +1115,17 @@ msgstr "Make the current summary more detailed than it is now. Add supporting co
 msgid "Make the current summary noticeably shorter than it is now. Keep every decision, owner, deadline, and open question; cut repetition and secondary detail."
 msgstr "Make the current summary noticeably shorter than it is now. Keep every decision, owner, deadline, and open question; cut repetition and secondary detail."
 
-msgid "Make the summary longer."
-msgstr "Make the summary longer."
+msgid "Make the summary longer"
+msgstr "Make the summary longer"
 
-msgid "Make the summary shorter."
-msgstr "Make the summary shorter."
+msgid "Make the summary shorter"
+msgstr "Make the summary shorter"
 
 msgid "Manage billing"
 msgstr "Manage billing"
 
 msgid "Manage or cancel your subscription in the billing portal."
 msgstr "Manage or cancel your subscription in the billing portal."
-
-msgid "Markdown export"
-msgstr "Markdown export"
 
 msgid "Match case"
 msgstr "Match case"
@@ -1214,9 +1139,6 @@ msgstr "Materials"
 msgid "Maximize"
 msgstr "Maximize"
 
-msgid "Maybe later"
-msgstr "Maybe later"
-
 msgid "Median transcribed time across {0} conversations with timing."
 msgstr "Median transcribed time across {0} conversations with timing."
 
@@ -1228,9 +1150,6 @@ msgstr "Meeting"
 
 msgid "Meeting chat"
 msgstr "Meeting chat"
-
-msgid "Meeting ends"
-msgstr "Meeting ends"
 
 msgid "Meeting exports"
 msgstr "Meeting exports"
@@ -1265,9 +1184,6 @@ msgstr "Minimize"
 msgid "Model being used"
 msgstr "Model being used"
 
-msgid "Model is thinking..."
-msgstr "Model is thinking..."
-
 msgid "Monday"
 msgstr "Monday"
 
@@ -1286,17 +1202,11 @@ msgstr "Move this note"
 msgid "Move up"
 msgstr "Move up"
 
-msgid "My automations"
-msgstr "My automations"
-
 msgid "My notes"
 msgstr "My notes"
 
 msgid "Name"
 msgstr "Name"
-
-msgid "Needs setup"
-msgstr "Needs setup"
 
 msgid "New chat"
 msgstr "New chat"
@@ -1322,15 +1232,6 @@ msgstr "No"
 msgid "No apps found."
 msgstr "No apps found."
 
-msgid "No automation draft yet"
-msgstr "No automation draft yet"
-
-msgid "No automations found"
-msgstr "No automations found"
-
-msgid "No automations yet"
-msgstr "No automations yet"
-
 msgid "No calendars found"
 msgstr "No calendars found"
 
@@ -1352,9 +1253,6 @@ msgstr "No emoji found"
 msgid "No folder"
 msgstr "No folder"
 
-msgid "No folder selected yet."
-msgstr "No folder selected yet."
-
 msgid "No folders found"
 msgstr "No folders found"
 
@@ -1367,8 +1265,8 @@ msgstr "No folders yet"
 msgid "No folders yet."
 msgstr "No folders yet."
 
-msgid "No folders yet. Create one to group notes and materials."
-msgstr "No folders yet. Create one to group notes and materials."
+msgid "Group notes and materials in folders."
+msgstr "Group notes and materials in folders."
 
 msgid "No icons found"
 msgstr "No icons found"
@@ -1385,9 +1283,6 @@ msgstr "No matching people"
 msgid "No people"
 msgstr "No people"
 
-msgid "No people in this organization"
-msgstr "No people in this organization"
-
 msgid "No plan"
 msgstr "No plan"
 
@@ -1396,9 +1291,6 @@ msgstr "No providers found."
 
 msgid "No recent chats"
 msgstr "No recent chats"
-
-msgid "No related notes found"
-msgstr "No related notes found"
 
 msgid "No results found."
 msgstr "No results found."
@@ -1426,9 +1318,6 @@ msgstr "Not available"
 
 msgid "Not installed"
 msgstr "Not installed"
-
-msgid "Not me"
-msgstr "Not me"
 
 msgid "Not now"
 msgstr "Not now"
@@ -1478,14 +1367,11 @@ msgstr "Open System Settings"
 msgid "Open Takeaway"
 msgstr "Open Takeaway"
 
-msgid "Open calendar"
-msgstr "Open calendar"
-
 msgid "Open calendar account actions"
 msgstr "Open calendar account actions"
 
-msgid "Open floating panel"
-msgstr "Open floating panel"
+msgid "Open the recording bar"
+msgstr "Open the recording bar"
 
 msgid "Open folder"
 msgstr "Open folder"
@@ -1496,23 +1382,17 @@ msgstr "Open in new window"
 msgid "Open in right panel"
 msgstr "Open in right panel"
 
-msgid "Open meeting"
-msgstr "Open meeting"
-
 msgid "Open settings"
 msgstr "Open settings"
+
+msgid "Open transcription settings"
+msgstr "Open transcription settings"
 
 msgid "Ordering"
 msgstr "Ordering"
 
 msgid "Ordering, {orderingLabel}"
 msgstr "Ordering, {orderingLabel}"
-
-msgid "Organization"
-msgstr "Organization"
-
-msgid "Organization name"
-msgstr "Organization name"
 
 msgid "Overview"
 msgstr "Overview"
@@ -1541,14 +1421,11 @@ msgstr "Permissions"
 msgid "Phone"
 msgstr "Phone"
 
-msgid "Pin"
-msgstr "Pin"
-
 msgid "Post recording disclosure in meeting chat"
 msgstr "Post recording disclosure in meeting chat"
 
-msgid "Prepared pre-meeting brief"
-msgstr "Prepared pre-meeting brief"
+msgid "Many places need everyone's permission before you record"
+msgstr "Many places need everyone's permission before you record"
 
 msgid "Press Record when a meeting starts. Takeaway writes the full transcript, a clean copy and a summary."
 msgstr "Press Record when a meeting starts. Takeaway writes the full transcript, a clean copy and a summary."
@@ -1592,12 +1469,6 @@ msgstr "Reasoning effort"
 msgid "Reasoning models think through the transcript before writing."
 msgstr "Reasoning models think through the transcript before writing."
 
-msgid "Recap the last 5 minutes."
-msgstr "Recap the last 5 minutes."
-
-msgid "Recap what was discussed in the last 5 minutes of this meeting. Use the transcript timestamps, where the latest one is now."
-msgstr "Recap what was discussed in the last 5 minutes of this meeting. Use the transcript timestamps, where the latest one is now."
-
 msgid "Recent"
 msgstr "Recent"
 
@@ -1634,32 +1505,11 @@ msgstr "Regenerate message"
 msgid "Reinstall"
 msgstr "Reinstall"
 
-msgid "Related notes"
-msgstr "Related notes"
-
-msgid "Remember speakers"
-msgstr "Remember speakers"
-
-msgid "Reminders"
-msgstr "Reminders"
-
 msgid "Remove"
 msgstr "Remove"
 
-msgid "Remove automation"
-msgstr "Remove automation"
-
-msgid "Remove email"
-msgstr "Remove email"
-
-msgid "Remove photo"
-msgstr "Remove photo"
-
 msgid "Remove {0}"
 msgstr "Remove {0}"
-
-msgid "Render canonical Markdown"
-msgstr "Render canonical Markdown"
 
 msgid "Reopen sign-in page"
 msgstr "Reopen sign-in page"
@@ -1706,6 +1556,9 @@ msgstr "Restore"
 msgid "Resume"
 msgstr "Resume"
 
+msgid "Resume recording"
+msgstr "Resume recording"
+
 msgid "Retry"
 msgstr "Retry"
 
@@ -1715,8 +1568,8 @@ msgstr "Retry setup"
 msgid "Review memo"
 msgstr "Review memo"
 
-msgid "Review summary"
-msgstr "Review summary"
+msgid "Review clean notes"
+msgstr "Review clean notes"
 
 msgid "Right command"
 msgstr "Right command"
@@ -1724,17 +1577,8 @@ msgstr "Right command"
 msgid "Save"
 msgstr "Save"
 
-msgid "Save & enable"
-msgstr "Save & enable"
-
-msgid "Save completed meetings as local Markdown files."
-msgstr "Save completed meetings as local Markdown files."
-
 msgid "Save date"
 msgstr "Save date"
-
-msgid "Save draft"
-msgstr "Save draft"
 
 msgid "Saved"
 msgstr "Saved"
@@ -1751,12 +1595,6 @@ msgstr "Scroll to top"
 msgid "Search"
 msgstr "Search"
 
-msgid "Search automations..."
-msgstr "Search automations..."
-
-msgid "Search contacts..."
-msgstr "Search contacts..."
-
 msgid "Search emoji..."
 msgstr "Search emoji..."
 
@@ -1771,9 +1609,6 @@ msgstr "Search installed apps..."
 
 msgid "Search notes and pages..."
 msgstr "Search notes and pages..."
-
-msgid "Search or add company"
-msgstr "Search or add company"
 
 msgid "Search or create folder"
 msgstr "Search or create folder"
@@ -1802,17 +1637,11 @@ msgstr "See all templates"
 msgid "Select a model"
 msgstr "Select a model"
 
-msgid "Select a person to view details"
-msgstr "Select a person to view details"
-
 msgid "Select a provider"
 msgstr "Select a provider"
 
 msgid "Select all"
 msgstr "Select all"
-
-msgid "Select an organization to view details"
-msgstr "Select an organization to view details"
 
 msgid "Select day"
 msgstr "Select day"
@@ -1856,8 +1685,8 @@ msgstr "Session title"
 msgid "Set as default"
 msgstr "Set as default"
 
-msgid "Set up AI summaries"
-msgstr "Set up AI summaries"
+msgid "Turn on AI notes"
+msgstr "Turn on AI notes"
 
 msgid "Setting up dictation…"
 msgstr "Setting up dictation…"
@@ -1886,17 +1715,14 @@ msgstr "Show audio in Finder"
 msgid "Show audio in folder"
 msgstr "Show audio in folder"
 
-msgid "Show floating bar"
-msgstr "Show floating bar"
+msgid "Show the recording bar"
+msgstr "Show the recording bar"
 
 msgid "Show in Finder"
 msgstr "Show in Finder"
 
 msgid "Show in folder"
 msgstr "Show in folder"
-
-msgid "Show release notes"
-msgstr "Show release notes"
 
 msgid "Show sidebar"
 msgstr "Show sidebar"
@@ -1907,17 +1733,14 @@ msgstr "Show tray icon"
 msgid "Sign in"
 msgstr "Sign in"
 
-msgid "Sign in again"
-msgstr "Sign in again"
-
-msgid "Sign in for cloud transcription and AI models."
-msgstr "Sign in for cloud transcription and AI models."
-
 msgid "Sign in to Takeaway"
 msgstr "Sign in to Takeaway"
 
-msgid "Sign in to get the most out of Takeaway"
-msgstr "Sign in to get the most out of Takeaway"
+msgid "Sign in to get transcripts and notes"
+msgstr "Sign in to get transcripts and notes"
+
+msgid "Sign in to record"
+msgstr "Sign in to record"
 
 msgid "Sign out"
 msgstr "Sign out"
@@ -1946,9 +1769,6 @@ msgstr "Slack"
 msgid "Smileys & people"
 msgstr "Smileys & people"
 
-msgid "Software engineer"
-msgstr "Software engineer"
-
 msgid "Some calendars could not sync. Refresh to try again."
 msgstr "Some calendars could not sync. Refresh to try again."
 
@@ -1958,23 +1778,14 @@ msgstr "Something went wrong"
 msgid "Sort notes"
 msgstr "Sort notes"
 
-msgid "Sort options"
-msgstr "Sort options"
-
 msgid "Sound"
 msgstr "Sound"
 
 msgid "Sparkle"
 msgstr "Sparkle"
 
-msgid "Stack another destination. Steps run top to bottom."
-msgstr "Stack another destination. Steps run top to bottom."
-
 msgid "Start Takeaway at login"
 msgstr "Start Takeaway at login"
-
-msgid "Start a trial or add your own LLM API key to generate a summary from this transcript."
-msgstr "Start a trial or add your own LLM API key to generate a summary from this transcript."
 
 msgid "Start recording"
 msgstr "Start recording"
@@ -1991,12 +1802,6 @@ msgstr "Start with a favorite template"
 msgid "Start writing..."
 msgstr "Start writing..."
 
-msgid "Starting in 1 minute"
-msgstr "Starting in 1 minute"
-
-msgid "Starting in {minutesUntil} minutes"
-msgstr "Starting in {minutesUntil} minutes"
-
 msgid "Starting microphone…"
 msgstr "Starting microphone…"
 
@@ -2008,9 +1813,6 @@ msgstr "Starting…"
 
 msgid "Step {step} of {total}"
 msgstr "Step {step} of {total}"
-
-msgid "Steps run from top to bottom."
-msgstr "Steps run from top to bottom."
 
 msgid "Stop"
 msgstr "Stop"
@@ -2042,17 +1844,14 @@ msgstr "Success"
 msgid "Suggest a feature"
 msgstr "Suggest a feature"
 
-msgid "Suggest what to ask next."
-msgstr "Suggest what to ask next."
-
 msgid "Suggested templates"
 msgstr "Suggested templates"
 
 msgid "Summary"
 msgstr "Summary"
 
-msgid "Summary complete"
-msgstr "Summary complete"
+msgid "Notes ready"
+msgstr "Notes ready"
 
 msgid "Summary format"
 msgstr "Summary format"
@@ -2060,11 +1859,41 @@ msgstr "Summary format"
 msgid "Summary format cannot be empty."
 msgstr "Summary format cannot be empty."
 
-msgid "Summary generation failed"
-msgstr "Summary generation failed"
+msgid "Couldn't write your notes"
+msgstr "Couldn't write your notes"
 
-msgid "Summary ready"
-msgstr "Summary ready"
+msgid "You're out of hours"
+msgstr "You're out of hours"
+
+msgid "Recording paused {range} (Mac was asleep)"
+msgstr "Recording paused {range} (Mac was asleep)"
+
+msgid "Open note"
+msgstr "Open note"
+
+msgid "Could not change this setting. Try again."
+msgstr "Could not change this setting. Try again."
+
+msgid "Show only meetings"
+msgstr "Show only meetings"
+
+msgid "Hide events without a call link or other people, like travel and holidays."
+msgstr "Hide events without a call link or other people, like travel and holidays."
+
+msgid "Your Mac went to sleep. What was recorded is saved."
+msgstr "Your Mac went to sleep. What was recorded is saved."
+
+msgid "Your account is ready."
+msgstr "Your account is ready."
+
+msgid "Your free hours are used up"
+msgstr "Your free hours are used up"
+
+msgid "Your free trial was used. Choose a plan to keep getting transcripts and notes."
+msgstr "Your free trial was used. Choose a plan to keep getting transcripts and notes."
+
+msgid "Your notes are ready"
+msgstr "Your notes are ready"
 
 msgid "Sunday"
 msgstr "Sunday"
@@ -2081,35 +1910,23 @@ msgstr "System"
 msgid "System audio"
 msgstr "System audio"
 
-msgid "Tags"
-msgstr "Tags"
-
 msgid "Takeaway CLI"
 msgstr "Takeaway CLI"
 
 msgid "Takeaway couldn't sign you out. Try again."
 msgstr "Takeaway couldn't sign you out. Try again."
 
-msgid "Takeaway is Locked"
-msgstr "Takeaway is Locked"
+msgid "Takeaway is locked"
+msgstr "Takeaway is locked"
 
 msgid "Takeaway quit unexpectedly."
 msgstr "Takeaway quit unexpectedly."
 
-msgid "Takeaway records your voice and everyone else on the call. Accessibility lets it read the meeting controls and the visible chat."
-msgstr "Takeaway records your voice and everyone else on the call. Accessibility lets it read the meeting controls and the visible chat."
-
 msgid "Takeaway reminds you when a meeting starts and names the note after it."
 msgstr "Takeaway reminds you when a meeting starts and names the note after it."
 
-msgid "Takeaway skill added to {0}"
-msgstr "Takeaway skill added to {0}"
-
-msgid "Takeaway skill added to {0} agents"
-msgstr "Takeaway skill added to {0} agents"
-
-msgid "Takeaway works fully with your own keys"
-msgstr "Takeaway works fully with your own keys"
+msgid "Sign in to see your plan"
+msgstr "Sign in to see your plan"
 
 msgid "Takeaway {0} is available"
 msgstr "Takeaway {0} is available"
@@ -2117,14 +1934,14 @@ msgstr "Takeaway {0} is available"
 msgid "Takeaway {0} is ready to install"
 msgstr "Takeaway {0} is ready to install"
 
-msgid "Teach coding agents when and how to use the Takeaway CLI and MCP"
-msgstr "Teach coding agents when and how to use the Takeaway CLI and MCP"
-
 msgid "Team"
 msgstr "Team"
 
 msgid "Teams"
 msgstr "Teams"
+
+msgid "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
+msgstr "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
 
 msgid "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
 msgstr "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
@@ -2144,9 +1961,6 @@ msgstr "Test delivered ({0})"
 msgid "Test failed ({0})"
 msgstr "Test failed ({0})"
 
-msgid "The Takeaway team loves our users!"
-msgstr "The Takeaway team loves our users!"
-
 msgid "The update download failed"
 msgstr "The update download failed"
 
@@ -2156,20 +1970,14 @@ msgstr "Theme"
 msgid "Thinking..."
 msgstr "Thinking..."
 
-msgid "This build can't send reports."
-msgstr "This build can't send reports."
-
 msgid "This edit is no longer pending."
 msgstr "This edit is no longer pending."
-
-msgid "This is me"
-msgstr "This is me"
 
 msgid "This note"
 msgstr "This note"
 
-msgid "This test build always sends them."
-msgstr "This test build always sends them."
+msgid "This section uses a custom format."
+msgstr "This section uses a custom format."
 
 msgid "Ticket"
 msgstr "Ticket"
@@ -2198,17 +2006,11 @@ msgstr "Transcription"
 msgid "Transcription failed"
 msgstr "Transcription failed"
 
-msgid "Transcription provider needed"
-msgstr "Transcription provider needed"
-
 msgid "Travel & places"
 msgstr "Travel & places"
 
 msgid "Trial started"
 msgstr "Trial started"
-
-msgid "Trigger"
-msgstr "Trigger"
 
 msgid "Try again"
 msgstr "Try again"
@@ -2237,20 +2039,8 @@ msgstr "Unknown date"
 msgid "Unlock note"
 msgstr "Unlock note"
 
-msgid "Unnamed"
-msgstr "Unnamed"
-
-msgid "Unpin"
-msgstr "Unpin"
-
-msgid "Until {endsOn}"
-msgstr "Until {endsOn}"
-
 msgid "Untitled"
 msgstr "Untitled"
-
-msgid "Untitled automation"
-msgstr "Untitled automation"
 
 msgid "Untitled note"
 msgstr "Untitled note"
@@ -2258,14 +2048,11 @@ msgstr "Untitled note"
 msgid "Untitled session"
 msgstr "Untitled session"
 
-msgid "Upcoming event"
-msgstr "Upcoming event"
+msgid "Up next"
+msgstr "Up next"
 
 msgid "Update your personal contact card. Your sign-in email is managed separately."
 msgstr "Update your personal contact card. Your sign-in email is managed separately."
-
-msgid "Upgrade to use"
-msgstr "Upgrade to use"
 
 msgid "Upload audio"
 msgstr "Upload audio"
@@ -2288,12 +2075,6 @@ msgstr "Use Touch ID or enter your password to view."
 msgid "Use Windows Hello face, PIN, or password to view."
 msgstr "Use Windows Hello face, PIN, or password to view."
 
-msgid "Use a stable filename in the configured export directory."
-msgstr "Use a stable filename in the configured export directory."
-
-msgid "Use main language for summaries"
-msgstr "Use main language for summaries"
-
 msgid "Use the other version"
 msgstr "Use the other version"
 
@@ -2315,15 +2096,6 @@ msgstr "View note"
 msgid "Voice input is unavailable while Takeaway is recording a meeting."
 msgstr "Voice input is unavailable while Takeaway is recording a meeting."
 
-msgid "Wait until the transcript and note are complete."
-msgstr "Wait until the transcript and note are complete."
-
-msgid "Waiting for your browser. Press Allow there to finish."
-msgstr "Waiting for your browser. Press Allow there to finish."
-
-msgid "We run the transcripts and summaries for you. Your audio and transcripts go to our servers and to the speech and AI providers we use. To use your own Deepgram key or keep audio on this Mac, skip this step and pick a provider in Settings."
-msgstr "We run the transcripts and summaries for you. Your audio and transcripts go to our servers and to the speech and AI providers we use. To use your own Deepgram key or keep audio on this Mac, skip this step and pick a provider in Settings."
-
 msgid "Webhooks"
 msgstr "Webhooks"
 
@@ -2335,9 +2107,6 @@ msgstr "Weekly streak {0}"
 
 msgid "Welcome to Takeaway"
 msgstr "Welcome to Takeaway"
-
-msgid "What action items have come up so far in this meeting?"
-msgstr "What action items have come up so far in this meeting?"
 
 msgid "What are my action items from this meeting?"
 msgstr "What are my action items from this meeting?"
@@ -2360,26 +2129,14 @@ msgstr "What were the key decisions that have been made?"
 msgid "What's new in {version}?"
 msgstr "What's new in {version}?"
 
-msgid "When this happens"
-msgstr "When this happens"
-
-msgid "When to generate"
-msgstr "When to generate"
-
 msgid "Work on this task"
 msgstr "Work on this task"
-
-msgid "Workflow"
-msgstr "Workflow"
 
 msgid "Working…"
 msgstr "Working…"
 
 msgid "Workspace"
 msgstr "Workspace"
-
-msgid "Write to a folder"
-msgstr "Write to a folder"
 
 msgid "Yesterday"
 msgstr "Yesterday"
@@ -2390,14 +2147,11 @@ msgstr "You"
 msgid "You can"
 msgstr "You can"
 
-msgid "You can undo this action for a short time."
-msgstr "You can undo this action for a short time."
-
 msgid "You have an active plan"
 msgstr "You have an active plan"
 
-msgid "You'll need to sign in again to use cloud transcription and AI models."
-msgstr "You'll need to sign in again to use cloud transcription and AI models."
+msgid "You'll need to sign in again to get transcripts and notes."
+msgstr "You'll need to sign in again to get transcripts and notes."
 
 msgid "You're on the <0>{planLabel}</0> plan"
 msgstr "You're on the <0>{planLabel}</0> plan"
@@ -2407,9 +2161,6 @@ msgstr "Your account"
 
 msgid "Your badges"
 msgstr "Your badges"
-
-msgid "Your browser opens. Sign in, then press Allow to come back to Takeaway."
-msgstr "Your browser opens. Sign in, then press Allow to come back to Takeaway."
 
 msgid "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
 msgstr "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
@@ -2426,17 +2177,26 @@ msgstr "Your info"
 msgid "Your insights"
 msgstr "Your insights"
 
-msgid "Your notes and recordings are safe. Choose a plan anytime to keep hosted transcription and summaries, or configure your own transcription provider."
-msgstr "Your notes and recordings are safe. Choose a plan anytime to keep hosted transcription and summaries, or configure your own transcription provider."
-
-msgid "Your notes and recordings are safe. Free local transcription still works. Choose a plan anytime to keep hosted transcription and summaries."
-msgstr "Your notes and recordings are safe. Free local transcription still works. Choose a plan anytime to keep hosted transcription and summaries."
+msgid "Your payment didn't go through. Update your card to keep your plan."
+msgstr "Your payment didn't go through. Update your card to keep your plan."
 
 msgid "Your plan"
 msgstr "Your plan"
 
-msgid "Your summary is ready."
-msgstr "Your summary is ready."
+msgid "Your plan ends {formattedPeriodEnd}."
+msgstr "Your plan ends {formattedPeriodEnd}."
+
+msgid "Your plan has ended."
+msgstr "Your plan has ended."
+
+msgid "Your plan is canceled."
+msgstr "Your plan is canceled."
+
+msgid "Ready to read in Takeaway."
+msgstr "Ready to read in Takeaway."
+
+msgid "Your plan is active. Transcripts and notes are included."
+msgstr "Your plan is active. Transcripts and notes are included."
 
 msgid "Your trial ends in 1 day"
 msgstr "Your trial ends in 1 day"
@@ -2450,11 +2210,11 @@ msgstr "Your trial has ended"
 msgid "Your trial just started"
 msgstr "Your trial just started"
 
+msgid "Your voice. Takeaway needs this one."
+msgstr "Your voice. Takeaway needs this one."
+
 msgid "Your week at a glance"
 msgstr "Your week at a glance"
-
-msgid "Your {days}-day trial starts now. Add a payment method before it ends to keep your plan."
-msgstr "Your {days}-day trial starts now. Add a payment method before it ends to keep your plan."
 
 msgid "Z to A"
 msgstr "Z to A"
@@ -2480,9 +2240,6 @@ msgstr "days"
 msgid "email"
 msgstr "email"
 
-msgid "ends {formattedTrialEnd}"
-msgstr "ends {formattedTrialEnd}"
-
 msgid "in {absDays} days"
 msgstr "in {absDays} days"
 
@@ -2491,12 +2248,6 @@ msgstr "in {months} months"
 
 msgid "in {weeks} weeks"
 msgstr "in {weeks} weeks"
-
-msgid "member"
-msgstr "member"
-
-msgid "members"
-msgstr "members"
 
 msgid "name"
 msgstr "name"
@@ -2531,9 +2282,6 @@ msgstr "phone"
 msgid "received"
 msgstr "received"
 
-msgid "renews {formattedPeriodEnd}"
-msgstr "renews {formattedPeriodEnd}"
-
 msgid "sent"
 msgstr "sent"
 
@@ -2552,9 +2300,6 @@ msgstr "{0} is ready to use"
 msgid "{0} min"
 msgstr "{0} min"
 
-msgid "{0} minutes before start"
-msgstr "{0} minutes before start"
-
 msgid "{0} opened on"
 msgstr "{0} opened on"
 
@@ -2567,9 +2312,6 @@ msgstr "{0} {noteLabel} deleted"
 msgid "{0}% complete"
 msgstr "{0}% complete"
 
-msgid "{absDays} days ago"
-msgstr "{absDays} days ago"
-
 msgid "{amount} left"
 msgstr "{amount} left"
 
@@ -2579,14 +2321,20 @@ msgstr "{count} of {total} collected"
 msgid "{entryCount} selected"
 msgstr "{entryCount} selected"
 
+msgid "{first} & {second}"
+msgstr "{first} & {second}"
+
+msgid "{first}, {second} & 1 other"
+msgstr "{first}, {second} & 1 other"
+
+msgid "{first}, {second} & {count} others"
+msgstr "{first}, {second} & {count} others"
+
 msgid "{months} months ago"
 msgstr "{months} months ago"
 
 msgid "{peakCount} of {total} conversations ({share}) started on this weekday in the selected period."
 msgstr "{peakCount} of {total} conversations ({share}) started on this weekday in the selected period."
-
-msgid "{remaining} days left"
-msgstr "{remaining} days left"
 
 msgid "{title} deleted"
 msgstr "{title} deleted"
@@ -2602,3 +2350,426 @@ msgstr "{value} / {target} conversations"
 
 msgid "{weeks} weeks ago"
 msgstr "{weeks} weeks ago"
+
+msgid "Coding agents"
+msgstr "Coding agents"
+
+msgid "Connect an agent and it can search, read and import your meetings."
+msgstr "Connect an agent and it can search, read and import your meetings."
+
+msgid "Not found on this Mac"
+msgstr "Not found on this Mac"
+
+msgid "Connected"
+msgstr "Connected"
+
+msgid "Not connected"
+msgstr "Not connected"
+
+msgid "{0} is connected. Restart it to use Takeaway."
+msgstr "{0} is connected. Restart it to use Takeaway."
+
+msgid "What's new"
+msgstr "What's new"
+
+msgid "Takeaway is updated to {0}"
+msgstr "Takeaway is updated to {0}"
+
+msgid "Clean notes"
+msgstr "Clean notes"
+
+msgid "Start now"
+msgstr "Start now"
+
+msgid "Writing your notes"
+msgstr "Writing your notes"
+
+msgid "Thinking it through"
+msgstr "Thinking it through"
+
+msgid "Restart Takeaway"
+msgstr "Restart Takeaway"
+
+msgid "Connect Google Calendar"
+msgstr "Connect Google Calendar"
+
+msgid "Press Record when a meeting starts. Sign in or add your own keys in Settings to get transcripts and notes."
+msgstr "Press Record when a meeting starts. Sign in or add your own keys in Settings to get transcripts and notes."
+
+msgid "Connect Outlook calendar"
+msgstr "Connect Outlook calendar"
+
+msgid "Included with your Takeaway plan. Nothing to set up."
+msgstr "Included with your Takeaway plan. Nothing to set up."
+
+msgid "Use your own key"
+msgstr "Use your own key"
+
+msgid "Takeaway needs to reopen"
+msgstr "Takeaway needs to reopen"
+
+msgid "Reopen Takeaway to start recording system audio. You'll come back to this step."
+msgstr "Reopen Takeaway to start recording system audio. You'll come back to this step."
+
+msgid "Quit & Reopen"
+msgstr "Quit & Reopen"
+
+msgid "Later"
+msgstr "Later"
+
+msgid "Continue with email"
+msgstr "Continue with email"
+
+msgid "Continue with Google"
+msgstr "Continue with Google"
+
+msgid "Not enough was said to write notes."
+msgstr "Not enough was said to write notes."
+
+msgid "Home"
+msgstr "Home"
+
+msgid "You're in"
+msgstr "You're in"
+
+msgid "Your free trial is on. Transcripts and notes are included."
+msgstr "Your free trial is on. Transcripts and notes are included."
+
+msgid "Your transcripts and notes are written for you, free during your trial."
+msgstr "Your transcripts and notes are written for you, free during your trial."
+
+msgid "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Skip this step and add them in Settings."
+msgstr "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Skip this step and add them in Settings."
+
+msgid "More about this"
+msgstr "More about this"
+
+msgid "Google Calendar connected"
+msgstr "Google Calendar connected"
+
+msgid "Good morning"
+msgstr "Good morning"
+
+msgid "{target} conversations"
+msgstr "{target} conversations"
+
+msgid "{target} active weeks"
+msgstr "{target} active weeks"
+
+msgid "Hide"
+msgstr "Hide"
+
+msgid "Your first conversation"
+msgstr "Your first conversation"
+
+msgid "Generate clean notes"
+msgstr "Generate clean notes"
+
+msgid "In meetings"
+msgstr "In meetings"
+
+msgid "Search people or paste emails"
+msgstr "Search people or paste emails"
+
+msgid "Not sent. Try other addresses."
+msgstr "Not sent. Try other addresses."
+
+msgid "Invite sent."
+msgstr "Invite sent."
+
+msgid "{count} invites sent."
+msgstr "{count} invites sent."
+
+msgid "Invites didn't go out. Try again."
+msgstr "Invites didn't go out. Try again."
+
+msgid "Invite {count}"
+msgstr "Invite {count}"
+
+msgid "Invite"
+msgstr "Invite"
+
+msgid "Invite friends to Takeaway"
+msgstr "Invite friends to Takeaway"
+
+msgid "Share Takeaway, get a month free"
+msgstr "Share Takeaway, get a month free"
+
+msgid "Friends get the free trial for their email"
+msgstr "Friends get the free trial for their email"
+
+msgid "You earn a free month when a friend first pays. Earned months wait on your account until free months switch on."
+msgstr "You earn a free month when a friend first pays. Earned months wait on your account until free months switch on."
+
+msgid "Up to 12 free months a year"
+msgstr "Up to 12 free months a year"
+
+msgid "People you meet with often"
+msgstr "People you meet with often"
+
+msgid "Type or paste an email to invite someone."
+msgstr "Type or paste an email to invite someone."
+
+msgid "Press Invite to send it."
+msgstr "Press Invite to send it."
+
+msgid "Copy link"
+msgstr "Copy link"
+
+msgid "{joined} joined · {months} of {cap} free months earned"
+msgstr "{joined} joined · {months} of {cap} free months earned"
+
+msgid "Previous 7 days"
+msgstr "Previous 7 days"
+
+msgid "Previous 30 days"
+msgstr "Previous 30 days"
+
+msgid "Set up"
+msgstr "Set up"
+
+msgid "Show in menu bar"
+msgstr "Show in menu bar"
+
+msgid "None yet"
+msgstr "None yet"
+
+msgid "{hours} h"
+msgstr "{hours} h"
+
+msgid "Delete account"
+msgstr "Delete account"
+
+msgid "Your browser opens to delete your account and end your plan. Your notes on this Mac stay."
+msgstr "Your browser opens to delete your account and end your plan. Your notes on this Mac stay."
+
+msgid "Free software under the AGPL-3.0 licence."
+msgstr "Free software under the AGPL-3.0 licence."
+
+msgid "Source code"
+msgstr "Source code"
+
+msgid "{0} is installed. To run it in a terminal, add ~/.local/bin to your PATH."
+msgstr "{0} is installed. To run it in a terminal, add ~/.local/bin to your PATH."
+
+msgid "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Add them in Settings once you're in."
+msgstr "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed. Prefer your own keys? Add them in Settings once you're in."
+
+msgid "Your notes are right where you left them."
+msgstr "Your notes are right where you left them."
+
+msgid "You'll need to sign in again to use Takeaway. Your notes stay on this Mac."
+msgstr "You'll need to sign in again to use Takeaway. Your notes stay on this Mac."
+
+msgid "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI."
+msgstr "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI."
+
+msgid "<0>How we use it</0>"
+msgstr "<0>How we use it</0>"
+
+msgid "By continuing, you agree to the <0>Terms</0> and <1>Privacy policy</1>."
+msgstr "By continuing, you agree to the <0>Terms</0> and <1>Privacy policy</1>."
+
+msgid "Your browser opens to sign in. If we email you a link, open it on this Mac."
+msgstr "Your browser opens to sign in. If we email you a link, open it on this Mac."
+
+msgid "Free trial ends today"
+msgstr "Free trial ends today"
+
+msgid "Free trial until {endsOn}, 1 day left"
+msgstr "Free trial until {endsOn}, 1 day left"
+
+msgid "Free trial until {endsOn}, {days} days left"
+msgstr "Free trial until {endsOn}, {days} days left"
+
+msgid "Powered by The Convenience Store"
+msgstr "Powered by The Convenience Store"
+
+msgid "Opening plans…"
+msgstr "Opening plans…"
+
+msgid "{left} of {total} free"
+msgstr "{left} of {total} free"
+
+msgid "Trial ends {endsOn}"
+msgstr "Trial ends {endsOn}"
+
+msgid "Trial ends today"
+msgstr "Trial ends today"
+
+msgid "Free hours used up"
+msgstr "Free hours used up"
+
+msgid "Free trial"
+msgstr "Free trial"
+
+msgid "A free trial isn't available for this account"
+msgstr "A free trial isn't available for this account"
+
+msgid "Action items"
+msgstr "Action items"
+
+msgid "Active"
+msgstr "Active"
+
+msgid "Add a name, acronym, or product term"
+msgstr "Add a name, acronym, or product term"
+
+msgid "After a meeting"
+msgstr "After a meeting"
+
+msgid "After notes are enhanced"
+msgstr "After notes are enhanced"
+
+msgid "Assignee"
+msgstr "Assignee"
+
+msgid "Average across the active days counted above."
+msgstr "Average across the active days counted above."
+
+msgid "Choose at least one post-meeting moment."
+msgstr "Choose at least one post-meeting moment."
+
+msgid "Click here, then press your dictation shortcut."
+msgstr "Click here, then press your dictation shortcut."
+
+msgid "Edit action item"
+msgstr "Edit action item"
+
+msgid "Edit follow-up"
+msgstr "Edit follow-up"
+
+msgid "Follow-ups from your meetings and notes will appear here."
+msgstr "Follow-ups from your meetings and notes will appear here."
+
+msgid "No open action items"
+msgstr "No open action items"
+
+msgid "Everything here is checked off. Switch to Done or All to review completed items."
+msgstr "Everything here is checked off. Switch to Done or All to review completed items."
+
+msgid "No completed items yet"
+msgstr "No completed items yet"
+
+msgid "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
+msgstr "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
+
+msgid "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
+msgstr "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
+
+msgid "All caught up"
+msgstr "All caught up"
+
+msgid "Couldn't load action items"
+msgstr "Couldn't load action items"
+
+msgid "Your follow-ups are still saved. Try loading them again."
+msgstr "Your follow-ups are still saved. Try loading them again."
+
+msgid "From earlier notes with the same people or series. It stays in this note as your agenda and is not used as transcript evidence."
+msgstr "From earlier notes with the same people or series. It stays in this note as your agenda and is not used as transcript evidence."
+
+msgid "Hosted transcription"
+msgstr "Hosted transcription"
+
+msgid "Hosted transcription and notes"
+msgstr "Hosted transcription and notes"
+
+msgid "Imported transcripts count. Each conversation counts once, on its first day in the selected period, in your calendar timezone. Deleted conversations are excluded."
+msgstr "Imported transcripts count. Each conversation counts once, on its first day in the selected period, in your calendar timezone. Deleted conversations are excluded."
+
+msgid "Loading action items…"
+msgstr "Loading action items…"
+
+msgid "Locked notes are hidden from chat, search, CLI, MCP, and webhooks; a connected app or webhook only receives what you send it."
+msgstr "Locked notes are hidden from chat, search, CLI, MCP, and webhooks; a connected app or webhook only receives what you send it."
+
+msgid "More about Takeaway"
+msgstr "More about Takeaway"
+
+msgid "More about your plan"
+msgstr "More about your plan"
+
+msgid "No action items yet"
+msgstr "No action items yet"
+
+msgid "No keyboard shortcut is set up to cancel dictation. Use the Cancel button instead."
+msgstr "No keyboard shortcut is set up to cancel dictation. Use the Cancel button instead."
+
+msgid "On device"
+msgstr "On device"
+
+msgid "On device. Download a model in Manage local models to use."
+msgstr "On device. Download a model in Manage local models to use."
+
+msgid "Open meeting"
+msgstr "Open meeting"
+
+msgid "Or start with a blank page using New note above."
+msgstr "Or start with a blank page using New note above."
+
+msgid "Pause recording"
+msgstr "Pause recording"
+
+msgid "Post-meeting automation: send the meeting notes and summaries, participants, action items, and transcript text to your endpoint. Locked notes are never sent."
+msgstr "Post-meeting automation: send the meeting notes and summaries, participants, action items, and transcript text to your endpoint. Locked notes are never sent."
+
+msgid "Press Start a recording when your next meeting begins. Takeaway writes the transcript, clean copy and summary for you."
+msgstr "Press Start a recording when your next meeting begins. Takeaway writes the transcript, clean copy and summary for you."
+
+msgid "Record, dictate, or import at least 5 conversations in this period to see patterns."
+msgstr "Record, dictate, or import at least 5 conversations in this period to see patterns."
+
+msgid "Recording and sharing"
+msgstr "Recording and sharing"
+
+msgid "Refresh plan"
+msgstr "Refresh plan"
+
+msgid "Renews {formattedPeriodEnd}"
+msgstr "Renews {formattedPeriodEnd}"
+
+msgid "Send to this endpoint"
+msgstr "Send to this endpoint"
+
+msgid "Sign in to transcribe meetings and write notes."
+msgstr "Sign in to transcribe meetings and write notes."
+
+msgid "Source"
+msgstr "Source"
+
+msgid "Sources"
+msgstr "Sources"
+
+msgid "Start a recording"
+msgstr "Start a recording"
+
+msgid "Takeaway AI needs setup before it can help. Open AI settings to finish."
+msgstr "Takeaway AI needs setup before it can help. Open AI settings to finish."
+
+msgid "Takeaway keeps your notes, transcripts and recordings on this Mac."
+msgstr "Takeaway keeps your notes, transcripts and recordings on this Mac."
+
+msgid "Takeaway uses these terms when transcribing and dictating, so names and acronyms come out right."
+msgstr "Takeaway uses these terms when transcribing and dictating, so names and acronyms come out right."
+
+msgid "Unassigned"
+msgstr "Unassigned"
+
+msgid "Untitled action item"
+msgstr "Untitled action item"
+
+msgid "When notifications are on"
+msgstr "When notifications are on"
+
+msgid "Speaker"
+msgstr "Speaker"
+
+msgid "Change plan"
+msgstr "Change plan"
+
+msgid "Your team manages seats and billing."
+msgstr "Your team manages seats and billing."
+
+msgid "Resume your plan in the billing portal."
+msgstr "Resume your plan in the billing portal."

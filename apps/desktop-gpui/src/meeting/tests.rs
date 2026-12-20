@@ -39,7 +39,6 @@ impl Fixture {
         super::config::ProviderServices {
             runtime: self.runtime.clone(),
             api_url: url.clone(),
-            device_fingerprint: "fixture-device".into(),
             cloud: Arc::new(|| {
                 Box::pin(async {
                     Ok(super::config::CloudAccess {
@@ -244,7 +243,21 @@ async fn canonical_provider_settings_cloud_admission_and_local_paths() {
             })
         })
     });
-    assert!(services.capture(fixture.session.clone()).await.is_err());
+    let wav = PathBuf::from("meeting.wav");
+    assert!(
+        services
+            .batch(fixture.session.clone(), wav.clone())
+            .await
+            .is_err()
+    );
+    // Recording never waits on the hosted service: offline, signed out or out of hours, it
+    // starts, and each chunk asks for access when it is transcribed.
+    services.cloud = Arc::new(|| Box::pin(async { Err(super::model::failure("offline")) }));
+    let hosted = services.capture(fixture.session.clone()).await.unwrap();
+    assert_eq!(hosted.provider, "takeaway");
+    assert!(hosted.params.api_key.is_empty() && hosted.params.base_url.is_empty());
+    assert!(hosted.recovery.is_some());
+    assert!(services.batch(fixture.session.clone(), wav).await.is_err());
     fixture
         .setting("current_stt_provider", json!("local_file"))
         .await;
@@ -257,10 +270,6 @@ async fn canonical_provider_settings_cloud_admission_and_local_paths() {
         .await;
     let local = services.capture(fixture.session.clone()).await.unwrap();
     assert!(local.params.api_key.is_empty());
-    assert!(matches!(
-        local.params.effective_transcription_mode(),
-        takeaway_listener_core::TranscriptionMode::Batch
-    ));
     fixture.close().await;
 }
 
@@ -366,6 +375,295 @@ async fn canonical_context_http_stream_and_tool_approval_persist() {
         .unwrap();
     drop(chat);
     drop(views);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn chat_read_tools_hide_a_locked_note_until_it_is_revealed() {
+    let fixture = Fixture::new().await;
+    let id = fixture.session.0.to_string();
+    fixture
+        .sql(
+            "INSERT INTO session_documents (id, session_id, kind, body_format, body) VALUES ('locked-summary', ?, 'summary', 'markdown', 'SECRETSUMMARY')",
+            vec![json!(id)],
+        )
+        .await;
+    fixture
+        .sql(
+            "UPDATE transcripts SET words_json = ? WHERE id = ?",
+            vec![
+                json!(r#"[{"text":"SECRETWORD"}]"#),
+                json!(fixture.transcript),
+            ],
+        )
+        .await;
+    fixture
+        .sql(
+            "UPDATE sessions SET locked = 1 WHERE id = ?",
+            vec![json!(id)],
+        )
+        .await;
+    let execute = super::tools::executor(fixture.runtime.clone(), Default::default());
+    let read = |tool| async {
+        execute(tool, Default::default(), CancellationToken::new())
+            .await
+            .map(|value| value.to_string())
+    };
+    let tools = || {
+        [
+            super::ai::MeetingTool::GetMeeting(takeaway_agent_access::GetMeetingInput {
+                meeting_id: id.clone(),
+            }),
+            super::ai::MeetingTool::GetMeetingTranscript(
+                serde_json::from_value(json!({"meeting_id": id})).unwrap(),
+            ),
+            super::ai::MeetingTool::GetRecurringMeetingHistory(
+                serde_json::from_value(json!({"meeting_id": id})).unwrap(),
+            ),
+        ]
+    };
+    for tool in tools() {
+        assert!(read(tool).await.is_err());
+    }
+    let search = || super::ai::MeetingTool::SearchMeetingContent {
+        query: "SECRETSUMMARY".into(),
+        meeting_ids: Some(vec![id.clone()]),
+        limit: None,
+    };
+    assert!(read(search()).await.unwrap().contains(r#""results":[]"#));
+    super::access::open(&id);
+    for tool in tools() {
+        assert!(read(tool).await.is_ok());
+    }
+    assert!(!read(search()).await.unwrap().contains(r#""results":[]"#));
+    super::access::close(&id);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
+    let fixture = Fixture::new().await;
+    let id = fixture.session.0.to_string();
+    fixture
+        .sql(
+            "UPDATE sessions SET title = 'Secret merger', folder_path = 'Legal', series_id = 'series-lock', event_id = 'ev-sync', external_event_id = 't-board', locked = 1 WHERE id = ?",
+            vec![json!(id)],
+        )
+        .await;
+    // open-sync shares the calendar event, so find_related would name the locked note.
+    fixture
+        .sql(
+            "INSERT INTO sessions (id, title, series_id, event_id) VALUES ('open-sync', 'Weekly sync', 'series-lock', 'ev-sync')",
+            vec![],
+        )
+        .await;
+    fixture
+        .sql(
+            "INSERT INTO events (id, tracking_id_event, title, started_at) VALUES ('ev-sync', 't-sync', 'Sync', '2026-09-01T10:00:00Z'), ('ev-board', 't-board', 'Board review', '2026-09-02T10:00:00Z')",
+            vec![],
+        )
+        .await;
+    fixture
+        .sql(
+            "INSERT INTO folders (id, path) VALUES ('legal', 'Legal')",
+            vec![],
+        )
+        .await;
+    // A real Tantivy index, holding the locked note's title.
+    fixture
+        .runtime
+        .sync_search()
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
+    let execute = super::tools::executor(fixture.runtime.clone(), Default::default());
+    // Everything chat would send the provider: tool outputs and the folder mention's context.
+    let sent = || async {
+        let in_legal = super::ai::ToolContext {
+            folders: vec!["Legal".into()],
+            ..Default::default()
+        };
+        let calls = [
+            (
+                super::ai::MeetingTool::ListMeetings(Default::default()),
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::GetRecurringMeetingHistory(
+                    serde_json::from_value(json!({"meeting_id": "open-sync"})).unwrap(),
+                ),
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::ListFolders {
+                    query: None,
+                    limit: None,
+                    offset: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::SearchMeetings {
+                    query: None,
+                    filters: None,
+                    limit: None,
+                },
+                in_legal.clone(),
+            ),
+            (
+                super::ai::MeetingTool::SearchMeetings {
+                    query: Some("merger".into()),
+                    filters: None,
+                    limit: None,
+                },
+                in_legal,
+            ),
+            // Outside folder chat, search_meetings reads the Tantivy index.
+            (
+                super::ai::MeetingTool::SearchMeetings {
+                    query: None,
+                    filters: None,
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::SearchMeetings {
+                    query: Some("merger".into()),
+                    filters: None,
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::SearchMeetingContent {
+                    query: "merger".into(),
+                    meeting_ids: None,
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::FindRelatedMeetings {
+                    meeting_id: Some("open-sync".into()),
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::SearchCalendarEvents {
+                    query: "board".into(),
+                    limit: None,
+                },
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::GetMeeting(takeaway_agent_access::GetMeetingInput {
+                    meeting_id: id.clone(),
+                }),
+                Default::default(),
+            ),
+            (
+                super::ai::MeetingTool::GetMeetingTranscript(
+                    serde_json::from_value(json!({"meeting_id": id})).unwrap(),
+                ),
+                Default::default(),
+            ),
+        ];
+        let mut sent = Vec::new();
+        for (tool, context) in calls {
+            // A refused read sends the provider nothing about the note.
+            sent.push(
+                execute(tool, context, CancellationToken::new())
+                    .await
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+        }
+        let mention = crate::chat::composer::ContextRef {
+            kind: crate::chat::search::MentionKind::Folder,
+            id: "Legal".into(),
+        };
+        sent.push(
+            crate::chat::store::mention_context(&fixture.runtime, mention)
+                .unwrap()
+                .receive()
+                .await
+                .unwrap()
+                .unwrap_or_default(),
+        );
+        sent
+    };
+    let hidden = sent().await;
+    for output in &hidden {
+        assert!(!output.contains("Secret merger"), "{output}");
+        assert!(!output.contains(&id), "{output}");
+    }
+    // The folder mention is the person's own words; it still counts no hidden note.
+    assert!(
+        !hidden[..12].iter().any(|output| output.contains("Legal")),
+        "{hidden:?}"
+    );
+    assert!(hidden[12].contains("(0 notes)"), "{}", hidden[12]);
+    assert!(hidden[1].contains("Weekly sync"));
+    assert!(hidden[5].contains("open-sync"), "{}", hidden[5]);
+    assert!(hidden[9].contains("Board review"), "{}", hidden[9]);
+
+    super::access::open(&id);
+    let shown = sent().await;
+    super::access::close(&id);
+    for index in [0, 1, 3, 4, 5, 6, 7, 8, 10, 12] {
+        assert!(
+            shown[index].contains("Secret merger"),
+            "{index}: {}",
+            shown[index]
+        );
+    }
+    assert!(shown[2].contains("Legal"));
+    for index in [9, 11] {
+        assert!(shown[index].contains(&id), "{index}: {}", shown[index]);
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn the_two_markdown_rebuilding_chat_edits_are_refused_and_write_nothing() {
+    let fixture = Fixture::new().await;
+    let approvals = super::tools::Approvals::default();
+    let execute = super::tools::executor(fixture.runtime.clone(), approvals.clone());
+    let title = || async {
+        fixture
+            .sql(
+                "SELECT title FROM sessions WHERE id = ?",
+                vec![json!(fixture.session.0)],
+            )
+            .await[0]["title"]
+            .clone()
+    };
+    let correction = super::ai::MeetingTool::ApplySessionCorrection {
+        session_id: None,
+        target: Some("summary".into()),
+        enhanced_note_id: None,
+        old_text: "fixture".into(),
+        new_text: "demo".into(),
+        dictionary_terms: Vec::new(),
+    };
+    let relocation = super::ai::MeetingTool::MoveMeetingContents {
+        source_meeting_id: None,
+        target_meeting_id: "some-other-meeting".into(),
+    };
+    for (call, tool) in [("call-correction", correction), ("call-move", relocation)] {
+        let context = super::ai::ToolContext {
+            call_id: call.into(),
+            session: Some(fixture.session.0.to_string()),
+            ..Default::default()
+        };
+        let reply = execute(tool, context, CancellationToken::new()).await.unwrap();
+        assert_eq!(reply["status"], "error", "{reply}");
+        assert!(!approvals.is_pending(call));
+        assert_eq!(title().await, "Meeting fixture");
+    }
     fixture.close().await;
 }
 
@@ -543,7 +841,7 @@ async fn provider_admission_failure_exits_preparing_and_allows_retry() {
             .unwrap()
             .unwrap_err();
         assert!(error.to_string().contains("Choose a provider"));
-        let update = capture.take_update(0);
+        let update = capture.take_update();
         assert_eq!(update.session, Some(fixture.session.clone()));
         assert_eq!(update.phase, super::capture::Phase::Failed);
         assert_eq!(update.status.as_ref(), "Recording could not start.");
@@ -562,7 +860,6 @@ async fn retrying_capture_prepare_replaces_the_lifecycle_marker() {
             retain_audio: Some(true),
             languages: Vec::new(),
             onboarding: false,
-            transcription_mode: takeaway_listener_core::TranscriptionMode::Live,
             model: "nova-3".into(),
             base_url: String::new(),
             api_key: String::new(),
@@ -676,7 +973,6 @@ async fn retrying_after_a_backward_clock_keeps_the_earlier_pending_target() {
             retain_audio: Some(true),
             languages: Vec::new(),
             onboarding: false,
-            transcription_mode: takeaway_listener_core::TranscriptionMode::Live,
             model: "nova-3".into(),
             base_url: String::new(),
             api_key: String::new(),
@@ -1448,7 +1744,6 @@ async fn same_millisecond_retry_assigns_distinct_chunk_stamp_and_preserves_earli
             retain_audio: Some(true),
             languages: Vec::new(),
             onboarding: false,
-            transcription_mode: takeaway_listener_core::TranscriptionMode::Live,
             model: "nova-3".into(),
             base_url: String::new(),
             api_key: String::new(),
@@ -1615,22 +1910,9 @@ async fn dont_save_retry_over_discarded_retained_archive_keeps_catalog_status_di
         .await
         .unwrap()
         .unwrap();
+    // Words arrive only after Stop, once the recording is transcribed.
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
-        loop {
-            let loaded = fixture
-                .store
-                .load(fixture.session.clone(), CancellationToken::new())
-                .unwrap()
-                .receive()
-                .await
-                .unwrap();
-            if loaded
-                .transcripts
-                .iter()
-                .any(|t| t.words.iter().any(|w| w.text.trim() == "résumé"))
-            {
-                break;
-            }
+        while capture.take_update().amplitude == (0, 0) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     })
@@ -1639,7 +1921,7 @@ async fn dont_save_retry_over_discarded_retained_archive_keeps_catalog_status_di
     capture.stop().unwrap().await.unwrap().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
         loop {
-            let update = capture.take_update(0);
+            let update = capture.take_update();
             assert_ne!(
                 update.phase,
                 super::capture::Phase::Failed,
@@ -2314,7 +2596,16 @@ async fn healthy_retry_stop_finalizes_immediately_without_waiting_on_slow_inheri
     let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
     let services = fixture.providers(&server.url);
     let start = services.start_resolver();
-    let slow_recovery: super::recovery::RecoveryResolver = Arc::new(move |_, _| {
+    let batch_recovery = services.recovery_resolver();
+    let inherited_prefix = format!("{inherited_started}-");
+    let slow_recovery: super::recovery::RecoveryResolver = Arc::new(move |session, path| {
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&inherited_prefix))
+        {
+            return batch_recovery(session, path);
+        }
         if let Some(tx) = entered_tx.lock().unwrap().take() {
             let _ = tx.send(());
         }
@@ -2341,25 +2632,11 @@ async fn healthy_retry_stop_finalizes_immediately_without_waiting_on_slow_inheri
         .await
         .unwrap()
         .unwrap();
-    // Wait until both the live retry has persisted words and background inherited repair is
-    // actively blocked inside the slow request.
+    // Wait until the retry has recorded audio and background inherited repair is actively blocked
+    // inside the slow request.
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
         entered_rx.await.unwrap();
-        loop {
-            let loaded = fixture
-                .store
-                .load(fixture.session.clone(), CancellationToken::new())
-                .unwrap()
-                .receive()
-                .await
-                .unwrap();
-            if loaded
-                .transcripts
-                .iter()
-                .any(|t| t.words.iter().any(|w| w.text.trim() == "résumé"))
-            {
-                break;
-            }
+        while capture.take_update().amplitude == (0, 0) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     })
@@ -2370,7 +2647,7 @@ async fn healthy_retry_stop_finalizes_immediately_without_waiting_on_slow_inheri
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         capture.stop().unwrap().await.unwrap().unwrap();
         loop {
-            let update = capture.take_update(0);
+            let update = capture.take_update();
             assert_ne!(
                 update.phase,
                 super::capture::Phase::Failed,
@@ -2421,152 +2698,7 @@ async fn healthy_retry_stop_finalizes_immediately_without_waiting_on_slow_inheri
         transcript[0]["words_json"]
             .as_str()
             .unwrap()
-            .contains("résumé")
-    );
-    drop(capture);
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn retry_stop_finalizes_current_capture_when_inherited_repair_fails() {
-    let _lock = super::capture::CAPTURE_TEST_LOCK.lock().await;
-    let fixture = Fixture::new().await;
-    let server = provider_fixture().await;
-    fixture
-        .setting("current_stt_provider", json!("deepgram"))
-        .await;
-    fixture.setting("current_stt_model", json!("nova-3")).await;
-    fixture.setting("spoken_languages", json!("[\"en\"]")).await;
-    fixture
-        .setting("ai_provider:stt:deepgram", json!({"base_url":server.url}))
-        .await;
-
-    let directory =
-        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
-    let chunks = directory.join("audio-recovery");
-    std::fs::create_dir_all(&chunks).unwrap();
-    let inherited_started: i64 = 1_764_149_100_000;
-    let inherited: Arc<str> = uuid::Uuid::new_v4().to_string().into();
-    fixture
-        .sql(
-            "INSERT INTO transcripts (id, session_id, started_at_ms, source) VALUES (?, ?, ?, 'live_capture')",
-            vec![json!(inherited), json!(fixture.session), json!(inherited_started)],
-        )
-        .await;
-    let inherited_chunk = chunks.join(format!("{inherited_started}-0-1000-0.mp3"));
-    silent_chunk(&inherited_chunk);
-    let key = format!("capture_lifecycle_pending:{}", fixture.session.0);
-    fixture
-        .setting(
-            &key,
-            json!({
-                "version": 1,
-                "sessionId": fixture.session,
-                "transcriptId": inherited,
-                "retainAudio": true,
-                "startedAt": inherited_started,
-                "createdAt": "2026-11-26T00:00:00Z",
-                "ownerUserId": "",
-                "memo": "",
-                "provider": "deepgram",
-                "model": "nova-3",
-            }),
-        )
-        .await;
-
-    let services = fixture.providers(&server.url);
-    let start = services.start_resolver();
-    let recovery: super::recovery::RecoveryResolver =
-        Arc::new(|_, _| Box::pin(async { Err(super::model::failure("no words")) }));
-    let capture = super::capture::CaptureService::spawn(
-        fixture.runtime.clone(),
-        Arc::new(takeaway_audio_mock::MockAudio::new(1)),
-        Arc::new(FixtureStorage(fixture.directory.clone())),
-        Arc::new(move |session| {
-            let start = start.clone();
-            let recovery = recovery.clone();
-            Box::pin(async move {
-                let mut config = start(session).await?;
-                config.recovery = Some(recovery);
-                Ok(config)
-            })
-        }),
-    )
-    .unwrap();
-    capture
-        .start(fixture.session.clone())
-        .unwrap()
-        .await
-        .unwrap()
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(40), async {
-        loop {
-            let loaded = fixture
-                .store
-                .load(fixture.session.clone(), CancellationToken::new())
-                .unwrap()
-                .receive()
-                .await
-                .unwrap();
-            if loaded
-                .transcripts
-                .iter()
-                .any(|t| t.words.iter().any(|w| w.text.trim() == "résumé"))
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
-    capture.stop().unwrap().await.unwrap().unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(40), async {
-        loop {
-            let update = capture.take_update(0);
-            assert_ne!(
-                update.phase,
-                super::capture::Phase::Failed,
-                "{:?}",
-                update.error
-            );
-            if update.phase == super::capture::Phase::Idle {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let update = capture.take_update(0);
-    assert_eq!(update.phase, super::capture::Phase::Idle);
-    assert!(inherited_chunk.exists());
-    let marker: Value = serde_json::from_str(
-        fixture
-            .sql(
-                "SELECT value_json FROM app_settings WHERE id = ?",
-                vec![json!(key)],
-            )
-            .await[0]["value_json"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    let current = marker["transcriptId"].as_str().unwrap();
-    assert_ne!(current, inherited.as_ref());
-    let transcript = fixture
-        .sql(
-            "SELECT ended_at_ms, words_json FROM transcripts WHERE id = ?",
-            vec![json!(current)],
-        )
-        .await;
-    assert_eq!(transcript.len(), 1);
-    assert!(transcript[0]["ended_at_ms"].as_i64().is_some());
-    assert!(
-        transcript[0]["words_json"]
-            .as_str()
-            .unwrap()
-            .contains("résumé")
+            .contains("recovered")
     );
     drop(capture);
     fixture.close().await;
@@ -2647,8 +2779,7 @@ async fn retry_stop_advances_past_a_full_page_of_failed_inherited_chunks() {
             batch_recovery(session, path).await
         })
     });
-    // Use Batch mode so the retry cannot bypass batch repair via live WebSocket words: it must
-    // paginate past all 130 inherited chunks to transcribe its own chunk on Stop.
+    // The retry must paginate past all 130 inherited chunks to transcribe its own chunk on Stop.
     let capture = super::capture::CaptureService::spawn(
         fixture.runtime.clone(),
         Arc::new(takeaway_audio_mock::MockAudio::new(1)),
@@ -2658,7 +2789,6 @@ async fn retry_stop_advances_past_a_full_page_of_failed_inherited_chunks() {
             let recovery = recovery.clone();
             Box::pin(async move {
                 let mut config = start(session).await?;
-                config.params.transcription_mode = takeaway_listener_core::TranscriptionMode::Batch;
                 config.recovery = Some(recovery);
                 Ok(config)
             })
@@ -2672,14 +2802,14 @@ async fn retry_stop_advances_past_a_full_page_of_failed_inherited_chunks() {
         .unwrap()
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while capture.take_update(0).phase != super::capture::Phase::Listening {
+        while capture.take_update().phase != super::capture::Phase::Listening {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while capture.take_update(0).amplitude == (0, 0) {
+        while capture.take_update().amplitude == (0, 0) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     })
@@ -2688,7 +2818,7 @@ async fn retry_stop_advances_past_a_full_page_of_failed_inherited_chunks() {
     capture.stop().unwrap().await.unwrap().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
         loop {
-            let update = capture.take_update(0);
+            let update = capture.take_update();
             assert_ne!(
                 update.phase,
                 super::capture::Phase::Failed,
@@ -2705,7 +2835,7 @@ async fn retry_stop_advances_past_a_full_page_of_failed_inherited_chunks() {
     .unwrap();
     // The current batch capture transcribed its chunk beyond page 1 and finalized cleanly,
     // while every failed inherited chunk remained on disk.
-    let update = capture.take_update(0);
+    let update = capture.take_update();
     assert_eq!(update.phase, super::capture::Phase::Idle);
     assert!(inherited_paths.iter().all(|path| path.exists()));
     let remaining_current_chunks: Vec<_> = std::fs::read_dir(&chunks)
@@ -2818,22 +2948,9 @@ async fn dont_save_retry_over_retained_archive_survives_startup_cleanup() {
     // The recorder must not create `.delete-audio-on-stop` even while the "Don't save" retry is
     // actively recording over an earlier retained archive.
     assert!(!directory.join(".delete-audio-on-stop").exists());
+    // Words arrive only after Stop, once the recording is transcribed.
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
-        loop {
-            let loaded = fixture
-                .store
-                .load(fixture.session.clone(), CancellationToken::new())
-                .unwrap()
-                .receive()
-                .await
-                .unwrap();
-            if loaded
-                .transcripts
-                .iter()
-                .any(|t| t.words.iter().any(|w| w.text.trim() == "résumé"))
-            {
-                break;
-            }
+        while capture.take_update().amplitude == (0, 0) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     })
@@ -2842,7 +2959,7 @@ async fn dont_save_retry_over_retained_archive_survives_startup_cleanup() {
     capture.stop().unwrap().await.unwrap().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
         loop {
-            let update = capture.take_update(0);
+            let update = capture.take_update();
             assert_ne!(
                 update.phase,
                 super::capture::Phase::Failed,
@@ -2870,7 +2987,7 @@ async fn dont_save_retry_over_retained_archive_survives_startup_cleanup() {
 }
 
 #[tokio::test]
-async fn native_streaming_capture_saves_transcript_and_releases_dont_save_audio() {
+async fn dont_save_capture_saves_transcript_and_releases_audio() {
     let _lock = super::capture::CAPTURE_TEST_LOCK.lock().await;
     let _ = tracing_subscriber::fmt()
         .with_env_filter("listener_core=debug,speech_client=debug")
@@ -2914,22 +3031,9 @@ async fn native_streaming_capture_saves_transcript_and_releases_dont_save_audio(
         .await
         .unwrap()
         .unwrap();
+    // Words arrive only after Stop, once the recording is transcribed.
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
-        loop {
-            let loaded = fixture
-                .store
-                .load(fixture.session.clone(), CancellationToken::new())
-                .unwrap()
-                .receive()
-                .await
-                .unwrap();
-            if loaded
-                .transcripts
-                .iter()
-                .any(|t| t.words.iter().any(|w| w.text.trim() == "résumé"))
-            {
-                break;
-            }
+        while capture.take_update().amplitude == (0, 0) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     })
@@ -2938,7 +3042,7 @@ async fn native_streaming_capture_saves_transcript_and_releases_dont_save_audio(
     capture.stop().unwrap().await.unwrap().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
         loop {
-            let update = capture.take_update(0);
+            let update = capture.take_update();
             assert_ne!(
                 update.phase,
                 super::capture::Phase::Failed,
@@ -3012,7 +3116,6 @@ async fn interrupted_mock_capture_recovers_through_configured_batch_provider() {
             let start = start.clone();
             Box::pin(async move {
                 let mut config = start(session).await?;
-                config.params.transcription_mode = takeaway_listener_core::TranscriptionMode::Batch;
                 config.recovery = None;
                 Ok(config)
             })
@@ -3026,14 +3129,14 @@ async fn interrupted_mock_capture_recovers_through_configured_batch_provider() {
         .unwrap()
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while capture.take_update(0).phase != super::capture::Phase::Listening {
+        while capture.take_update().phase != super::capture::Phase::Listening {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while capture.take_update(0).amplitude == (0, 0) {
+        while capture.take_update().amplitude == (0, 0) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     })
@@ -3041,7 +3144,7 @@ async fn interrupted_mock_capture_recovers_through_configured_batch_provider() {
     .unwrap();
     capture.stop().unwrap().await.unwrap().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while capture.take_update(0).phase != super::capture::Phase::Failed {
+        while capture.take_update().phase != super::capture::Phase::Failed {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -3080,6 +3183,38 @@ async fn interrupted_mock_capture_recovers_through_configured_batch_provider() {
             .await
             .is_empty()
     );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn an_oversized_transcript_does_not_hide_the_rest_of_the_note() {
+    let fixture = Fixture::new().await;
+    fixture.delta("op-1", delta("w1", "kept", 1_000)).await;
+    fixture
+        .store
+        .fold(fixture.transcript.clone())
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
+    fixture
+        .sql(
+            "INSERT INTO transcripts (id, session_id, started_at_ms, speaker_hints_json) VALUES ('oversized', ?, 2000, printf('%*s', ?, ''))",
+            vec![
+                json!(fixture.session),
+                json!(super::model::MAX_SNAPSHOT_BYTES + 1),
+            ],
+        )
+        .await;
+    let loaded = fixture
+        .store
+        .load(fixture.session.clone(), CancellationToken::new())
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
+    assert_eq!(loaded.transcripts.len(), 1);
+    assert_eq!(loaded.transcripts[0].words[0].text.trim(), "kept");
     fixture.close().await;
 }
 
@@ -3693,7 +3828,29 @@ async fn retention_sweep_deletes_recordings_older_than_the_chosen_policy() {
         std::fs::write(directory.join("audio.mp3"), b"audio").unwrap();
         directory.join("audio.mp3")
     };
-    let (old, new) = (audio(&fixture.session), audio(&fresh));
+    // An old note recorded into again keeps its new recording for the full policy.
+    let resumed = fixture
+        .runtime
+        .create_note("Resumed meeting".into())
+        .unwrap()
+        .receive()
+        .await
+        .unwrap()
+        .summary
+        .id;
+    fixture
+        .sql(
+            "UPDATE sessions SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 days') WHERE id = ?",
+            vec![json!(resumed)],
+        )
+        .await;
+    fixture
+        .sql(
+            "INSERT INTO transcripts (id, session_id, started_at_ms) VALUES ('resumed', ?, CAST(unixepoch('now') * 1000 AS INTEGER))",
+            vec![json!(resumed)],
+        )
+        .await;
+    let (old, new, recorded) = (audio(&fixture.session), audio(&fresh), audio(&resumed));
     for (policy, kept) in [("oneDay", [false, true]), ("none", [false, true])] {
         fixture.setting("audio_retention", json!(policy)).await;
         super::retention::sweep(
@@ -3705,6 +3862,7 @@ async fn retention_sweep_deletes_recordings_older_than_the_chosen_policy() {
         .unwrap();
         // "Don't save" never deletes audio that hasn't been transcribed yet.
         assert_eq!([old.exists(), new.exists()], kept, "{policy}");
+        assert!(recorded.exists(), "{policy}");
     }
     fixture.close().await;
 }
@@ -3741,6 +3899,135 @@ fn silent_chunk(path: &std::path::Path) {
         writer.write_sample(0i16).unwrap();
     }
     writer.finalize().unwrap();
+}
+
+#[tokio::test]
+async fn retry_pending_keeps_audio_waiting_until_it_can_be_transcribed() {
+    let _lock = super::capture::CAPTURE_TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let server = provider_fixture().await;
+    fixture
+        .setting("current_stt_provider", json!("takeaway"))
+        .await;
+    fixture.setting("current_stt_model", json!("cloud")).await;
+    fixture.setting("spoken_languages", json!("[\"en\"]")).await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    let chunks = directory.join("audio-recovery");
+    std::fs::create_dir_all(&chunks).unwrap();
+    let started: i64 = 1_764_149_200_000;
+    let chunk = chunks.join(format!("{started}-0-1000-0.mp3"));
+    silent_chunk(&chunk);
+    fixture
+        .setting(
+            &format!("capture_lifecycle_pending:{}", fixture.session.0),
+            json!({
+                "version": 1,
+                "sessionId": fixture.session,
+                "transcriptId": fixture.transcript,
+                "retainAudio": true,
+                "startedAt": started,
+            }),
+        )
+        .await;
+    let mut services = fixture.providers(&server.url);
+    // Signed out as the account says it: typed, as the real cloud resolver answers.
+    services.cloud = Arc::new(|| {
+        Box::pin(async {
+            Err(desktop_runtime::ServiceError::SignedOut(
+                "Sign in to continue".into(),
+            ))
+        })
+    });
+    let retry = |services: &super::config::ProviderServices| {
+        super::recovery::retry_pending(
+            &fixture.runtime,
+            fixture.directory.clone(),
+            Activities::default(),
+            services.recovery_resolver(),
+            std::collections::HashSet::new(),
+        )
+    };
+
+    // Signed out: nothing is lost, and the note says it waits.
+    let pass = retry(&services).await.unwrap();
+    assert_eq!(pass.reports.len(), 1);
+    assert!(
+        pass.reports[0]
+            .result
+            .as_ref()
+            .is_err_and(|error| error.to_string().starts_with("Sign in"))
+    );
+    assert!(pass.waiting.contains(&fixture.session));
+    assert!(chunk.exists());
+
+    // Transcription works again: the next pass finishes it.
+    fixture
+        .setting("current_stt_provider", json!("deepgram"))
+        .await;
+    fixture.setting("current_stt_model", json!("nova-3")).await;
+    fixture
+        .setting("ai_provider:stt:deepgram", json!({"base_url": server.url}))
+        .await;
+    let pass = retry(&services).await.unwrap();
+    pass.reports[0].result.as_ref().unwrap();
+    assert!(pass.waiting.is_empty());
+    assert!(!chunk.exists());
+    fixture.close().await;
+}
+
+#[test]
+fn transcription_retries_back_off_and_wait_as_long_as_the_service_asks() {
+    let mut backoff = super::recovery::Backoff::default();
+    let waits: Vec<u64> = (0..10).map(|_| backoff.after(None).as_secs()).collect();
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 600, 600, 600]);
+    backoff.reset();
+    let typed = |kind| ServiceError::Transcription {
+        kind,
+        message: "any words at all".into(),
+    };
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    assert_eq!(
+        backoff.after(Some(&typed(Kind::ProviderDown))).as_secs(),
+        60
+    );
+    let until_midnight = backoff.after(Some(&typed(Kind::Paused))).as_secs();
+    assert!((1..=86_400).contains(&until_midnight));
+}
+
+#[test]
+fn retries_are_decided_by_kind_whatever_the_words_say() {
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    let typed = |kind, message: &str| ServiceError::Transcription {
+        kind,
+        message: message.into(),
+    };
+    // Words that once meant "stop" don't, and new words for a refusal still do.
+    assert!(!super::recovery::is_refusal(&typed(
+        Kind::ProviderDown,
+        "status: 402 paused limit_reached"
+    )));
+    for kind in [Kind::SignedOut, Kind::OutOfHours, Kind::Paused] {
+        assert!(super::recovery::is_refusal(&typed(
+            kind,
+            "Reworded entirely."
+        )));
+    }
+    let mut backoff = super::recovery::Backoff::default();
+    assert_eq!(
+        backoff
+            .after(Some(&typed(Kind::Other, "paused status: 503")))
+            .as_secs(),
+        5
+    );
+    // The app's own answers before any request still stop the pass.
+    assert!(super::recovery::is_refusal(
+        &desktop_runtime::ServiceError::SignedOut("Sign in to transcribe this recording.".into())
+    ));
+    // Words alone are not a refusal (review 12-20).
+    assert!(!super::recovery::is_refusal(&super::model::failure(
+        "Sign in again to continue."
+    )));
 }
 
 #[tokio::test]
@@ -3818,6 +4105,285 @@ async fn dont_save_startup_recovery_transcribes_every_chunk_page_before_deleting
             .iter()
             .any(|word| word.start_ms >= 129_000)
     );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn startup_recovery_transcribes_a_gap_from_the_main_recording() {
+    let fixture = Fixture::new().await;
+    let server = provider_fixture().await;
+    fixture
+        .setting("current_stt_provider", json!("deepgram"))
+        .await;
+    fixture.setting("current_stt_model", json!("nova-3")).await;
+    fixture.setting("spoken_languages", json!("[\"en\"]")).await;
+    fixture
+        .setting("ai_provider:stt:deepgram", json!({"base_url":server.url}))
+        .await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    let chunks = directory.join("audio-recovery");
+    std::fs::create_dir_all(&chunks).unwrap();
+    // The recorder let this minute's chunk go while the recovery folder was full.
+    silent_chunk(&directory.join("audio.mp3"));
+    let length = std::fs::metadata(directory.join("audio.mp3"))
+        .unwrap()
+        .len();
+    let gap = chunks.join("1000-5000-6000-5000.gap");
+    std::fs::write(&gap, format!("0 {length}")).unwrap();
+    let marker = json!({"version":1, "sessionId":fixture.session, "transcriptId":fixture.transcript, "retainAudio":true, "startedAt":1000});
+    fixture
+        .setting(
+            &format!("capture_lifecycle_pending:{}", fixture.session.0),
+            marker,
+        )
+        .await;
+    let real = fixture.providers(&server.url).recovery_resolver();
+    let recovery_dir = chunks.clone();
+    // Credentials are asked for the chunk itself, before its audio is copied out of the main
+    // recording.
+    let resolver: super::recovery::RecoveryResolver = Arc::new(move |session, path| {
+        let real = real.clone();
+        assert!(path.starts_with(&recovery_dir));
+        Box::pin(async move { real(session, path).await })
+    });
+    let reports = super::recovery::recover_startup(
+        &fixture.runtime,
+        fixture.directory.clone(),
+        Activities::default(),
+        resolver,
+    )
+    .await
+    .unwrap();
+    assert!(reports.iter().all(|report| report.result.is_ok()));
+    assert!(!gap.exists(), "the gap is released once transcribed");
+    assert_eq!(
+        std::fs::read_dir(&chunks).map_or(0, |entries| entries.count()),
+        0
+    );
+    let words = fixture
+        .store
+        .snapshot(fixture.transcript.clone())
+        .unwrap()
+        .receive()
+        .await
+        .unwrap()
+        .words;
+    assert!(!words.is_empty() && words.iter().all(|word| word.start_ms >= 5_000));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_chunk_nobody_spoke_in_is_released_without_an_upload() {
+    let fixture = Fixture::new().await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    let chunks = directory.join("audio-recovery");
+    std::fs::create_dir_all(&chunks).unwrap();
+    // A full second of silence, as long as its name says.
+    let chunk = chunks.join("1000-0-1000-0.mp3");
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&chunk, spec).unwrap();
+    for _ in 0..32_000 {
+        writer.write_sample(0i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let marker = json!({"version":1, "sessionId":fixture.session, "transcriptId":fixture.transcript, "retainAudio":true, "startedAt":1000});
+    fixture
+        .setting(
+            &format!("capture_lifecycle_pending:{}", fixture.session.0),
+            marker,
+        )
+        .await;
+    // Credentials come first; nothing listens at the address, so an upload would fail the chunk.
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = asked.clone();
+    let resolver: super::recovery::RecoveryResolver = Arc::new(move |session, path| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(takeaway_listener2_core::BatchParams {
+                session_id: session.0.to_string(),
+                provider: takeaway_listener2_core::BatchProvider::Deepgram,
+                file_path: path.to_string_lossy().into_owned(),
+                model: Some("nova-3".into()),
+                base_url: "http://127.0.0.1:9".into(),
+                api_key: "fixture-key".into(),
+                languages: Vec::new(),
+                keywords: Vec::new(),
+                num_speakers: None,
+                min_speakers: None,
+                max_speakers: None,
+                known_speakers: Vec::new(),
+                trim_pauses: false,
+            })
+        })
+    });
+    let reports = super::recovery::recover_startup(
+        &fixture.runtime,
+        fixture.directory.clone(),
+        Activities::default(),
+        resolver,
+    )
+    .await
+    .unwrap();
+    assert!(reports.iter().all(|report| report.result.is_ok()));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(!chunk.exists(), "the silent chunk is released");
+    assert_eq!(
+        std::fs::read_dir(&chunks).map_or(0, |entries| entries.count()),
+        0
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn startup_recovery_releases_silent_chunk_and_skips_failed_chunk() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    let fixture = Fixture::new().await;
+    let server = provider_fixture().await;
+    let silence = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"metadata": {}, "results": {"channels": [{"alternatives": [{"transcript": "", "confidence": 1.0, "words": []}]}]}})))
+        .mount(&silence)
+        .await;
+    fixture
+        .setting("current_stt_provider", json!("deepgram"))
+        .await;
+    fixture.setting("current_stt_model", json!("nova-3")).await;
+    fixture.setting("spoken_languages", json!("[\"en\"]")).await;
+    fixture
+        .setting("ai_provider:stt:deepgram", json!({"base_url":server.url}))
+        .await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    let chunks = directory.join("audio-recovery");
+    std::fs::create_dir_all(&chunks).unwrap();
+    let path = |start: u64| chunks.join(format!("1000-{start}-{}-{start}.mp3", start + 1_000));
+    for start in [0, 1_000, 2_000] {
+        silent_chunk(&path(start));
+    }
+    let marker = json!({"version":1, "sessionId":fixture.session, "transcriptId":fixture.transcript, "retainAudio":true, "startedAt":1000});
+    fixture
+        .setting(
+            &format!("capture_lifecycle_pending:{}", fixture.session.0),
+            marker,
+        )
+        .await;
+    // First minute is silent (provider answers with no words); the second fails outright.
+    let real = fixture.providers(&server.url).recovery_resolver();
+    let silence_url = silence.uri();
+    let resolver: super::recovery::RecoveryResolver = Arc::new(move |session, path| {
+        let real = real.clone();
+        let silence_url = silence_url.clone();
+        Box::pin(async move {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with("1000-1000-") {
+                return Err(super::model::failure("Provider is offline."));
+            }
+            let mut params = real(session, path).await?;
+            if name.starts_with("1000-0-") {
+                params.base_url = silence_url;
+            }
+            Ok(params)
+        })
+    });
+    let reports = super::recovery::recover_startup(
+        &fixture.runtime,
+        fixture.directory.clone(),
+        Activities::default(),
+        resolver,
+    )
+    .await
+    .unwrap();
+    assert!(reports[0].result.is_err());
+    assert!(!path(0).exists(), "silent chunk is released");
+    assert!(path(1_000).exists(), "failed chunk is retained for retry");
+    assert!(
+        !path(2_000).exists(),
+        "later chunk is transcribed past the failure"
+    );
+    assert!(
+        fixture
+            .store
+            .snapshot(fixture.transcript.clone())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .words
+            .iter()
+            .any(|word| word.start_ms >= 2_000)
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn startup_recovery_skips_a_busy_note_and_stops_a_note_whose_every_chunk_fails() {
+    let fixture = Fixture::new().await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    let chunks = directory.join("audio-recovery");
+    std::fs::create_dir_all(&chunks).unwrap();
+    let path = |start: u64| chunks.join(format!("1000-{start}-{}-{start}.mp3", start + 1_000));
+    for start in (0..6).map(|minute| minute * 1_000) {
+        silent_chunk(&path(start));
+    }
+    let marker = json!({"version":1, "sessionId":fixture.session, "transcriptId":fixture.transcript, "retainAudio":true, "startedAt":1000});
+    fixture
+        .setting(
+            &format!("capture_lifecycle_pending:{}", fixture.session.0),
+            marker,
+        )
+        .await;
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = attempts.clone();
+    let resolver: super::recovery::RecoveryResolver = Arc::new(move |_, _| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Err(super::model::failure("The connection dropped.")) })
+    });
+    let activities = Activities::default();
+    let markers =
+        super::recovery::inspect_startup(&fixture.runtime, &fixture.directory, &activities)
+            .await
+            .unwrap();
+
+    // A recording already holds the note, so recovery leaves it for later.
+    let lease = activities.acquire(fixture.session.clone()).unwrap();
+    let reports = super::recovery::recover_startup_rows(
+        &fixture.runtime,
+        fixture.directory.clone(),
+        activities.clone(),
+        resolver.clone(),
+        markers.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(reports.is_empty());
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    drop(lease);
+
+    let reports = super::recovery::recover_startup_rows(
+        &fixture.runtime,
+        fixture.directory.clone(),
+        activities,
+        resolver,
+        markers,
+    )
+    .await
+    .unwrap();
+    assert!(reports[0].result.is_err());
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "an error that fails every chunk stops the note's loop"
+    );
+    assert!((0..6).all(|minute| path(minute * 1_000).exists()));
     fixture.close().await;
 }
 
@@ -5377,6 +5943,56 @@ async fn retention_cleanup_records_the_evicted_version_of_a_nested_recording() {
 }
 
 #[tokio::test]
+async fn retention_keeps_audio_of_a_deleted_note_while_undo_can_restore_it() {
+    let fixture = Fixture::new().await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let audio = directory.join("audio.mp3");
+    std::fs::write(&audio, b"ID3-recording").unwrap();
+    super::upload::catalog_session_audio(
+        &fixture.runtime,
+        directory.clone(),
+        fixture.session.clone(),
+    )
+    .await
+    .unwrap();
+    let sweep = || {
+        super::retention::cleanup(
+            &fixture.runtime,
+            fixture.directory.clone(),
+            Activities::default(),
+            Retention::Forever,
+            i64::MAX,
+        )
+    };
+
+    let tombstone: Arc<str> = "2026-12-13T00:00:00.000Z".into();
+    let hold = super::recovery::PendingDeletionHold::acquire(&fixture.session);
+    crate::workspace::undo_delete::soft_delete(
+        &fixture.runtime,
+        fixture.session.clone(),
+        tombstone.clone(),
+    )
+    .unwrap()
+    .receive()
+    .await
+    .unwrap();
+    assert!(sweep().await.unwrap().is_empty());
+    assert!(audio.exists(), "the sweep waits for the delete to be final");
+
+    crate::workspace::undo_delete::restore(&fixture.runtime, fixture.session.clone(), tombstone)
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
+    drop(hold);
+    assert!(sweep().await.unwrap().is_empty());
+    assert!(audio.exists(), "an undone delete keeps its recording");
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn failed_unlink_stays_retryable_under_forever_and_preserves_newer_version() {
     let fixture = Fixture::new().await;
     let directory =
@@ -6090,6 +6706,7 @@ fn summary_context() -> super::ai::SummaryContext {
             transcripts: Vec::new(),
             pre_meeting_memo: "Initial note".into(),
             post_meeting_memo: String::new(),
+            recording_pauses: String::new(),
         },
     }
 }
@@ -6644,6 +7261,40 @@ async fn tool_loop_executes_five_typed_calls_then_a_final_report() {
 }
 
 #[tokio::test]
+async fn ai_jobs_run_side_by_side_so_one_long_job_does_not_block_another() {
+    let fixture = Fixture::new().await;
+    let ai = Arc::new(
+        AiServices::new(
+            fixture.runtime.clone(),
+            Arc::new(|_| Box::pin(async { Err(super::model::failure("no provider")) })),
+            Arc::new(|_, _, _| Box::pin(async { Ok(json!({})) })),
+            Arc::new(|_| false),
+        )
+        .unwrap(),
+    );
+    // The first job only finishes once the second has run: one at a time would deadlock.
+    let (started, wait) = tokio::sync::oneshot::channel::<()>();
+    let long = ai
+        .enqueue(Box::pin(async move {
+            wait.await.map_err(super::model::failure)
+        }))
+        .unwrap();
+    let short = ai
+        .enqueue(Box::pin(async move {
+            let _ = started.send(());
+            Ok(())
+        }))
+        .unwrap();
+    let both = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        (long.await, short.await)
+    })
+    .await
+    .expect("the second job waited behind the first");
+    assert!(matches!(both, (Ok(Ok(())), Ok(Ok(())))));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn cancelling_queued_chat_prevents_provider_calls_and_persistence() {
     let fixture = Fixture::new().await;
     fixture
@@ -6666,6 +7317,16 @@ async fn cancelling_queued_chat_prevents_provider_calls_and_persistence() {
             blocked.await.map_err(super::model::failure)
         }))
         .unwrap();
+    // Jobs run side by side: fill every other slot too, so the chat stays queued.
+    let (_hold, held) = tokio::sync::watch::channel(());
+    for _ in 1..super::ai::MAX_RUNNING {
+        let mut held = held.clone();
+        let _ = ai.enqueue(Box::pin(async move {
+            let _ = held.changed().await;
+            Ok(())
+        }));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let chat = ai
         .chat(fixture.session.clone(), "cancelled".into())
         .unwrap();
@@ -6780,7 +7441,6 @@ async fn native_capture_uses_fixture_audio_and_keeps_unresolved_batch_marker() {
                         retain_audio: Some(true),
                         languages: Vec::new(),
                         onboarding: false,
-                        transcription_mode: takeaway_listener_core::TranscriptionMode::Batch,
                         model: "fixture-batch".into(),
                         base_url: "http://127.0.0.1:1".into(),
                         api_key: String::new(),
@@ -6812,7 +7472,7 @@ async fn native_capture_uses_fixture_audio_and_keeps_unresolved_batch_marker() {
         .unwrap()
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while capture.take_update(0).phase != super::capture::Phase::Listening {
+        while capture.take_update().phase != super::capture::Phase::Listening {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -6831,7 +7491,7 @@ async fn native_capture_uses_fixture_audio_and_keeps_unresolved_batch_marker() {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     capture.stop().unwrap().await.unwrap().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while capture.take_update(0).phase != super::capture::Phase::Failed {
+        while capture.take_update().phase != super::capture::Phase::Failed {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -6839,7 +7499,7 @@ async fn native_capture_uses_fixture_audio_and_keeps_unresolved_batch_marker() {
     .unwrap();
     assert!(
         capture
-            .take_update(0)
+            .take_update()
             .error
             .unwrap()
             .to_string()
@@ -6940,16 +7600,13 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
         .await;
     fixture.setting("current_stt_model", json!("cloud")).await;
     let capture = services.capture(fixture.session.clone()).await.unwrap();
-    assert_eq!(capture.params.base_url, format!("{}/stt", server.url));
-    assert_eq!(capture.params.api_key, "paid-token");
-    assert_eq!(
-        capture.params.effective_transcription_mode(),
-        takeaway_listener_core::TranscriptionMode::Live
-    );
+    assert_eq!(capture.provider, "takeaway");
     let batch = services
         .batch(fixture.session.clone(), PathBuf::from("meeting.wav"))
         .await
         .unwrap();
+    assert_eq!(batch.base_url, format!("{}/stt", server.url));
+    assert_eq!(batch.api_key, "paid-token");
     assert!(matches!(
         batch.provider,
         takeaway_listener2_core::BatchProvider::Takeaway
@@ -6965,10 +7622,6 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
     let openai = services.capture(fixture.session.clone()).await.unwrap();
     assert_eq!(openai.params.base_url, "https://api.openai.com/v1");
     assert_eq!(openai.params.api_key, "byok-key");
-    assert_eq!(
-        openai.params.effective_transcription_mode(),
-        takeaway_listener_core::TranscriptionMode::Live
-    );
     let openai_batch = services
         .batch(fixture.session.clone(), PathBuf::from("meeting.wav"))
         .await
@@ -6978,33 +7631,29 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
         takeaway_listener2_core::BatchProvider::OpenAI
     ));
 
-    for (provider, model, expected_base, expected_mode, expected_adapter) in [
+    for (provider, model, expected_base, expected_adapter) in [
         (
             "elevenlabs",
             "scribe_v3",
             "https://api.elevenlabs.io",
-            takeaway_listener_core::TranscriptionMode::Batch,
             speech_client::AdapterKind::ElevenLabs,
         ),
         (
             "elevenlabs",
             "scribe_v3_live",
             "https://api.elevenlabs.io",
-            takeaway_listener_core::TranscriptionMode::Live,
             speech_client::AdapterKind::ElevenLabs,
         ),
         (
             "assemblyai",
             "assemblyai-stt-3-7",
             "https://api.assemblyai.com",
-            takeaway_listener_core::TranscriptionMode::Batch,
             speech_client::AdapterKind::AssemblyAI,
         ),
         (
             "assemblyai",
             "assemblyai-stt-3-7-realtime",
             "https://api.assemblyai.com",
-            takeaway_listener_core::TranscriptionMode::Live,
             speech_client::AdapterKind::AssemblyAI,
         ),
     ] {
@@ -7014,10 +7663,6 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
         fixture.setting("current_stt_model", json!(model)).await;
         let capture = services.capture(fixture.session.clone()).await.unwrap();
         assert_eq!(capture.params.base_url, expected_base, "{provider}/{model}");
-        assert_eq!(
-            capture.params.transcription_mode, expected_mode,
-            "{provider}/{model}"
-        );
         let batch = services
             .batch(fixture.session.clone(), PathBuf::from("meeting.wav"))
             .await
@@ -7030,14 +7675,7 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
         assert_eq!(batch.model.as_deref(), Some(model));
     }
 
-    // 3. On-device Soniqo streaming (both the explicit provider and the "takeaway" provider)
-    let expected_soniqo_live = if takeaway_transcribe_soniqo::SoniqoModel::ParakeetStreaming
-        .supports_live_on_current_platform()
-    {
-        takeaway_listener_core::TranscriptionMode::Live
-    } else {
-        takeaway_listener_core::TranscriptionMode::Batch
-    };
+    // 3. On-device Soniqo streaming model (both the explicit provider and the "takeaway" provider)
     for provider in ["soniqo", "takeaway"] {
         fixture
             .setting("current_stt_provider", json!(provider))
@@ -7049,10 +7687,6 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
         assert_eq!(
             soniqo.params.base_url,
             takeaway_transcribe_soniqo::LOCAL_BASE_URL
-        );
-        assert_eq!(
-            soniqo.params.effective_transcription_mode(),
-            expected_soniqo_live
         );
         let soniqo_batch = services
             .batch(fixture.session.clone(), PathBuf::from("meeting.wav"))
@@ -7075,10 +7709,6 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
     assert_eq!(
         soniqo_batch_capture.params.base_url,
         takeaway_transcribe_soniqo::LOCAL_BASE_URL
-    );
-    assert_eq!(
-        soniqo_batch_capture.params.effective_transcription_mode(),
-        takeaway_listener_core::TranscriptionMode::Batch
     );
     let soniqo_batch_recovery = services
         .batch(fixture.session.clone(), PathBuf::from("meeting.wav"))
@@ -7134,6 +7764,7 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
                     }],
                 }],
                 tools_allowed: false,
+                feature: "meeting_summary",
                 structured: None,
                 cancellation: CancellationToken::new(),
             })
@@ -7203,7 +7834,7 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
         .await;
     assert!(resolver(fixture.session.clone()).await.is_ok());
 
-    // 8b. Keyless self-hosted NVIDIA Speech NIM resolves without an API key and selects Nvidia live
+    // 8b. Keyless self-hosted NVIDIA Speech NIM resolves without an API key and selects Nvidia
     fixture
         .setting("current_stt_provider", json!("nvidia"))
         .await;
@@ -7221,10 +7852,6 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
     assert_eq!(
         speech_client::AdapterKind::from_url_and_languages(&nim.params.base_url, &[], None),
         speech_client::AdapterKind::Nvidia
-    );
-    assert_eq!(
-        nim.params.transcription_mode,
-        takeaway_listener_core::TranscriptionMode::Live
     );
     fixture
         .setting("spoken_languages", json!(["en", "de"]))
@@ -7264,25 +7891,13 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
     has_secret.store(false, Ordering::SeqCst);
 
     // 9. Real ModelService local resolver validates availability/install without opening a sidecar slot
-    let models_dir = tempfile::tempdir().unwrap();
-    let engines_dir = tempfile::tempdir().unwrap();
-    let model_service = Arc::new(crate::product::local::models::ModelService::new(
-        models_dir.path().to_owned(),
-        crate::product::local::models::EngineResources {
-            llama_server: engines_dir.path().join("llama-server"),
-        },
-    ));
+    let model_service = Arc::new(crate::product::local::models::ModelService::default());
     let real_models = model_service.clone();
     services.local = Arc::new(move |request| {
         let models = real_models.clone();
         Box::pin(async move {
             let model = crate::product::local::models::ModelService::resolve(&request.model)?;
-            let cancel = CancellationToken::new();
-            if request.batch {
-                models.batch(model, cancel).await
-            } else {
-                models.start(model, cancel).await
-            }
+            models.start(model).await
         })
     });
     for (provider, model_id, expected_url) in [
@@ -7317,10 +7932,7 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
                 .unwrap();
             assert_eq!(params.base_url, expected_url);
         } else {
-            let Err(expected_error) = model_service
-                .batch(model.clone(), desktop_runtime::CancellationToken::new())
-                .await
-            else {
+            let Err(expected_error) = model_service.start(model.clone()).await else {
                 panic!("expected model service rejection for uninstalled {model_id}");
             };
             let expected_error = expected_error.to_string();
@@ -7336,7 +7948,6 @@ async fn on_device_and_cloud_stt_and_llm_providers_resolve_across_modes() {
             };
             assert_eq!(batch_error.to_string(), expected_error);
         }
-        assert!(!model_service.state(model).await.unwrap().running);
     }
     fixture.close().await;
 }
@@ -7508,7 +8119,7 @@ async fn startup_recovery_finalizes_already_repaired_inherited_transcript_on_ret
 }
 
 #[tokio::test]
-async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
+async fn no_llm_request_carries_a_device_identifier() {
     use futures::StreamExt;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -7528,7 +8139,6 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         base_url: server.uri(),
         api_key: "tok".into(),
         self_human_id: None,
-        device_fingerprint: "dev-fp-123".into(),
     })
     .unwrap();
     let mut stream = takeaway
@@ -7536,6 +8146,7 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
             session: SessionId("s-takeaway".into()),
             messages: Vec::new(),
             tools_allowed: false,
+            feature: "meeting_summary",
             structured: None,
             cancellation: CancellationToken::new(),
         })
@@ -7549,7 +8160,6 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         base_url: server.uri(),
         api_key: "sk-test".into(),
         self_human_id: None,
-        device_fingerprint: "dev-fp-123".into(),
     })
     .unwrap();
     let mut stream = byok
@@ -7557,6 +8167,7 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
             session: SessionId("s-openai".into()),
             messages: Vec::new(),
             tools_allowed: false,
+            feature: "meeting_summary",
             structured: None,
             cancellation: CancellationToken::new(),
         })
@@ -7566,15 +8177,158 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 2);
+    // No request, hosted or not, carries a device identifier: nothing reads one (O27).
+    for request in &requests {
+        assert!(!request.headers.contains_key("x-device-fingerprint"));
+    }
     assert_eq!(
         requests[0]
             .headers
-            .get("x-device-fingerprint")
+            .get("x-takeaway-feature")
             .and_then(|value| value.to_str().ok()),
-        Some("dev-fp-123")
+        Some("meeting_summary")
     );
+    assert!(!requests[1].headers.contains_key("x-takeaway-feature"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_sweep_finishes_deletes_whose_undo_ended_and_retries_a_folder_it_could_not_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new().await;
+    fixture
+        .sql("INSERT INTO sessions (id, title) VALUES ('5ec0d000-0000-4000-8000-000000000002', 'Second')", vec![])
+        .await;
+    let second = SessionId("5ec0d000-0000-4000-8000-000000000002".into());
+    // The runtime keeps its vault beside the database.
+    let vault = fixture.directory.join("vault");
+    let folder = |session: &SessionId| {
+        let directory = super::retention::session_directory(&vault, session).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("audio.mp3"), b"ID3-recording").unwrap();
+        directory
+    };
+    let (locked, removable) = (folder(&fixture.session), folder(&second));
+    // Deleted before a crash: the Undo window is long over and no purge ran.
+    let tombstone: Arc<str> = "2026-12-01T00:00:00.000Z".into();
+    let hold = super::recovery::PendingDeletionHold::acquire(&fixture.session);
+    for session in [&fixture.session, &second] {
+        crate::workspace::undo_delete::soft_delete(
+            &fixture.runtime,
+            session.clone(),
+            tombstone.clone(),
+        )
+        .unwrap()
+        .receive()
+        .await
+        .unwrap();
+    }
+    let activities = Activities::default();
+    let busy = activities.acquire(second.clone()).unwrap();
+    let purge = || super::retention::purge_deleted_notes(&fixture.runtime, &activities);
     assert!(
-        !requests[1].headers.contains_key("x-device-fingerprint"),
-        "non-takeaway LLM provider must not receive x-device-fingerprint"
+        purge().await.unwrap().is_empty(),
+        "an open Undo and an active upload both wait"
     );
+    drop((hold, busy));
+
+    let left = || async {
+        fixture
+            .sql(
+                "SELECT id FROM sessions WHERE id IN (?, ?)",
+                vec![json!(fixture.session), json!(second)],
+            )
+            .await
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // A file held open: its folder can't go, so its rows stay to lead the next sweep back.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(purge().await.unwrap(), vec![second.clone()]);
+    assert!(!removable.exists());
+    assert!(locked.exists());
+    assert_eq!(
+        left().await,
+        [fixture.session.0.to_string()],
+        "rows wait for their folder"
+    );
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(purge().await.unwrap(), vec![fixture.session.clone()]);
+    assert!(!locked.exists());
+    assert!(left().await.is_empty());
+    fixture.close().await;
+}
+
+/// The calendar-ignore update runs after the delete commits. Its failure reported the delete as
+/// failed, so the note left Undo while the sweep still purged it a minute later.
+#[tokio::test]
+async fn a_delete_whose_calendar_update_fails_still_reports_success() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sql(
+            r#"UPDATE sessions SET event_json = '{"tracking_id":"evt-1"}' WHERE id = ?"#,
+            vec![json!(fixture.session)],
+        )
+        .await;
+    // Any failure of the separate calendar write will do.
+    fixture.sql("DROP TABLE app_settings", vec![]).await;
+    let deleted = crate::workspace::undo_delete::soft_delete(
+        &fixture.runtime,
+        fixture.session.clone(),
+        "2026-12-18T00:00:00.000Z".into(),
+    )
+    .unwrap()
+    .receive()
+    .await;
+    assert!(matches!(deleted, Ok(Some(_))), "{deleted:?}");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn an_upload_asks_to_leave_paused_time_out_only_when_the_note_recorded_a_pause() {
+    let fixture = Fixture::new().await;
+    let server = provider_fixture().await;
+    fixture
+        .setting("current_stt_provider", json!("deepgram"))
+        .await;
+    fixture.setting("current_stt_model", json!("nova-3")).await;
+    fixture
+        .setting("ai_provider:stt:deepgram", json!({"base_url": server.url}))
+        .await;
+    let services = fixture.providers(&server.url);
+    let path = fixture.directory.join("upload.wav");
+    let warn: super::upload::Warn = Arc::new(|_| {});
+    let trims = |services: &super::config::ProviderServices| {
+        let session = fixture.session.clone();
+        let path = path.clone();
+        let warn = warn.clone();
+        let services = services.clone();
+        async move {
+            super::upload::upload_params(&services, &session, &path, &warn)
+                .await
+                .unwrap()
+                .0
+                .trim_pauses
+        }
+    };
+
+    assert!(!trims(&services).await, "no gaps recorded");
+    for key in ["pause_gaps", "sleep_gaps"] {
+        fixture
+            .sql(
+                "UPDATE sessions SET metadata_json = ? WHERE id = ?",
+                vec![
+                    json!(
+                        json!({key: [{"from":"2026-12-16T18:50:00Z","to":"2026-12-16T18:53:00Z"}]})
+                            .to_string()
+                    ),
+                    json!(fixture.session),
+                ],
+            )
+            .await;
+        assert!(trims(&services).await, "{key} recorded");
+    }
+    fixture.close().await;
 }

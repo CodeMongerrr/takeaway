@@ -6,7 +6,6 @@ pub mod apps;
 pub mod attendance;
 pub mod auto_start;
 pub mod auto_stop;
-pub mod brief_schedule;
 pub mod capture;
 pub mod records;
 
@@ -25,6 +24,8 @@ pub trait Notices: Send + Sync {
     fn trigger_apps(&self, cx: &App) -> Vec<String>;
     /// `Ok(false)` when the same key was shown within the last minute.
     fn show(&self, notification: Notification, cx: &mut App) -> Result<bool>;
+    /// Takes a shown notification down by key; no action comes back for it.
+    fn dismiss(&self, key: &str, cx: &mut App);
 }
 
 #[derive(Clone)]
