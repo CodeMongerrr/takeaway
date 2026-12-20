@@ -26,10 +26,6 @@ pub enum TranscriptionErrorKind {
 impl TranscriptionErrorKind {
     /// The server's `kind`, or the one the contract gives the status alone.
     pub fn from_response(status: u16, body: &str) -> Self {
-        // The Worker answers 410 only for the re-run limit (its body says bad_request).
-        if status == 410 {
-            return Self::RerunLimit;
-        }
         #[derive(serde::Deserialize)]
         struct Body {
             kind: TranscriptionErrorKind,
@@ -38,7 +34,8 @@ impl TranscriptionErrorKind {
             return kind;
         }
         match status {
-            400 | 410 | 411 => Self::BadRequest,
+            400 | 411 => Self::BadRequest,
+            410 => Self::RerunLimit,
             401 | 403 => Self::SignedOut,
             402 => Self::OutOfHours,
             413 | 422 => Self::TooLong,

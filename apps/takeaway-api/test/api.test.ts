@@ -3054,7 +3054,7 @@ describe("the app and server contract (contract/transcription.json)", () => {
     const listed = contract.errors.map((e) => `${e.status} ${e.kind}`);
     // 410 is covered by the billing-rules tests; 411 needs a body without a length.
     expect(listed.filter((pair) => !seen.has(pair)).sort()).toEqual([
-      "410 bad_request",
+      "410 rerun_limit",
       "411 bad_request",
     ]);
   });
@@ -4147,7 +4147,7 @@ describe("the billing rules, one by one (review 3)", () => {
     for (let i = 0; i < 3; i++) expect((await go()).status).toBe(502);
     const refused = await go();
     expect(refused.status).toBe(410);
-    expect(await refused.json()).toMatchObject({ kind: "bad_request" });
+    expect(await refused.json()).toMatchObject({ kind: "rerun_limit" });
     const ceilings = (alerts: [string, unknown?][]) =>
       alerts.filter(([kind]) => kind === "rerun_not_covered").length;
     expect(ceilings(await platform.alerts())).toBe(1);

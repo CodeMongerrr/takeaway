@@ -576,7 +576,7 @@ mod tests {
         // The Worker's 410 for a fourth free re-run.
         let ceiling = refusal(
             410,
-            r#"{"kind":"bad_request"}"#,
+            r#"{"kind":"rerun_limit"}"#,
             "This recording can't be transcribed again for free. Retranscribe runs it again.",
         );
         let mut tries = Tries::default();

@@ -41,7 +41,7 @@
     },
     {
       "status": 410,
-      "kind": "bad_request",
+      "kind": "rerun_limit",
       "retry": false
     },
     {
