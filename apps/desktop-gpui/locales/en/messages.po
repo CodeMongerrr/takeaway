@@ -1982,9 +1982,6 @@ msgstr "This note"
 msgid "This section uses a custom format."
 msgstr "This section uses a custom format."
 
-msgid "This test build always sends them."
-msgstr "This test build always sends them."
-
 msgid "Ticket"
 msgstr "Ticket"
 

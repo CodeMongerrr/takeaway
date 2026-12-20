@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod allow_list;
 mod error;
+
+pub use allow_list::EVENTS;
 
 pub use error::*;
 
@@ -67,6 +70,45 @@ fn is_sensitive_property(key: &str, value: &serde_json::Value) -> bool {
         || key.ends_with("_email")
         || key.ends_with("_url")
         || key.ends_with("_path")
+}
+
+/// Keeps only the properties the allow-list names for this event, then runs the content checks.
+fn allowed_properties(
+    event: &str,
+    properties: &HashMap<String, serde_json::Value>,
+) -> HashMap<String, serde_json::Value> {
+    let Some(keys) = allow_list::allowed(event) else {
+        return HashMap::new();
+    };
+    let kept = properties
+        .iter()
+        .filter(|(key, _)| {
+            allow_list::COMMON.contains(&key.as_str()) || keys.contains(&key.as_str())
+        })
+        .map(|(key, value)| {
+            let value = match (key.as_str(), value) {
+                ("$set", serde_json::Value::Object(set)) => serde_json::Value::Object(
+                    person_properties(set.clone().into_iter().collect())
+                        .into_iter()
+                        .collect(),
+                ),
+                _ => value.clone(),
+            };
+            (key.clone(), value)
+        })
+        .collect();
+    sanitized_properties(&kept)
+}
+
+/// Person properties on the allow-list, then the content checks.
+fn person_properties(
+    properties: HashMap<String, serde_json::Value>,
+) -> HashMap<String, serde_json::Value> {
+    let kept = properties
+        .into_iter()
+        .filter(|(key, _)| allow_list::PERSON.contains(&key.as_str()))
+        .collect();
+    sanitized_properties(&kept)
 }
 
 fn sanitized_properties(
@@ -265,10 +307,24 @@ fn is_safe_analytics_string(value: &str) -> bool {
         })
         && !value.starts_with('/')
         && !value.contains("..")
+        && !looks_like_jwt(value)
         && (value.len() < 32
             || !value
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+}
+
+/// Three dot-separated base64url parts: a signed token, whose length rule above doesn't catch
+/// because the dots make it look like an identifier.
+fn looks_like_jwt(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            part.len() >= 8
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
 }
 
 fn is_safe_event_name(value: &str) -> bool {
@@ -300,12 +356,6 @@ fn safe_event_name(value: &str) -> &str {
         "analytics_event"
     }
 }
-
-#[derive(Clone)]
-pub struct DeviceFingerprint(pub String);
-
-#[derive(Clone)]
-pub struct AuthenticatedUserId(pub String);
 
 struct PosthogState {
     client: posthog_rs::Client,
@@ -396,6 +446,8 @@ impl AnalyticsClientBuilder {
 
 impl AnalyticsClient {
     async fn capture(&self, state: &PosthogState, mut event: Event) -> Result<(), Error> {
+        // No location lookup from the connection's IP; no IP is ever sent.
+        let _ = event.insert_prop("$geoip_disable", true);
         for (key, value) in &self.event_properties {
             let _ = event.insert_prop(key, value);
         }
@@ -410,10 +462,17 @@ impl AnalyticsClient {
     ) -> Result<(), Error> {
         let distinct_id = distinct_id.into();
 
+        if allow_list::allowed(&payload.event).is_none() {
+            tracing::debug!(
+                event.name = safe_event_name(&payload.event),
+                "analytics_event_not_on_allow_list"
+            );
+            return Ok(());
+        }
         if let Some(lazy) = &self.posthog {
             let state = lazy.get().await;
             let mut event = Event::new(safe_event_name(&payload.event), &distinct_id);
-            for (key, value) in sanitized_properties(&payload.props) {
+            for (key, value) in allowed_properties(&payload.event, &payload.props) {
                 let _ = event.insert_prop(key, value);
             }
             if let Some(session_id) = payload
@@ -423,11 +482,6 @@ impl AnalyticsClient {
                 .filter(|value| is_valid_session_id(value))
             {
                 let _ = event.insert_prop("$session_id", session_id);
-            }
-            if let Some(groups) = &payload.groups {
-                for (group_type, group_key) in groups {
-                    event.add_group(safe_event_name(group_type), group_key);
-                }
             }
             self.capture(state, event).await?;
         } else {
@@ -450,58 +504,15 @@ impl AnalyticsClient {
         if let Some(lazy) = &self.posthog {
             let state = lazy.get().await;
             let mut event = Event::new("$set", &distinct_id);
-            let set_props = sanitized_properties(&payload.set);
+            let set_props = person_properties(payload.set);
             if !set_props.is_empty() {
                 let _ = event.insert_prop("$set", &set_props);
             }
-            let set_once = sanitized_properties(&payload.set_once);
+            let set_once = person_properties(payload.set_once);
             if !set_once.is_empty() {
                 let _ = event.insert_prop("$set_once", &set_once);
             }
             self.capture(state, event).await?;
-        } else {
-            tracing::info!("analytics_backend_unavailable");
-        }
-
-        Ok(())
-    }
-
-    pub async fn identify(
-        &self,
-        user_id: impl Into<String>,
-        anon_distinct_id: impl Into<String>,
-        payload: PropertiesPayload,
-    ) -> Result<(), Error> {
-        let user_id = user_id.into();
-        let anon_distinct_id = anon_distinct_id.into();
-
-        if let Some(lazy) = &self.posthog {
-            let state = lazy.get().await;
-            let mut event = Event::new("$identify", &user_id);
-            let _ = event.insert_prop("$anon_distinct_id", &anon_distinct_id);
-            if let Some(group) = &payload.group {
-                event.add_group(safe_event_name(&group.r#type), &group.key);
-            }
-
-            let set_props = sanitized_properties(&payload.set);
-            if !set_props.is_empty() {
-                let _ = event.insert_prop("$set", &set_props);
-            }
-            let set_once = sanitized_properties(&payload.set_once);
-            if !set_once.is_empty() {
-                let _ = event.insert_prop("$set_once", &set_once);
-            }
-            self.capture(state, event).await?;
-
-            if let Some(group) = payload.group {
-                let group_type = safe_event_name(&group.r#type);
-                let mut event = Event::new("$groupidentify", &user_id);
-                let _ = event.insert_prop("$group_type", group_type);
-                let _ = event.insert_prop("$group_key", &group.key);
-                let group_properties = sanitized_properties(&group.properties);
-                let _ = event.insert_prop("$group_set", &group_properties);
-                self.capture(state, event).await?;
-            }
         } else {
             tracing::info!("analytics_backend_unavailable");
         }
@@ -521,18 +532,8 @@ pub trait ToAnalyticsPayload {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct AnalyticsPayload {
     pub event: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub groups: Option<HashMap<String, String>>,
     #[serde(flatten)]
     pub props: HashMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct AnalyticsGroup {
-    pub r#type: String,
-    pub key: String,
-    #[serde(default)]
-    pub properties: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -541,12 +542,6 @@ pub struct PropertiesPayload {
     pub set: HashMap<String, serde_json::Value>,
     #[serde(default)]
     pub set_once: HashMap<String, serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub group: Option<AnalyticsGroup>,
 }
 
 #[derive(Default)]
@@ -576,9 +571,6 @@ impl PropertiesPayloadBuilder {
         PropertiesPayload {
             set: self.set,
             set_once: self.set_once,
-            email: None,
-            user_id: None,
-            group: None,
         }
     }
 }
@@ -586,7 +578,6 @@ impl PropertiesPayloadBuilder {
 #[derive(Clone)]
 pub struct AnalyticsPayloadBuilder {
     event: Option<String>,
-    groups: HashMap<String, String>,
     props: HashMap<String, serde_json::Value>,
 }
 
@@ -594,18 +585,12 @@ impl AnalyticsPayload {
     pub fn builder(event: impl Into<String>) -> AnalyticsPayloadBuilder {
         AnalyticsPayloadBuilder {
             event: Some(event.into()),
-            groups: HashMap::new(),
             props: HashMap::new(),
         }
     }
 }
 
 impl AnalyticsPayloadBuilder {
-    pub fn group(mut self, group_type: impl Into<String>, group_key: impl Into<String>) -> Self {
-        self.groups.insert(group_type.into(), group_key.into());
-        self
-    }
-
     pub fn with(mut self, key: impl Into<String>, value: impl Into<serde_json::Value>) -> Self {
         self.props.insert(key.into(), value.into());
         self
@@ -618,7 +603,6 @@ impl AnalyticsPayloadBuilder {
 
         AnalyticsPayload {
             event: self.event.unwrap(),
-            groups: (!self.groups.is_empty()).then_some(self.groups),
             props: self.props,
         }
     }
@@ -628,21 +612,16 @@ impl AnalyticsPayloadBuilder {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn emitted_events_keep_runtime_attribution_without_private_or_person_properties() {
+    /// A client sending to a local mock PostHog; returns the client and the server to read back.
+    async fn mock_client() -> (AnalyticsClient, wiremock::MockServer) {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
-        let revision = "2a8459e98f5d91537adc10550449c3e4454008e6";
         let mut client = AnalyticsClientBuilder::default()
-            .with_event_property("serving_revision", revision)
             .with_event_property("app_version", "0.0.100")
-            .with_event_property("service", "ai")
-            .with_event_property("email", "person@example.com")
             .build();
         let lazy = LazyPosthogClient::new("test-key".into(), None);
         lazy.state
@@ -653,89 +632,194 @@ mod tests {
             })
             .await;
         client.posthog = Some(Arc::new(lazy));
+        (client, server)
+    }
 
+    async fn sent(server: &wiremock::MockServer) -> Vec<serde_json::Value> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn listed_events_keep_only_listed_properties_and_never_ask_for_location() {
+        let (client, server) = mock_client().await;
         client
             .event(
-                "test-user",
-                AnalyticsPayload::builder("$ai_generation")
-                    .with("serving_revision", "untrusted")
-                    .with("service", "untrusted")
-                    .with("$ai_model", "openai/gpt-6.1-sol")
+                "install-1",
+                AnalyticsPayload::builder("note_enhanced")
+                    .with("llm_provider", "anthropic")
+                    .with("is_auto", true)
                     .with("$session_id", "0194b8c7-6f21-7abc-8def-0123456789ab")
                     .with("prompt", "private-note")
+                    .with("unlisted_count", 3)
                     .build(),
             )
             .await
             .unwrap();
-        let mut properties = PropertiesPayload::builder()
-            .set("platform", "desktop")
+        client
+            .event(
+                "install-1",
+                AnalyticsPayload::builder("made_up_event")
+                    .with("x", 1)
+                    .build(),
+            )
+            .await
+            .unwrap();
+        let properties = PropertiesPayload::builder()
+            .set("platform", "macos")
+            .set("plan", "medium")
             .set("email", "person@example.com")
-            .set("$session_id", "0194b8c7-6f21-7abc-8def-0123456789ab")
+            .set("account_id", "acct-123")
             .set_once("channel", "stable")
             .build();
         client
-            .set_properties("test-user", properties.clone())
-            .await
-            .unwrap();
-        properties.group = Some(AnalyticsGroup {
-            r#type: "workspace".into(),
-            key: "test-group".into(),
-            properties: HashMap::from([
-                ("plan".into(), serde_json::json!("pro")),
-                ("name".into(), serde_json::json!("Private workspace")),
-            ]),
-        });
-        client
-            .identify("test-user", "test-anon", properties)
+            .set_properties("install-1", properties)
             .await
             .unwrap();
 
-        let requests = server.received_requests().await.unwrap();
-        let events: Vec<serde_json::Value> = requests
+        let events = sent(&server).await;
+        let names: Vec<_> = events
             .iter()
-            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .map(|event| event["event"].as_str().unwrap())
             .collect();
         assert_eq!(
-            events
-                .iter()
-                .map(|event| event["event"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["$ai_generation", "$set", "$identify", "$groupidentify"]
+            names,
+            ["note_enhanced", "$set"],
+            "unlisted events are not sent"
         );
         for event in &events {
-            let properties = &event["properties"];
-            assert_eq!(properties["serving_revision"], revision);
-            assert_eq!(properties["app_version"], "0.0.100");
-            assert_eq!(properties["service"], "ai");
-            assert!(properties.get("email").is_none());
-            assert!(properties.get("prompt").is_none());
-            for key in ["$set", "$set_once", "$group_set"] {
-                if let Some(person) = properties.get(key) {
-                    assert!(person.get("serving_revision").is_none());
-                    assert!(person.get("app_version").is_none());
-                    assert!(person.get("service").is_none());
-                    assert!(person.get("email").is_none());
-                    assert!(person.get("name").is_none());
-                }
-            }
+            assert_eq!(event["properties"]["$geoip_disable"], true, "{event}");
         }
-        assert_eq!(events[0]["properties"]["$ai_model"], "openai/gpt-6.1-sol");
-        assert_eq!(
-            events[0]["properties"]["$session_id"],
-            "0194b8c7-6f21-7abc-8def-0123456789ab"
-        );
+        let note = &events[0]["properties"];
+        assert_eq!(note["llm_provider"], "anthropic");
+        assert_eq!(note["is_auto"], true);
+        assert!(note.get("prompt").is_none() && note.get("unlisted_count").is_none());
         assert_eq!(
             events[1]["properties"]["$set"],
-            serde_json::json!({"platform": "desktop"})
+            serde_json::json!({"platform": "macos", "plan": "medium"})
         );
-        assert_eq!(
-            events[2]["properties"]["$set_once"],
-            serde_json::json!({"channel": "stable"})
+        assert!(
+            events[1]["properties"].get("$set_once").is_none(),
+            "channel is not a person property"
         );
-        assert_eq!(
-            events[3]["properties"]["$group_set"],
-            serde_json::json!({"plan": "pro"})
-        );
+    }
+
+    /// Secrets planted in every listed property of every listed event, in unlisted properties and
+    /// in person properties, never reach the request body.
+    #[tokio::test]
+    async fn seeded_secrets_never_leave_in_any_event() {
+        const SECRETS: &[&str] = &[
+            // check-clean:allow-start made-up values the test plants to prove none is ever sent
+            "jane.doe@example.com",
+            "/Users/janedoe/Library/Application Support/Takeaway",
+            "sk-ant-api03-Zq9fJ3kLmN0pQrStUvWxYz0123456789abcdef",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhY2N0LTEyMyJ9.c2lnbmF0dXJlLWJ5dGVz", // gitleaks:allow made-up value
+            "0b9c7a52-3d1e-4f6a-9b8c-7d6e5f4a3b2c",
+            "Quarterly review with Dr Patel about the diagnosis",
+            "https://example.com/private?token=abc",
+            // check-clean:allow-end
+        ];
+        // Plain words pass the value check, so only the key and event filters stop these.
+        const PLAIN: &[&str] = &["Patel", "standup", "jane-finetune"];
+        let (client, server) = mock_client().await;
+        for word in PLAIN {
+            client
+                .event(
+                    "install-1",
+                    AnalyticsPayload::builder(format!("{word}_event"))
+                        .with("note", *word)
+                        .build(),
+                )
+                .await
+                .unwrap();
+        }
+        for (index, (event, keys)) in allow_list::EVENTS.iter().enumerate() {
+            let mut builder = AnalyticsPayload::builder(*event);
+            // $session_id is skipped: it only ever holds the client's own random session id, and
+            // a UUID-shaped secret there is indistinguishable from one.
+            let seeded = keys
+                .iter()
+                .chain(allow_list::COMMON)
+                .filter(|key| **key != "$session_id");
+            for (n, key) in seeded.enumerate() {
+                builder = builder.with(*key, SECRETS[(index + n) % SECRETS.len()]);
+            }
+            for (n, secret) in SECRETS.iter().chain(PLAIN).enumerate() {
+                builder = builder.with(format!("leak_{index}_{n}"), *secret);
+            }
+            client.event("install-1", builder.build()).await.unwrap();
+        }
+        let mut person = PropertiesPayload::builder();
+        for (n, key) in allow_list::PERSON.iter().enumerate() {
+            person = person
+                .set(*key, SECRETS[n % SECRETS.len()])
+                .set_once(*key, SECRETS[(n + 1) % SECRETS.len()]);
+        }
+        for word in PLAIN {
+            person = person
+                .set(format!("{word}_name"), *word)
+                .set_once(format!("{word}_team"), *word);
+        }
+        client
+            .set_properties("install-1", person.build())
+            .await
+            .unwrap();
+
+        let bodies = server.received_requests().await.unwrap();
+        assert_eq!(bodies.len(), allow_list::EVENTS.len() + 1);
+        for request in bodies {
+            let body = String::from_utf8_lossy(&request.body);
+            for secret in SECRETS.iter().chain(PLAIN) {
+                assert!(!body.contains(secret), "{secret} leaked in {body}");
+            }
+        }
+    }
+
+    /// The pinned event list carries nothing that ties usage to an account or a person.
+    #[test]
+    fn no_listed_property_can_carry_an_account_or_a_person() {
+        let names = allow_list::EVENTS
+            .iter()
+            .flat_map(|(event, keys)| std::iter::once(*event).chain(keys.iter().copied()))
+            .chain(allow_list::COMMON.iter().copied())
+            .chain(allow_list::PERSON.iter().copied());
+        const BANNED: &[&str] = &[
+            "email",
+            "name",
+            "user_id",
+            "userid",
+            "account_id",
+            "account_created_date",
+            "created_at",
+            "trial_end",
+            "trial_end_date",
+            "period_end",
+            "$ip",
+            "$identify",
+            "$groupidentify",
+            "$groups",
+            "$group_set",
+        ];
+        for name in names {
+            assert!(
+                !BANNED.contains(&name)
+                    && !name.contains("account")
+                    // has_email is a yes/no flag, never an address.
+                    && (!name.ends_with("_email") || name.starts_with("has_"))
+                    && !name.ends_with("_at")
+                    && !name.ends_with("_date"),
+                "{name} is on the allow-list"
+            );
+        }
+        let mut events: Vec<_> = allow_list::EVENTS.iter().map(|(event, _)| *event).collect();
+        let count = events.len();
+        events.dedup();
+        assert_eq!(events.len(), count, "an event is listed twice");
     }
 
     #[test]
@@ -785,32 +869,31 @@ mod tests {
             .with_posthog_endpoint("test-key", server.uri())
             .build();
 
-        client
-            .event(
-                "test-user",
-                AnalyticsPayload::builder("test_event")
-                    .with("git_hash", full_sha)
-                    .with("has_email", true)
-                    .with("has_event_id", false)
-                    .with("llm_model", "claude-sonnet-4-5-20250929-thinking")
-                    .with("stt_model", "/Users/alice/private.gguf")
-                    .with("current_llm_model", "aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zA") // gitleaks:allow made-up value
-                    .build(),
-            )
-            .await
-            .unwrap();
-        client
-            .event(
-                "test-user",
-                AnalyticsPayload::builder("ghp_token")
-                    .with("has_email", "alice@example.com")
-                    .with("email", true)
-                    .with("llm_model", "hf_token_example")
-                    .with("stt_model", "~alice/.ssh/id_rsa")
-                    .build(),
-            )
-            .await
-            .unwrap();
+        let event = |name: &str, key: &str, value: serde_json::Value| {
+            AnalyticsPayload::builder(name)
+                .with("git_hash", full_sha)
+                .with(key, value)
+                .build()
+        };
+        for payload in [
+            event("contact_created", "has_email", serde_json::json!(true)),
+            event("note_created", "has_event_id", serde_json::json!(false)),
+            event(
+                "note_enhanced",
+                "llm_model",
+                "claude-sonnet-4-5-20250929-thinking".into(),
+            ),
+            event(
+                "session_started",
+                "stt_model",
+                "/Users/alice/private.gguf".into(),
+            ),
+            event("note_enhanced", "llm_model", "hf_token_example".into()),
+            event("contact_created", "has_email", "alice@example.com".into()),
+            event("ghp_token", "llm_model", "fine".into()),
+        ] {
+            client.event("test-user", payload).await.unwrap();
+        }
         client
             .set_properties(
                 "test-user",
@@ -828,31 +911,30 @@ mod tests {
             .iter()
             .map(|request| serde_json::from_slice(&request.body).unwrap())
             .collect();
-
-        assert_eq!(events[0]["event"], "test_event");
-        assert_eq!(events[0]["properties"]["git_hash"], full_sha);
-        assert_eq!(events[0]["properties"]["has_email"], true);
-        assert_eq!(events[0]["properties"]["has_event_id"], false);
         assert_eq!(
-            events[0]["properties"]["llm_model"],
+            events.len(),
+            7,
+            "the token-shaped event name is not sent at all"
+        );
+        for event in &events[..6] {
+            assert_eq!(event["properties"]["git_hash"], full_sha);
+        }
+        assert_eq!(events[0]["properties"]["has_email"], true);
+        assert_eq!(events[1]["properties"]["has_event_id"], false);
+        assert_eq!(
+            events[2]["properties"]["llm_model"],
             "claude-sonnet-4-5-20250929-thinking"
         );
-        assert!(events[0]["properties"].get("stt_model").is_none());
-        assert!(events[0]["properties"].get("current_llm_model").is_none());
-
-        assert_eq!(events[1]["event"], "analytics_event");
-        assert!(events[1]["properties"].get("has_email").is_none());
-        assert!(events[1]["properties"].get("email").is_none());
-        assert!(events[1]["properties"].get("llm_model").is_none());
-        assert!(events[1]["properties"].get("stt_model").is_none());
-
+        assert!(events[3]["properties"].get("stt_model").is_none());
+        assert!(events[4]["properties"].get("llm_model").is_none());
+        assert!(events[5]["properties"].get("has_email").is_none());
         assert_eq!(
-            events[2]["properties"]["$set"],
+            events[6]["properties"]["$set"],
             serde_json::json!({
-                "account_created_date": "2026-01-01T00:00:00.123456+00:00",
                 "current_llm_model": "System Language Model",
                 "current_stt_model": null
-            })
+            }),
+            "account_created_date is not a person property any more"
         );
     }
 }
