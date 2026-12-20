@@ -2498,8 +2498,8 @@ msgstr "Share Takeaway, get a month free"
 msgid "Friends get the free trial for their email"
 msgstr "Friends get the free trial for their email"
 
-msgid "You get a free month when they pay"
-msgstr "You get a free month when they pay"
+msgid "You earn a free month when a friend first pays. Earned months wait on your account until free months switch on."
+msgstr "You earn a free month when a friend first pays. Earned months wait on your account until free months switch on."
 
 msgid "Up to 12 free months a year"
 msgstr "Up to 12 free months a year"
