@@ -741,6 +741,7 @@ impl ProductPane {
             cx,
         );
         let signing_out = self.account_ui.signing_out;
+        let sign_out_disabled = signing_out || self.account_ui.busy;
         let sign_out_focused = self.account_focus.sign_out.is_focused(window);
         page(crate::i18n::t_resolved("Account", cx))
             .child(container(
@@ -758,7 +759,7 @@ impl ProductPane {
                         .id("account-sign-out")
                         .a11y_button(sign_out_label.text)
                         .a11y_language(sign_out_label.locale)
-                        .a11y_disabled(signing_out)
+                        .a11y_disabled(sign_out_disabled)
                         .h(px(36.))
                         .px_4()
                         .flex()
@@ -776,8 +777,8 @@ impl ProductPane {
                         .bg(colors.background)
                         .text_sm()
                         .font_weight(crate::ui::theme::MEDIUM)
-                        .when(signing_out, |view| view.opacity(0.5).cursor_default())
-                        .when(!signing_out, |view| {
+                        .when(sign_out_disabled, |view| view.opacity(0.5).cursor_default())
+                        .when(!sign_out_disabled, |view| {
                             view.cursor_pointer()
                                 .hover(|style| style.bg(colors.accent))
                                 .a11y_keyboard_activate(
@@ -1529,6 +1530,16 @@ mod tests {
             "the slot frees after the action finishes"
         );
         assert!(ui.signing_out);
+    }
+
+    #[test]
+    fn sign_out_is_disabled_while_another_account_action_runs() {
+        let mut ui = super::AccountUi::default();
+        assert!(ui.begin_action(&super::Action::RefreshAccount));
+        assert!(ui.busy);
+        assert!(!ui.signing_out);
+        assert!(!ui.begin_action(&super::Action::SignOut));
+        assert!(!ui.signing_out);
     }
 
     #[test]

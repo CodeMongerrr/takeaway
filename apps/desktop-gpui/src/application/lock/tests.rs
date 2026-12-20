@@ -123,6 +123,67 @@ fn locked_notes_stay_hidden_until_the_owner_authenticates(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn unlocking_the_app_does_not_restore_revealed_action_items(cx: &mut TestAppContext) {
+    use crate::workspace::action_items::ActionItemsView;
+    use futures::executor::block_on;
+
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+        database: directory.path().join("library.sqlite"),
+    })
+    .unwrap();
+    block_on(ready.receive()).unwrap();
+    let seed = runtime
+        .submit(|services| async move {
+            sqlx::raw_sql(
+                "INSERT INTO sessions (id, locked) VALUES ('inbox-private', 1), ('inbox-public', 0);
+                 INSERT INTO action_items (id, source_type, source_id, text) VALUES
+                 ('a', 'session_raw_note', 'inbox-private', 'Private task'),
+                 ('b', 'session_raw_note', 'inbox-public', 'Public task');",
+            )
+            .execute(services.db.pool())
+            .await
+            .map(|_| ())
+            .map_err(crate::meeting::model::failure)
+        })
+        .unwrap();
+    block_on(seed.receive()).unwrap();
+
+    let auth = install_fake(true, &["inbox-private"], cx);
+    auth.answer(true, cx);
+    let note = SessionId("inbox-private".into());
+    let revealed = cx.update(|cx| reveal_note(note.clone(), cx));
+    auth.answer(true, cx);
+    assert!(block_on(revealed));
+    let inbox = cx.new(|cx| ActionItemsView::new(runtime.clone(), cx));
+    inbox.update(cx, ActionItemsView::activate);
+    let check_items = |cx: &mut TestAppContext, expected: &[&str]| {
+        wait_until(cx, |cx| {
+            cx.read(|cx| inbox.read(cx).loaded_item_ids().is_some())
+        });
+        cx.read(|cx| assert_eq!(inbox.read(cx).loaded_item_ids().unwrap(), expected));
+    };
+    check_items(cx, &["a", "b"]);
+
+    cx.update(main_hidden);
+    cx.read(|cx| assert!(app_locked(cx)));
+    cx.update(main_shown);
+    auth.answer(true, cx);
+    cx.read(|cx| assert!(!app_locked(cx)));
+    check_items(cx, &["b"]);
+
+    // The active inbox should also pick up a fresh reveal without navigating away.
+    let revealed = cx.update(|cx| reveal_note(note, cx));
+    auth.answer(true, cx);
+    assert!(block_on(revealed));
+    check_items(cx, &["a", "b"]);
+    inbox.update(cx, |inbox, _| inbox.suspend());
+    cx.update(main_hidden);
+    block_on(runtime.shutdown()).unwrap();
+}
+
+#[gpui::test]
 fn the_lock_setting_loads_when_the_library_opens_after_the_window(cx: &mut TestAppContext) {
     use desktop_runtime::Profile;
     use futures::executor::block_on;

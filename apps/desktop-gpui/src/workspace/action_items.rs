@@ -11,6 +11,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+use crate::application::lock::{self, AppLock, NoteAccess};
 use crate::editor::tasks::InboxEdit;
 use crate::meeting::model::failure;
 use crate::product::controls;
@@ -54,6 +55,10 @@ impl Item {
             assignee_name: text("assignee_name"),
             meeting_title: title,
         })
+    }
+
+    fn accessible(&self, cx: &gpui::App) -> bool {
+        lock::note_access(&SessionId(self.session_id.as_str().into()), cx) == NoteAccess::Open
     }
 
     fn done(&self) -> bool {
@@ -152,6 +157,10 @@ const ITEMS_SQL: &str = "SELECT a.id, a.session_id, a.source_type, a.source_id, 
 
 const ASSIGNEES_SQL: &str = "SELECT DISTINCT h.id AS id, h.name AS name FROM humans h JOIN session_participants p ON p.human_id = h.id AND p.session_id = ?1 AND p.deleted_at IS NULL AND p.source <> 'excluded' WHERE h.deleted_at IS NULL AND TRIM(h.name) <> '' ORDER BY h.name COLLATE NOCASE LIMIT 50";
 
+fn lookup_matches_selected_session(selected: Option<&str>, requested: &str) -> bool {
+    selected == Some(requested)
+}
+
 pub struct ActionItemsView {
     runtime: RuntimeHandle,
     items: Vec<Item>,
@@ -179,6 +188,7 @@ pub struct ActionItemsView {
     assignee_focus: HashMap<(String, String), FocusHandle>,
     detail_focus: DetailFocus,
     _subscription: Subscription,
+    lock_subscription: Option<Subscription>,
 }
 
 impl ActionItemsView {
@@ -222,22 +232,33 @@ impl ActionItemsView {
             assignee_focus: HashMap::new(),
             detail_focus,
             _subscription: subscription,
+            lock_subscription: None,
         }
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
-        self.cancel.cancel();
-        self.cancel = CancellationToken::new();
+        self.lock_subscription = Some(cx.observe_global::<AppLock>(Self::reload_for_access));
         self.focus_pending = true;
         self.pending_completion = None;
         self.completion_id = None;
         self.completion_generation = 0;
         self.progress_from = 0.;
         self.progress_generation = 0;
+        self.reload_for_access(cx);
+    }
+
+    fn reload_for_access(&mut self, cx: &mut Context<Self>) {
+        // A read started before the lock can still return rows from a revealed note.
+        self.cancel.cancel();
+        self.cancel = CancellationToken::new();
+        self.items.retain(|item| item.accessible(cx));
+        self.sync_selection(cx);
         self.load(cx);
+        cx.notify();
     }
 
     pub fn suspend(&mut self) {
+        self.lock_subscription = None;
         self.cancel.cancel();
         self.pending_completion = None;
         self.loading = false;
@@ -270,7 +291,9 @@ impl ActionItemsView {
                 }
                 this.loading = false;
                 match result {
-                    Ok(items) => {
+                    Ok(mut items) => {
+                        // Capture can keep a note open to meeting work after the UI relocks.
+                        items.retain(|item| item.accessible(cx));
                         this.load_error.clear();
                         let previous_total = this.items.len();
                         let previous_done = this.items.iter().filter(|item| item.done()).count();
@@ -324,6 +347,16 @@ impl ActionItemsView {
         .detach();
     }
 
+    fn visible_items(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|item| self.filter.accepts(item))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loaded_item_ids(&self) -> Option<Vec<&str>> {
+        (!self.loading && self.load_error.is_empty())
+            .then(|| self.visible_items().map(|item| item.id.as_str()).collect())
+    }
+
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
         let Some(selected) = self.selected.clone() else {
             return;
@@ -340,6 +373,8 @@ impl ActionItemsView {
             None => {
                 self.selected = None;
                 self.draft_for = None;
+                self.draft
+                    .update(cx, |input, cx| input.set_text(String::new(), cx));
                 self.assignees.clear();
                 self.assignees_for = None;
             }
@@ -375,6 +410,7 @@ impl ActionItemsView {
         }
         self.assignees_for = Some(session_id.clone());
         self.assignees.clear();
+        let requested_session = session_id.clone();
         let reply = self
             .runtime
             .read(CancellationToken::new(), move |services| async move {
@@ -401,6 +437,14 @@ impl ActionItemsView {
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |this, cx| {
+                let current_session = this
+                    .selected
+                    .as_ref()
+                    .and_then(|id| this.items.iter().find(|item| &item.id == id))
+                    .map(|item| item.session_id.as_str());
+                if !lookup_matches_selected_session(current_session, &requested_session) {
+                    return;
+                }
                 if let Ok(mut options) = result {
                     if let Some(item) = this
                         .selected
@@ -1308,12 +1352,7 @@ impl Render for ActionItemsView {
             }
             self.focus_pending = false;
         }
-        let visible: Vec<Item> = self
-            .items
-            .iter()
-            .filter(|item| self.filter.accepts(item))
-            .cloned()
-            .collect();
+        let visible: Vec<Item> = self.visible_items().cloned().collect();
         let selected = self
             .selected
             .as_ref()
@@ -1607,5 +1646,16 @@ impl Render for ActionItemsView {
                         row.child(self.detail(&item, &colors, window, cx))
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lookup_matches_selected_session;
+
+    #[test]
+    fn stale_assignee_lookup_is_ignored_after_selection_changes() {
+        assert!(!lookup_matches_selected_session(Some("current"), "previous"));
+        assert!(lookup_matches_selected_session(Some("current"), "current"));
     }
 }

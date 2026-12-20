@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
-use gpui::{AnyElement, Context, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 
 use super::{
     shell::WorkspaceView,
@@ -113,6 +113,15 @@ pub(super) fn time_text(text: &str, muted: Hsla) -> gpui::Div {
 }
 
 impl WorkspaceView {
+    pub(super) fn show_first_use(&self, cx: &App) -> bool {
+        let library = self.library.read(cx);
+        if !library.has_loaded() || !library.is_empty() {
+            return false;
+        }
+        let (events, _, timezone) = library.upcoming_events();
+        coming_up(&events, Utc::now(), timezone).is_empty()
+    }
+
     /// Home: New note and Invite top right, then one column of Coming up and
     /// the meetings list, which scrolls on its own above the Ask bar.
     pub(super) fn home(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -143,12 +152,7 @@ impl WorkspaceView {
                 .child(label.text)
         };
         let meetings = crate::i18n::t_resolved("Meetings", cx);
-        let first_use = {
-            let library = self.library.read(cx);
-            let (events, _, timezone) = library.upcoming_events();
-            library.is_empty() && coming_up(&events, Utc::now(), timezone).is_empty()
-        };
-        let body = if first_use {
+        let body = if self.show_first_use(cx) {
             self.first_use_home(&colors, cx)
         } else {
             div()
