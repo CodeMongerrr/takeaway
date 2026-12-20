@@ -810,7 +810,7 @@ mod tests {
                 !BANNED.contains(&name)
                     && !name.contains("account")
                     // has_email is a yes/no flag, never an address.
-                    && !(name.ends_with("_email") && !name.starts_with("has_"))
+                    && (!name.ends_with("_email") || name.starts_with("has_"))
                     && !name.ends_with("_at")
                     && !name.ends_with("_date"),
                 "{name} is on the allow-list"
