@@ -628,7 +628,7 @@ async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
 }
 
 #[tokio::test]
-async fn chat_correction_waits_for_approval_before_writing() {
+async fn the_two_markdown_rebuilding_chat_edits_are_refused_and_write_nothing() {
     let fixture = Fixture::new().await;
     let approvals = super::tools::Approvals::default();
     let execute = super::tools::executor(fixture.runtime.clone(), approvals.clone());
@@ -641,38 +641,28 @@ async fn chat_correction_waits_for_approval_before_writing() {
             .await[0]["title"]
             .clone()
     };
-    for (call, approved, status, expected) in [
-        ("call-decline", false, "declined", "Meeting fixture"),
-        ("call-approve", true, "applied", "Meeting demo"),
-    ] {
-        let tool = super::ai::MeetingTool::ApplySessionCorrection {
-            session_id: None,
-            target: Some("summary".into()),
-            enhanced_note_id: None,
-            old_text: "fixture".into(),
-            new_text: "demo".into(),
-            dictionary_terms: Vec::new(),
-        };
+    let correction = super::ai::MeetingTool::ApplySessionCorrection {
+        session_id: None,
+        target: Some("summary".into()),
+        enhanced_note_id: None,
+        old_text: "fixture".into(),
+        new_text: "demo".into(),
+        dictionary_terms: Vec::new(),
+    };
+    let relocation = super::ai::MeetingTool::MoveMeetingContents {
+        source_meeting_id: None,
+        target_meeting_id: "some-other-meeting".into(),
+    };
+    for (call, tool) in [("call-correction", correction), ("call-move", relocation)] {
         let context = super::ai::ToolContext {
             call_id: call.into(),
             session: Some(fixture.session.0.to_string()),
             ..Default::default()
         };
-        let pending = tokio::spawn(execute(tool, context, CancellationToken::new()));
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !approvals.is_pending(call) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let edit = approvals.get(call).unwrap();
-        assert_eq!(edit.source.as_ref(), super::tools::ACTION_SOURCE);
-        assert!(edit.current.contains("fixture") && edit.proposed.contains("demo"));
+        let reply = execute(tool, context, CancellationToken::new()).await.unwrap();
+        assert_eq!(reply["status"], "error", "{reply}");
+        assert!(!approvals.is_pending(call));
         assert_eq!(title().await, "Meeting fixture");
-        assert!(approvals.resolve(call, approved));
-        assert_eq!(pending.await.unwrap().unwrap()["status"], status);
-        assert_eq!(title().await, expected);
     }
     fixture.close().await;
 }
