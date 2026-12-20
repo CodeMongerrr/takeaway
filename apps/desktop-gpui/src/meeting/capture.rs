@@ -111,6 +111,9 @@ const START_RESOLVE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Serializes tests that spawn `CaptureService` so `listener-core`'s process-global
 /// `ractor::registry` actor names never collide under parallel `cargo test`.
 #[cfg(test)]
+pub(crate) type PauseRequests = std::sync::mpsc::Receiver<(bool, oneshot::Sender<Result<()>>)>;
+
+#[cfg(test)]
 pub(crate) static CAPTURE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4774,10 +4777,7 @@ impl CaptureService {
     /// A capture command peer for NoteView pause controls: forwards `SetPaused` requests and
     /// records the requested state with the reply sender so the test can answer them.
     #[cfg(test)]
-    pub(crate) fn pause_test_stub() -> (
-        Self,
-        std::sync::mpsc::Receiver<(bool, oneshot::Sender<Result<()>>)>,
-    ) {
+    pub(crate) fn pause_test_stub() -> (Self, PauseRequests) {
         let (sender, mut commands) = mpsc::channel::<Command>(8);
         let (urgent_stops, _urgent_stops) = mpsc::unbounded_channel();
         let (requests_tx, requests) = std::sync::mpsc::channel();
