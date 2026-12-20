@@ -27,6 +27,14 @@ const SCROLL_DELAY: Duration = Duration::from_millis(70);
 
 /// Everything the sections render. Live onboarding fills it from the product services; a
 /// [`OnboardingPreview`] supplies it directly.
+/// Restarts at once. Nothing can be unsaved during onboarding, and a restart that waits on the
+/// quit drain shuts the runtime down before macOS cancels the quit, which leaves the app open
+/// with services that no longer answer.
+fn restart_now(cx: &mut gpui::App) {
+    crate::platform::terminate::drained();
+    cx.restart();
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub microphone: Access,
@@ -162,7 +170,7 @@ impl OnboardingView {
                             );
                             cx.spawn(async move |_, cx| {
                                 if answer.await == Ok(0) {
-                                    cx.update(|cx| cx.restart());
+                                    cx.update(restart_now);
                                 }
                             })
                             .detach();

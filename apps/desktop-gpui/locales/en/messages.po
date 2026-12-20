@@ -896,6 +896,9 @@ msgstr "Tell people on the call when you record them. Some places require their 
 msgid "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
 msgstr "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
 
+msgid "Browser didn't open? <0>Open sign-in</0>"
+msgstr "Browser didn't open? <0>Open sign-in</0>"
+
 msgid "Write my notes"
 msgstr "Write my notes"
 

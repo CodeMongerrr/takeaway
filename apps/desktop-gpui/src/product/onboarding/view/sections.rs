@@ -399,6 +399,35 @@ impl OnboardingView {
             }))
     }
 
+    /// "Browser didn't open? Open sign-in": a click reopens the waiting sign-in page, as a
+    /// second click on the sign-in button does.
+    fn sign_in_fallback(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+        let foreground = colors.foreground;
+        let locale = i18n::current_locale(cx);
+        text(13., 18.)
+            .max_w(px(520.))
+            .flex()
+            .flex_wrap()
+            .text_color(colors.muted_foreground)
+            .children(
+                i18n::rich_segments(i18n::t("Browser didn't open? <0>Open sign-in</0>", cx))
+                    .into_iter()
+                    .map(|segment| match segment {
+                        i18n::RichSegment::Text(text) => div().child(text).into_any_element(),
+                        i18n::RichSegment::Tagged { index, text } => div()
+                            .id(("onboarding-sign-in-fallback", index))
+                            .a11y_link(text.clone())
+                            .a11y_language(locale)
+                            .underline()
+                            .cursor_pointer()
+                            .hover(move |style| style.text_color(foreground))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.sign_in(cx)))
+                            .child(text)
+                            .into_any_element(),
+                    }),
+            )
+    }
+
     fn permissions(&self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let macos = cfg!(target_os = "macos");
         let row = |permission: Permission,
@@ -482,7 +511,7 @@ impl OnboardingView {
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if restart {
-                            cx.restart();
+                            super::restart_now(cx);
                         } else {
                             this.act_on_permission(permission, cx)
                         }
@@ -625,6 +654,11 @@ impl OnboardingView {
                             )),
                     )
                 })
+                // The browser may not have come forward, so the page can be opened again by hand.
+                .when(
+                    crate::product::platform::configured() && self.state.signing_in,
+                    |column| column.child(self.sign_in_fallback(colors, cx)),
+                )
                 .child(linked_line(
                     "onboarding-legal",
                     "By continuing, you agree to the <0>Terms</0> and <1>Privacy policy</1>.",
