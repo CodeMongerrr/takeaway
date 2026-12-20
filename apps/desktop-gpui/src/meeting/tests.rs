@@ -4220,6 +4220,7 @@ async fn a_chunk_nobody_spoke_in_is_released_without_an_upload() {
                 min_speakers: None,
                 max_speakers: None,
                 known_speakers: Vec::new(),
+                trim_pauses: false,
             })
         })
     });

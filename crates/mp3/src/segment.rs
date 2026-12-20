@@ -18,42 +18,112 @@ pub fn encode_mono_segments(
     output_dir: &Path,
     segment_duration: Duration,
 ) -> Result<Vec<PathBuf>, Error> {
+    Ok(
+        encode_mono_segments_trimmed(source_path, output_dir, segment_duration, None)?
+            .into_iter()
+            .map(|segment| segment.path)
+            .collect(),
+    )
+}
+
+/// One encoded piece and where it starts in the source recording, so words timed inside the piece
+/// can be put back on the recording's clock.
+pub struct TrimmedSegment {
+    pub path: PathBuf,
+    pub start_secs: f64,
+}
+
+/// A sample this quiet is digital silence: a pause is written as exact zeros, which no live
+/// microphone produces (a few steps of 16-bit quantisation of slack for lossy decoders).
+const SILENCE: f32 = 1e-4;
+
+/// Like `encode_mono_segments`, but with `min_silence` set it leaves out every run of digital
+/// silence at least that long, so paused time is never uploaded. A cut ends the piece before it;
+/// the next piece starts after it and reports that start.
+pub fn encode_mono_segments_trimmed(
+    source_path: &Path,
+    output_dir: &Path,
+    segment_duration: Duration,
+    min_silence: Option<Duration>,
+) -> Result<Vec<TrimmedSegment>, Error> {
     let source = takeaway_audio_utils::source_from_path(source_path)?;
     let sample_rate: u32 = source.sample_rate().into();
     let channels = usize::from(u16::from(source.channels())).max(1);
     let frames_per_segment = frames_per_segment(sample_rate, segment_duration)?;
+    let cut_frames = min_silence
+        .map(|silence| frames_per_segment_len(sample_rate, silence))
+        .filter(|frames| *frames > 0);
 
-    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut segments: Vec<TrimmedSegment> = Vec::new();
     let mut current: Option<SegmentEncoder> = None;
+    // Silent samples held back until the run proves long enough to cut.
+    let mut held: Vec<f32> = Vec::new();
+    let mut cutting = false;
+    let mut index: usize = 0;
 
-    for sample in takeaway_audio_utils::mono_frames(source, channels) {
+    let mut push = |sample: f32,
+                    at: usize,
+                    current: &mut Option<SegmentEncoder>|
+     -> Result<(), Error> {
         if current
             .as_ref()
             .is_some_and(|segment| segment.frames >= frames_per_segment)
         {
-            current
-                .take()
-                .expect("segment was just observed")
-                .finish()?;
+            current.take().expect("segment was just observed").finish()?;
         }
-
         if current.is_none() {
-            let path = output_dir.join(format!("segment-{:04}.mp3", paths.len()));
-            current = Some(SegmentEncoder::create(&path, sample_rate)?);
-            paths.push(path);
+            let path = output_dir.join(format!("segment-{:04}.mp3", segments.len()));
+            *current = Some(SegmentEncoder::create(&path, sample_rate)?);
+            segments.push(TrimmedSegment {
+                path,
+                start_secs: at as f64 / f64::from(sample_rate),
+            });
         }
+        current.as_mut().expect("segment was just created").push(sample)
+    };
 
-        current
-            .as_mut()
-            .expect("segment was just created")
-            .push(sample)?;
+    for sample in takeaway_audio_utils::mono_frames(source, channels) {
+        match cut_frames {
+            Some(cut) if sample.abs() <= SILENCE => {
+                if cutting {
+                    index += 1;
+                    continue;
+                }
+                held.push(sample);
+                if held.len() >= cut {
+                    held.clear();
+                    cutting = true;
+                    if let Some(segment) = current.take() {
+                        segment.finish()?;
+                    }
+                }
+            }
+            Some(_) => {
+                cutting = false;
+                let first = index - held.len();
+                for (offset, held_sample) in held.drain(..).enumerate() {
+                    push(held_sample, first + offset, &mut current)?;
+                }
+                push(sample, index, &mut current)?;
+            }
+            None => push(sample, index, &mut current)?,
+        }
+        index += 1;
     }
-
+    // A short silent tail was never proven to be a pause, so it stays.
+    let first = index - held.len();
+    for (offset, held_sample) in held.drain(..).enumerate() {
+        push(held_sample, first + offset, &mut current)?;
+    }
     if let Some(segment) = current {
         segment.finish()?;
     }
 
-    Ok(paths)
+    Ok(segments)
+}
+
+fn frames_per_segment_len(sample_rate: u32, duration: Duration) -> usize {
+    ((u128::from(sample_rate) * duration.as_millis()) / 1000) as usize
 }
 
 fn frames_per_segment(sample_rate: u32, segment_duration: Duration) -> Result<usize, Error> {
