@@ -1,18 +1,132 @@
 //! User-configured capture lifecycle hooks (`takeaway-hooks`).
 //!
 //! Reads `"hooks"` from `<vault_base>/settings.json` on each trigger so edits take effect without
-//! restarting. App Store builds skip hooks
+//! restarting. A hook only runs after the person allows it; "Always allow" remembers that one
+//! command and trigger under `"hookConsents"` in the same file. App Store builds skip hooks
 //! entirely because the sandbox forbids launching arbitrary user commands.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
 
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
+use gpui::{AnyElement, App, Window, div, prelude::*, px};
 use takeaway_desktop_identity::Channel;
 use takeaway_hooks::{
     AfterListeningStoppedArgs, BeforeListeningStartedArgs, HookEvent, HookResult, HooksConfig,
 };
 
+use crate::ui::{
+    a11y::Accessible,
+    theme::{MEDIUM, monospace_font, radius, theme},
+};
+
 const APP_STORE_IDENTIFIER: &str = "ai.theconveniencestore.takeaway.desktop";
 const DEV_IDENTIFIER: &str = "ai.theconveniencestore.takeaway.dev";
+const CONSENTS_KEY: &str = "hookConsents";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HookDecision {
+    Deny,
+    AllowOnce,
+    AlwaysAllow,
+}
+
+struct ConsentPrompt {
+    trigger: String,
+    command: String,
+    reply: oneshot::Sender<HookDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ConsentRequest {
+    trigger: String,
+    command: String,
+}
+
+fn pending_prompts() -> &'static Mutex<VecDeque<ConsentPrompt>> {
+    static PENDING: OnceLock<Mutex<VecDeque<ConsentPrompt>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn prompt_sender() -> &'static Mutex<Option<(PathBuf, mpsc::UnboundedSender<ConsentPrompt>)>> {
+    static SENDER: OnceLock<Mutex<Option<(PathBuf, mpsc::UnboundedSender<ConsentPrompt>)>>> =
+        OnceLock::new();
+    SENDER.get_or_init(|| Mutex::new(None))
+}
+
+/// Starts forwarding hook consent requests for `vault_base` to the app's windows.
+pub fn install_consent_prompts(cx: &mut App, vault_base: &Path) {
+    let (sender, mut receiver) = mpsc::unbounded::<ConsentPrompt>();
+    pending_prompts()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clear();
+    *prompt_sender()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some((vault_base.to_path_buf(), sender));
+    cx.spawn(async move |cx| {
+        while let Some(prompt) = receiver.next().await {
+            pending_prompts()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push_back(prompt);
+            if cx.update(|cx| cx.refresh_windows()).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn current_request() -> Option<ConsentRequest> {
+    pending_prompts()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .front()
+        .map(|prompt| ConsentRequest {
+            trigger: prompt.trigger.clone(),
+            command: prompt.command.clone(),
+        })
+}
+
+fn answer_consent(decision: HookDecision, cx: &mut App) {
+    let prompt = pending_prompts()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .pop_front();
+    if let Some(prompt) = prompt {
+        let _ = prompt.reply.send(decision);
+        cx.refresh_windows();
+    }
+}
+
+async fn prompt_hook_consent(vault_base: &Path, trigger: &str, command: &str) -> HookDecision {
+    let sender = {
+        let slot = prompt_sender()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match slot.as_ref() {
+            Some((registered, sender)) if registered == vault_base => sender.clone(),
+            _ => return HookDecision::Deny,
+        }
+    };
+    let (reply, decision) = oneshot::channel();
+    let prompt = ConsentPrompt {
+        trigger: trigger.to_owned(),
+        command: command.to_owned(),
+        reply,
+    };
+    if sender.unbounded_send(prompt).is_err() {
+        return HookDecision::Deny;
+    }
+    decision.await.unwrap_or(HookDecision::Deny)
+}
 
 pub fn is_app_store_build() -> bool {
     let env_flag = option_env!("TAKEAWAY_APP_STORE")
@@ -58,6 +172,236 @@ pub fn load_config(vault_base: &Path) -> Result<HooksConfig, String> {
     HooksConfig::from_value(hooks_value).map_err(|error| error.to_string())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HookConsent {
+    trigger: String,
+    command: String,
+}
+
+fn read_settings_object(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) if content.trim().is_empty() => Ok(serde_json::Map::new()),
+        Ok(content) => {
+            let value: serde_json::Value = serde_json::from_str(&content)
+                .map_err(|error| format!("invalid settings JSON at {}: {error}", path.display()))?;
+            value
+                .as_object()
+                .cloned()
+                .ok_or_else(|| format!("settings at {} must be a JSON object", path.display()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
+        Err(error) => Err(format!("failed to read {}: {error}", path.display())),
+    }
+}
+
+fn load_consents(vault_base: &Path) -> Vec<HookConsent> {
+    let path = takeaway_storage::vault::compute_settings_path(vault_base);
+    let Ok(object) = read_settings_object(&path) else {
+        return Vec::new();
+    };
+    object
+        .get(CONSENTS_KEY)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            Some(HookConsent {
+                trigger: entry.get("trigger")?.as_str()?.to_owned(),
+                command: entry.get("command")?.as_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn remember_consent(vault_base: &Path, trigger: &str, command: &str) -> Result<(), String> {
+    let path = takeaway_storage::vault::compute_settings_path(vault_base);
+    let mut object = read_settings_object(&path)?;
+    let list = object
+        .entry(CONSENTS_KEY.to_owned())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(entries) = list.as_array_mut() else {
+        return Err(format!("{CONSENTS_KEY} in settings.json must be a list"));
+    };
+    let already_saved = entries.iter().any(|entry| {
+        entry.get("trigger").and_then(serde_json::Value::as_str) == Some(trigger)
+            && entry.get("command").and_then(serde_json::Value::as_str) == Some(command)
+    });
+    if !already_saved {
+        entries.push(serde_json::json!({"trigger": trigger, "command": command}));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
+    }
+    let content = serde_json::to_string_pretty(&serde_json::Value::Object(object))
+        .map_err(|error| error.to_string())?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, content)
+        .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
+    if let Err(error) = std::fs::rename(&temporary, &path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("failed to replace {}: {error}", path.display()));
+    }
+    Ok(())
+}
+
+async fn authorize<F, Fut>(
+    vault_base: &Path,
+    consents: &mut Vec<HookConsent>,
+    trigger: &str,
+    command: &str,
+    ask: F,
+) -> bool
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = HookDecision>,
+{
+    if consents
+        .iter()
+        .any(|consent| consent.trigger == trigger && consent.command == command)
+    {
+        return true;
+    }
+    match ask().await {
+        HookDecision::Deny => false,
+        HookDecision::AllowOnce => true,
+        HookDecision::AlwaysAllow => {
+            match remember_consent(vault_base, trigger, command) {
+                Ok(()) => consents.push(HookConsent {
+                    trigger: trigger.to_owned(),
+                    command: command.to_owned(),
+                }),
+                Err(error) => tracing::warn!(%error, "failed to save hook consent"),
+            }
+            true
+        }
+    }
+}
+
+fn trigger_phrase(trigger: &str) -> &'static str {
+    match trigger {
+        "afterListeningStopped" => "after this meeting ends",
+        "beforeListeningStarted" => "before this meeting starts",
+        "noteWritten" | "noteEnhanced" | "note.enhanced" | "note_enhanced" => {
+            "when a note is written"
+        }
+        _ => "when this happens",
+    }
+}
+
+/// The sheet asking whether a user hook may run, when one is waiting for an answer.
+pub fn consent_sheet(window: &Window, cx: &App) -> Option<AnyElement> {
+    let request = current_request()?;
+    let colors = theme(window);
+    let title = crate::i18n::t_resolved("Run this hook?", cx);
+    let phrase = crate::i18n::t_resolved(trigger_phrase(&request.trigger), cx);
+    let (body, body_locale) = crate::i18n::tf_resolved(
+        "A hook you added wants to run {trigger}.",
+        &[("trigger", phrase.text)],
+        cx,
+    );
+    let deny = crate::i18n::t_resolved("Don't allow", cx);
+    let once = crate::i18n::t_resolved("Allow once", cx);
+    let always = crate::i18n::t_resolved("Always allow", cx);
+    let button =
+        |id: &'static str, label: crate::i18n::LocalizedText, style: u8, decision: HookDecision| {
+            div()
+                .id(id)
+                .a11y_button(label.text)
+                .a11y_language(label.locale)
+                .h(px(32.))
+                .px_4()
+                .rounded(radius::CONTROL)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .line_height(px(16.))
+                .font_weight(MEDIUM)
+                .cursor_pointer()
+                .child(label.text)
+                .map(move |button| match style {
+                    0 => button
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.background)
+                        .text_color(colors.destructive)
+                        .hover(|style| style.bg(colors.accent)),
+                    1 => button
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.background)
+                        .text_color(colors.foreground)
+                        .hover(|style| style.bg(colors.accent)),
+                    _ => button
+                        .bg(colors.primary)
+                        .text_color(colors.primary_foreground)
+                        .hover(|style| style.bg(colors.primary.opacity(0.9))),
+                })
+                .on_click(move |_, _, cx| answer_consent(decision, cx))
+        };
+    let sheet = crate::workspace::resource_list::glass_dialog(colors)
+        .w(px(460.))
+        .gap_3()
+        .a11y_dialog(title.text)
+        .child(
+            div()
+                .text_size(px(16.))
+                .line_height(px(22.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title.text),
+        )
+        .child(
+            div()
+                .id("hook-consent-body")
+                .a11y_text(body.clone())
+                .a11y_language(body_locale)
+                .text_sm()
+                .line_height(px(20.))
+                .child(body),
+        )
+        .child(
+            div()
+                .id("hook-consent-command")
+                .a11y_text(request.command.clone())
+                .px_3()
+                .py_2()
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.background)
+                .font_family(monospace_font(cx))
+                .text_xs()
+                .line_height(px(16.))
+                .text_color(colors.foreground)
+                .child(request.command),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(button("hook-consent-deny", deny, 0, HookDecision::Deny))
+                .child(button(
+                    "hook-consent-once",
+                    once,
+                    1,
+                    HookDecision::AllowOnce,
+                ))
+                .child(button(
+                    "hook-consent-always",
+                    always,
+                    2,
+                    HookDecision::AlwaysAllow,
+                )),
+        );
+    Some(crate::workspace::resource_list::modal(
+        window,
+        crate::i18n::locale_scope("hook-consent-locale", title.locale, sheet).into_any_element(),
+    ))
+}
+
 async fn active_meeting_app() -> Option<String> {
     tokio::task::spawn_blocking(|| {
         takeaway_detect::list_mic_using_apps()
@@ -85,23 +429,61 @@ fn log_results(event: &'static str, results: &[HookResult]) {
     }
 }
 
-/// Runs `beforeListeningStarted` hooks before capture starts. Errors are logged and never block
-/// recording.
+async fn load_configured(vault_base: &Path) -> Option<HooksConfig> {
+    let vault = vault_base.to_path_buf();
+    match tokio::task::spawn_blocking(move || load_config(&vault)).await {
+        Ok(Ok(config)) => Some(config),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "failed to load hooks config");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "hooks config task failed");
+            None
+        }
+    }
+}
+
+async fn run_configured_event(vault_base: &Path, config: HooksConfig, event: HookEvent) {
+    let trigger = event.condition_key();
+    let Some(hooks) = config.on.get(trigger).cloned() else {
+        return;
+    };
+    if hooks.is_empty() {
+        return;
+    }
+    let mut consents = load_consents(vault_base);
+    let mut allowed = Vec::new();
+    for hook in hooks {
+        let command = hook.command.clone();
+        let permitted = authorize(vault_base, &mut consents, trigger, &command, || {
+            prompt_hook_consent(vault_base, trigger, &command)
+        })
+        .await;
+        if permitted {
+            allowed.push(hook);
+        }
+    }
+    if allowed.is_empty() {
+        return;
+    }
+    let mut filtered = HooksConfig {
+        version: config.version,
+        on: std::collections::HashMap::new(),
+    };
+    filtered.on.insert(trigger.to_owned(), allowed);
+    let results = takeaway_hooks::run_hooks_for_event(&filtered, event).await;
+    log_results(trigger, &results);
+}
+
+/// Runs `beforeListeningStarted` hooks before capture starts, after asking about any hook the
+/// person has not allowed yet. Errors are logged and never block recording.
 pub async fn before_listening_started(vault_base: &Path, resource_dir: &Path) {
     if !enabled() {
         return;
     }
-    let vault = vault_base.to_path_buf();
-    let config = match tokio::task::spawn_blocking(move || load_config(&vault)).await {
-        Ok(Ok(config)) => config,
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "failed to load hooks config");
-            return;
-        }
-        Err(error) => {
-            tracing::warn!(%error, "hooks config task failed");
-            return;
-        }
+    let Some(config) = load_configured(vault_base).await else {
+        return;
     };
     if !config.on.contains_key("beforeListeningStarted") {
         return;
@@ -113,8 +495,7 @@ pub async fn before_listening_started(vault_base: &Path, resource_dir: &Path) {
             app_meeting: active_meeting_app().await,
         },
     };
-    let results = takeaway_hooks::run_hooks_for_event(&config, event).await;
-    log_results("beforeListeningStarted", &results);
+    run_configured_event(vault_base, config, event).await;
 }
 
 /// Runs `afterListeningStopped` hooks asynchronously after capture ends.
@@ -123,17 +504,8 @@ pub fn spawn_after_listening_stopped(vault_base: PathBuf, resource_dir: PathBuf)
         return;
     }
     tokio::spawn(async move {
-        let vault = vault_base.clone();
-        let config = match tokio::task::spawn_blocking(move || load_config(&vault)).await {
-            Ok(Ok(config)) => config,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "failed to load hooks config");
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(%error, "hooks config task failed");
-                return;
-            }
+        let Some(config) = load_configured(&vault_base).await else {
+            return;
         };
         if !config.on.contains_key("afterListeningStopped") {
             return;
@@ -145,13 +517,17 @@ pub fn spawn_after_listening_stopped(vault_base: PathBuf, resource_dir: PathBuf)
                 app_meeting: None,
             },
         };
-        let results = takeaway_hooks::run_hooks_for_event(&config, event).await;
-        log_results("afterListeningStopped", &results);
+        run_configured_event(&vault_base, config, event).await;
     });
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
     use super::*;
 
     #[test]
@@ -190,11 +566,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn before_listening_started_runs_configured_hook_with_cli_args() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("hook-args.txt");
-        let script = dir.path().join("record-hook.sh");
+    fn write_hook_script(dir: &Path, marker: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = dir.join("record-hook.sh");
         std::fs::write(
             &script,
             format!(
@@ -203,19 +578,26 @@ mod tests {
             ),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn before_listening_started_runs_configured_hook_with_cli_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("hook-args.txt");
+        let script = write_hook_script(dir.path(), &marker);
+        let command = script.to_string_lossy().into_owned();
         let settings = takeaway_storage::vault::compute_settings_path(dir.path());
         std::fs::write(
             &settings,
             serde_json::json!({
+                "hookConsents": [{"trigger": "beforeListeningStarted", "command": command}],
                 "hooks": {
                     "version": 0,
                     "on": {
-                        "beforeListeningStarted": [{"command": script.to_string_lossy()}]
+                        "beforeListeningStarted": [{"command": command.clone()}]
                     }
                 }
             })
@@ -230,5 +612,107 @@ mod tests {
         assert!(args.contains("--resource-dir"));
         assert!(args.contains(&resource_dir.to_string_lossy().into_owned()));
         assert!(args.contains("--app-takeaway"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_without_consent_does_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("hook-ran.txt");
+        let script = write_hook_script(dir.path(), &marker);
+        let command = script.to_string_lossy().into_owned();
+        let settings = takeaway_storage::vault::compute_settings_path(dir.path());
+        std::fs::write(
+            &settings,
+            serde_json::json!({
+                "hooks": {
+                    "version": 0,
+                    "on": {
+                        "beforeListeningStarted": [{"command": command}]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let resource_dir = dir.path().join("sessions/session-1");
+        before_listening_started(dir.path(), &resource_dir).await;
+
+        assert!(
+            !marker.exists(),
+            "a hook without consent must not run until the person allows it"
+        );
+    }
+
+    #[tokio::test]
+    async fn always_allow_persists_by_command_and_trigger() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = "echo allowed";
+        let mut consents = load_consents(dir.path());
+        let allowed = authorize(
+            dir.path(),
+            &mut consents,
+            "afterListeningStopped",
+            command,
+            || async { HookDecision::AlwaysAllow },
+        )
+        .await;
+        assert!(allowed);
+
+        let stored = load_consents(dir.path());
+        assert!(stored.contains(&HookConsent {
+            trigger: "afterListeningStopped".to_owned(),
+            command: command.to_owned(),
+        }));
+        assert!(!stored.contains(&HookConsent {
+            trigger: "beforeListeningStarted".to_owned(),
+            command: command.to_owned(),
+        }));
+
+        let asked = Arc::new(AtomicBool::new(false));
+        let asked_again = asked.clone();
+        let mut reloaded = stored;
+        let allowed = authorize(
+            dir.path(),
+            &mut reloaded,
+            "afterListeningStopped",
+            command,
+            || {
+                let asked = asked_again.clone();
+                async move {
+                    asked.store(true, Ordering::SeqCst);
+                    HookDecision::Deny
+                }
+            },
+        )
+        .await;
+        assert!(allowed, "a remembered hook runs without asking");
+        assert!(!asked.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_changed_command_asks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        remember_consent(dir.path(), "afterListeningStopped", "echo old").unwrap();
+        let mut consents = load_consents(dir.path());
+        let asked = Arc::new(AtomicBool::new(false));
+        let asked_inner = asked.clone();
+        let allowed = authorize(
+            dir.path(),
+            &mut consents,
+            "afterListeningStopped",
+            "echo new",
+            || {
+                let asked = asked_inner.clone();
+                async move {
+                    asked.store(true, Ordering::SeqCst);
+                    HookDecision::Deny
+                }
+            },
+        )
+        .await;
+        assert!(!allowed);
+        assert!(asked.load(Ordering::SeqCst), "a changed command asks again");
     }
 }

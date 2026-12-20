@@ -148,6 +148,7 @@ impl ApplicationView {
         cx: &mut Context<Self>,
     ) -> Self {
         let profile = storage.root.clone();
+        crate::meeting::hooks::install_consent_prompts(cx, &storage.vault());
         if storage.channel.is_some() {
             cx.set_global(lifecycle::ChannelRun);
         }
@@ -2462,8 +2463,10 @@ impl Render for ApplicationView {
                 })
                 .into_any_element()
         };
+        let hook_sheet = crate::meeting::hooks::consent_sheet(window, cx);
         let root = div()
             .size_full()
+            .relative()
             .when(input_blocked, |view| view.track_focus(&self.focus))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if this.closing || this.writers_paused {
@@ -2476,7 +2479,8 @@ impl Render for ApplicationView {
                     cx.stop_propagation();
                 }
             }))
-            .child(body);
+            .child(body)
+            .children(hook_sheet);
         // Untranslated workspace subtrees stay tagged as English; localized views wrap themselves
         // in `LocalizedRoot` / resolved-language scopes.
         crate::i18n::locale_scope("app-locale-root", crate::i18n::SOURCE_LOCALE, root)

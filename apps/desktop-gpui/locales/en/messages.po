@@ -2773,3 +2773,30 @@ msgstr "Your team manages seats and billing."
 
 msgid "Resume your plan in the billing portal."
 msgstr "Resume your plan in the billing portal."
+
+msgid "Run this hook?"
+msgstr "Run this hook?"
+
+msgid "A hook you added wants to run {trigger}."
+msgstr "A hook you added wants to run {trigger}."
+
+msgid "Don't allow"
+msgstr "Don't allow"
+
+msgid "Allow once"
+msgstr "Allow once"
+
+msgid "Always allow"
+msgstr "Always allow"
+
+msgid "after this meeting ends"
+msgstr "after this meeting ends"
+
+msgid "before this meeting starts"
+msgstr "before this meeting starts"
+
+msgid "when a note is written"
+msgstr "when a note is written"
+
+msgid "when this happens"
+msgstr "when this happens"
