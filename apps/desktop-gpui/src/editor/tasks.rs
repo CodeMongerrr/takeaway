@@ -111,12 +111,32 @@ fn task_node_mut<'a>(node: &'a mut Value, id: &str) -> Option<&'a mut Value> {
         .find_map(|child| task_node_mut(child, id))
 }
 
-fn edit_task_node(doc: &mut Value, id: &str, edit: &InboxEdit) -> bool {
+/// Whether a paragraph holds only unmarked text, so replacing it with plain text loses nothing.
+fn plain_paragraph(paragraph: &Value) -> bool {
+    paragraph["content"].as_array().is_none_or(|inline| {
+        inline.iter().all(|node| {
+            node["type"] == "text" && node["marks"].as_array().is_none_or(Vec::is_empty)
+        })
+    })
+}
+
+fn edit_task_node(doc: &mut Value, id: &str, edit: &InboxEdit) -> Result<()> {
     let Some(node) = task_node_mut(doc, id) else {
-        return false;
+        return Err(ServiceError::Conflict);
     };
     match edit {
         InboxEdit::Text(text) => {
+            let rich = node["content"].as_array().is_some_and(|content| {
+                content
+                    .iter()
+                    .find(|child| child["type"] == "paragraph")
+                    .is_some_and(|paragraph| !plain_paragraph(paragraph))
+            });
+            if rich {
+                return Err(ServiceError::Unsupported(
+                    "The task has rich content; edit it in the note.".into(),
+                ));
+            }
             if !node["content"].is_array() {
                 node["content"] = json!([]);
             }
@@ -144,7 +164,7 @@ fn edit_task_node(doc: &mut Value, id: &str, edit: &InboxEdit) -> bool {
         }
         InboxEdit::Assignee(_) => {}
     }
-    true
+    Ok(())
 }
 
 fn update_action_item_sql(edit: &InboxEdit) -> (&'static str, Vec<Value>) {
@@ -396,9 +416,7 @@ pub async fn apply_inbox_edit(
         let snapshot: DocumentSnapshot = serde_json::from_value(row).map_err(failure)?;
         let mut doc: Value =
             serde_json::from_str(snapshot.body.as_ref()).map_err(|_| ServiceError::Conflict)?;
-        if !edit_task_node(&mut doc, &item_id, &edit) {
-            return Err(ServiceError::Conflict);
-        }
+        edit_task_node(&mut doc, &item_id, &edit)?;
         let task = extract(&doc)
             .into_iter()
             .find(|task| task.id == item_id)
@@ -675,11 +693,12 @@ mod tests {
         .unwrap()
         .unwrap();
         let mut edited: Value = serde_json::from_str(&snapshot.body).unwrap();
-        assert!(edit_task_node(
+        edit_task_node(
             &mut edited,
             "task-1",
-            &InboxEdit::Text("Edited text".into())
-        ));
+            &InboxEdit::Text("Edited text".into()),
+        )
+        .unwrap();
         let task = extract(&edited).pop().unwrap();
         let edited = serde_json::to_string(&edited).unwrap();
 
@@ -748,6 +767,103 @@ mod tests {
         .unwrap();
         assert_eq!(rows.0[0]["body"], body);
         assert_eq!(rows.1[0]["text"], "Original text");
+        block_on(runtime.shutdown()).unwrap();
+    }
+
+    fn runtime(directory: &tempfile::TempDir) -> RuntimeHandle {
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("tasks.db"),
+        })
+        .unwrap();
+        block_on(ready.receive()).unwrap();
+        runtime
+    }
+
+    fn run(runtime: &RuntimeHandle, sql: &str, params: Vec<Value>) -> Vec<Value> {
+        let sql = sql.to_owned();
+        block_on(
+            runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(sql, params)
+                        .await
+                        .map_err(failure)
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap()
+    }
+
+    /// A meeting whose memo holds one task with the given first paragraph, mirrored into
+    /// `action_items`. Returns the meeting and task ids.
+    fn memo_with_task(runtime: &RuntimeHandle, paragraph: Value) -> (String, String) {
+        let session = format!("session-{}", uuid::Uuid::new_v4());
+        let id = format!("task-{}", uuid::Uuid::new_v4());
+        let body = json!({"type": "doc", "content": [{"type": "taskList", "content": [{
+            "type": "taskItem",
+            "attrs": {"taskId": id, "status": "todo"},
+            "content": [{"type": "paragraph", "content": paragraph}],
+        }]}]});
+        let task = extract(&body).pop().unwrap();
+        run(
+            runtime,
+            "INSERT INTO sessions (id, title, locked) VALUES (?, 'Fixture', 0)",
+            vec![json!(session)],
+        );
+        run(
+            runtime,
+            "INSERT INTO session_documents (id, session_id, kind, body) VALUES (?, ?, 'note', ?)",
+            vec![
+                json!(format!("doc-{session}")),
+                json!(session),
+                json!(body.to_string()),
+            ],
+        );
+        run(
+            runtime,
+            "INSERT INTO action_items (id, source_type, source_id, text, body_json) VALUES (?, 'session_raw_note', ?, ?, ?)",
+            vec![
+                json!(id),
+                json!(session),
+                json!(task.text),
+                json!(task.body),
+            ],
+        );
+        (session, id)
+    }
+
+    #[test]
+    fn an_inbox_text_edit_never_flattens_a_mention_in_the_note() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = runtime(&directory);
+        let rich = json!([
+            {"type": "text", "text": "Send deck to "},
+            {"type": "mention", "attrs": {"id": "h-1", "label": "Ada"}},
+        ]);
+        let (session, task) = memo_with_task(&runtime, rich);
+        let before = run(
+            &runtime,
+            "SELECT body FROM session_documents WHERE session_id = ?",
+            vec![json!(session)],
+        );
+        let result = block_on(apply_inbox_edit(
+            &runtime,
+            task.clone(),
+            InboxEdit::Text("Send deck to Ada".into()),
+        ));
+        assert!(
+            matches!(result, Err(ServiceError::Unsupported(_))),
+            "{result:?}"
+        );
+        let after = run(
+            &runtime,
+            "SELECT body FROM session_documents WHERE session_id = ?",
+            vec![json!(session)],
+        );
+        assert_eq!(before, after);
+        assert!(after[0]["body"].as_str().unwrap().contains("\"mention\""));
         block_on(runtime.shutdown()).unwrap();
     }
 }
