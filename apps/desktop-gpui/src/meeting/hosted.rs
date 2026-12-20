@@ -4,6 +4,62 @@
 
 use desktop_runtime::ServiceError;
 
+/// Where a hosted run gets a fresh access token: the selected provider's connection, asked again.
+/// Tokens live minutes; a long run's segments and checks ask this rather than reuse the first.
+pub(crate) fn fresh_tokens(
+    services: super::config::ProviderServices,
+) -> takeaway_listener2_core::TokenSource {
+    std::sync::Arc::new(move |refused: Option<String>| {
+        let services = services.clone();
+        refuse(refused);
+        Box::pin(async move {
+            let request = match super::config::preferences(&services.runtime).await {
+                Ok(preferences) => crate::dictation::transcribe::Request { preferences },
+                Err(_) => return speech_client::Renewal::Unavailable,
+            };
+            renewal(
+                crate::dictation::transcribe::target(&services, &request)
+                    .await
+                    // Never a key the person chose for another provider: that one goes only there.
+                    .map(|target| takeaway_token(&target.provider, target.api_key)),
+            )
+        })
+    })
+}
+
+/// What a token source answers. Signed out only on the account's typed answer (it refused the
+/// session, or there is none); anything else, whatever its words (offline, a server fault, a held
+/// lock, a refusal the account can't confirm, a switch of provider), is no token for now.
+pub(crate) fn renewal(token: desktop_runtime::Result<Option<String>>) -> speech_client::Renewal {
+    use speech_client::Renewal;
+    match token {
+        Ok(Some(token)) => Renewal::Token(token),
+        Ok(None) => Renewal::Unavailable,
+        Err(ServiceError::SignedOut(_)) => Renewal::SignedOut,
+        Err(_) => Renewal::Unavailable,
+    }
+}
+
+/// The access token the hosted server just refused. The app's cloud resolver takes it on its next
+/// ask and has the account renew the session for it, instead of handing back a cached token that
+/// is still in date (a key-list stall or clock skew on the server).
+// shortcut: one cell for the process, since the token sources reach the account only through the
+// cloud resolver; carry it through CloudResolver if more than one account is ever signed in.
+static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn refuse(token: Option<String>) {
+    if let Some(token) = token
+        && let Ok(mut refused) = REFUSED.lock()
+    {
+        *refused = Some(token);
+    }
+}
+
+/// The token to renew past, once.
+pub(crate) fn take_refused() -> Option<String> {
+    REFUSED.lock().ok().and_then(|mut refused| refused.take())
+}
+
 /// A transcription failure, typed by the hosted contract's kind, so what happens next never
 /// depends on the words a person reads.
 pub(crate) fn transcription_failure(error: takeaway_listener2_core::Error) -> ServiceError {
@@ -19,7 +75,9 @@ pub(crate) fn transcription_failure(error: takeaway_listener2_core::Error) -> Se
         Wire::ProviderDown => Kind::ProviderDown,
         Wire::RateLimited => Kind::RateLimited,
         Wire::NoRoute => Kind::NoRoute,
-        Wire::BadRequest | Wire::Other => Kind::Other,
+        Wire::BadRequest => Kind::BadRequest,
+        Wire::RerunLimit => Kind::RerunLimit,
+        Wire::Other => Kind::Other,
     };
     ServiceError::Transcription {
         kind,
@@ -58,6 +116,36 @@ mod tests {
     }
 
     #[test]
+    fn only_a_refused_session_is_a_sign_out_to_the_hosted_run() {
+        use desktop_runtime::ServiceError;
+        use speech_client::Renewal;
+        let failed = |words: &str| Err(ServiceError::Failed(words.into()));
+        assert_eq!(renewal(Ok(Some("t".into()))), Renewal::Token("t".into()));
+        // The account refused the session, or there is none.
+        assert_eq!(
+            renewal(Err(ServiceError::SignedOut(
+                "Sign in again to continue.".into()
+            ))),
+            Renewal::SignedOut
+        );
+        // Words alone never sign anyone out (review 12-20).
+        for transient in [
+            "Sign in again to continue.",
+            "Sign in to continue",
+            "Takeaway couldn't reach sign-in. Check your connection.",
+            crate::product::account::UNAVAILABLE,
+            "Sign-in answered 503.",
+        ] {
+            assert_eq!(
+                renewal(failed(transient)),
+                Renewal::Unavailable,
+                "{transient}"
+            );
+        }
+        assert_eq!(renewal(Ok(None)), Renewal::Unavailable);
+    }
+
+    #[test]
     fn a_refused_piece_keeps_its_kind_and_its_words() {
         let refused =
             takeaway_listener2_core::Error::from(takeaway_listener2_core::BatchFailure::Rejected {
@@ -68,5 +156,27 @@ mod tests {
         let error = transcription_failure(refused);
         assert_eq!(error.transcription_kind(), Some(Kind::OutOfHours));
         assert_eq!(error.to_string(), "No hours left.");
+    }
+
+    #[test]
+    fn a_provider_outage_reaches_the_app_as_busy_never_a_failed_try() {
+        for wire in [
+            speech_client::TranscriptionErrorKind::ProviderDown,
+            speech_client::TranscriptionErrorKind::RateLimited,
+        ] {
+            let down = takeaway_listener2_core::Error::from(
+                takeaway_listener2_core::BatchFailure::Rejected {
+                    provider: "takeaway".into(),
+                    message: "busy, try again shortly".into(),
+                    kind: wire,
+                },
+            );
+            let kind = transcription_failure(down).transcription_kind();
+            // The two kinds application::retry waits out by time (BUSY_FOR), not by tries.
+            assert!(
+                matches!(kind, Some(Kind::ProviderDown | Kind::RateLimited)),
+                "{wire:?} became {kind:?}"
+            );
+        }
     }
 }

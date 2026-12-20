@@ -111,34 +111,15 @@ impl Phase {
         if plain.contains(&raw.as_str()) || raw.starts_with("Sign in") {
             return Self::Failed(raw);
         }
-        let lower = raw.to_lowercase();
-        let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+        // Typed where the reply failed (meeting::model::ModelFailure): its sentence as it is.
+        if let Some(failure) = crate::meeting::model::ModelFailure::of(&raw) {
+            return Self::Failed(failure.sentence().into());
+        }
         Self::Failed(
-            if has(&[
-                "context length",
-                "context window",
-                "maximum context",
-                "too long",
-                "tokens",
-                "input limit",
-            ]) {
-                "This conversation is too long for the model. Start a new chat."
-            } else if has(&[
-                "api key",
-                "unauthorized",
-                "401",
-                "403",
-                "forbidden",
-                "authenticat",
-            ]) {
-                KEY_ERROR
-            } else if has(&["rate limit", "429", "overloaded", "529"]) {
-                "The model is busy right now. Try again in a moment."
-            } else if has(&["timed out", "timeout", "connect", "network", "dns"]) {
-                "Couldn't reach the model. Check your connection and try again."
-            } else if has(&["starting", "work queue"]) {
+            if raw == ServiceError::Busy.to_string() || raw == "still starting" {
                 "Takeaway is still starting. Try again in a moment."
             } else {
+                // Anything untyped, from a provider or elsewhere: a sentence, never its words.
                 "Something went wrong with that reply. Try again."
             }
             .into(),
@@ -1532,11 +1513,68 @@ mod tests {
             Phase::Failed(text) => text,
             phase => panic!("{phase:?}"),
         };
+        use crate::meeting::model::ModelFailure;
+        // Each typed failure shows its own sentence, the ones people already know.
+        for (failure, sentence) in [
+            (
+                ModelFailure::TooLong,
+                "This conversation is too long for the model. Start a new chat.",
+            ),
+            (ModelFailure::KeyRefused, KEY_ERROR),
+            (
+                ModelFailure::Busy,
+                "The model is busy right now. Try again in a moment.",
+            ),
+            (
+                ModelFailure::Unreachable,
+                "Couldn't reach the model. Check your connection and try again.",
+            ),
+        ] {
+            assert_eq!(shown(&failure.error().to_string()), sentence);
+        }
+        // Errors from elsewhere in the app keep the sentence they always showed (review 12-20):
+        // chat's own context check, a missing own key (with its AI settings button), hosted
+        // offline, and a local model that timed out.
+        for (raw, sentence) in [
+            (
+                "Meeting context exceeds the provider input limit.",
+                "This conversation is too long for the model. Start a new chat.",
+            ),
+            (
+                "Save this provider's API key in secure settings.",
+                KEY_ERROR,
+            ),
+            (
+                "Takeaway couldn't reach its server. Check your connection.",
+                "Couldn't reach the model. Check your connection and try again.",
+            ),
+            (
+                "Foundation Model generation timed out.",
+                "Couldn't reach the model. Check your connection and try again.",
+            ),
+            ("Provider returned HTTP 401.", KEY_ERROR),
+            (
+                "Provider returned HTTP 429.",
+                "The model is busy right now. Try again in a moment.",
+            ),
+        ] {
+            assert_eq!(shown(raw), sentence, "{raw}");
+        }
         assert_eq!(
-            shown("Request failed: the prompt (5120 tokens) exceeds the context length of 4096"),
-            "This conversation is too long for the model. Start a new chat."
+            shown(&ServiceError::Busy.to_string()),
+            "Takeaway is still starting. Try again in a moment."
         );
-        assert_eq!(shown("HTTP 401 Unauthorized"), KEY_ERROR);
+        // Untyped text is never read for words (O29): a "401" or "tokens" inside some other error
+        // isn't a key problem or a long chat.
+        let generic = "Something went wrong with that reply. Try again.";
+        for untyped in [
+            "HTTP 401 Unauthorized",
+            "Couldn't load 401 tokens of history",
+            "Request failed: the prompt (5120 tokens) exceeds the context length of 4096",
+            "The calendar connection was reset",
+        ] {
+            assert_eq!(shown(untyped), generic, "{untyped}");
+        }
         assert_eq!(shown("Sign in to continue."), "Sign in to continue.");
         assert_eq!(
             shown(crate::product::account::PLAN_LIMIT),

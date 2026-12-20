@@ -186,6 +186,7 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        r2Buckets: ["REPORTS"],
         bindings: {
           PLATFORM_ISSUER: "http://localhost:8790",
           PLATFORM_JWKS: JSON.stringify({

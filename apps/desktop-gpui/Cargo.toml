@@ -224,6 +224,7 @@ takeaway-notification-linux = { path = "../../crates/notification-linux", packag
 
 [target.'cfg(target_os = "macos")'.dependencies]
 takeaway-listener2-core = { workspace = true, features = ["coreml"] }
+security-framework = "3.7"
 block2 = { workspace = true }
 objc2 = { workspace = true }
 objc2-av-foundation = { workspace = true }

@@ -5,6 +5,7 @@
 // Logs carry failures only: never audio, transcripts, custom words or anything a person said.
 import { WorkerEntrypoint } from "cloudflare:workers";
 
+import { alertOnErrors } from "./errors";
 import { llmRoute } from "./llm";
 import { platform, signIn, tooMany, unboundedBody } from "./metering";
 import {
@@ -19,6 +20,12 @@ import {
   type Refused,
 } from "./platform";
 import { recordRoute, viewPiece } from "./recordings";
+import {
+  dropReports,
+  fileReport,
+  MAX_REPORT_BYTES,
+  sweepReports,
+} from "./reports";
 import { sonioxCallback, sweepSoniox } from "./soniox";
 import { user } from "./user-state";
 
@@ -242,7 +249,10 @@ const ROUTES: Record<string, Route> = {
     scope: "takeaway:read",
     check: "none",
     run: async (c) => {
-      const allowance = await user(c.env, c.claims.sub).allowanceFor(c.claims, true);
+      const allowance = await user(c.env, c.claims.sub).allowanceFor(
+        c.claims,
+        true,
+      );
       return allowance ? Response.json(allowance) : signIn();
     },
   },
@@ -255,7 +265,8 @@ const ROUTES: Record<string, Route> = {
   "GET /referrals": {
     scope: "takeaway:read",
     check: "read",
-    run: async (c) => Response.json(await platform(c.env).referral(c.claims.sub)),
+    run: async (c) =>
+      Response.json(await platform(c.env).referral(c.claims.sub)),
   },
   // The AI assistants the person connected, and cutting one off (Platform v0.27, section 20).
   "GET /assistants": {
@@ -270,10 +281,25 @@ const ROUTES: Record<string, Route> = {
       const refused = unboundedBody(c.req, MAX_DISCONNECT_BODY_BYTES);
       if (refused) return refused;
       const { clientId } =
-        ((await c.req.json().catch(() => null)) as { clientId?: unknown } | null) ?? {};
+        ((await c.req.json().catch(() => null)) as {
+          clientId?: unknown;
+        } | null) ?? {};
       if (typeof clientId !== "string" || !clientId || clientId.length > 200)
         return new Response("expected { clientId }", { status: 400 });
-      return assistantsAnswer(() => platform(c.env).disconnectAssistant(c.token, clientId));
+      return assistantsAnswer(() =>
+        platform(c.env).disconnectAssistant(c.token, clientId),
+      );
+    },
+  },
+  // Report a problem: the person's words and, if they ticked it, the app's scrubbed logs.
+  "POST /report": {
+    scope: "takeaway:write",
+    check: "kv",
+    limiter: (env) => env.REPORT_LIMITER,
+    run: async (c) => {
+      const refused = unboundedBody(c.req, MAX_REPORT_BYTES);
+      if (refused) return refused;
+      return fileReport(c.req, c.env, c.ctx, c.claims.sub);
     },
   },
   "POST /invites": {
@@ -284,10 +310,16 @@ const ROUTES: Record<string, Route> = {
       if (refused) return refused;
       const emails = inviteEmails(await c.req.json().catch(() => null));
       if (!emails)
-        return new Response(`expected { emails: [...] }, at most ${MAX_INVITES}`, { status: 400 });
+        return new Response(
+          `expected { emails: [...] }, at most ${MAX_INVITES}`,
+          { status: 400 },
+        );
       // The email says who it's from; the platform has no names, so it gets the account's.
-      const name = (await platform(c.env).user(c.claims.sub))?.name ?? undefined;
-      return Response.json(await platform(c.env).invite(c.claims.sub, emails, name || undefined));
+      const name =
+        (await platform(c.env).user(c.claims.sub))?.name ?? undefined;
+      return Response.json(
+        await platform(c.env).invite(c.claims.sub, emails, name || undefined),
+      );
     },
   },
   "POST /signout-everywhere": {
@@ -305,13 +337,18 @@ const ROUTES: Record<string, Route> = {
       // {"device": "<64 hex>"} at most, or no body at all from older apps.
       const refused = c.req.body && unboundedBody(c.req, MAX_TRIAL_BODY_BYTES);
       if (refused) return refused;
-      const body = (await c.req.json().catch(() => ({}))) as { device?: unknown } | null;
+      const body = (await c.req.json().catch(() => ({}))) as {
+        device?: unknown;
+      } | null;
       // Already a hash; anything else is dropped, as Platform would.
       const device =
         typeof body?.device === "string" && /^[0-9a-f]{64}$/.test(body.device)
           ? body.device
           : undefined;
-      const allowance = await user(c.env, c.claims.sub).startTrial(c.claims, device);
+      const allowance = await user(c.env, c.claims.sub).startTrial(
+        c.claims,
+        device,
+      );
       return allowance ? Response.json(allowance) : signIn();
     },
   },
@@ -319,7 +356,12 @@ const ROUTES: Record<string, Route> = {
   "DELETE /account": {
     scope: "takeaway:write",
     check: "live",
-    run: async (c) => Response.json(await platform(c.env).deleteAccount(c.token)),
+    run: async (c) => {
+      const deleted = await platform(c.env).deleteAccount(c.token);
+      // A deleted account takes its reports with it.
+      c.ctx.waitUntil(dropReports(c.env, c.claims.sub));
+      return Response.json(deleted);
+    },
   },
   // Hosted summaries and chat. The apps send a Messages API body; Platform's generate answers it.
   "POST /llm/messages": {
@@ -331,10 +373,17 @@ const ROUTES: Record<string, Route> = {
 };
 
 /** The route for a request, or undefined. Own keys only, so no prototype name ever matches. */
-export function routeFor(method: string, path: string): { key: string; route?: Route; jobId?: string } {
+export function routeFor(
+  method: string,
+  path: string,
+): { key: string; route?: Route; jobId?: string } {
   const jobId = path.match(/^\/stt\/jobs\/(chunk_[\w.:-]{1,120})$/)?.[1];
   const key = `${method} ${jobId ? "/stt/jobs/:id" : path}`;
-  return { key, route: Object.hasOwn(ROUTES, key) ? ROUTES[key] : undefined, jobId };
+  return {
+    key,
+    route: Object.hasOwn(ROUTES, key) ? ROUTES[key] : undefined,
+    jobId,
+  };
 }
 
 /** Runs a route behind its sign-out check. */
@@ -353,11 +402,15 @@ export async function runChecked(route: Route, c: Call): Promise<Response> {
     return done.res;
   }
   if (route.check !== "none" && (await revoked())) return signIn();
-  if (route.check === "live" && !(await platform(c.env).checkSession(c.claims)).ok) return signIn();
+  if (
+    route.check === "live" &&
+    !(await platform(c.env).checkSession(c.claims)).ok
+  )
+    return signIn();
   return route.run(c);
 }
 
-export default {
+export default alertOnErrors({
   async fetch(req, env, ctx): Promise<Response> {
     const path = new URL(req.url).pathname;
     // Soniox's callback carries its own secret, not a person's token.
@@ -387,14 +440,15 @@ export default {
       });
     }
     const limiter = route.limiter?.(env);
-    if (limiter && !(await limiter.limit({ key: claims.sub })).success) return tooMany();
+    if (limiter && !(await limiter.limit({ key: claims.sub })).success)
+      return tooMany();
     return runChecked(route, { req, env, ctx, claims, token, jobId });
   },
 
   async scheduled(_controller, env) {
-    await sweepSoniox(env);
+    await Promise.all([sweepSoniox(env), sweepReports(env)]);
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env>);
 
 // What tests and wrangler reach through the main module.
 export { UserState } from "./user-state";

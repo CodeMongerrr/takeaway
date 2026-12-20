@@ -291,10 +291,6 @@ pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
     for path in segments.paths() {
         let mut segment_params = params.clone();
         segment_params.file_path = path.to_string_lossy().into_owned();
-        // A long recording outlives one token: each hosted segment goes with a fresh one.
-        if let Some(token) = hosted::fresh_token::<A>().await {
-            segment_params.api_key = token;
-        }
         let name = match &kept {
             Some(_) => hosted::name::<A>(&params.session_id, &segment_params.file_path).await,
             None => None,
@@ -304,6 +300,11 @@ pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
         {
             responses.push(response);
             continue;
+        }
+        // A long recording outlives one token: each segment sent goes with a fresh one. A kept
+        // segment, sent nowhere, needs none.
+        if let Some(token) = hosted::fresh_token::<A>().await {
+            segment_params.api_key = token;
         }
 
         let output = run_direct_batch_with_timeout::<A>(
@@ -448,8 +449,7 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
         let mut client = speech_client::BatchClient::<A>::builder()
             .api_base(params.base_url.clone())
             .api_key(params.api_key.clone())
-            .params(listen_params)
-            .extra_header("x-device-fingerprint", takeaway_host::fingerprint());
+            .params(listen_params);
         if let Some(name) = hosted::name::<A>(&params.session_id, &params.file_path).await {
             client = client.extra_header(hosted::NAME_HEADER, name);
             if hosted::retranscribing() {

@@ -53,6 +53,8 @@ export const CHUNK_KEY = /^chunk_[\w.:-]{1,63}_[0-9a-f]{32}$/;
  */
 export type TranscriptionErrorKind =
   | "bad_request"
+  /** 410: a free re-run Platform won't cover; only the person's Retranscribe runs it, billed. */
+  | "rerun_limit"
   | "signed_out"
   | "out_of_hours"
   | "paused"
@@ -377,7 +379,7 @@ export async function viewPiece(
  */
 const notFreeAgain = () =>
   transcriptionError(
-    "bad_request",
+    "rerun_limit",
     410,
     "This recording can't be transcribed again for free. Retranscribe runs it again.",
   );

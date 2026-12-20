@@ -192,7 +192,7 @@ fn write_test_wav(path: &Path) {
     writer.finalize().unwrap();
 }
 
-fn write_test_wav_samples(path: &Path, samples: usize) {
+pub(super) fn write_test_wav_samples(path: &Path, samples: usize) {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: TARGET_SAMPLE_RATE,
@@ -1733,6 +1733,8 @@ async fn each_hosted_segment_goes_with_a_fresh_token() {
         move |headers: axum::http::HeaderMap, _body: axum::body::Bytes| {
             let seen = seen.clone();
             async move {
+                // No device identifier goes to the hosted API: nothing reads one (O27).
+                assert!(!headers.contains_key("x-device-fingerprint"));
                 seen.lock().unwrap().push(
                     headers
                         .get("authorization")
@@ -1751,9 +1753,9 @@ async fn each_hosted_segment_goes_with_a_fresh_token() {
     let audio = dir.path().join("audio.wav");
     rising_tone(&audio);
     let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let source: super::super::TokenSource = Arc::new(move || {
+    let source: super::super::TokenSource = Arc::new(move |_| {
         let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async move { Some(format!("fresh-{n}")) })
+        Box::pin(async move { speech_client::Renewal::Token(format!("fresh-{n}")) })
     });
     super::super::FRESH_TOKEN
         .scope(
@@ -1780,6 +1782,41 @@ async fn each_hosted_segment_goes_with_a_fresh_token() {
     );
     let distinct: std::collections::HashSet<_> = tokens.iter().collect();
     assert_eq!(distinct.len(), 3, "{tokens:?}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn kept_segments_ask_for_no_token() {
+    let state = KeepingProxy::default();
+    state.fail.lock().unwrap().push(1);
+    let (base, server) = serve_keeping_proxy(state.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    rising_tone(&audio);
+    let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = issued.clone();
+    let source: super::super::TokenSource = Arc::new(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { speech_client::Renewal::Token("fresh".to_owned()) })
+    });
+    let run = || {
+        super::super::FRESH_TOKEN.scope(
+            source.clone(),
+            super::direct::run_segmented_batch::<speech_client::TakeawayAdapter>(
+                "takeaway",
+                hosted_params(base.clone(), &audio),
+                speech_interface::ListenParams::default(),
+                Duration::from_secs(1),
+                Duration::from_secs(30),
+            ),
+        )
+    };
+    // Segment 2 fails: two segments asked for a token.
+    assert!(run().await.is_err());
+    assert_eq!(issued.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // The retry keeps segment 1, so only segments 2 and 3 ask.
+    run().await.unwrap();
+    assert_eq!(issued.load(std::sync::atomic::Ordering::SeqCst), 4);
     server.abort();
 }
 

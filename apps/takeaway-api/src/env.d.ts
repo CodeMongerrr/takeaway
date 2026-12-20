@@ -28,6 +28,9 @@ declare namespace Cloudflare {
     STT_LIMITER?: RateLimit;
     LLM_LIMITER?: RateLimit;
     POLL_LIMITER?: RateLimit;
+    REPORT_LIMITER?: RateLimit;
+    /** Report a problem, kept 30 days. A copy without it answers /report with 404. */
+    REPORTS?: R2Bucket;
     /** "1": every AI request asks for zero data retention, as Platform does (owner 12-17). */
     ZERO_RETENTION?: string;
   }

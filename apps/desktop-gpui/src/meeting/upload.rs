@@ -45,6 +45,30 @@ const NO_PROVIDER: &str = "Transcription isn't set up yet. Choose a service in S
 /// Ends the line shown when a provider refused its key; such errors offer transcription settings.
 const KEY_REJECTED: &str = "didn't accept your API key.";
 const MISSING_RECORDING: &str = "Recording not found. It may have been deleted.";
+
+/// What Retranscribe sends.
+#[derive(Debug, PartialEq, Eq)]
+enum Source {
+    /// The whole recording, as a new, billed transcript.
+    Audio,
+    /// Only its chunks are left: sent as recovery sends them; billed when the person asked past
+    /// the free re-run limit, otherwise a retry that reuses what came back.
+    Chunks {
+        billed: bool,
+    },
+    Missing,
+}
+
+/// `paid`: the note gave up on the free re-run limit, so it has left the waiting notes but its
+/// chunks are still there (an interrupted capture, which is what reaches the limit).
+fn source(audio: bool, paid: bool, waiting: bool) -> Source {
+    match (audio, paid, waiting) {
+        (true, _, _) => Source::Audio,
+        (false, true, _) => Source::Chunks { billed: true },
+        (false, false, true) => Source::Chunks { billed: false },
+        (false, false, false) => Source::Missing,
+    }
+}
 const SYNTHETIC_TEXT_WORD_SECONDS: f64 = 0.4;
 /// The mixed-capture channel profile, the channel of imported subtitle cues.
 const MIXED_CAPTURE: f64 = 2.;
@@ -183,23 +207,7 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     progress,
                 });
                 // Each hosted segment asks for its own token, as the first one only lives minutes.
-                let fresh: takeaway_listener2_core::TokenSource = {
-                    let services = services.clone();
-                    Arc::new(move || {
-                        let services = services.clone();
-                        Box::pin(async move {
-                            let request = crate::dictation::transcribe::Request {
-                                preferences: config::preferences(&services.runtime).await.ok()?,
-                            };
-                            crate::dictation::transcribe::target(&services, &request)
-                                .await
-                                .ok()
-                                .and_then(|target| {
-                                    super::hosted::takeaway_token(&target.provider, target.api_key)
-                                })
-                        })
-                    })
-                };
+                let fresh = super::hosted::fresh_tokens(services.clone());
                 let run =
                     takeaway_listener2_core::FRESH_TOKEN.scope(fresh, run_batch(batch, params));
                 let output = tokio::select! {
@@ -1447,13 +1455,21 @@ impl Uploads {
         session: SessionId,
         cx: &mut Context<Self>,
     ) {
-        if crate::application::retry::retry_if_gave_up(&session, cx) {
+        // Past the free re-run limit: a real, billed Retranscribe. Any other note that gave up
+        // gets a plain retry, which reuses what came back and bills nothing new.
+        // A note whose paid run already started (and failed, or still runs: `start` refuses a
+        // second while one runs) is asked for again as a paid run, never a free retry.
+        let paid = crate::application::retry::take_paid_only(&session, cx)
+            || crate::application::retry::paid_run(&session, cx);
+        if !paid && crate::application::retry::retry_if_gave_up(&session, cx) {
             return;
         }
         let Some(services) = cx.try_global::<MeetingServices>() else {
+            crate::application::retry::end_paid_run(&session, cx);
             return;
         };
         let Ok(audio) = services.capture.audio_path(session.clone()) else {
+            crate::application::retry::end_paid_run(&session, cx);
             return;
         };
         let vault = services.vault.clone();
@@ -1462,8 +1478,8 @@ impl Uploads {
             let audio = audio.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |this, cx| {
                 // Only the recording's chunks are left: transcribe those, as recovery does.
-                if audio.is_none()
-                    && crate::application::retry::Waiting::of(&session, cx).is_some()
+                let waiting = crate::application::retry::Waiting::of(&session, cx).is_some();
+                if let Source::Chunks { billed } = source(audio.is_some(), paid, waiting)
                     && let Some(providers) =
                         cx.try_global::<super::config::ProviderServices>().cloned()
                 {
@@ -1476,14 +1492,19 @@ impl Uploads {
                         cx,
                         move |host, session, _, _| {
                             Box::pin(async move {
-                                let recovered = super::recovery::recover_session(
-                                    &host.runtime,
-                                    vault,
-                                    host.activities.clone(),
-                                    resolver,
-                                    session,
-                                )
-                                .await?;
+                                // A billed run says so, as the full-audio path does.
+                                let recovered = takeaway_listener2_core::RETRANSCRIBE
+                                    .scope(
+                                        billed,
+                                        super::recovery::recover_session(
+                                            &host.runtime,
+                                            vault,
+                                            host.activities.clone(),
+                                            resolver,
+                                            session,
+                                        ),
+                                    )
+                                    .await?;
                                 recovered.map_or(Ok(()), |capture| capture.result)
                             })
                         },
@@ -1491,6 +1512,7 @@ impl Uploads {
                     return;
                 }
                 let Some(audio) = audio else {
+                    crate::application::retry::end_paid_run(&session, cx);
                     toasts::show(
                         toasts::Toast::error(MISSING_RECORDING)
                             .id(format!("transcript-regenerate-audio-missing-{}", session.0)),
@@ -1646,6 +1668,8 @@ impl Uploads {
             }
             Err(ServiceError::Cancelled) => {
                 self.jobs.remove(session);
+                // A stopped paid run won't finish: hand the note back to the retry loop.
+                crate::application::retry::end_paid_run(session, cx);
             }
             Err(error) => {
                 let message = message(&error);
@@ -1978,6 +2002,18 @@ pub fn needs_settings(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retranscribe_past_the_rerun_limit_sends_the_chunks_billed() {
+        use super::{Source, source};
+        // Review 12-20: an interrupted capture has only chunks, and once it gives up it leaves
+        // the waiting notes. Past the limit it must still go, billed, not "Recording not found".
+        assert_eq!(source(false, true, false), Source::Chunks { billed: true });
+        // A waiting note's chunks are a retry that reuses what came back.
+        assert_eq!(source(false, false, true), Source::Chunks { billed: false });
+        assert_eq!(source(true, true, false), Source::Audio);
+        assert_eq!(source(false, false, false), Source::Missing);
+    }
+
     #[test]
     fn a_refused_key_names_the_provider_without_codes() {
         let shown = super::message(&super::failure("Deepgram rejected the API key (401)."));
@@ -2767,6 +2803,40 @@ mod tests {
                 && is_audio(Path::new("voice-note.opus"))
                 && !is_audio(Path::new("notes.txt"))
         );
+    }
+
+    #[gpui::test]
+    fn a_stopped_paid_run_goes_back_and_a_failed_one_shows_its_own_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::retry::{PaidRuns, paid_run};
+        let (stopped, failed) = (SessionId("stopped".into()), SessionId("failed".into()));
+        let run = |id| Run {
+            id,
+            cancellation: CancellationToken::new(),
+            retranscribe: true,
+        };
+        cx.update(|cx| cx.set_global(PaidRuns([stopped.clone(), failed.clone()].into())));
+        let uploads = cx.new(|_| {
+            let mut uploads = Uploads::default();
+            uploads.runs.insert(stopped.clone(), run(1));
+            uploads.runs.insert(failed.clone(), run(2));
+            uploads
+        });
+        uploads.update(cx, |uploads, cx| {
+            uploads.finish(&stopped, 1, Err(ServiceError::Cancelled), cx);
+            uploads.finish(&failed, 2, Err(failure("No hours left.")), cx);
+        });
+        cx.update(|cx| {
+            // Stopped: back to the retry loop, not a blank note.
+            assert!(!paid_run(&stopped, cx));
+            // Failed: its own error shows, and the next press is a paid run again.
+            assert!(paid_run(&failed, cx));
+        });
+        uploads.read_with(cx, |uploads, _| {
+            assert_eq!(uploads.job(&stopped), None);
+            assert!(matches!(uploads.job(&failed), Some(Job::Failed(_))));
+        });
     }
 
     #[gpui::test]

@@ -82,7 +82,25 @@ async fn do_transcribe_file(
     // A piece goes as a background job, so a sleep or a dropped connection loses nothing. Only a
     // server from before jobs (404) goes the old way; a 400 is the server's answer, and sending the
     // piece again elsewhere would only upload it twice.
-    let submitted = send_file(client, jobs.clone(), api_key, &file_path).await?;
+    let mut api_key = api_key.to_owned();
+    let mut submitted = send_file(client, jobs.clone(), &api_key, &file_path).await?;
+    // The token ran out before the piece went in (a retry after busy, a long wait): once more
+    // with a renewed one. Signed out only when the account says so; a renewed token refused too
+    // (the server's key list not caught up yet) is busy, waited out and tried later.
+    if submitted.status().as_u16() == 401 {
+        match renewed(&api_key).await {
+            Next::Retry(fresh) => {
+                api_key = fresh;
+                submitted = send_file(client, jobs.clone(), &api_key, &file_path).await?;
+                if submitted.status().as_u16() == 401 {
+                    return Err(busy());
+                }
+            }
+            Next::Busy => return Err(busy()),
+            Next::SignedOut => {}
+        }
+    }
+    let api_key = api_key.as_str();
     match submitted.status().as_u16() {
         202 => {
             let id = submitted.json::<Submitted>().await?.id;
@@ -90,6 +108,37 @@ async fn do_transcribe_file(
         }
         404 => answer(send_file(client, url, api_key, &file_path).await?).await,
         _ => answer(submitted).await,
+    }
+}
+
+/// What to do after a 401.
+enum Next {
+    Retry(String),
+    /// The account refused the session, or no app gave a way to renew: the 401 stands.
+    SignedOut,
+    /// No usable token for now: busy, tried again later.
+    Busy,
+}
+
+/// The app renews its session for the refused token.
+async fn renewed(refused: &str) -> Next {
+    use crate::fresh_token::Renewal;
+    match crate::fresh_token::fresh_token(Some(refused)).await {
+        None | Some(Renewal::SignedOut) => Next::SignedOut,
+        Some(Renewal::Token(fresh)) if fresh != refused => Next::Retry(fresh),
+        // The same token back, or none for now: the session isn't refused, only not renewable yet.
+        Some(Renewal::Token(_) | Renewal::Unavailable) => Next::Busy,
+    }
+}
+
+/// Busy, as the hosted contract says it: the app waits it out by time, never counting a try, and
+/// a person isn't told to sign in while their session may still be good.
+fn busy() -> Error {
+    Error::UnexpectedStatus {
+        status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        // The Worker's own words for the same answer.
+        body: r#"{"kind":"provider_down","message":"transcription is unavailable, try again"}"#
+            .into(),
     }
 }
 
@@ -166,15 +215,19 @@ async fn poll_job(
             }
             // The token a long job started with ran out: ask again with a fresh one, once.
             Ok(response) if response.status().as_u16() == 401 && !renewed => {
-                match crate::fresh_token::fresh_token().await {
-                    Some(fresh) => {
+                match self::renewed(&api_key).await {
+                    Next::Retry(fresh) => {
                         api_key = fresh;
                         renewed = true;
                         continue;
                     }
-                    None => return answer(response).await,
+                    Next::Busy => return Err(busy()),
+                    Next::SignedOut => return answer(response).await,
                 }
             }
+            // The renewed token refused too: the server's key list hasn't caught up. Busy, with no
+            // second renewal spent.
+            Ok(response) if response.status().as_u16() == 401 => return Err(busy()),
             Ok(response) => return answer(response).await,
             Err(error) => {
                 failures += 1;
@@ -330,7 +383,7 @@ mod tests {
             .mount(&server)
             .await;
         let source: crate::TokenSource =
-            std::sync::Arc::new(|| Box::pin(async { Some("fresh".to_owned()) }));
+            std::sync::Arc::new(|_| Box::pin(async { crate::Renewal::Token("fresh".to_owned()) }));
         let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
         let response = crate::FRESH_TOKEN
             .scope(
@@ -346,6 +399,181 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.metadata["duration"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_submit_whose_token_ran_out_goes_again_with_a_fresh_one() {
+        use wiremock::matchers::header;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .and(header("authorization", "Bearer fresh"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "id": "chunk_rec_1"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("sign in again"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .and(header("authorization", "Bearer fresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "metadata": { "duration": 1 },
+                "results": { "channels": [] }
+            })))
+            .mount(&server)
+            .await;
+        let source: crate::TokenSource =
+            std::sync::Arc::new(|_| Box::pin(async { crate::Renewal::Token("fresh".to_owned()) }));
+        let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
+        let response = crate::FRESH_TOKEN
+            .scope(
+                source,
+                do_transcribe_file(
+                    &client,
+                    &uri,
+                    "stale",
+                    &params,
+                    takeaway_data::english_1::AUDIO_PATH.into(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.metadata["duration"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_session_is_a_sign_out_not_a_retry() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("sign in again"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Told which token was refused, the app renews its session, and the renewal fails: the
+        // session was revoked.
+        let source: crate::TokenSource = std::sync::Arc::new(|refused: Option<String>| {
+            assert_eq!(refused.as_deref(), Some("revoked"));
+            Box::pin(async { crate::Renewal::SignedOut })
+        });
+        let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
+        let error = crate::FRESH_TOKEN
+            .scope(
+                source,
+                do_transcribe_file(
+                    &client,
+                    &uri,
+                    "revoked",
+                    &params,
+                    takeaway_data::english_1::AUDIO_PATH.into(),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.transcription_kind(),
+            crate::TranscriptionErrorKind::SignedOut
+        );
+        server.verify().await;
+    }
+
+    /// A submit answered 401, with what the app's token source then says.
+    async fn refused_submit(renewal: crate::Renewal, posts: u64) -> Error {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("sign in again"))
+            .expect(posts)
+            .mount(&server)
+            .await;
+        let source: crate::TokenSource = std::sync::Arc::new(move |_| {
+            let renewal = renewal.clone();
+            Box::pin(async move { renewal })
+        });
+        let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
+        let error = crate::FRESH_TOKEN
+            .scope(
+                source,
+                do_transcribe_file(
+                    &client,
+                    &uri,
+                    "stale",
+                    &params,
+                    takeaway_data::english_1::AUDIO_PATH.into(),
+                ),
+            )
+            .await
+            .unwrap_err();
+        server.verify().await;
+        error
+    }
+
+    #[tokio::test]
+    async fn only_a_refused_session_reads_as_signed_out() {
+        use crate::{Renewal, TranscriptionErrorKind as Kind};
+        // The server's key list hasn't caught up: the renewed token is refused too. Busy, waited
+        // out, no second renewal.
+        let stall = refused_submit(Renewal::Token("renewed".into()), 2).await;
+        assert_eq!(stall.transcription_kind(), Kind::ProviderDown);
+        // Offline, an issuer fault or a held lock: no token for now. Busy, nothing sent again.
+        let offline = refused_submit(Renewal::Unavailable, 1).await;
+        assert_eq!(offline.transcription_kind(), Kind::ProviderDown);
+        // The same token back: not renewable yet, not refused.
+        let same = refused_submit(Renewal::Token("stale".into()), 1).await;
+        assert_eq!(same.transcription_kind(), Kind::ProviderDown);
+        // The account refused the session: signed out.
+        let refused = refused_submit(Renewal::SignedOut, 1).await;
+        assert_eq!(refused.transcription_kind(), Kind::SignedOut);
+    }
+
+    #[tokio::test]
+    async fn a_status_check_refused_after_renewal_is_busy_not_signed_out() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/jobs"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "id": "chunk_rec_1"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let renewals = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = renewals.clone();
+        let source: crate::TokenSource = std::sync::Arc::new(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { crate::Renewal::Token("renewed".to_owned()) })
+        });
+        let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
+        let error = crate::FRESH_TOKEN
+            .scope(
+                source,
+                do_transcribe_file(
+                    &client,
+                    &uri,
+                    "stale",
+                    &params,
+                    takeaway_data::english_1::AUDIO_PATH.into(),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.transcription_kind(),
+            crate::TranscriptionErrorKind::ProviderDown
+        );
+        // One renewal, not one per refusal: refresh tokens rotate on use.
+        assert_eq!(renewals.load(std::sync::atomic::Ordering::SeqCst), 1);
+        server.verify().await;
     }
 
     #[tokio::test]

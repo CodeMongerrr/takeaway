@@ -1744,6 +1744,23 @@ describe("generate", () => {
       { feature: "meeting_brief" },
       { feature: "meeting_summary", maxTokens: 512 },
     ]);
+    // Nothing else is asked twice: a summary with no route, and a brief refused for its plan.
+    await platform.setGenerate("usr_gen_summary_none", {
+      noRouteFor: "meeting_summary",
+    });
+    await ask("usr_gen_summary_none", {
+      "x-takeaway-feature": "meeting_summary",
+    });
+    expect(await platform.generated("usr_gen_summary_none")).toHaveLength(1);
+    await platform.setGenerate("usr_gen_brief_limit", {
+      ok: false,
+      reason: "limit",
+      ranOut: "ai_tokens",
+      allowance: { plan: "light" },
+      resetsAt: "2027-01-01T00:00:00Z",
+    });
+    expect((await ask("usr_gen_brief_limit", brief)).res.status).toBe(402);
+    expect(await platform.generated("usr_gen_brief_limit")).toHaveLength(1);
   });
 
   it("wait out Platform's busy on an AI call, and answer busy only once it lasts", async () => {
@@ -3037,7 +3054,7 @@ describe("the app and server contract (contract/transcription.json)", () => {
     const listed = contract.errors.map((e) => `${e.status} ${e.kind}`);
     // 410 is covered by the billing-rules tests; 411 needs a body without a length.
     expect(listed.filter((pair) => !seen.has(pair)).sort()).toEqual([
-      "410 bad_request",
+      "410 rerun_limit",
       "411 bad_request",
     ]);
   });
@@ -4130,7 +4147,7 @@ describe("the billing rules, one by one (review 3)", () => {
     for (let i = 0; i < 3; i++) expect((await go()).status).toBe(502);
     const refused = await go();
     expect(refused.status).toBe(410);
-    expect(await refused.json()).toMatchObject({ kind: "bad_request" });
+    expect(await refused.json()).toMatchObject({ kind: "rerun_limit" });
     const ceilings = (alerts: [string, unknown?][]) =>
       alerts.filter(([kind]) => kind === "rerun_not_covered").length;
     expect(ceilings(await platform.alerts())).toBe(1);
@@ -4725,5 +4742,240 @@ describe("Platform's own answers (contract fixtures v0.30, Platform 7950d08)", (
         expect(await res.json(), c.name).toEqual(c.response);
       }
     }
+  });
+});
+
+describe("error alerts (O42, Platform's alertOnErrors pattern)", () => {
+  it("tell us of a crash, an unplanned 5xx, a failed cron and failed waitUntil work, with the route and never the request", async () => {
+    const { alertOnErrors, routeOf } = await import("../src/errors");
+    const withAlerts = { ...env, PLATFORM: env.GEN_PLATFORM } as Env;
+    await platform.alerts();
+    const h = alertOnErrors({
+      async fetch(req, _env, ctx) {
+        const path = new URL(req.url).pathname;
+        if (path.startsWith("/boom"))
+          throw new TypeError(
+            `bad thing for sam@example.com ${await req.text()}`,
+          );
+        if (path === "/later")
+          ctx.waitUntil(Promise.reject(new RangeError("sam@example.com")));
+        return new Response(null, {
+          status:
+            path === "/oops"
+              ? 500
+              : path === "/busy"
+                ? 503
+                : path === "/provider"
+                  ? 502
+                  : 200,
+        });
+      },
+      async scheduled() {
+        throw new RangeError("cron");
+      },
+    });
+    const run = async (req: Request) => {
+      const ctx = createExecutionContext();
+      const answer = await Promise.resolve()
+        .then(() => h.fetch(req as never, withAlerts, ctx))
+        .catch((e: unknown) => e);
+      await waitOnExecutionContext(ctx);
+      return answer;
+    };
+    expect(
+      await run(
+        new Request(
+          `${ORIGIN}/boom/usr_abc123/chunk_rec_9?email=sam@example.com`,
+          {
+            method: "POST",
+            body: "secret body",
+          },
+        ),
+      ),
+    ).toBeInstanceOf(TypeError);
+    await run(new Request(`${ORIGIN}/oops`));
+    await run(new Request(`${ORIGIN}/busy`)); // planned 503: quiet
+    await run(new Request(`${ORIGIN}/provider`)); // planned 502: quiet
+    await run(new Request(`${ORIGIN}/fine`));
+    await run(new Request(`${ORIGIN}/later`));
+    const ctx = createExecutionContext();
+    await expect(
+      h.scheduled!(
+        { cron: "*/10 * * * *", scheduledTime: 0, noRetry() {} } as never,
+        withAlerts,
+        ctx,
+      ),
+    ).rejects.toThrow(RangeError);
+    await waitOnExecutionContext(ctx);
+    const raised = await platform.alerts();
+    expect(raised).toEqual([
+      ["worker_error", { where: "POST /boom/:id/:id", error: "TypeError" }],
+      ["worker_error", { where: "GET /oops", status: 500 }],
+      [
+        "worker_error",
+        { where: "GET /later", step: "waitUntil", error: "RangeError" },
+      ],
+      ["worker_error", { where: "cron */10 * * * *", error: "RangeError" }],
+    ]);
+    expect(JSON.stringify(raised)).not.toMatch(
+      /secret body|sam@|usr_abc|chunk_rec|email=/,
+    );
+    expect(
+      routeOf("https://x.test/stt/jobs/chunk_rec-1_abc?meeting_id=m"),
+    ).toBe("/stt/jobs/:id");
+  });
+});
+
+describe("Report a problem (O38)", () => {
+  // Straight to the handler, on the platform that keeps alerts, so waitUntil work is awaited.
+  const report = async (
+    body: unknown,
+    claims: Partial<AccessClaims> = {},
+    overrides: Partial<Env> = {},
+  ) => {
+    const text = JSON.stringify(body);
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/report`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${await token(claims)}`,
+          "content-type": "application/json",
+          "content-length": `${enc.encode(text).length}`,
+        },
+        body: text,
+      }),
+      { ...env, PLATFORM: env.GEN_PLATFORM, ...overrides } as unknown as Env,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    return res;
+  };
+  const kept = async (userId: string) =>
+    (
+      await env.REPORTS!.list({
+        prefix: `reports/${userId}/`,
+        include: ["customMetadata"],
+      })
+    ).objects;
+
+  it("keeps a signed-in person's report 30 days, tied to them, and tells us only its id and size", async () => {
+    await platform.alerts();
+    const before = Date.now();
+    const res = await report(
+      {
+        message: "Summary never came, sam@example.com",
+        logs: "scrubbed log text",
+        app: "1.4.0 mac",
+      },
+      { sub: "usr_report" },
+    );
+    expect(res.status).toBe(201);
+    const { id } = await res.json<{ id: string }>();
+    const [stored] = await kept("usr_report");
+    expect(stored.key).toBe(`reports/usr_report/${id}`);
+    const expires = Date.parse(stored.customMetadata!.expiresAt);
+    expect(expires - before).toBeGreaterThanOrEqual(30 * 86_400_000);
+    expect(expires - Date.now()).toBeLessThanOrEqual(30 * 86_400_000);
+    expect(await (await env.REPORTS!.get(stored.key))!.json()).toEqual({
+      message: "Summary never came, sam@example.com",
+      logs: "scrubbed log text",
+      app: "1.4.0 mac",
+    });
+    const raised = (await platform.alerts()).filter(
+      ([kind]) => kind === "report_received",
+    );
+    expect(raised).toEqual([["report_received", { id, bytes: stored.size }]]);
+    expect(JSON.stringify(raised)).not.toMatch(
+      /sam@|scrubbed|usr_report|Summary/,
+    );
+  });
+
+  it("refuses anyone not signed in, or without write scope", async () => {
+    const anon = await exports.default.fetch(
+      new Request(`${ORIGIN}/report`, {
+        method: "POST",
+        body: '{"message":"hi"}',
+      }),
+    );
+    expect(anon.status).toBe(401);
+    expect(
+      (
+        await report(
+          { message: "hi" },
+          { sub: "usr_ro", scope: "takeaway:read" },
+        )
+      ).status,
+    ).toBe(403);
+    expect(await kept("usr_ro")).toEqual([]);
+  });
+
+  it("refuses more than 5 MB, and anything but text in the report's three fields", async () => {
+    const big = await report(
+      { message: "x", logs: "a".repeat(5 * 1024 * 1024) },
+      {
+        sub: "usr_big",
+      },
+    );
+    expect(big.status).toBe(413);
+    for (const bad of [
+      { message: "x", logs: { raw: 1 } },
+      { message: "x", screenshot: "..." },
+      {
+        logs: "only logs",
+      },
+      [{ message: "x" }],
+    ])
+      expect(
+        (await report(bad, { sub: `usr_bad_${JSON.stringify(bad).length}` }))
+          .status,
+      ).toBe(400);
+    expect(await kept("usr_big")).toEqual([]);
+  });
+
+  it("caps reports a minute and reports kept per account", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 4; i++)
+      statuses.push(
+        (await report({ message: `${i}` }, { sub: "usr_rl" })).status,
+      );
+    expect(statuses).toEqual([201, 201, 201, 429]);
+    for (let i = 0; i < 10; i++)
+      await env.REPORTS!.put(`reports/usr_full/${i}`, "{}");
+    const full = await report(
+      { message: "one more" },
+      { sub: "usr_full" },
+      {
+        REPORT_LIMITER: undefined,
+      },
+    );
+    expect(full.status).toBe(429);
+    expect(await kept("usr_full")).toHaveLength(10);
+  });
+
+  it("deletes a report after 30 days, and every report with the account", async () => {
+    const { sweepReports } = await import("../src/reports");
+    await report({ message: "old" }, { sub: "usr_sweep" });
+    await report({ message: "mine" }, { sub: "usr_gone" });
+    await sweepReports(env);
+    expect(await kept("usr_sweep")).toHaveLength(1);
+    await sweepReports(env, Date.now() + 30 * 86_400_000 + 1000);
+    expect(await kept("usr_sweep")).toEqual([]);
+    expect(await kept("usr_gone")).toEqual([]);
+    await report({ message: "mine" }, { sub: "usr_gone" });
+    expect(await kept("usr_gone")).toHaveLength(1);
+    const ctx = createExecutionContext();
+    await worker.fetch(
+      new Request(`${ORIGIN}/account`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${await token({ sub: "usr_gone" })}`,
+        },
+      }),
+      env,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(await kept("usr_gone")).toEqual([]);
   });
 });

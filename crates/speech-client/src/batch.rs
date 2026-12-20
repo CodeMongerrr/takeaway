@@ -213,7 +213,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/stt/listen"))
-            .and(header("x-device-fingerprint", "dev-fp-1"))
+            .and(header("x-takeaway-extra", "dev-fp-1"))
             .and(header("user-agent", "takeaway"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "metadata": {},
@@ -226,7 +226,7 @@ mod tests {
         let proxy_client = BatchClient::<crate::TakeawayAdapter>::builder()
             .api_base(format!("{}/stt", server.uri()))
             .api_key("test-key")
-            .extra_header("x-device-fingerprint", "dev-fp-1")
+            .extra_header("x-takeaway-extra", "dev-fp-1")
             .build();
         proxy_client
             .transcribe_file(takeaway_data::english_1::AUDIO_PATH)
@@ -247,7 +247,7 @@ mod tests {
         let external_client = BatchClient::<DeepgramAdapter>::builder()
             .api_base(format!("{}/v1", server.uri()))
             .api_key("test-key")
-            .extra_header("x-device-fingerprint", "dev-fp-1")
+            .extra_header("x-takeaway-extra", "dev-fp-1")
             .build();
         external_client
             .transcribe_file(takeaway_data::english_1::AUDIO_PATH)
@@ -257,8 +257,8 @@ mod tests {
         for request in server.received_requests().await.unwrap() {
             if request.url.path() == "/v1/listen" {
                 assert!(
-                    !request.headers.contains_key("x-device-fingerprint"),
-                    "third-party endpoint must not receive x-device-fingerprint"
+                    !request.headers.contains_key("x-takeaway-extra"),
+                    "third-party endpoint must not receive x-takeaway-extra"
                 );
             }
         }
@@ -293,7 +293,7 @@ mod tests {
         let proxy_client = BatchClient::<crate::TakeawayAdapter>::builder()
             .api_base(format!("{}/stt", proxy_server.uri()))
             .api_key("test-key")
-            .extra_header("x-device-fingerprint", "dev-fp-1")
+            .extra_header("x-takeaway-extra", "dev-fp-1")
             .build();
         let result = proxy_client
             .transcribe_file(takeaway_data::english_1::AUDIO_PATH)
@@ -332,7 +332,7 @@ mod tests {
         let same_host_client = BatchClient::<crate::TakeawayAdapter>::builder()
             .api_base(format!("{}/stt", same_host_proxy.uri()))
             .api_key("test-key")
-            .extra_header("x-device-fingerprint", "dev-fp-1")
+            .extra_header("x-takeaway-extra", "dev-fp-1")
             .build();
         let same_host_result = same_host_client
             .transcribe_file(takeaway_data::english_1::AUDIO_PATH)
@@ -364,7 +364,7 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path("/stt/result"))
-            .and(header("x-device-fingerprint", "dev-fp-1"))
+            .and(header("x-takeaway-extra", "dev-fp-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "metadata": {},
                 "results": { "channels": [] }
@@ -376,7 +376,7 @@ mod tests {
         let same_origin_client = BatchClient::<crate::TakeawayAdapter>::builder()
             .api_base(format!("{}/stt", same_origin_proxy.uri()))
             .api_key("test-key")
-            .extra_header("x-device-fingerprint", "dev-fp-1")
+            .extra_header("x-takeaway-extra", "dev-fp-1")
             .build();
         same_origin_client
             .transcribe_file(takeaway_data::english_1::AUDIO_PATH)
