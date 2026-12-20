@@ -64,9 +64,10 @@ fn pending_prompts() -> &'static Mutex<VecDeque<ConsentPrompt>> {
     PENDING.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-fn prompt_sender() -> &'static Mutex<Option<(PathBuf, mpsc::UnboundedSender<ConsentPrompt>)>> {
-    static SENDER: OnceLock<Mutex<Option<(PathBuf, mpsc::UnboundedSender<ConsentPrompt>)>>> =
-        OnceLock::new();
+type PromptSender = Mutex<Option<(PathBuf, mpsc::UnboundedSender<ConsentPrompt>)>>;
+
+fn prompt_sender() -> &'static PromptSender {
+    static SENDER: OnceLock<PromptSender> = OnceLock::new();
     SENDER.get_or_init(|| Mutex::new(None))
 }
 
@@ -86,9 +87,7 @@ pub fn install_consent_prompts(cx: &mut App, vault_base: &Path) {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .push_back(prompt);
-            if cx.update(|cx| cx.refresh_windows()).is_err() {
-                break;
-            }
+            cx.update(|cx| cx.refresh_windows());
         }
     })
     .detach();

@@ -232,7 +232,7 @@ pub fn retry_speech_model_download(cx: &mut App) {
             }
         };
         let next = retry_download(SpeechModelStage::Failed, &task_model, start).await;
-        let _ = cx.update(move |cx| set_speech_model_notice(task_model, next, cx));
+        cx.update(move |cx| set_speech_model_notice(task_model, next, cx));
     })
     .detach();
 }
@@ -302,9 +302,8 @@ impl ModelService {
         let progress = self.progress.lock().ok()?;
         let mut models = progress
             .iter()
-            .filter_map(|(model, status)| {
-                matches!(status, DownloadStatus::Downloading(_)).then(|| model.clone())
-            })
+            .filter(|(_, status)| matches!(status, DownloadStatus::Downloading(_)))
+            .map(|(model, _)| model.clone())
             .collect::<Vec<_>>();
         models.sort_by_key(LocalModel::cli_name);
         models.into_iter().next()
