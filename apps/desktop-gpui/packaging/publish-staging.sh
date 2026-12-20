@@ -57,6 +57,7 @@ echo "== Bundle"
 
 BUNDLE="$APP/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
 DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
+python3 "$APP/packaging/release_checks.py" size "$DMG"
 put() {
   (cd "$ROOT/apps/takeaway-api" && pnpm exec wrangler r2 object put "$STAGING_BUCKET/$1" \
     --file "$2" --content-type "$3" --cache-control "$4" --remote)

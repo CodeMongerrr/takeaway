@@ -1,0 +1,779 @@
+{
+  "apps/cli/src/commands/meetings.rs": {
+    "run": [
+      225
+    ]
+  },
+  "apps/desktop-gpui/packaging/bundle.py": {
+    "<file>": [
+      2057
+    ]
+  },
+  "apps/desktop-gpui/runtime/tests/lifecycle.rs": {
+    "document_watch_deduplicates_unrelated_writes_and_stamps_monotonic_observed_seq": [
+      255
+    ]
+  },
+  "apps/desktop-gpui/src/application.rs": {
+    "<file>": [
+      3159
+    ],
+    "impl ApplicationView::new": [
+      534
+    ],
+    "impl Render for ApplicationView::render": [
+      214
+    ]
+  },
+  "apps/desktop-gpui/src/application/lifecycle.rs": {
+    "<file>": [
+      5223
+    ],
+    "tests::a11y_actions_cannot_write_while_paused_and_quit_toast_stays_operable": [
+      233
+    ],
+    "tests::capture_guards_block_start_during_pause_or_quit_and_hold_automatic_update": [
+      312
+    ],
+    "tests::deferred_update_during_quit_keeps_detached_note_window_locked": [
+      319
+    ],
+    "tests::pause_writers_waits_for_summary_rename_before_installing": [
+      493
+    ],
+    "tests::settings_requested_before_native_ready_opens_section_unless_dismissed": [
+      266
+    ],
+    "tests::timed_out_quit_drain_allows_second_quit_and_quit_anyway_action": [
+      229
+    ],
+    "tests::title_bar_drag_clicks_keep_chrome_shortcuts_active_and_unblocking_restores_focus": [
+      285
+    ],
+    "tests::ui_stays_rendered_while_writers_paused_and_closing_and_allows_quit_shortcuts": [
+      221
+    ]
+  },
+  "apps/desktop-gpui/src/application/lock/tests.rs": {
+    "permanent_unlock_keeps_discard_toast_across_app_relock": [
+      315
+    ],
+    "revealing_locked_note_resumes_deferred_recovery_and_unblocks_recording": [
+      453
+    ]
+  },
+  "apps/desktop-gpui/src/application/meeting_schedule.rs": {
+    "<file>": [
+      3143
+    ],
+    "spawn_post_disclosure": [
+      259
+    ],
+    "spawn_post_disclosure::<closure_expression>": [
+      246
+    ],
+    "tests::extension_go_refuses_when_writers_paused_or_closing_and_starts_when_ready": [
+      373
+    ]
+  },
+  "apps/desktop-gpui/src/application/toasts.rs": {
+    "impl Toasts::card": [
+      300
+    ]
+  },
+  "apps/desktop-gpui/src/application_services.rs": {
+    "impl NativeServices::new": [
+      217
+    ]
+  },
+  "apps/desktop-gpui/src/chat/mod.rs": {
+    "<file>": [
+      2482
+    ]
+  },
+  "apps/desktop-gpui/src/chat/tools_view.rs": {
+    "impl ChatView::edit_card": [
+      231
+    ]
+  },
+  "apps/desktop-gpui/src/chat/view.rs": {
+    "<file>": [
+      2392
+    ],
+    "impl ChatView::body": [
+      323
+    ],
+    "impl ChatView::empty_state": [
+      235
+    ]
+  },
+  "apps/desktop-gpui/src/dictation/mod.rs": {
+    "<file>": [
+      3250
+    ],
+    "tests::suspend_and_disarm_reset_controller_in_lockstep_so_subsequent_shortcut_press_works": [
+      305
+    ],
+    "tests::wayland_portal_dictation_waits_for_confirmation_and_keeps_bindings_across_temporary_disarm": [
+      320
+    ],
+    "tests::wayland_shortcut_decline_preserves_active_hands_free_dictation_run": [
+      263
+    ]
+  },
+  "apps/desktop-gpui/src/dictation/overlay.rs": {
+    "impl Render for DictationBar::render": [
+      203
+    ]
+  },
+  "apps/desktop-gpui/src/editor/accessibility.rs": {
+    "emit_editor_a11y_with_affinity": [
+      332
+    ]
+  },
+  "apps/desktop-gpui/src/editor/html.rs": {
+    "convert": [
+      252
+    ]
+  },
+  "apps/desktop-gpui/src/editor/input.rs": {
+    "impl EditorPane::key": [
+      659
+    ]
+  },
+  "apps/desktop-gpui/src/editor/model.rs": {
+    "<file>": [
+      3469
+    ],
+    "impl EditorModel::try_inline_input_rule": [
+      203
+    ]
+  },
+  "apps/desktop-gpui/src/editor/pane.rs": {
+    "<file>": [
+      5597
+    ],
+    "impl EditorPane::create": [
+      311
+    ],
+    "impl EditorPane::remote_revision": [
+      218
+    ],
+    "impl EditorPane::render_block": [
+      224
+    ],
+    "impl EditorPane::render_image": [
+      211
+    ],
+    "impl Render for EditorPane::render": [
+      952
+    ]
+  },
+  "apps/desktop-gpui/src/editor/pane/conflict.rs": {
+    "<file>": [
+      2917
+    ],
+    "tests::buffered_deletion_followed_by_newer_restore_unlocks_clean_and_preserves_dirty_draft": [
+      230
+    ],
+    "tests::initial_load_reconciles_early_watch_revision_and_preserves_remote_deletion_banner": [
+      288
+    ]
+  },
+  "apps/desktop-gpui/src/editor/pane_tests.rs": {
+    "<file>": [
+      2472
+    ],
+    "read_only_guards_paste_image_and_drop_files_and_vault_switch_ignores_stale_callbacks": [
+      248
+    ]
+  },
+  "apps/desktop-gpui/src/editor/surface.rs": {
+    "render_row": [
+      441
+    ]
+  },
+  "apps/desktop-gpui/src/editor/tests.rs": {
+    "<file>": [
+      2636
+    ]
+  },
+  "apps/desktop-gpui/src/editor/transcript.rs": {
+    "<file>": [
+      6978
+    ],
+    "impl Render for TranscriptView::render": [
+      602
+    ],
+    "tests::concurrent_view_split_rejects_stale_preview_and_keeps_draft_until_fresh_preview": [
+      234
+    ],
+    "tests::write_mode_enter_on_selection_splits_into_speaker_blocks_and_handles_edge_cursors": [
+      202
+    ]
+  },
+  "apps/desktop-gpui/src/editor/transcript/speakers.rs": {
+    "impl TranscriptView::confirm_speaker": [
+      203
+    ],
+    "impl TranscriptView::speaker_picker": [
+      344
+    ]
+  },
+  "apps/desktop-gpui/src/main.rs": {
+    "main": [
+      236
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/browser.rs": {
+    "<file>": [
+      3577
+    ],
+    "tests::automatic_extension_stops_deliver_when_command_queue_is_saturated_and_ignore_replacement": [
+      209
+    ],
+    "tests::extension_post_handoff_busy_retries_and_returns_ownership_to_native_when_exhausted": [
+      204
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/capture.rs": {
+    "<file>": [
+      6736
+    ],
+    "callback_tests::batch_fallback_during_finalizing_repairs_or_preserves_untranscribed_audio": [
+      278
+    ],
+    "callback_tests::busy_cleanup_after_capture_ended_stays_pending_preserves_other_markers_and_allows_retry": [
+      285
+    ],
+    "callback_tests::during_capture_repair_completion_does_not_hide_unfinalized_part_from_stop": [
+      313
+    ],
+    "callback_tests::earlier_chunk_repair_does_not_clear_unresolved_audio_source_outage": [
+      204
+    ],
+    "callback_tests::zero_chunk_stop_and_exact_or_late_incident_repair_clear_incomplete": [
+      273
+    ],
+    "finish_inner": [
+      222
+    ],
+    "impl CaptureService::spawn": [
+      242
+    ],
+    "start": [
+      463
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/context.rs": {
+    "tests::load_summary_uses_series_default_respects_explicit_override_and_falls_back_when_deleted": [
+      369
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/correction.rs": {
+    "apply": [
+      263
+    ],
+    "move_contents": [
+      232
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/floating.rs": {
+    "impl Render for FloatingBar::render": [
+      230
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/mod.rs": {
+    "impl Render for MeetingPane::render": [
+      240
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/player_view.rs": {
+    "impl Render for PlayerView::render": [
+      294
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/provider.rs": {
+    "impl ProviderAdapter for HttpProvider::stream": [
+      213
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/recovery.rs": {
+    "<file>": [
+      3010
+    ],
+    "discard": [
+      205
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/retention.rs": {
+    "cleanup_with_unlinker": [
+      207
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/store.rs": {
+    "<file>": [
+      4127
+    ],
+    "impl TranscriptStore::assign_participants": [
+      260
+    ],
+    "impl TranscriptStore::assign_participants::<closure_expression>": [
+      252
+    ],
+    "split_segment_speaker": [
+      224
+    ],
+    "tests::queued_segment_saves_advance_cue_baseline_consistently_between_writes_and_projection": [
+      259
+    ],
+    "tests::unnumbered_remote_and_mixed_apply_to_all_stays_within_selected_transcript": [
+      212
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/tests.rs": {
+    "<file>": [
+      8297
+    ],
+    "on_device_and_cloud_stt_and_llm_providers_resolve_across_modes": [
+      403
+    ],
+    "retention_preserves_different_format_replacement_written_before_unlink": [
+      210
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/tools.rs": {
+    "execute": [
+      415
+    ]
+  },
+  "apps/desktop-gpui/src/meeting/upload.rs": {
+    "<file>": [
+      2919
+    ]
+  },
+  "apps/desktop-gpui/src/platform/shortcuts.rs": {
+    "<file>": [
+      3126
+    ],
+    "portal::run_worker": [
+      565
+    ],
+    "tests::wayland_portal_keeps_record_live_during_pending_approval_and_recovers_after_loss": [
+      205
+    ]
+  },
+  "apps/desktop-gpui/src/platform/windows.rs": {
+    "<file>": [
+      2784
+    ],
+    "tests::floating_glass_backdrop_inserts_below_gpui_view_syncs_and_hides": [
+      500
+    ],
+    "tests::floating_panel_configuration_strips_titled_chrome_and_orders_front": [
+      222
+    ]
+  },
+  "apps/desktop-gpui/src/product/account_view.rs": {
+    "impl ProductPane::account": [
+      240
+    ],
+    "impl ProductPane::plan_card": [
+      294
+    ]
+  },
+  "apps/desktop-gpui/src/product/insights.rs": {
+    "patterns": [
+      214
+    ]
+  },
+  "apps/desktop-gpui/src/product/local/data.rs": {
+    "import_meetings": [
+      302
+    ],
+    "import_meetings::<closure_expression>": [
+      290
+    ]
+  },
+  "apps/desktop-gpui/src/product/local/developers.rs": {
+    "<file>": [
+      2306
+    ],
+    "tests::windows_cli_verifies_ownership_expands_path_and_detects_shadowing": [
+      274
+    ],
+    "windows_copy_replace_impl": [
+      204
+    ]
+  },
+  "apps/desktop-gpui/src/product/local/mod.rs": {
+    "impl LocalServices::load_local": [
+      308
+    ]
+  },
+  "apps/desktop-gpui/src/product/local/tests.rs": {
+    "older_participant_import_preserves_newer_speaker_only_contact_details": [
+      267
+    ],
+    "reimporting_resumed_unnamed_mic_keeps_it_anonymous_for_named_recipient": [
+      233
+    ],
+    "resuming_listening_on_canonical_import_uses_local_self_without_overwriting_imported_mic_speaker": [
+      255
+    ],
+    "speaker_only_import_allows_later_participant_upgrade_unless_locally_edited": [
+      213
+    ]
+  },
+  "apps/desktop-gpui/src/product/local/transcript.rs": {
+    "render": [
+      214
+    ]
+  },
+  "apps/desktop-gpui/src/product/local/view.rs": {
+    "impl LocalSettingsView::permissions": [
+      218
+    ],
+    "impl Render for LocalSettingsView::render": [
+      262
+    ]
+  },
+  "apps/desktop-gpui/src/product/mod.rs": {
+    "impl ProductPane::sidebar": [
+      208
+    ]
+  },
+  "apps/desktop-gpui/src/product/onboarding/view/sections.rs": {
+    "impl OnboardingView::login": [
+      274
+    ]
+  },
+  "apps/desktop-gpui/src/product/pages.rs": {
+    "<file>": [
+      2876
+    ],
+    "impl PreferencesView::dictation": [
+      218
+    ],
+    "impl PreferencesView::excluded_apps": [
+      218
+    ],
+    "impl PreferencesView::notifications": [
+      225
+    ]
+  },
+  "apps/desktop-gpui/src/product/platform.rs": {
+    "<file>": [
+      3063
+    ]
+  },
+  "apps/desktop-gpui/src/product/profile.rs": {
+    "impl Render for ProfileCard::render": [
+      239
+    ]
+  },
+  "apps/desktop-gpui/src/product/provider_models.rs": {
+    "<file>": [
+      2178
+    ],
+    "fetch_models": [
+      202
+    ]
+  },
+  "apps/desktop-gpui/src/product/providers.rs": {
+    "<file>": [
+      3887
+    ],
+    "impl Render for ProviderView::render": [
+      368
+    ],
+    "tests::custom_llm_discovers_live_models_and_falls_back_to_manual_model_id": [
+      252
+    ]
+  },
+  "apps/desktop-gpui/src/recording_shortcut.rs": {
+    "<file>": [
+      2105
+    ],
+    "impl RecordingShortcut::portal_outcome": [
+      203
+    ]
+  },
+  "apps/desktop-gpui/src/ui/input.rs": {
+    "<file>": [
+      2987
+    ],
+    "impl Render for TextInput::render": [
+      229
+    ],
+    "impl TextInput::key": [
+      234
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/action_items.rs": {
+    "impl ActionItemsView::detail": [
+      253
+    ],
+    "impl Render for ActionItemsView::render": [
+      307
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/calendar.rs": {
+    "<file>": [
+      3901
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/invite.rs": {
+    "impl Render for InviteDialog::render": [
+      310
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/layout.rs": {
+    "impl Render for WorkspaceView::render": [
+      225
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/library.rs": {
+    "<file>": [
+      2180
+    ],
+    "impl LibraryView::render_item": [
+      455
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/open_note.rs": {
+    "<file>": [
+      4677
+    ],
+    "impl NoteView::view_switcher": [
+      271
+    ],
+    "impl NoteView::view_switcher::<closure_expression>": [
+      235
+    ],
+    "impl Render for NoteView::render": [
+      291
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/open_note/export_modal.rs": {
+    "impl Render for ExportModal::render": [
+      219
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/open_note/meeting_info.rs": {
+    "<file>": [
+      2296
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/open_note/summary.rs": {
+    "<file>": [
+      2329
+    ],
+    "impl NoteView::template_picker": [
+      281
+    ],
+    "tests::auto_summary_skips_when_user_saves_content_before_job_loads_base": [
+      363
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/open_note/versions.rs": {
+    "impl NoteView::history_dialog": [
+      210
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/shell.rs": {
+    "impl WorkspaceView::new": [
+      231
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/task.rs": {
+    "impl TaskView::resource": [
+      238
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/templates_view.rs": {
+    "<file>": [
+      2154
+    ],
+    "impl TemplatesView::render_auto": [
+      236
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/timeline.rs": {
+    "build_for_locale": [
+      207
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/undo_delete.rs": {
+    "<file>": [
+      2220
+    ],
+    "tests::undo_during_startup_queues_unlocked_note_recovery_until_services_install": [
+      361
+    ]
+  },
+  "apps/desktop-gpui/tests/screens.rs": {
+    "<file>": [
+      3199
+    ],
+    "chat_composer": [
+      205
+    ],
+    "main": [
+      315
+    ]
+  },
+  "apps/takeaway-api/test/api.test.ts": {
+    "\"Platform's own answers (contract fixtures v0.30, Platform 7950d08)\"": [
+      235
+    ],
+    "\"audit fixes\"": [
+      220
+    ],
+    "\"background transcription (phase 2)\"": [
+      313
+    ],
+    "\"billing exactly once (fixes 2 to 4)\"": [
+      382
+    ],
+    "\"generate\"": [
+      279
+    ],
+    "\"one record per piece, under any interleaving\"": [
+      251
+    ],
+    "\"one record per piece, under any interleaving\"::\"bills each finished paid try exactly once, never a free re-run, and always delivers\"": [
+      241
+    ],
+    "\"routes\"": [
+      390
+    ],
+    "\"the billing rules, one by one (review 3)\"": [
+      978
+    ],
+    "<file>": [
+      4999
+    ]
+  },
+  "crates/audio-norm/src/encode.rs": {
+    "encode_source_to_mp3": [
+      288
+    ]
+  },
+  "crates/detect/src/meeting_ax.rs": {
+    "<file>": [
+      2053
+    ],
+    "send_slack_huddle_chat_message": [
+      209
+    ]
+  },
+  "crates/listener-core/src/actors/root.rs": {
+    "tests::queued_stop_cancels_deferred_start_while_uninterrupted_deferred_start_proceeds": [
+      221
+    ]
+  },
+  "crates/notification-macos/swift-lib/src/NotificationManager+CompactView.swift": {
+    "NotificationManager::createNotificationView": [
+      208
+    ]
+  },
+  "crates/search-core/src/ext.rs": {
+    "impl IndexState::search_with_locked_sessions": [
+      258
+    ]
+  },
+  "crates/speech-client/src/adapter/elevenlabs/live.rs": {
+    "tests::scribe_v3_live_parses_diarized_transcript_without_premature_commit": [
+      244
+    ]
+  },
+  "crates/tiptap/src/validate.rs": {
+    "validate_node": [
+      210
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/src/unsafe.rs": {
+    "impl<'a> Unsafe<'a>::get_default_unsafe": [
+      295
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/blockquote.rs": {
+    "block_quote": [
+      572
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/code.rs": {
+    "text": [
+      319
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/core.rs": {
+    "core": [
+      390
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/definition.rs": {
+    "defintion": [
+      338
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/heading.rs": {
+    "heading": [
+      500
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/image.rs": {
+    "image": [
+      229
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/link.rs": {
+    "text": [
+      385
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/list.rs": {
+    "list": [
+      695
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/list_item.rs": {
+    "list_item": [
+      395
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/math.rs": {
+    "math": [
+      300
+    ]
+  },
+  "crates/tiptap/vendor/mdast_util_to_markdown/tests/roundtrip.rs": {
+    "roundtrip": [
+      394
+    ]
+  },
+  "crates/transcript/src/batch_refine.rs": {
+    "<file>": [
+      2587
+    ],
+    "reconcile_refined_speaker_clusters": [
+      204
+    ]
+  },
+  "crates/ws-client/src/client.rs": {
+    "impl WebSocketClient::from_audio": [
+      254
+    ]
+  },
+  "scripts/third-party-licenses.py": {
+    "main": [
+      251
+    ]
+  },
+  "tools/meeting-capture/Sources/MeetingAccessibility/MeetingAdapter.swift": {
+    "MeetingAXAdapter::project": [
+      201
+    ]
+  }
+}

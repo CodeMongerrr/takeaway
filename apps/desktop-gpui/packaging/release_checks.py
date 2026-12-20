@@ -1,4 +1,4 @@
-"""Release gates shared by the staging and production publishers."""
+"""Release gates shared by the unsigned CI bundle and signed publishers."""
 
 import hashlib
 import json
@@ -6,6 +6,17 @@ import re
 import sys
 import urllib.request
 from pathlib import Path
+
+# Last release measured 51.3 MB. Allow 5% headroom and ratchet down as size work lands.
+MAX_DMG_BYTES = 53_865_000
+
+
+def check_size(dmg):
+    size = dmg.stat().st_size
+    print(f"DMG size {size:,} bytes (budget {MAX_DMG_BYTES:,})")
+    if not dmg.is_file() or not 0 < size <= MAX_DMG_BYTES:
+        raise ValueError("Missing, empty or oversized DMG")
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -48,9 +59,11 @@ def verify_archives(directory, base, version, product):
 
 if __name__ == "__main__":
     match sys.argv[1:]:
+        case ["size", path]:
+            check_size(Path(path))
         case ["archives", directory, base, version, product]:
             verify_archives(Path(directory), base, version, product)
         case ["feed", directory, base]:
             verify_download(base.rstrip("/") + "/latest.json", Path(directory) / "latest.json")
         case _:
-            sys.exit("Expected archives DIR BASE VERSION PRODUCT or feed DIR BASE")
+            sys.exit("Expected size DMG, archives DIR BASE VERSION PRODUCT or feed DIR BASE")
