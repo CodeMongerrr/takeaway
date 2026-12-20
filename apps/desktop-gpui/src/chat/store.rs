@@ -740,4 +740,40 @@ mod tests {
             "Answer  with  details [cite:unterminated"
         );
     }
+
+    fn stored_row(metadata: &str) -> Value {
+        json!({
+            "id": "m1",
+            "role": "user",
+            "content": "Who owns the follow-up?",
+            "created_at": "2026-12-20T10:00:00Z",
+            "parts_json": "[]",
+            "metadata_json": metadata,
+        })
+    }
+
+    #[test]
+    fn a_chat_saved_before_the_note_context_field_still_loads() {
+        let old = message(&stored_row(
+            r#"{"chatScope":"general","createdAt":1,"contextRefs":[{"kind":"session","sessionId":"s1","source":"manual"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(old.context_session, None);
+        assert_eq!(old.refs.len(), 1);
+        let empty = message(&stored_row("")).unwrap();
+        assert_eq!(empty.context_session, None);
+        assert_eq!(empty.text(), "Who owns the follow-up?");
+    }
+
+    #[test]
+    fn the_note_context_field_adds_to_a_chat_without_changing_what_else_it_reads() {
+        // An app that doesn't know contextSession reads only the keys it knows (chatScope,
+        // contextRefs), so a downgrade ignores the new key.
+        let with = message(&stored_row(
+            r#"{"chatScope":"general","createdAt":1,"contextSession":"s9","contextRefs":[{"kind":"session","sessionId":"s1","source":"manual"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(with.context_session.as_ref().map(|id| id.0.as_ref()), Some("s9"));
+        assert_eq!(with.refs.len(), 1);
+    }
 }
