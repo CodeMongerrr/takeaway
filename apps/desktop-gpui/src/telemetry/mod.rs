@@ -182,45 +182,168 @@ pub fn support_mailto(note: &str) -> String {
     )
 }
 
-/// Exactly what "Report a problem" sends: the person's words, the app and system, and the
-/// recent log with emails, addresses, IDs and secrets removed.
-pub fn problem_report(note: &str) -> String {
-    let mut report = String::new();
-    let note = note.trim();
-    if !note.is_empty() {
-        report.push_str(note);
-        report.push_str("\n\n");
-    }
-    report.push_str(&build_details());
-    let log = sentry::recent_log();
-    if !log.is_empty() {
-        report.push_str("\nRecent log\n");
-        for line in log {
-            report.push_str(&line);
-            report.push('\n');
-        }
-    }
-    report
+/// The Worker's limits for `POST /report`: a report's three text fields, at most 10,000 message
+/// characters, 100 app characters and 5 MB of JSON altogether.
+pub const PROBLEM_REPORT_MESSAGE_LIMIT: usize = 10_000;
+pub const PROBLEM_REPORT_APP_LIMIT: usize = 100;
+pub const PROBLEM_REPORT_BODY_LIMIT: usize = 5 * 1024 * 1024;
+/// The Worker refuses an empty message, so an optional message sends this instead.
+const NO_MESSAGE: &str = "No message provided.";
+
+/// Exactly what `POST /report` accepts: the person's words, the recent log when they ticked it,
+/// and the app and system line. No meeting, transcript, note, audio or account token belongs here.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProblemReportBody {
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logs: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
-/// Sends the report the person previewed. False when this build can't send reports.
-pub fn send_problem_report(report: String) -> bool {
-    if !can_send_reports() {
-        return false;
+fn truncate_utf16(text: &str, max_units: usize) -> String {
+    let mut units = 0usize;
+    let mut end = 0usize;
+    for ch in text.chars() {
+        let next = ch.len_utf16();
+        if units + next > max_units {
+            break;
+        }
+        units += next;
+        end += ch.len_utf8();
     }
-    let event = ::sentry::protocol::Event {
-        message: Some("problem_report".into()),
-        level: ::sentry::Level::Info,
-        ..Default::default()
+    if end == text.len() {
+        text.to_owned()
+    } else {
+        text[..end].to_owned()
+    }
+}
+
+fn fit_report_body(mut body: ProblemReportBody) -> ProblemReportBody {
+    let size =
+        |body: &ProblemReportBody| serde_json::to_vec(body).map_or(usize::MAX, |bytes| bytes.len());
+    if size(&body) <= PROBLEM_REPORT_BODY_LIMIT {
+        return body;
+    }
+    let Some(logs) = body.logs.take() else {
+        return body;
     };
-    let attachment = ::sentry::protocol::Attachment {
-        buffer: report.into_bytes(),
-        filename: "report.txt".into(),
-        content_type: Some("text/plain".into()),
-        ty: None,
+    let boundaries = logs
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(logs.len()))
+        .collect::<Vec<_>>();
+    let mut low = 0usize;
+    let mut high = boundaries.len().saturating_sub(1);
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        body.logs = Some(logs[..boundaries[mid]].to_owned());
+        if size(&body) <= PROBLEM_REPORT_BODY_LIMIT {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    body.logs = (low > 0).then(|| logs[..boundaries[low]].to_owned());
+    body
+}
+
+/// Builds a report from explicit text, clamped to the Worker's limits.
+pub fn problem_report_from(
+    message: &str,
+    logs: Option<String>,
+    app: Option<String>,
+) -> ProblemReportBody {
+    let trimmed = message.trim();
+    let message = if trimmed.is_empty() {
+        NO_MESSAGE.to_owned()
+    } else {
+        truncate_utf16(trimmed, PROBLEM_REPORT_MESSAGE_LIMIT)
     };
-    sentry::send_anyway(event, Some(attachment));
-    true
+    let logs = logs.filter(|logs| !logs.is_empty());
+    let app = app
+        .map(|app| truncate_utf16(app.trim(), PROBLEM_REPORT_APP_LIMIT))
+        .filter(|app| !app.is_empty());
+    fit_report_body(ProblemReportBody { message, logs, app })
+}
+
+fn report_app() -> String {
+    build_details()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The report for the current message and log choice: the same value the preview shows and
+/// Send posts.
+pub fn problem_report_body(message: &str, include_logs: bool) -> ProblemReportBody {
+    let logs = include_logs
+        .then(|| sentry::recent_log().join("\n"))
+        .filter(|logs| !logs.is_empty());
+    problem_report_from(message, logs, Some(report_app()))
+}
+
+/// The Report a problem form's state. Building the preview never sends; only `begin_send`
+/// hands out a body, once, when the person presses Send report.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProblemReportForm {
+    pub include_logs: bool,
+    pub show_logs: bool,
+    pub sending: bool,
+    pub sent: Option<bool>,
+}
+
+impl ProblemReportForm {
+    pub fn body(&self, message: &str) -> ProblemReportBody {
+        problem_report_body(message, self.include_logs)
+    }
+
+    pub fn preview_logs(&self, message: &str) -> Option<String> {
+        self.show_logs
+            .then(|| self.body(message).logs.unwrap_or_default())
+    }
+
+    pub fn edited(&mut self) {
+        if self.sent == Some(false) {
+            self.sent = None;
+        }
+    }
+
+    pub fn toggle_include_logs(&mut self) {
+        self.include_logs = !self.include_logs;
+        if !self.include_logs {
+            self.show_logs = false;
+        }
+        self.edited();
+    }
+
+    pub fn toggle_logs_preview(&mut self) {
+        self.show_logs = !self.show_logs;
+        if self.show_logs {
+            self.include_logs = true;
+        }
+        self.edited();
+    }
+
+    pub fn begin_send(&mut self, message: &str) -> Option<ProblemReportBody> {
+        if self.sending || self.sent == Some(true) {
+            return None;
+        }
+        self.sending = true;
+        self.sent = None;
+        Some(self.body(message))
+    }
+
+    pub fn finish_send(&mut self, ok: bool) {
+        self.sending = false;
+        self.sent = Some(ok);
+        if ok {
+            self.include_logs = false;
+            self.show_logs = false;
+        }
+    }
 }
 
 pub fn consent_from_settings(snapshot: &Snapshot) -> (bool, bool) {
@@ -593,6 +716,90 @@ mod tests {
             .unwrap();
         });
         assert_eq!(load_startup_consent(&db_path), (false, false));
+    }
+
+    #[test]
+    fn nothing_is_sent_before_send() {
+        let mut form = ProblemReportForm::default();
+        form.edited();
+        let _ = form.body("The app froze on Stop");
+        assert!(!form.sending && form.sent.is_none(), "editing never sends");
+        form.toggle_include_logs();
+        form.toggle_logs_preview();
+        let _ = form.preview_logs("The app froze on Stop");
+        assert!(
+            !form.sending && form.sent.is_none(),
+            "ticking or previewing logs never sends"
+        );
+
+        let outgoing = form
+            .begin_send("The app froze on Stop")
+            .expect("Send report builds the payload");
+        assert!(form.sending);
+        assert_eq!(outgoing, form.body("The app froze on Stop"));
+        assert!(
+            form.begin_send("The app froze on Stop").is_none(),
+            "a second press while sending does not send again"
+        );
+        form.finish_send(true);
+        assert_eq!(form.sent, Some(true));
+        assert!(form.begin_send("The app froze on Stop").is_none());
+    }
+
+    #[test]
+    fn report_body_excludes_content_fields() {
+        let without_logs =
+            problem_report_from("The app froze on Stop", None, Some("Takeaway 1.0".into()));
+        assert!(without_logs.logs.is_none());
+        let body = problem_report_from(
+            "The app froze on Stop",
+            Some("WARN audio::capture device changed, retrying".into()),
+            Some("Takeaway 1.0 · macOS 15.4".into()),
+        );
+        let value = serde_json::to_value(&body).unwrap();
+        let keys = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            keys,
+            ["app", "logs", "message"].into_iter().collect(),
+            "a report carries only its three text fields"
+        );
+        for forbidden in [
+            "account_token",
+            "audio",
+            "content",
+            "meeting",
+            "notes",
+            "session",
+            "token",
+            "transcript",
+        ] {
+            assert!(!keys.contains(forbidden), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn report_body_respects_the_worker_limits() {
+        let message = "x".repeat(PROBLEM_REPORT_MESSAGE_LIMIT + 50);
+        let app = "y".repeat(PROBLEM_REPORT_APP_LIMIT + 50);
+        let logs = "\\".repeat(2_600_000);
+        let body = problem_report_from(&message, Some(logs), Some(app));
+        assert_eq!(
+            body.message.encode_utf16().count(),
+            PROBLEM_REPORT_MESSAGE_LIMIT
+        );
+        assert!(body.app.as_deref().unwrap().encode_utf16().count() <= PROBLEM_REPORT_APP_LIMIT);
+        assert!(body.logs.is_some(), "logs keep what fits");
+        let bytes = serde_json::to_vec(&body).unwrap();
+        assert!(bytes.len() <= PROBLEM_REPORT_BODY_LIMIT, "{}", bytes.len());
+        assert_eq!(
+            problem_report_from("\n  \n", None, None).message,
+            NO_MESSAGE
+        );
     }
 }
 

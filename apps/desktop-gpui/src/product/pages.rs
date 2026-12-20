@@ -59,6 +59,25 @@ fn tildify_path_in(path: &str, home: Option<&std::path::Path>) -> String {
     }
 }
 
+/// The quiet support link on the report form and its Sent state.
+fn email_support_link(note: String, colors: &Theme, cx: &gpui::App) -> AnyElement {
+    let label = i18n::t_resolved("Email support", cx);
+    let foreground = colors.foreground;
+    div()
+        .id("problem-email-support")
+        .a11y_link(label.text)
+        .a11y_language(label.locale)
+        .text_xs()
+        .line_height(px(16.))
+        .text_color(colors.muted_foreground)
+        .underline()
+        .cursor_pointer()
+        .hover(move |style| style.text_color(foreground))
+        .child(label.text)
+        .on_click(move |_, _, cx| cx.open_url(&crate::telemetry::support_mailto(&note)))
+        .into_any_element()
+}
+
 impl PreferencesView {
     /// The General page.
     pub(super) fn general(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1826,94 +1845,260 @@ impl PreferencesView {
             .into_any_element()
     }
 
-    /// "Report a problem": the person's words and the diagnostics, shown in full and sent only
-    /// when they press Send, whatever the error report switch says. A build that can't send
-    /// reports offers a support email with the person's words instead.
+    /// "Report a problem": an optional message and optional recent logs, with the log preview
+    /// shown before anything goes. Nothing is sent until Send report, and a report never carries
+    /// meeting content or account tokens.
     fn report_a_problem(&mut self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let note = self.problem_note.read(cx).buffer.text.clone();
-        let can_send = crate::telemetry::can_send_reports();
-        let report = can_send.then(|| crate::telemetry::problem_report(&note));
-        let status = match (can_send, self.problem_sent) {
-            (true, Some(true)) => Some(i18n::t("Sent. Thank you.", cx)),
-            (true, Some(false)) => Some(i18n::t("It couldn't be sent. Try again.", cx)),
-            _ => None,
-        };
-        let description = if can_send {
-            "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
-        } else {
-            "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
-        };
-        let action = if can_send {
-            controls::outline_button(
-                "send-problem-report",
-                i18n::t_resolved("Send", cx).text,
-                true,
-                colors,
-                Some(Box::new(
-                    cx.listener(|this, _, _, cx| this.send_problem_report(cx)),
-                )),
-            )
-        } else {
-            controls::outline_button(
-                "email-support",
-                i18n::t_resolved("Email support", cx).text,
-                true,
-                colors,
-                Some(Box::new(move |_, _, cx: &mut gpui::App| {
-                    cx.open_url(&crate::telemetry::support_mailto(&note))
-                })),
-            )
-        };
-        div()
+        let section = div()
             .pt_10()
             .flex()
             .flex_col()
             .gap_3()
-            .child(controls::section_title(
-                i18n::t_resolved("Report a problem", cx).text,
+            .child(section_title(i18n::t_resolved("Report a problem", cx)));
+        let message = self.problem_note.read(cx).buffer.text.clone();
+        if self.problem_form.sent == Some(true) {
+            let sent = i18n::t_resolved("Sent", cx);
+            let thanks = i18n::t_resolved(
+                "Thanks. If we need more, we'll write to your account email.",
+                cx,
+            );
+            return section
+                .child(
+                    div()
+                        .id("problem-report-sent")
+                        .a11y_status(sent.text, false)
+                        .a11y_language(sent.locale)
+                        .py(px(48.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .size(px(56.))
+                                .rounded(radius::ROUND)
+                                .border_1()
+                                .border_color(colors.primary)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(controls::icon(
+                                    "product/CheckIcon.svg",
+                                    24.,
+                                    colors.primary,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .line_height(px(28.))
+                                .font_weight(crate::ui::theme::MEDIUM)
+                                .child(sent.text),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .line_height(px(20.))
+                                .text_color(colors.muted_foreground)
+                                .text_center()
+                                .child(thanks.text),
+                        ),
+                )
+                .child(div().flex().justify_center().child(email_support_link(
+                    String::new(),
+                    colors,
+                    cx,
+                )))
+                .into_any_element();
+        }
+
+        let include = i18n::t_resolved("Include recent logs", cx);
+        let checked = self.problem_form.include_logs;
+        let checkbox = div()
+            .id("problem-include-logs")
+            .a11y_checkbox(include.text, checked)
+            .a11y_language(include.locale)
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.problem_form.toggle_include_logs();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(px(14.))
+                    .rounded(radius::XS)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .map(|control| {
+                        if checked {
+                            control.bg(colors.primary).child(controls::icon(
+                                "product/CheckIcon.svg",
+                                10.,
+                                colors.primary_foreground,
+                            ))
+                        } else {
+                            control
+                                .border_1()
+                                .border_color(colors.input)
+                                .bg(colors.background)
+                        }
+                    }),
+            )
+            .child(div().text_xs().line_height(px(16.)).child(include.text));
+        let preview = i18n::t_resolved(
+            if self.problem_form.show_logs {
+                "Hide logs"
+            } else {
+                "Preview logs"
+            },
+            cx,
+        );
+        let preview_link = div()
+            .id("problem-preview-logs")
+            .a11y_button(preview.text)
+            .a11y_language(preview.locale)
+            .text_xs()
+            .line_height(px(16.))
+            .text_color(colors.primary)
+            .underline()
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.8))
+            .child(preview.text)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.problem_form.toggle_logs_preview();
+                cx.notify();
+            }));
+        let logs_preview = self.problem_form.preview_logs(&message);
+
+        let send = i18n::t_resolved("Send report", cx);
+        let sending = self.problem_form.sending;
+        let send_button = div()
+            .id("send-problem-report")
+            .a11y_button(send.text)
+            .a11y_language(send.locale)
+            .a11y_disabled_language(sending, send.locale)
+            .h(px(32.))
+            .px_4()
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .line_height(px(16.))
+            .font_weight(crate::ui::theme::MEDIUM)
+            .text_color(colors.primary_foreground)
+            .bg(colors.primary)
+            .when(sending, |view| view.opacity(0.5))
+            .when(!sending, |view| {
+                view.cursor_pointer()
+                    .hover(move |style| style.bg(colors.primary_hover))
+                    .on_click(cx.listener(|this, _, _, cx| this.send_problem_report(cx)))
+            })
+            .child(send.text);
+        let footer = i18n::t_resolved("A report is linked to your account so we can reply.", cx);
+        let error = (self.problem_form.sent == Some(false))
+            .then(|| i18n::t_resolved("It couldn't be sent. Try again.", cx));
+
+        section
+            .child(controls::description(
+                i18n::t("Tell us what went wrong. Adding logs is optional.", cx),
+                colors,
             ))
-            .child(controls::description(i18n::t(description, cx), colors))
             .child(div().text_sm().child(self.problem_note.clone()))
-            .when_some(report, |section, report| {
-                section.child(
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(checkbox)
+                    .child(preview_link),
+            )
+            .when_some(logs_preview, |view, logs| {
+                view.child(
                     div()
                         .id("problem-report-preview")
-                        .a11y_text(report.clone())
-                        .max_h(px(200.))
+                        .a11y_text(logs.clone())
+                        .max_h(px(160.))
                         .overflow_y_scroll()
                         .p_3()
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.secondary)
+                        .font_family(crate::ui::theme::monospace_font(cx))
                         .text_xs()
                         .line_height(px(16.))
-                        .text_color(colors.muted_foreground)
-                        .child(report),
+                        .text_color(colors.foreground)
+                        .child(logs),
                 )
+                .child(controls::description(
+                    i18n::t(
+                        "The last 100 warnings and errors from recent logs. Read them before you send. Names or file names can still show up.",
+                        cx,
+                    ),
+                    colors,
+                ))
             })
-            .child(div().flex().items_center().gap_3().child(action).when_some(
-                status,
-                |row, status| {
-                    row.child(
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
                         div()
-                            .text_sm()
+                            .text_xs()
+                            .line_height(px(16.))
                             .text_color(colors.muted_foreground)
-                            .child(status),
+                            .child(footer.text),
                     )
-                },
-            ))
+                    .when_some(error, |view, error| {
+                        view.child(
+                            div()
+                                .id("problem-report-error")
+                                .a11y_status(error.text, true)
+                                .a11y_language(error.locale)
+                                .text_sm()
+                                .text_color(colors.destructive)
+                                .child(error.text),
+                        )
+                    })
+                    .child(div().flex().child(send_button)),
+            )
+            .child(email_support_link(message, colors, cx))
             .into_any_element()
     }
 
     fn send_problem_report(&mut self, cx: &mut Context<Self>) {
-        let note = self.problem_note.read(cx).buffer.text.clone();
-        let sent = crate::telemetry::send_problem_report(crate::telemetry::problem_report(&note));
-        if sent {
-            self.problem_note
-                .update(cx, |input, cx| input.set_text(String::new(), cx));
-        }
-        self.problem_sent = Some(sent);
+        let message = self.problem_note.read(cx).buffer.text.clone();
+        let Some(report) = self.problem_form.begin_send(&message) else {
+            return;
+        };
+        let Some(account) = cx
+            .try_global::<crate::application_services::PlatformAccount>()
+            .cloned()
+        else {
+            self.problem_form.finish_send(false);
+            cx.notify();
+            return;
+        };
+        let send = account.file_report(report);
+        cx.spawn(async move |this, cx| {
+            let sent = send.await.is_ok();
+            let _ = this.update(cx, |this, cx| {
+                if sent {
+                    this.problem_note
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                }
+                this.problem_form.finish_send(sent);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
