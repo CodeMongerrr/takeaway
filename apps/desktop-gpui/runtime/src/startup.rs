@@ -174,6 +174,14 @@ pub(crate) async fn open(
     Ok(db)
 }
 
+/// The read-only pool, opened once the schema is prepared so the file and its WAL exist.
+pub(crate) async fn open_reads(profile: &Profile) -> Result<Arc<Db>> {
+    takeaway_db_core::open_app_read_db(&profile.database, crate::READ_POOL_SIZE)
+        .await
+        .map(Arc::new)
+        .map_err(failure)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

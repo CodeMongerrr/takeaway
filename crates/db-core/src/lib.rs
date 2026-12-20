@@ -7,7 +7,7 @@ use std::time::Duration;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Connection, SqlitePool};
 
-pub use crate::app_db::{APP_DB_MAX_CONNECTIONS, open_app_db};
+pub use crate::app_db::{APP_DB_MAX_CONNECTIONS, open_app_db, open_app_read_db};
 
 #[derive(Clone, Copy, Debug)]
 pub enum DbStorage<'a> {
@@ -145,6 +145,27 @@ impl Db {
             .pragma("query_only", "ON");
         let (change_notifier, pool_options) = takeaway_db_change::ChangeNotifier::new();
         let pool = apply_internal_pool_policy(pool_options)
+            .connect_with(options)
+            .await?;
+
+        Ok(Self {
+            pool,
+            change_notifier,
+        })
+    }
+
+    pub async fn connect_local_read_only_pool(
+        path: impl AsRef<Path>,
+        max_connections: u32,
+    ) -> Result<Self, sqlx::Error> {
+        let options = apply_internal_connect_policy(SqliteConnectOptions::new())
+            .filename(path)
+            .read_only(true)
+            .pragma("foreign_keys", "ON")
+            .pragma("query_only", "ON");
+        let (change_notifier, pool_options) = takeaway_db_change::ChangeNotifier::new();
+        let pool = apply_internal_pool_policy(pool_options)
+            .max_connections(max_connections)
             .connect_with(options)
             .await?;
 

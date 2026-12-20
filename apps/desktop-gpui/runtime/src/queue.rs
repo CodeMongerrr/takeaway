@@ -55,6 +55,7 @@ pub(crate) async fn run_with_limits(
     receiver: mpsc::Receiver<Command>,
     background_receiver: mpsc::Receiver<Work>,
     service_receiver: mpsc::Receiver<Work>,
+    read_receiver: mpsc::Receiver<Work>,
     services: Services,
     state: &watch::Sender<RuntimeState>,
     limits: ShutdownLimits,
@@ -69,10 +70,21 @@ pub(crate) async fn run_with_limits(
         limits.service_finalize_grace,
         limits.abort_drain_timeout,
     ));
+    let read_task = tokio::spawn(service_queue(
+        read_receiver,
+        services.clone(),
+        limits.service_grace,
+        limits.service_finalize_grace,
+        limits.abort_drain_timeout,
+    ));
     let indexer_task = tokio::spawn(crate::search::run_indexer(services.clone()));
     let ended = services_ended.clone();
     let jobs_task = tokio::spawn(async move {
-        let (jobs, indexer) = tokio::join!(service_task, indexer_task);
+        let (jobs, reads, indexer) = tokio::join!(service_task, read_task, indexer_task);
+        let jobs = match (jobs, reads) {
+            (Ok(Ok(())), reads) => reads,
+            (jobs, _) => jobs,
+        };
         ended.cancel();
         let mut task_errors = Vec::new();
         match jobs {
@@ -185,6 +197,7 @@ pub(crate) async fn run_with_limits(
     // stale writer lock on `<vault>/search_index`.
     services.search.close().await;
     services.watches.close().await;
+    services.read_db.pool().close().await;
     if tokio::time::timeout(limits.pool_close_timeout, services.db.pool().close())
         .await
         .is_err()
