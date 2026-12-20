@@ -785,7 +785,7 @@ impl Render for PendingEdits {
                 .gap_3()
                 .rounded(radius::LG)
                 .border_1()
-                .border_color(colors.border.opacity(0.7))
+                .border_color(colors.border)
                 .bg(colors.card.opacity(0.8))
                 .px_3()
                 .py_2()

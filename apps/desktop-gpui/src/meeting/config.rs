@@ -308,20 +308,19 @@ impl ProviderServices {
         let model = preferences.text("current_stt_model");
         // Recording itself needs no hosted key: batch() checks sign-in and hours for each chunk,
         // so a meeting is still recorded offline or signed out and waits to be transcribed.
-        let connection =
-            if provider == "takeaway" && !model.is_empty() && !is_local(&provider, &model) {
-                Connection {
-                    provider,
-                    model,
-                    base_url: String::new(),
-                    api_key: String::new(),
-                    self_human_id: None,
-                    device_fingerprint: String::new(),
-                }
-            } else {
-                self.connection(&preferences, ProviderKind::Stt, false)
-                    .await?
-            };
+        let connection = if hosted_stt(&provider, &model) {
+            Connection {
+                provider,
+                model,
+                base_url: String::new(),
+                api_key: String::new(),
+                self_human_id: None,
+                device_fingerprint: String::new(),
+            }
+        } else {
+            self.connection(&preferences, ProviderKind::Stt, false)
+                .await?
+        };
         let (memo, participants, mut keywords) = self.session_hints(session.clone()).await?;
         let self_human_id = self
             .runtime
@@ -440,6 +439,11 @@ pub(crate) fn normalize_keywords(values: &mut Vec<String>) {
         !value.is_empty() && value.len() <= 256 && seen.insert(value.to_lowercase())
     });
     values.truncate(50);
+}
+
+/// The hosted transcription provider is selected with a hosted model.
+pub(crate) fn hosted_stt(provider: &str, model: &str) -> bool {
+    provider == "takeaway" && !model.is_empty() && !is_local(provider, model)
 }
 
 pub(crate) fn is_local(provider: &str, model: &str) -> bool {

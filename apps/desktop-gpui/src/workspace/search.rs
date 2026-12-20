@@ -91,6 +91,7 @@ fn page_route(page: Page) -> Route {
     match page.id {
         "settings" => Route::Settings("app".into()),
         "folders" => Route::Folders,
+        "action-items" => Route::ActionItems,
         "calendar" => Route::Calendar,
         "templates" => Route::Templates,
         "changelog" => Route::Changelog,

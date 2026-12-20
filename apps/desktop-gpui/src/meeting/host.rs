@@ -210,12 +210,16 @@ impl MeetingHost {
                         crate::platform::windows::configure_floating_panel(window);
                         let bar = cx.new(|cx| FloatingBar::new(state, cx));
                         subscription = Some(cx.subscribe(&bar, move |_, event, cx| {
-                            let FloatingEvent::Stop = event;
-                            let reply = stop(&services);
+                            let reply = match event {
+                                FloatingEvent::Stop => stop(&services),
+                                FloatingEvent::SetPaused(paused) => {
+                                    services.capture.set_paused(*paused)
+                                }
+                            };
                             cx.background_executor()
                                 .spawn(async move {
                                     if let Err(error) = acknowledged(reply).await {
-                                        tracing::warn!(%error, "floating bar stop failed");
+                                        tracing::warn!(%error, "floating bar recording control failed");
                                     }
                                 })
                                 .detach();

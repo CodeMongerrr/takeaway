@@ -565,7 +565,7 @@ pub fn dialog_button(
     match (id, destructive) {
         ("dialog-cancel", _) => button
             .border_1()
-            .border_color(colors.border.opacity(0.7))
+            .border_color(colors.border)
             .bg(colors.background.opacity(0.5))
             .text_color(colors.foreground)
             .hover(|style| style.bg(colors.background.opacity(0.8))),
@@ -644,7 +644,7 @@ impl WarningToast {
                 .overflow_hidden()
                 .rounded(radius::XL)
                 .border_1()
-                .border_color(colors.border.opacity(0.7))
+                .border_color(colors.border)
                 .bg(colors.popover)
                 .text_color(colors.popover_foreground)
                 .occlude()
@@ -704,7 +704,7 @@ impl WarningToast {
                         .justify_between()
                         .gap_3()
                         .border_t_1()
-                        .border_color(colors.border.opacity(0.6))
+                        .border_color(colors.border)
                         .bg(colors.muted.opacity(0.5))
                         .text_size(px(11.))
                         .text_color(colors.muted_foreground)

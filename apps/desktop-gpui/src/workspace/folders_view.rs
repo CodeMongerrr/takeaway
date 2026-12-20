@@ -805,7 +805,7 @@ impl FoldersView {
                                             .border_color(if instructions_focused {
                                                 colors.ring
                                             } else {
-                                                colors.border.opacity(0.6)
+                                                colors.border
                                             })
                                             .text_sm()
                                             .when(instructions_focused, |view| {

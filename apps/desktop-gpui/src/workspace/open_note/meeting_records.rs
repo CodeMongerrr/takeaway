@@ -134,7 +134,7 @@ fn section(colors: Theme, title: &'static str) -> gpui::Div {
         .max_w(px(768.))
         .rounded(radius::XL)
         .border_1()
-        .border_color(colors.border.opacity(0.7))
+        .border_color(colors.border)
         .bg(colors.muted.opacity(0.3))
         .px_3()
         .py(px(10.))

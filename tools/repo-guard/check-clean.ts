@@ -166,9 +166,10 @@ for (const f of files) {
   problems.push(...scan(text, f));
 }
 
-// 4. Commit identities: only noreply or @localhost. The email itself isn't printed.
+// 4. Commit identities: only noreply or @localhost. GitHub signs the merge commit CI checks out of a PR
+// with its own noreply address, allowed too. The email itself isn't printed.
 const emails = [...new Set(git(['log', '--all', '--format=%ae%n%ce']).split('\n').filter(Boolean))];
-const badEmails = emails.filter((e) => !/(@users\.noreply\.github\.com|@localhost)$/.test(e)).length;
+const badEmails = emails.filter((e) => !/(@users\.noreply\.github\.com|@localhost|^noreply@github\.com)$/.test(e)).length;
 if (badEmails) problems.push(`history: ${badEmails} commit email(s) that aren't noreply or @localhost`);
 
 // 5. History: every diff (merge commits too, with -m), every commit message, every file name ever committed.

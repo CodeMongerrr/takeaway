@@ -363,7 +363,7 @@ impl NoteView {
                                 .gap_3()
                                 .py_3()
                                 .when(index > 0, |row| {
-                                    row.border_t_1().border_color(colors.border.opacity(0.6))
+                                    row.border_t_1().border_color(colors.border)
                                 })
                                 .child(
                                     div()

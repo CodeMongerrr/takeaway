@@ -609,7 +609,7 @@ impl ChatView {
             .border_color(if failed {
                 colors.alert_border
             } else {
-                colors.border.opacity(0.8)
+                colors.border
             })
             // GPUI paints a shadow under the whole box; the chat's surface keeps it outside.
             .bg(self.surface(window))
@@ -657,7 +657,7 @@ impl ChatView {
                                 .overflow_hidden()
                                 .rounded(radius::MD)
                                 .border_1()
-                                .border_color(colors.border.opacity(0.8))
+                                .border_color(colors.border)
                                 .bg(colors.card)
                                 .child(
                                     div()
@@ -722,7 +722,7 @@ impl ChatView {
                         .justify_end()
                         .gap_2()
                         .border_t_1()
-                        .border_color(colors.border.opacity(0.8))
+                        .border_color(colors.border)
                         .px(px(14.))
                         .py(px(10.))
                         .child(

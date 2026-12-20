@@ -192,9 +192,14 @@ pub(super) fn floating_panel_body(colors: Theme) -> gpui::Div {
 }
 
 /// Every part of the app is one click from the sidebar: sections at the top, settings below.
-const NAV: [(&str, &str, &str); 4] = [
+const NAV: [(&str, &str, &str); 5] = [
     ("home", "Home", "workspace/Home01Icon.svg"),
     ("calendar", "Calendar", "workspace/Calendar04Icon.svg"),
+    (
+        "action-items",
+        "Action items",
+        "product/CheckmarkCircle02Icon.svg",
+    ),
     ("folders", "Folders", "workspace/Folder01Icon.svg"),
     ("templates", "Templates", "workspace/FileTextIcon.svg"),
 ];
@@ -218,7 +223,7 @@ fn upgrade_message(
             crate::product::account_view::trial_hours_line(claims, locale)
                 .unwrap_or_else(|| t("Free trial"))
         };
-        return Some((line, "Upgrade"));
+        return Some((line, "Choose a plan"));
     }
     // A canceled plan still names the old plan, so once it's over it says so. While it's still
     // paid up there's no card: checkout then could start a second subscription, and Billing
@@ -226,11 +231,30 @@ fn upgrade_message(
     if claims.standing(now) == Some(crate::product::account::Standing::Ended) {
         return Some((t("Your plan has ended."), "Choose a plan"));
     }
-    // A trial refused at start never ended.
-    (claims.plan == crate::product::account::NO_PLAN
-        && claims.trial_available == Some(false)
-        && claims.no_trial().is_none())
-    .then(|| (t("Your trial has ended"), "Choose a plan"))
+    // A refused or disposable-email trial never started, so it uses the same neutral
+    // account-level wording as its dialog and Billing instead of pretending a trial ended.
+    if claims.plan == crate::product::account::NO_PLAN && claims.trial_available == Some(false) {
+        let line = if claims.no_trial().is_some() {
+            t("A free trial isn't available for this account")
+        } else {
+            t("Your trial has ended")
+        };
+        return Some((line, "Choose a plan"));
+    }
+    None
+}
+
+/// The trial's end date, only while its hosted hours remain. Once the hours are spent the
+/// sidebar must not suggest more is coming, matching Billing's plan card.
+fn upgrade_ends(
+    claims: &crate::product::account::Claims,
+    now: i64,
+    locale: &str,
+) -> Option<String> {
+    let end = claims.period_end.filter(|_| {
+        claims.trial_days_left(now).is_some() && claims.has(crate::product::account::TRANSCRIPTION)
+    })?;
+    Some(crate::product::trial::ends_line_for(locale, end, now))
 }
 
 /// The sidebar's plan card is showing.
@@ -251,10 +275,7 @@ fn upgrade_card(colors: Theme, cx: &mut Context<WorkspaceView>) -> Option<gpui::
     let claims = account.claims.as_ref()?;
     let locale = crate::i18n::current_locale(cx);
     let (line, action) = upgrade_message(claims, now, locale)?;
-    let ends = claims
-        .period_end
-        .filter(|_| claims.trial_days_left(now).is_some())
-        .map(|end| crate::product::trial::ends_line_for(locale, end, now));
+    let ends = upgrade_ends(claims, now, locale);
     let opening = crate::product::account::opening_plans(cx);
     let action = crate::i18n::t_resolved(if opening { "Opening plans…" } else { action }, cx);
     Some(
@@ -291,6 +312,7 @@ fn upgrade_card(colors: Theme, cx: &mut Context<WorkspaceView>) -> Option<gpui::
                         .id("sidebar-upgrade")
                         .a11y_button(action.text)
                         .a11y_language(action.locale)
+                        .a11y_disabled(opening)
                         .h(px(30.))
                         .flex()
                         .items_center()
@@ -323,6 +345,7 @@ fn nav_route(section: &str) -> Route {
     match section {
         "home" => Route::Empty,
         "calendar" => Route::Calendar,
+        "action-items" => Route::ActionItems,
         "folders" => Route::Folders,
         "templates" => Route::Templates,
         other => Route::settings(other),
@@ -699,15 +722,20 @@ mod upgrade_tests {
         };
         assert_eq!(
             super::upgrade_message(&used_up, now, "en"),
-            Some(("Free hours used up".into(), "Upgrade"))
+            Some(("Free hours used up".into(), "Choose a plan"))
         );
+        assert_eq!(super::upgrade_ends(&used_up, now, "en"), None);
         let trial = Claims {
             remaining: [(crate::product::account::TRANSCRIPTION.to_owned(), 17_760.)].into(),
             ..used_up
         };
         assert_eq!(
             super::upgrade_message(&trial, now, "en"),
-            Some(("Free trial".into(), "Upgrade"))
+            Some(("Free trial".into(), "Choose a plan"))
+        );
+        assert!(
+            super::upgrade_ends(&trial, now, "en")
+                .is_some_and(|ends| ends.starts_with("Trial ends"))
         );
         let trial = Claims {
             limits: [(crate::product::account::TRANSCRIPTION.to_owned(), 18_000.)].into(),
@@ -715,7 +743,7 @@ mod upgrade_tests {
         };
         assert_eq!(
             super::upgrade_message(&trial, now, "en"),
-            Some(("4 h 56 min of 5 h free".into(), "Upgrade"))
+            Some(("4 h 56 min of 5 h free".into(), "Choose a plan"))
         );
         let ended = Claims {
             plan: NO_PLAN.into(),
@@ -734,7 +762,14 @@ mod upgrade_tests {
             }),
             ..ended
         };
-        assert_eq!(super::upgrade_message(&refused, now, "en"), None);
+        assert_eq!(
+            super::upgrade_message(&refused, now, "en"),
+            Some((
+                "A free trial isn't available for this account".into(),
+                "Choose a plan"
+            ))
+        );
+        assert_eq!(super::upgrade_ends(&refused, now, "en"), None);
         let paid = Claims {
             plan: "medium".into(),
             status: "active".into(),

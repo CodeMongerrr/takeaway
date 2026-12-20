@@ -9,7 +9,7 @@ use super::{
     timeline::{Precision, TimelineEvent, local_time, timestamp},
 };
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::{SERIF, SERIF_WEIGHT, radius, theme};
+use crate::ui::theme::{SERIF, SERIF_WEIGHT, Theme, radius, theme};
 
 /// How many days with meetings "Coming up" lists.
 const DAYS: usize = 5;
@@ -143,6 +143,60 @@ impl WorkspaceView {
                 .child(label.text)
         };
         let meetings = crate::i18n::t_resolved("Meetings", cx);
+        let first_use = {
+            let library = self.library.read(cx);
+            let (events, _, timezone) = library.upcoming_events();
+            library.is_empty() && coming_up(&events, Utc::now(), timezone).is_empty()
+        };
+        let body = if first_use {
+            self.first_use_home(&colors, cx)
+        } else {
+            div()
+                .w_full()
+                .max_w(px(COLUMN_WIDTH))
+                .h_full()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .children(self.coming_up(window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        // A new library has no list yet, so no heading either.
+                        .when(!self.library.read(cx).is_empty(), |list| {
+                            list.child(
+                                div()
+                                    .flex_none()
+                                    .pl_3()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id("home-meetings-title")
+                                            .a11y_heading(meetings.text, 2)
+                                            .a11y_language(meetings.locale)
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(meetings.text),
+                                    )
+                                    .child(self.sort_button(window, cx)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .child(self.library.clone()),
+                        ),
+                )
+                .into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -184,51 +238,119 @@ impl WorkspaceView {
                     .pb(px(64.))
                     .flex()
                     .justify_center()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// A compact welcome when there are no notes and no meetings to show yet. It teaches the
+    /// first action and keeps the hosted path front and centre.
+    fn first_use_home(&self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let welcome = crate::i18n::t_resolved("Welcome to Takeaway", cx);
+        let hosted = crate::i18n::t_resolved("Hosted transcription and notes", cx);
+        let description = crate::i18n::t_resolved(
+            "Press Start a recording when your next meeting begins. Takeaway writes the transcript, clean copy and summary for you.",
+            cx,
+        );
+        let start = crate::i18n::t_resolved("Start a recording", cx);
+        let hint = crate::i18n::t_resolved("Or start with a blank page using New note above.", cx);
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .pb(px(24.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(430.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .text_center()
+                    .gap_3()
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(COLUMN_WIDTH))
-                            .h_full()
                             .flex()
-                            .flex_col()
-                            .gap_6()
-                            .children(self.coming_up(window, cx))
+                            .items_center()
+                            .gap_1p5()
+                            .px_2()
+                            .py_1()
+                            .rounded(radius::ROUND)
+                            .border_1()
+                            .border_color(colors.primary.opacity(0.25))
+                            .bg(colors.primary.opacity(0.08))
+                            .text_color(colors.primary)
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .font_weight(FontWeight::MEDIUM)
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    // A new library has no list yet, so no heading either.
-                                    .when(!self.library.read(cx).is_empty(), |list| {
-                                        list.child(
-                                            div()
-                                                .flex_none()
-                                                .pl_3()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .id("home-meetings-title")
-                                                        .a11y_heading(meetings.text, 2)
-                                                        .a11y_language(meetings.locale)
-                                                        .text_sm()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .child(meetings.text),
-                                                )
-                                                .child(self.sort_button(window, cx)),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .w_full()
-                                            .child(self.library.clone()),
-                                    ),
-                            ),
+                                gpui::svg()
+                                    .path("product/SparkleIcon.svg")
+                                    .size(px(12.))
+                                    .text_color(colors.primary),
+                            )
+                            .child(hosted.text),
+                    )
+                    .child(
+                        div()
+                            .id("home-first-use-title")
+                            .a11y_heading(welcome.text, 1)
+                            .a11y_language(welcome.locale)
+                            .font_family(SERIF)
+                            .font_weight(SERIF_WEIGHT)
+                            .text_size(px(30.))
+                            .line_height(px(36.))
+                            .text_color(colors.foreground)
+                            .child(welcome.text),
+                    )
+                    .child(
+                        div()
+                            .id("home-first-use-description")
+                            .a11y_text(description.text)
+                            .a11y_language(description.locale)
+                            .max_w(px(380.))
+                            .text_sm()
+                            .line_height(px(20.))
+                            .text_color(colors.muted_foreground)
+                            .child(description.text),
+                    )
+                    .child(
+                        div()
+                            .id("home-start-recording")
+                            .a11y_button(start.text)
+                            .a11y_language(start.locale)
+                            .mt_1()
+                            .h(px(36.))
+                            .px_4()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded(radius::CONTROL)
+                            .bg(colors.primary)
+                            .text_color(colors.primary_foreground)
+                            .text_sm()
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.primary.opacity(0.9)))
+                            .on_click(cx.listener(|this, _, _, cx| this.create(true, cx)))
+                            .child(
+                                gpui::svg()
+                                    .path("product/AudioWaveformIcon.svg")
+                                    .size(px(14.))
+                                    .text_color(colors.primary_foreground),
+                            )
+                            .child(start.text),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(colors.muted_foreground)
+                            .child(hint.text),
                     ),
             )
             .into_any_element()

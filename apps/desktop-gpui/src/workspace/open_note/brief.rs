@@ -1093,33 +1093,52 @@ impl NoteView {
             return None;
         }
         let label = crate::i18n::t_resolved("Create a brief to prepare this meeting", cx);
+        let hint = crate::i18n::t_resolved(
+            "From earlier notes with the same people or series. It stays in this note as your agenda and is not used as transcript evidence.",
+            cx,
+        );
         Some(
             div()
-                .id("create-brief")
-                .a11y_button(label.text)
-                .a11y_language(label.locale)
                 .mb_6()
                 .ml(px(-12.))
-                .h_8()
-                .max_w_full()
-                .px_3()
-                .rounded(radius::CONTROL)
                 .flex()
-                .items_center()
-                .gap_2()
-                .text_color(colors.muted_foreground)
-                .cursor_pointer()
-                .hover(move |style| style.bg(colors.accent).text_color(colors.foreground))
-                .on_click(cx.listener(|this, _, _, cx| this.create_brief(cx)))
-                .child(icon("editor/SparkleIcon.svg", 16., colors.muted_foreground))
+                .flex_col()
+                .gap_1()
                 .child(
                     div()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .line_height(px(20.))
-                        .font_weight(crate::ui::theme::MEDIUM)
-                        .child(SharedString::new_static(label.text)),
+                        .id("create-brief")
+                        .a11y_button(label.text)
+                        .a11y_language(label.locale)
+                        .h_8()
+                        .max_w_full()
+                        .px_3()
+                        .rounded(radius::CONTROL)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_color(colors.muted_foreground)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(colors.accent).text_color(colors.foreground))
+                        .on_click(cx.listener(|this, _, _, cx| this.create_brief(cx)))
+                        .child(icon("editor/SparkleIcon.svg", 16., colors.muted_foreground))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .line_height(px(20.))
+                                .font_weight(crate::ui::theme::MEDIUM)
+                                .child(SharedString::new_static(label.text)),
+                        ),
+                )
+                .child(
+                    div()
+                        .pl_3()
+                        .max_w(px(460.))
+                        .text_xs()
+                        .line_height(px(16.))
+                        .text_color(colors.muted_foreground)
+                        .child(SharedString::new_static(hint.text)),
                 )
                 .into_any_element(),
         )

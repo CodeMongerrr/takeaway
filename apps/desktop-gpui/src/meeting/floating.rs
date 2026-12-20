@@ -4,7 +4,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Context, DispatchPhase, Entity, EventEmitter, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    Context, DispatchPhase, Entity, EventEmitter, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Render, Size, Subscription, Window, canvas, div, point,
     prelude::*, px, size, svg,
 };
@@ -19,7 +19,9 @@ use crate::ui::{
 pub const INSET: f32 = 4.;
 pub const COMPACT_HEIGHT: f32 = 38.;
 pub(crate) const STOP_WIDTH: f32 = 62.;
-const SOLO_STOP_WIDTH: f32 = 68.;
+const LISTENING_WIDTH: f32 = 26.;
+const CONTROL_GAP: f32 = 8.;
+const MEETING_CONTROLS_WIDTH: f32 = LISTENING_WIDTH + ICON_SIZE * 2. + CONTROL_GAP * 2.;
 pub(crate) const ICON_SIZE: f32 = 30.;
 const HORIZONTAL_PADDING: f32 = 4.;
 const EXPANDED_WIDTH: f32 = 360.;
@@ -228,6 +230,7 @@ pub(crate) fn floating_drag_canvas(drag: Rc<RefCell<FloatingDrag>>) -> impl Into
 }
 
 pub enum FloatingEvent {
+    SetPaused(bool),
     Stop,
 }
 
@@ -235,7 +238,7 @@ pub(crate) fn controls_width(shows_expand: bool) -> f32 {
     if shows_expand {
         STOP_WIDTH + ICON_SIZE
     } else {
-        SOLO_STOP_WIDTH
+        MEETING_CONTROLS_WIDTH
     }
 }
 
@@ -258,6 +261,7 @@ pub fn container_size(expanded: bool, shows_expand: bool) -> Size<gpui::Pixels> 
 pub struct FloatingBar {
     live: Entity<LiveState>,
     hovered: bool,
+    pause_hovered: bool,
     stop_hovered: bool,
     drag: Rc<RefCell<FloatingDrag>>,
     _observe: Subscription,
@@ -273,6 +277,7 @@ impl FloatingBar {
         Self {
             live,
             hovered: false,
+            pause_hovered: false,
             stop_hovered: false,
             drag: Rc::new(RefCell::new(FloatingDrag::default())),
             _observe: observe,
@@ -307,7 +312,7 @@ pub(crate) fn palette_with(colors: Theme, dark: bool) -> Palette {
         envelope: surface.opacity(0.98),
         control: content.opacity(pick(0.10, 0.07)),
         outer: colors.app_floating_border,
-        inner: colors.border.opacity(0.5),
+        inner: colors.app_floating_border,
         dots: content.opacity(pick(0.48, 0.36)),
         chip: colors.card,
         chip_stroke: colors.border,
@@ -383,52 +388,29 @@ impl Render for FloatingBar {
         let error = live.warning.is_some();
         let accent = colors.destructive;
         let stop_listening = crate::i18n::t_resolved("Stop listening", cx);
-        let stop_text = crate::i18n::t("Stop", cx);
-        let stop = div()
-            .id("floating-stop")
-            .debug_selector(|| "floating-stop".into())
-            .a11y_button(stop_listening.text)
-            .a11y_language(stop_listening.locale)
-            .w(px(SOLO_STOP_WIDTH))
+        // The indicator is state, not a control: it answers "is it listening?" while the pause
+        // button beside it stays an explicit, discoverable action.
+        let listening = div()
+            .id("floating-listening")
+            .when_some(live.warning.clone(), |indicator, warning| {
+                indicator.a11y_status(warning, true)
+            })
+            .w(px(LISTENING_WIDTH))
             .h(px(ICON_SIZE))
-            .rounded(radius::CONTROL)
             .flex()
             .items_center()
             .justify_center()
-            .bg(if self.stop_hovered {
-                accent.opacity(0.18)
-            } else {
-                palette.control
-            })
-            .cursor_pointer()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.stop_hovered = *hovered;
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.drag.borrow().suppressing_click() {
-                    return;
-                }
-                cx.emit(FloatingEvent::Stop);
-            }))
-            .map(|stop| {
-                if self.stop_hovered {
-                    stop.child(
+            .map(|indicator| {
+                if live.paused {
+                    indicator.child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_color(accent)
-                            .child(div().size(px(9.)).rounded(radius::XS).bg(accent))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(stop_text),
-                            ),
+                            .w(px(LISTENING_WIDTH))
+                            .h(px(1.5))
+                            .rounded(radius::CONTROL)
+                            .bg(accent.opacity(0.55)),
                     )
                 } else if error {
-                    stop.child(
+                    indicator.child(
                         div()
                             .flex()
                             .flex_col()
@@ -444,9 +426,74 @@ impl Render for FloatingBar {
                             .child(div().size(px(3.2)).rounded(radius::CONTROL).bg(accent)),
                     )
                 } else {
-                    stop.child(dancing_bars("floating-bars", live.amplitude, accent))
+                    // The five-capsule waveform rides live meeting amplitude; it is the
+                    // listening state beside the explicit pause and stop controls.
+                    indicator.child(dancing_bars(
+                        "floating-listening-waveform",
+                        live.amplitude,
+                        accent,
+                    ))
                 }
             });
+        let pause_label = if live.paused {
+            crate::i18n::t_resolved("Resume recording", cx)
+        } else {
+            crate::i18n::t_resolved("Pause recording", cx)
+        };
+        let pause = div()
+            .id("floating-pause")
+            .debug_selector(|| "floating-pause".into())
+            .a11y_button(pause_label.text)
+            .a11y_language(pause_label.locale)
+            .size(px(ICON_SIZE))
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(self.pause_hovered, |pause| pause.bg(accent.opacity(0.18)))
+            .cursor_pointer()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.pause_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.drag.borrow().suppressing_click() {
+                    return;
+                }
+                cx.emit(FloatingEvent::SetPaused(!live.paused));
+            }))
+            .map(|pause| {
+                if live.paused {
+                    pause.child(icon("meeting/PlayIcon.svg", 15., accent))
+                } else {
+                    pause.child(icon("meeting/PauseIcon.svg", 15., accent))
+                }
+            });
+        let stop = div()
+            .id("floating-stop")
+            .debug_selector(|| "floating-stop".into())
+            .a11y_button(stop_listening.text)
+            .a11y_language(stop_listening.locale)
+            .size(px(ICON_SIZE))
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(self.stop_hovered, |stop| stop.bg(accent.opacity(0.18)))
+            .cursor_pointer()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.stop_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.drag.borrow().suppressing_click() {
+                    return;
+                }
+                cx.emit(FloatingEvent::Stop);
+            }))
+            .child(icon("meeting/SquareIcon.svg", 14., accent));
+        // Icon-only transport controls: no resting slab behind them, so nothing reads as a
+        // pasted card. Each button tints red only while it is hovered.
         let controls = div()
             .absolute()
             .left((width - px(controls_width(false))) / 2.)
@@ -455,7 +502,17 @@ impl Render for FloatingBar {
             .h(px(COMPACT_HEIGHT))
             .flex()
             .items_center()
-            .child(stop);
+            .child(
+                div()
+                    .w(px(controls_width(false)))
+                    .h(px(ICON_SIZE))
+                    .flex()
+                    .items_center()
+                    .gap(px(CONTROL_GAP))
+                    .child(listening)
+                    .child(pause)
+                    .child(stop),
+            );
         let bar_height = body + if handle { px(HANDLE_RESERVED) } else { px(0.) };
         let bar_radius = if handle {
             radius::XL
@@ -543,10 +600,46 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn paper_fallback_draws_one_border_color() {
+        for (colors, dark) in [(Theme::light(), false), (Theme::dark(), true)] {
+            let palette = palette_with(colors, dark);
+            assert_eq!(palette.outer, palette.inner);
+        }
+    }
+
+    #[test]
     fn bar_sizes_follow_the_layout() {
         assert_eq!(container_size(false, true), size(px(108.), px(67.)));
-        assert_eq!(container_size(false, false), size(px(84.), px(67.)));
+        assert_eq!(container_size(false, false), size(px(118.), px(67.)));
         assert_eq!(container_size(true, true), size(px(368.), px(459.)));
+    }
+
+    #[test]
+    fn floating_bar_exposes_capture_warning_as_live_status() {
+        use gpui::Role;
+
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            container_size(false, false),
+            |cx| cx.set_global(crate::i18n::LocaleState::default()),
+            |_, cx| {
+                let live = LiveState::install(cx);
+                let mut meeting = LiveMeeting::new(
+                    SessionId("live-warning".into()),
+                    super::super::live::SessionMode::Active,
+                );
+                meeting.warning = Some("Microphone unavailable".into());
+                live.update(cx, |state, cx| state.set(Some(meeting), cx));
+                FloatingBar::new(live, cx)
+            },
+        );
+
+        let tree = window.draw_tree();
+        let outline = tree.outline();
+        assert!(
+            tree.try_find(Role::Alert, "Microphone unavailable")
+                .is_some(),
+            "the warning indicator is announced as a live status:\n{outline}"
+        );
     }
 
     #[test]
@@ -588,6 +681,10 @@ mod tests {
             let stop_listening = crate::i18n::t_resolved_for(expected_locale, "Stop listening");
             let stop = tree.find(Role::Button, stop_listening.text);
             assert_eq!(stop.effective_language(), Some(stop_listening.locale));
+
+            let pause = crate::i18n::t_resolved_for(expected_locale, "Pause recording");
+            let pause_button = tree.find(Role::Button, pause.text);
+            assert_eq!(pause_button.effective_language(), Some(pause.locale));
         };
 
         assert_locale("en", TextDirection::LeftToRight);
@@ -620,8 +717,10 @@ mod tests {
         let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stops_counter = stops.clone();
         let _sub = cx.update(|_, cx| {
-            cx.subscribe(&bar, move |_, FloatingEvent::Stop, _| {
-                stops_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            cx.subscribe(&bar, move |_, event, _| {
+                if matches!(event, FloatingEvent::Stop) {
+                    stops_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
             })
         });
         cx.simulate_resize(container_size(false, false));
@@ -653,6 +752,58 @@ mod tests {
         cx.simulate_click(start, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[gpui::test]
+    fn pause_button_requests_pause_then_resume(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::ui::theme::UiFonts::init);
+        cx.update(|cx| cx.set_global(crate::i18n::LocaleState::default()));
+        let (bar, cx) = cx.add_window_view(|_, cx| {
+            let live = LiveState::install(cx);
+            let meeting = LiveMeeting::new(
+                SessionId("live-pause".into()),
+                super::super::live::SessionMode::Active,
+            );
+            live.update(cx, |state, cx| state.set(Some(meeting), cx));
+            FloatingBar::new(live, cx)
+        });
+        let pauses = Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
+        let seen = pauses.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&bar, move |_, event, _| {
+                if let FloatingEvent::SetPaused(paused) = event {
+                    seen.lock().unwrap().push(*paused);
+                }
+            })
+        });
+        cx.simulate_resize(container_size(false, false));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+
+        let center = cx
+            .debug_bounds("floating-pause")
+            .expect("pause bounds")
+            .center();
+        cx.simulate_click(center, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*pauses.lock().unwrap(), vec![true], "recording pauses");
+
+        let live = cx.update(|_, cx| LiveState::global(cx).expect("live state"));
+        cx.update(|_, cx| {
+            live.update(cx, |state, cx| {
+                let mut meeting = state.current().cloned().expect("live meeting");
+                meeting.paused = true;
+                state.set(Some(meeting), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_click(center, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            *pauses.lock().unwrap(),
+            vec![true, false],
+            "recording resumes"
+        );
     }
 
     #[test]

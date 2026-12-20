@@ -1831,7 +1831,7 @@ fn drop_overlay(colors: Theme) -> impl IntoElement {
         .overflow_hidden()
         .border_1()
         .border_dashed()
-        .border_color(colors.border.opacity(0.7))
+        .border_color(colors.border)
         .bg(colors.background)
         .text_color(colors.muted_foreground)
         .child(
@@ -1871,7 +1871,7 @@ fn drop_overlay(colors: Theme) -> impl IntoElement {
                 .gap_3()
                 .rounded(radius::XL)
                 .border_1()
-                .border_color(colors.border.opacity(0.7))
+                .border_color(colors.border)
                 .bg(colors.card.opacity(0.95))
                 .px_4()
                 .py_3()

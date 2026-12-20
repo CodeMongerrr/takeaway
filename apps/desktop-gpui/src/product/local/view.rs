@@ -268,6 +268,17 @@ fn permission_action(id: &str, detail: &str, granted: bool) -> &'static str {
     }
 }
 
+/// What the permission lets Takeaway do, in the same words onboarding uses.
+fn permission_purpose(id: &str) -> &'static str {
+    match id {
+        "microphone" => "Your voice. Takeaway needs this one.",
+        "system_audio" => "Recommended. Adds everyone else on the call.",
+        "accessibility" => "Recommended. Adds the meeting controls and the visible chat.",
+        "calendar" => "Takeaway reminds you when a meeting starts and names the note after it.",
+        _ => "",
+    }
+}
+
 fn permission_status_label(detail: &str) -> &'static str {
     if detail == super::PERMISSION_ALLOWED || detail == super::PERMISSION_NOT_REQUIRED {
         "authorized"
@@ -279,8 +290,8 @@ fn permission_status_label(detail: &str) -> &'static str {
 }
 
 impl LocalSettingsView {
-    /// The permissions list: grouped rows whose title turns red with a warning
-    /// until granted; the button requests access, or opens System Settings once granted.
+    /// The permissions list: grouped rows with the permission's purpose and a clear status
+    /// plus the action that fixes it. The title turns red with a warning until granted.
     fn permissions(&self, panel: &Panel, colors: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let busy = self.gate.busy();
         let row = |id: &'static str, cx: &mut Context<Self>| {
@@ -300,13 +311,23 @@ impl LocalSettingsView {
             };
             let green = colors.success;
             let (title_text, title_locale) = i18n::tf_resolved(&found.title, &[], cx);
+            let purpose = i18n::t_resolved(permission_purpose(id), cx);
             let open_settings = i18n::t_resolved("Open System Settings", cx);
             let request_access = i18n::t_resolved("Request access", cx);
-            let action_label = if granted {
+            let action_label = if action == "settings" {
                 &open_settings
             } else {
                 &request_access
             };
+            let (status_key, status_color) =
+                if found.detail.as_ref() == super::PERMISSION_NOT_REQUIRED {
+                    ("Not required", colors.muted_foreground)
+                } else if granted {
+                    ("Granted", colors.success)
+                } else {
+                    ("Action needed", colors.destructive)
+                };
+            let status = i18n::t_resolved(status_key, cx);
             let button_locale = if title_locale == action_label.locale {
                 title_locale
             } else {
@@ -321,6 +342,7 @@ impl LocalSettingsView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -330,59 +352,131 @@ impl LocalSettingsView {
                             })
                             .child(
                                 div()
-                                    .text_sm()
-                                    .line_height(px(20.))
-                                    .font_weight(crate::ui::theme::MEDIUM)
-                                    .child(title_text.clone()),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .line_height(px(20.))
+                                            .font_weight(crate::ui::theme::MEDIUM)
+                                            .child(title_text.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .line_height(px(16.))
+                                            .text_color(colors.muted_foreground)
+                                            .child(purpose.text),
+                                    ),
                             ),
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("permission-{id}")))
-                            .a11y_button(format!("{title_text}, {}", action_label.text))
-                            .aria_description(if granted { "Granted" } else { "Not granted" })
-                            .a11y_disabled_language(busy || operation.is_none(), button_locale)
-                            .size(px(32.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .rounded(radius::CONTROL)
-                            .when(!granted, |view| {
-                                view.bg(colors.primary)
-                                    .hover(|style| style.bg(colors.primary.opacity(0.9)))
-                            })
-                            .child(if granted {
-                                controls::icon("product/CheckIcon.svg", 16., green)
-                            } else {
-                                controls::icon(
-                                    "product/ArrowRight02Icon.svg",
-                                    20.,
-                                    colors.primary_foreground,
-                                )
-                            })
-                            .when_some(operation.filter(|_| !busy), |view, operation| {
-                                let prev = permission_status_label(&found.detail);
-                                let action_name = if action == "settings" {
-                                    "open_settings"
-                                } else {
-                                    "request"
-                                };
-                                view.cursor_pointer().on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        crate::telemetry::track(
-                                            "permission_requested",
-                                            &[
-                                                ("permission", serde_json::json!(id)),
-                                                ("previous_status", serde_json::json!(prev)),
-                                                ("entry_point", serde_json::json!("settings")),
-                                                ("action", serde_json::json!(action_name)),
-                                            ],
-                                        );
-                                        this.choose(operation.clone(), cx)
-                                    },
-                                ))
-                            }),
+                            .gap_3()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("permission-{id}-status")))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .text_color(status_color)
+                                    .when(granted, |view| {
+                                        view.child(controls::icon(
+                                            "product/CheckIcon.svg",
+                                            14.,
+                                            green,
+                                        ))
+                                    })
+                                    .when(!granted, |view| {
+                                        view.child(controls::icon(
+                                            "product/AlertCircleIcon.svg",
+                                            14.,
+                                            status_color,
+                                        ))
+                                    })
+                                    .child(status.text),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("permission-{id}")))
+                                    .a11y_button(format!("{title_text}, {}", action_label.text))
+                                    .aria_description(status.text)
+                                    .a11y_disabled_language(
+                                        busy || operation.is_none(),
+                                        button_locale,
+                                    )
+                                    .h(px(32.))
+                                    .px_3()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .rounded(radius::CONTROL)
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .when(granted, |view| {
+                                        view.border_1()
+                                            .border_color(colors.border)
+                                            .bg(colors.card)
+                                            .text_color(colors.foreground)
+                                    })
+                                    .when(!granted, |view| {
+                                        view.bg(colors.primary)
+                                            .text_color(colors.primary_foreground)
+                                            .hover(|style| style.bg(colors.primary.opacity(0.9)))
+                                    })
+                                    .child(action_label.text)
+                                    .child(if granted {
+                                        controls::icon(
+                                            "product/ArrowRight02Icon.svg",
+                                            14.,
+                                            colors.muted_foreground,
+                                        )
+                                    } else {
+                                        controls::icon(
+                                            "product/ArrowRight02Icon.svg",
+                                            14.,
+                                            colors.primary_foreground,
+                                        )
+                                    })
+                                    .when_some(operation.filter(|_| !busy), |view, operation| {
+                                        let prev = permission_status_label(&found.detail);
+                                        let action_name = if action == "settings" {
+                                            "open_settings"
+                                        } else {
+                                            "request"
+                                        };
+                                        view.cursor_pointer().on_click(cx.listener(
+                                            move |this, _, _, cx| {
+                                                crate::telemetry::track(
+                                                    "permission_requested",
+                                                    &[
+                                                        ("permission", serde_json::json!(id)),
+                                                        (
+                                                            "previous_status",
+                                                            serde_json::json!(prev),
+                                                        ),
+                                                        (
+                                                            "entry_point",
+                                                            serde_json::json!("settings"),
+                                                        ),
+                                                        ("action", serde_json::json!(action_name)),
+                                                    ],
+                                                );
+                                                this.choose(operation.clone(), cx)
+                                            },
+                                        ))
+                                    }),
+                            ),
                     ),
             )
         };

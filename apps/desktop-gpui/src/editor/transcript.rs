@@ -84,6 +84,8 @@ pub struct TranscriptView {
     hovered: Option<(usize, usize)>,
     /// Playback position in this session's audio, for the current-line highlight.
     playing_ms: Option<i64>,
+    /// A timestamp to reveal once segments and audio are loaded.
+    pending_reveal: Option<i64>,
     picker: Option<speakers::SpeakerPicker>,
     /// Monotonic token per opened `SpeakerPicker` so an older assignment reply cannot clear
     /// a newer picker or split preview.
@@ -363,6 +365,7 @@ impl TranscriptView {
                                 this.clear_refreshed_splits();
                                 this.hovered = None;
                                 this.sync_editors(cx);
+                                this.apply_pending_reveal(cx);
                             }
                             Err(error) => this.error = Some(error),
                         }
@@ -414,6 +417,7 @@ impl TranscriptView {
             pending_splits: HashMap::new(),
             hovered: None,
             playing_ms: None,
+            pending_reveal: None,
             picker: None,
             next_picker_id: 0,
             find: None,
@@ -471,6 +475,40 @@ impl TranscriptView {
                 }
             }))
         });
+        self.apply_pending_reveal(cx);
+        cx.notify();
+    }
+
+    /// Scrolls to a verified source timestamp and plays from it when saved audio is ready.
+    pub fn reveal_at(&mut self, start_ms: i64, cx: &mut Context<Self>) {
+        self.pending_reveal = Some(start_ms.max(0));
+        self.apply_pending_reveal(cx);
+    }
+
+    fn apply_pending_reveal(&mut self, cx: &mut Context<Self>) {
+        if self.segments.is_empty() {
+            return;
+        }
+        let Some(start_ms) = self.pending_reveal else {
+            return;
+        };
+        let index = self
+            .segments
+            .iter()
+            .position(|segment| segment.end_ms >= start_ms)
+            .unwrap_or(self.segments.len().saturating_sub(1));
+        let item =
+            index + usize::from(self.error.is_some()) + usize::from(self.has_detached_drafts());
+        if self.scroll.scroll_to_item(item) {
+            self.user_scrolled_away = true;
+        }
+        if self.audio.is_some() && self.live(cx).is_none() {
+            self.pending_reveal = None;
+            if !self.edit_mode {
+                self.playing_ms = Some(start_ms);
+                self.seek(start_ms, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -3530,7 +3568,7 @@ impl TranscriptView {
                         .border_color(gpui::transparent_black())
                         .hover(move |style| {
                             style
-                                .border_color(colors.border.opacity(0.5))
+                                .border_color(colors.border)
                                 .bg(colors.background.opacity(0.65))
                         })
                         .child({
@@ -3554,9 +3592,9 @@ impl TranscriptView {
                             div()
                                 .h(px(1.))
                                 .w_full()
-                                .bg(colors.border.opacity(0.2))
+                                .bg(colors.border)
                                 .group_hover("transcript-scroll", move |style| {
-                                    style.bg(colors.border.opacity(0.6))
+                                    style.bg(colors.border)
                                 }),
                         )
                         .child({

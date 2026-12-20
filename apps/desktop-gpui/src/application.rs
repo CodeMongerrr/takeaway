@@ -1747,6 +1747,7 @@ impl ApplicationView {
             cx.subscribe(&product, |this, _, event: &OpenWorkspaceSection, cx| {
                 let route = match event.0 {
                     "folders" => Route::Folders,
+                    "action-items" | "todo" => Route::ActionItems,
                     "templates" => Route::Templates,
                     "calendar" => Route::Calendar,
                     // Release notes open in a new tab beside Settings.

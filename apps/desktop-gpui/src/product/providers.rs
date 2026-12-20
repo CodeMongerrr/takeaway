@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use desktop_runtime::{CancellationToken, Result, ServiceError};
 use gpui::{
-    Context, Div, Entity, FontWeight, Render, SharedString, Stateful, Subscription, Window, div,
-    prelude::*, px,
+    Context, Div, Entity, FocusHandle, FontWeight, Render, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use takeaway_db_execute::TransactionStatement;
@@ -453,6 +453,14 @@ pub(super) fn provider_logo(info: &ProviderInfo, size: f32, colors: &Theme) -> g
         .into_any_element()
 }
 
+fn focus_border(focused: bool, colors: &Theme) -> gpui::Hsla {
+    if focused {
+        colors.ring
+    } else {
+        colors.background.opacity(0.)
+    }
+}
+
 fn catalog(kind: ProviderKind) -> &'static [ProviderInfo] {
     match kind {
         ProviderKind::Stt => provider_catalog::STT,
@@ -462,6 +470,38 @@ fn catalog(kind: ProviderKind) -> &'static [ProviderInfo] {
 
 fn is_local_stt_provider(kind: ProviderKind, provider: &str) -> bool {
     kind == ProviderKind::Stt && matches!(provider, "soniqo" | "apple_speech")
+}
+
+/// Built-in providers that run on this Mac, so Settings can name them as their own route.
+fn is_on_device_provider(kind: ProviderKind, provider: &str) -> bool {
+    is_local_stt_provider(kind, provider)
+        || (kind == ProviderKind::Llm && provider == "apple_foundation")
+}
+
+/// The plan action a locked hosted provider asks for, matching Billing's checkout button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlanAction {
+    Change,
+    Choose,
+}
+
+impl PlanAction {
+    fn for_locked_provider(claims: Option<&super::account::Claims>) -> Self {
+        let change = claims.is_some_and(|claims| {
+            claims.paid() && matches!(claims.status.as_str(), "active" | "past_due")
+        });
+        if change { Self::Change } else { Self::Choose }
+    }
+
+    fn note(self, cx: &gpui::App) -> &'static str {
+        crate::i18n::t(
+            match self {
+                Self::Change => "Change plan to use this provider.",
+                Self::Choose => "Choose a plan to use this provider.",
+            },
+            cx,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -515,6 +555,15 @@ pub struct ProviderView {
     menu: bool,
     /// The provider list stays folded while the plan's hosted provider is in use.
     own_keys: bool,
+    /// The hosted-plan explanation is secondary; it opens on the info button.
+    hosted_info_open: bool,
+    hosted_info_focus: FocusHandle,
+    on_device_focus: FocusHandle,
+    own_keys_focus: FocusHandle,
+    hide_keys_focus: FocusHandle,
+    retry_focus: FocusHandle,
+    /// The last settings load failed; the status row offers Retry.
+    load_failed: bool,
     model_menu: bool,
     manual_model: bool,
     effort_menu: bool,
@@ -545,6 +594,7 @@ impl ProviderView {
             self.expanded = None;
         }
         self.menu = false;
+        self.hosted_info_open = false;
         self.model_menu = false;
         self.manual_model = false;
         self.effort_menu = false;
@@ -613,6 +663,13 @@ impl ProviderView {
             search,
             menu: false,
             own_keys: false,
+            hosted_info_open: false,
+            hosted_info_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            on_device_focus: cx.focus_handle().tab_stop(true).tab_index(1),
+            own_keys_focus: cx.focus_handle().tab_stop(true).tab_index(2),
+            hide_keys_focus: cx.focus_handle().tab_stop(true).tab_index(3),
+            retry_focus: cx.focus_handle().tab_stop(true).tab_index(4),
+            load_failed: false,
             model_menu: false,
             manual_model: false,
             effort_menu: false,
@@ -689,6 +746,26 @@ impl ProviderView {
         }
     }
 
+    /// Hosted Settings still keeps the two free routes one click away: the provider menu
+    /// names the on-device choices, while own-key setup reveals the provider cards.
+    fn open_on_device_choices(&mut self, cx: &mut Context<Self>) {
+        self.own_keys = false;
+        self.menu = true;
+        self.refresh_on_device(cx);
+        cx.notify();
+    }
+
+    fn show_own_key_setup(&mut self, cx: &mut Context<Self>) {
+        self.menu = false;
+        self.own_keys = true;
+        cx.notify();
+    }
+
+    fn toggle_hosted_info(&mut self, cx: &mut Context<Self>) {
+        self.hosted_info_open = !self.hosted_info_open;
+        cx.notify();
+    }
+
     fn refresh_on_device(&mut self, cx: &mut Context<Self>) {
         if self.on_device_loading {
             return;
@@ -716,6 +793,7 @@ impl ProviderView {
             return;
         }
         self.operation = Some(Operation::Loading);
+        self.load_failed = false;
         self.on_device_loading = true;
         let generation = self.generation;
         let runtime = self.services.runtime.clone();
@@ -760,6 +838,7 @@ impl ProviderView {
                         let choice_dirty =
                             this.dirty_choice || this.model.read(cx).buffer.marked.is_some();
                         this.snapshot = Some(snapshot);
+                        this.load_failed = false;
                         match restore {
                             ReloadRestore::None => {}
                             ReloadRestore::All => {
@@ -794,7 +873,10 @@ impl ProviderView {
                             }
                         }
                     }
-                    Err(error) => this.status = error.to_string(),
+                    Err(error) => {
+                        this.status = error.to_string();
+                        this.load_failed = true;
+                    }
                 }
                 this.drain_pending_work(cx);
                 cx.notify();
@@ -900,6 +982,7 @@ impl ProviderView {
     /// without one; a language model provider waits until one is entered.
     fn pick_provider(&mut self, provider: &'static str, cx: &mut Context<Self>) {
         self.menu = false;
+        self.hosted_info_open = false;
         let current = self.current("provider");
         // While a save is in flight the stored choice is about to change, so picking it again
         // is a new choice to queue, not a no-op.
@@ -1147,6 +1230,9 @@ impl ProviderView {
         let signature = self.discovery_signature(provider, cx);
         match self.kind {
             ProviderKind::Stt => {
+                let locked_note =
+                    PlanAction::for_locked_provider(super::account::current(cx).claims.as_ref())
+                        .note(cx);
                 let mut entries =
                     super::provider_models::fallback_models(ProviderKind::Stt, provider);
                 if let Some(fetched) = self
@@ -1166,7 +1252,7 @@ impl ProviderView {
                         let disabled_reason = if entry.id == "cloud"
                             && !super::account::has(self.kind.allowance(), cx)
                         {
-                            Some(SharedString::from(crate::i18n::t("Upgrade to use", cx)))
+                            Some(SharedString::from(locked_note))
                         } else if is_local_stt_provider(self.kind, provider)
                             && !self.is_local_model_installed(&entry.id)
                         {
@@ -1432,6 +1518,8 @@ impl ProviderView {
     /// upgrade note or description under it.
     fn provider_menu(&self, colors: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let current = self.provider();
+        let locked_action =
+            PlanAction::for_locked_provider(super::account::current(cx).claims.as_ref());
         controls::menu_panel(colors).child(
             div()
                 .id("provider-options")
@@ -1445,6 +1533,7 @@ impl ProviderView {
                         && info.id == "takeaway"
                         && !super::account::has(super::account::LANGUAGE, cx);
                     let unavailable = self.provider_unavailable_reason(self.kind, info);
+                    let on_device = is_on_device_provider(self.kind, info.id);
                     let needs_download = unavailable.is_none()
                         && is_local_stt_provider(self.kind, info.id)
                         && !provider_catalog::stt_models(info.id)
@@ -1453,11 +1542,19 @@ impl ProviderView {
                     let enabled = !locked && unavailable.is_none() && !needs_download;
                     let id = info.id;
                     let note: Option<String> = if locked {
-                        Some(crate::i18n::t("Choose a plan to use this provider.", cx).into())
+                        Some(locked_action.note(cx).to_owned())
                     } else if let Some(reason) = unavailable {
                         Some(reason)
                     } else if needs_download {
-                        Some("Download a model in Manage local models to use.".into())
+                        Some(
+                            crate::i18n::t(
+                                "On device. Download a model in Manage local models to use.",
+                                cx,
+                            )
+                            .into(),
+                        )
+                    } else if on_device {
+                        Some(crate::i18n::t("On device", cx).into())
                     } else if self.kind == ProviderKind::Stt {
                         provider_catalog::stt_description(id).map(str::to_owned)
                     } else {
@@ -1937,6 +2034,14 @@ impl Render for ProviderView {
             })
             .collect::<Vec<_>>();
         let empty = cards.is_empty();
+        let hosted = provider == "takeaway";
+        let hosted_info_open = hosted && self.hosted_info_open;
+        let hosted_info_label = crate::i18n::t_resolved("More about Takeaway", cx);
+        let hosted_info_focused = self.hosted_info_focus.is_focused(window);
+        let on_device_focused = self.on_device_focus.is_focused(window);
+        let own_keys_focused = self.own_keys_focus.is_focused(window);
+        let hide_keys_focused = self.hide_keys_focus.is_focused(window);
+        let retry_focused = self.retry_focus.is_focused(window);
         let heading = |text: &'static str| {
             div()
                 .text_base()
@@ -1953,7 +2058,42 @@ impl Render for ProviderView {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(heading(crate::i18n::t("Model being used", cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(heading(crate::i18n::t("Model being used", cx)))
+                            .when(hosted, |row| {
+                                row.child(
+                                    div()
+                                        .id("providers-plan-info")
+                                        .a11y_button(hosted_info_label.text)
+                                        .a11y_language(hosted_info_label.locale)
+                                        .aria_expanded(hosted_info_open)
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .rounded(radius::SM)
+                                        .border_1()
+                                        .border_color(focus_border(hosted_info_focused, &colors))
+                                        .p(px(2.))
+                                        .opacity(if hosted_info_open { 1. } else { 0.7 })
+                                        .hover(|style| style.opacity(1.))
+                                        .a11y_keyboard_activate(
+                                            &self.hosted_info_focus,
+                                            cx,
+                                            |this, _, cx| {
+                                                this.toggle_hosted_info(cx);
+                                            },
+                                        )
+                                        .child(controls::icon(
+                                            "InfoIcon.svg",
+                                            14.,
+                                            colors.muted_foreground,
+                                        )),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -2035,7 +2175,7 @@ impl Render for ProviderView {
                             && !matches!(provider.as_str(), "takeaway" | "apple_foundation"),
                         |view| view.child(self.reasoning_effort(&colors, window, cx)),
                     )
-                    .when(provider == "takeaway", |view| {
+                    .when(hosted_info_open, |view| {
                         view.child(controls::description(
                             "Included with your Takeaway plan. Nothing to set up.",
                             &colors,
@@ -2055,16 +2195,52 @@ impl Render for ProviderView {
             .when(provider == "takeaway" && !self.own_keys, |view| {
                 view.child(
                     div()
-                        .id("providers-own-keys")
-                        .a11y_button(crate::i18n::t("Use your own key", cx))
-                        .text_sm()
-                        .text_color(colors.primary)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.own_keys = true;
-                            cx.notify();
-                        }))
-                        .child(crate::i18n::t("Use your own key", cx)),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_4()
+                        .child(
+                            div()
+                                .id("providers-on-device")
+                                .a11y_button(crate::i18n::t("Use on-device", cx))
+                                .text_sm()
+                                .text_color(colors.primary)
+                                .cursor_pointer()
+                                .rounded(radius::SM)
+                                .border_1()
+                                .border_color(focus_border(on_device_focused, &colors))
+                                .px_1()
+                                .py(px(2.))
+                                .a11y_keyboard_activate(
+                                    &self.on_device_focus,
+                                    cx,
+                                    |this, _, cx| {
+                                        this.open_on_device_choices(cx);
+                                    },
+                                )
+                                .child(crate::i18n::t("Use on-device", cx)),
+                        )
+                        .child(
+                            div()
+                                .id("providers-own-keys")
+                                .a11y_button(crate::i18n::t("Use your own key", cx))
+                                .text_sm()
+                                .text_color(colors.primary)
+                                .cursor_pointer()
+                                .rounded(radius::SM)
+                                .border_1()
+                                .border_color(focus_border(own_keys_focused, &colors))
+                                .px_1()
+                                .py(px(2.))
+                                .a11y_keyboard_activate(
+                                    &self.own_keys_focus,
+                                    cx,
+                                    |this, _, cx| {
+                                        this.show_own_key_setup(cx);
+                                    },
+                                )
+                                .child(crate::i18n::t("Use your own key", cx)),
+                        ),
                 )
             })
             .when(provider != "takeaway" || self.own_keys, |view| view.child(
@@ -2093,11 +2269,20 @@ impl Render for ProviderView {
                                                 .text_sm()
                                                 .text_color(colors.muted_foreground)
                                                 .cursor_pointer()
+                                                .rounded(radius::SM)
+                                                .border_1()
+                                                .border_color(focus_border(hide_keys_focused, &colors))
+                                                .px_1()
+                                                .py(px(2.))
                                                 .hover(|style| style.text_color(colors.foreground))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.own_keys = false;
-                                                    cx.notify();
-                                                }))
+                                                .a11y_keyboard_activate(
+                                                    &self.hide_keys_focus,
+                                                    cx,
+                                                    |this, _, cx| {
+                                                        this.own_keys = false;
+                                                        cx.notify();
+                                                    },
+                                                )
                                                 .child(crate::i18n::t("Hide", cx)),
                                         )
                                     }),
@@ -2131,7 +2316,60 @@ impl Render for ProviderView {
                             ),
                     )
                     .when(!self.status.is_empty(), |view| {
-                        view.child(controls::description(self.status.clone(), &colors))
+                        let retry = crate::i18n::t_resolved("Retry", cx);
+                        view.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .id("provider-status")
+                                        .a11y_status(self.status.clone(), self.load_failed)
+                                        .text_xs()
+                                        .line_height(px(16.))
+                                        .text_color(if self.load_failed {
+                                            colors.destructive
+                                        } else {
+                                            colors.muted_foreground
+                                        })
+                                        .child(self.status.clone()),
+                                )
+                                .when(self.load_failed, |row| {
+                                    row.child(
+                                        div()
+                                            .id("providers-retry")
+                                            .a11y_button(retry.text)
+                                            .a11y_language(retry.locale)
+                                            .h(px(28.))
+                                            .px_3()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(radius::CONTROL)
+                                            .border_1()
+                                            .border_color(if retry_focused {
+                                                colors.ring
+                                            } else {
+                                                colors.input
+                                            })
+                                            .bg(colors.background)
+                                            .text_xs()
+                                            .font_weight(crate::ui::theme::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(colors.accent))
+                                            .a11y_keyboard_activate(
+                                                &self.retry_focus,
+                                                cx,
+                                                |this, _, cx| {
+                                                    this.reload(ReloadRestore::All, cx);
+                                                },
+                                            )
+                                            .child(retry.text),
+                                    )
+                                }),
+                        )
                     })
                     .children(cards.into_iter().map(|info| self.card(info, &colors, cx)))
                     .when(empty, |view| {
@@ -2654,6 +2892,174 @@ mod tests {
             .update(cx, |view, cx| view.select_kind(ProviderKind::Llm, cx));
         fixture.pick("takeaway", cx);
         assert_eq!(fixture.setting("current_llm_model").unwrap(), "Auto");
+        fixture.shutdown();
+    }
+
+    #[test]
+    fn locked_plan_action_follows_account_standing() {
+        use super::PlanAction;
+        use crate::product::account::Claims;
+        let active = Claims {
+            plan: "light".into(),
+            status: "active".into(),
+            ..Claims::default()
+        };
+        assert_eq!(
+            PlanAction::for_locked_provider(Some(&active)),
+            PlanAction::Change
+        );
+        let past_due = Claims {
+            status: "past_due".into(),
+            ..active.clone()
+        };
+        assert_eq!(
+            PlanAction::for_locked_provider(Some(&past_due)),
+            PlanAction::Change
+        );
+        let trial = Claims {
+            plan: "trial".into(),
+            status: "trialing".into(),
+            ..Claims::default()
+        };
+        assert_eq!(
+            PlanAction::for_locked_provider(Some(&trial)),
+            PlanAction::Choose
+        );
+        assert_eq!(PlanAction::for_locked_provider(None), PlanAction::Choose);
+    }
+
+    #[gpui::test]
+    fn hosted_stt_disabled_model_uses_the_shared_plan_action(cx: &mut TestAppContext) {
+        use super::PlanAction;
+        use crate::product::account::{self, Account, Claims, User};
+        let fixture = fixture(cx);
+        let signed_in = |claims: Claims| Account {
+            user: Some(User {
+                id: "user".into(),
+                email: None,
+                created_at: None,
+            }),
+            claims: Some(claims),
+            stored_sign_in: true,
+        };
+        let active = Claims {
+            plan: "light".into(),
+            status: "active".into(),
+            ..Claims::default()
+        };
+        let cases = [
+            ("active", active.clone(), PlanAction::Change),
+            (
+                "past_due",
+                Claims {
+                    status: "past_due".into(),
+                    ..active.clone()
+                },
+                PlanAction::Change,
+            ),
+            (
+                "trial",
+                Claims {
+                    plan: "trial".into(),
+                    status: "trialing".into(),
+                    ..Claims::default()
+                },
+                PlanAction::Choose,
+            ),
+            ("signed_out", Claims::default(), PlanAction::Choose),
+        ];
+        for (label, claims, action) in cases {
+            if label == "signed_out" {
+                cx.update(|cx| account::set(Account::default(), cx));
+            } else {
+                cx.update(|cx| account::set(signed_in(claims.clone()), cx));
+            }
+            let claims_for_action = (label != "signed_out").then_some(&claims);
+            assert_eq!(
+                PlanAction::for_locked_provider(claims_for_action),
+                action,
+                "state {label}"
+            );
+            let expected = cx.update(|cx| {
+                PlanAction::for_locked_provider(claims_for_action)
+                    .note(cx)
+                    .to_owned()
+            });
+            let disabled = fixture.view.read_with(cx, |view, cx| {
+                view.models("takeaway", cx)
+                    .into_iter()
+                    .find(|(id, ..)| id == "cloud")
+                    .and_then(|(_, _, reason)| reason)
+                    .map(|reason| reason.to_string())
+            });
+            assert_eq!(
+                disabled.as_deref(),
+                Some(expected.as_str()),
+                "state {label}"
+            );
+        }
+        fixture.shutdown();
+    }
+
+    #[gpui::test]
+    fn hosted_info_resets_when_switching_provider_kind(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        fixture.view.update(cx, |view, cx| {
+            assert!(!view.hosted_info_open);
+            view.toggle_hosted_info(cx);
+            assert!(view.hosted_info_open);
+            view.select_kind(ProviderKind::Llm, cx);
+            assert!(!view.hosted_info_open);
+        });
+        fixture.shutdown();
+    }
+
+    #[gpui::test]
+    fn hosted_settings_keep_on_device_and_own_key_setup_one_click_away(cx: &mut TestAppContext) {
+        set_paid(cx);
+        let fixture = fixture(cx);
+        fixture.pick("takeaway", cx);
+        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "takeaway");
+
+        // "Use your own key" reveals the provider cards without leaving Settings.
+        fixture
+            .view
+            .update(cx, |view, cx| view.show_own_key_setup(cx));
+        fixture.view.read_with(cx, |view, _| {
+            assert!(view.own_keys);
+            assert!(!view.menu);
+        });
+
+        // "Use on-device" opens the provider menu, where local providers are named.
+        fixture
+            .view
+            .update(cx, |view, cx| view.open_on_device_choices(cx));
+        fixture.view.read_with(cx, |view, _| {
+            assert!(view.menu);
+            assert!(!view.own_keys);
+        });
+        let stt: Vec<&str> = catalog(ProviderKind::Stt)
+            .iter()
+            .filter(|info| is_on_device_provider(ProviderKind::Stt, info.id))
+            .map(|info| info.id)
+            .collect();
+        assert_eq!(stt, ["soniqo", "apple_speech"]);
+        assert!(is_on_device_provider(ProviderKind::Llm, "apple_foundation"));
+        assert!(!is_on_device_provider(ProviderKind::Llm, "openai"));
+
+        fixture
+            .view
+            .update(cx, |view, cx| view.select_kind(ProviderKind::Llm, cx));
+        fixture.settle(cx);
+        fixture.pick("takeaway", cx);
+        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "takeaway");
+        fixture
+            .view
+            .update(cx, |view, cx| view.open_on_device_choices(cx));
+        fixture.settle(cx);
+        fixture
+            .view
+            .read_with(cx, |view, _| assert!(view.menu && !view.own_keys));
         fixture.shutdown();
     }
 

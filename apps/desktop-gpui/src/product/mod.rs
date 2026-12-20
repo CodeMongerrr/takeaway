@@ -64,6 +64,7 @@ pub struct ProductPane {
     service: Option<Entity<SurfaceView>>,
     active: navigation::Page,
     account_ui: account_view::AccountUi,
+    account_focus: account_view::AccountFocus,
     profile: Option<(profile::ProfileKey, Entity<profile::ProfileCard>)>,
     onboarding: Option<Entity<OnboardingView>>,
     onboarding_root: Option<Entity<crate::i18n::LocalizedRoot<OnboardingView>>>,
@@ -143,6 +144,7 @@ impl ProductPane {
             service: None,
             active: navigation::page("app"),
             account_ui: Default::default(),
+            account_focus: account_view::AccountFocus::new(cx),
             profile: None,
             onboarding: None,
             onboarding_root: None,
@@ -609,7 +611,7 @@ impl ProductPane {
             )
     }
 
-    fn page(&mut self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+    fn page(&mut self, colors: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let preferences = self.service.is_none()
             && matches!(
                 self.active.id,
@@ -630,7 +632,7 @@ impl ProductPane {
         }
         let surface = self.service.as_ref().map(|view| view.read(cx).surface);
         if surface.is_none()
-            && let Some(page) = self.account_page(colors, cx)
+            && let Some(page) = self.account_page(colors, window, cx)
         {
             return page;
         }
@@ -726,8 +728,8 @@ impl Render for ProductPane {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         let sidebar = self.sidebar(&colors, window, cx);
-        let page = self.page(&colors, cx);
-        let dialog = self.sign_out_dialog(&colors, cx);
+        let page = self.page(&colors, window, cx);
+        let dialog = self.sign_out_dialog(&colors, window, cx);
         div()
             .relative()
             .size_full()
@@ -736,10 +738,41 @@ impl Render for ProductPane {
             .bg(colors.background)
             .text_color(colors.foreground)
             .font_family(system_font(cx))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.search
-                        .update(cx, |search, cx| search.set_text(String::new(), cx));
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let stroke = &event.keystroke;
+                if stroke.key == "tab"
+                    && !stroke.modifiers.control
+                    && !stroke.modifiers.alt
+                    && !stroke.modifiers.platform
+                    && !stroke.modifiers.function
+                    && matches!(
+                        this.active.id,
+                        "account" | "billing" | "transcription" | "intelligence"
+                    )
+                {
+                    if this.account_ui.confirm_sign_out {
+                        let next = if this.account_focus.cancel_sign_out.is_focused(window) {
+                            &this.account_focus.confirm_sign_out
+                        } else {
+                            &this.account_focus.cancel_sign_out
+                        };
+                        next.focus(window, cx);
+                    } else if stroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if stroke.key == "escape" {
+                    if this.account_ui.confirm_sign_out {
+                        this.account_ui.confirm_sign_out = false;
+                        this.account_focus.sign_out.focus(window, cx);
+                    } else {
+                        this.search
+                            .update(cx, |search, cx| search.set_text(String::new(), cx));
+                    }
                     cx.notify();
                 }
             }))

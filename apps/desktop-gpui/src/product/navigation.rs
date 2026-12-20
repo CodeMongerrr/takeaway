@@ -58,7 +58,13 @@ pub const PAGES: &[Page] = &[
         "App",
         "Billing",
         "product/CreditCardIcon.svg",
-        &["Your plan", "Manage billing", "Choose a plan"],
+        &[
+            "Your plan",
+            "Manage billing",
+            "Choose a plan",
+            "Change plan",
+            "Refresh plan",
+        ],
     ),
     page_entry(
         "insights",
@@ -106,7 +112,14 @@ pub const PAGES: &[Page] = &[
         "AI",
         "Transcription",
         "product/AudioWaveformIcon.svg",
-        &["Configure providers", "API key"],
+        &[
+            "Configure providers",
+            "API key",
+            "Use on-device",
+            "On-device",
+            "Use your own key",
+            "Manage local models",
+        ],
     ),
     page_entry(
         "dictation",
@@ -117,7 +130,7 @@ pub const PAGES: &[Page] = &[
             "Enable dictation",
             "Microphone",
             "Hands-free dictation",
-            "Click here, then use your dictation shortcut.",
+            "Click here, then press your dictation shortcut.",
             "Last dictation",
         ],
     ),
@@ -126,14 +139,20 @@ pub const PAGES: &[Page] = &[
         "AI",
         "Intelligence",
         "product/SparkleIcon.svg",
-        &["Configure providers", "API key"],
+        &[
+            "Configure providers",
+            "API key",
+            "Use on-device",
+            "On-device",
+            "Use your own key",
+        ],
     ),
     page_entry(
         "dictionary",
         "AI",
         "Dictionary",
         "product/BookOpen01Icon.svg",
-        &["Add names, jargon, or product terms to prefer"],
+        &["Add a name, acronym, or product term"],
     ),
     page_entry(
         "meetings",
@@ -292,6 +311,10 @@ mod tests {
         assert_eq!(found("dock"), ["app"]);
         assert_eq!(found(" 24-HOUR "), ["appearance"]);
         assert_eq!(found("api key"), ["transcription", "intelligence"]);
+        assert_eq!(found("change plan"), ["billing"]);
+        assert_eq!(found("refresh plan"), ["billing"]);
+        assert_eq!(found("on-device"), ["transcription", "intelligence"]);
+        assert_eq!(found("own key"), ["transcription", "intelligence"]);
         assert_eq!(found("advanced lock"), ["privacy"]);
         // Keywords are static and keyless builds hide the usage data switch.
         assert!(!found("usage data").contains(&"privacy"));

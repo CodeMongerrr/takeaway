@@ -55,6 +55,7 @@ pub fn decode(raw: &str) -> Result<Vec<Route>, serde_json::Error> {
             .map(Arc::<str>::from);
         let route = match row["type"].as_str() {
             Some("sessions") => id.map(|id| Route::Session(SessionId(id))),
+            Some("action_items") => Some(Route::ActionItems),
             Some("edit") => id.map(Route::Edit),
             Some("templates") => Some(Route::Templates),
             Some("folders") => Some(Route::Folders),
@@ -89,6 +90,7 @@ pub fn encode(routes: &[Route]) -> Result<String, serde_json::Error> {
         .map(|route| {
             let (kind, id) = match route {
                 Route::Session(SessionId(id)) => ("sessions", Some(id)),
+                Route::ActionItems => ("action_items", None),
                 Route::Edit(id) => ("edit", Some(id)),
                 Route::Templates => ("templates", None),
                 Route::Folders => ("folders", None),

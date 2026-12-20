@@ -463,7 +463,7 @@ fn paint_chip(hitbox: &Hitbox, chip: &Chip, colors: Theme, window: &mut Window, 
             colors.muted.opacity(0.35)
         },
         px(1.),
-        colors.border.opacity(0.6),
+        colors.border,
         BorderStyle::Solid,
     ));
     let middle = bounds.center().y;

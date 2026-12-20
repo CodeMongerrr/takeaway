@@ -265,13 +265,100 @@ async fn execute(
             .await
         }
         MeetingTool::GetMeetingTranscript(input) => {
-            pooled(runtime, cancellation, |pool| async move {
+            let session_id = input.meeting_id.clone();
+            let mut page = pooled(runtime, cancellation.clone(), |pool| async move {
                 readable(&pool, &input.meeting_id).await.map_err(failure)?;
                 takeaway_agent_access::get_meeting_transcript(&pool, input)
                     .await
                     .map_err(failure)
             })
-            .await
+            .await?;
+            let title = match runtime.read(cancellation.clone(), {
+                let id = session_id.clone();
+                move |services| async move {
+                    let rows = services
+                        .executor
+                        .execute(
+                            "SELECT title FROM sessions WHERE id = ? AND deleted_at IS NULL LIMIT 1"
+                                .into(),
+                            vec![json!(id)],
+                        )
+                        .await
+                        .map_err(failure)?;
+                    Ok(rows
+                        .first()
+                        .and_then(|row| row["title"].as_str())
+                        .unwrap_or_default()
+                        .to_owned())
+                }
+            }) {
+                Ok(reply) => reply.receive().await.unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            let transcript = match super::store::TranscriptStore(runtime.clone()).load(
+                desktop_runtime::SessionId(session_id.clone().into()),
+                cancellation.clone(),
+            ) {
+                Ok(reply) => reply.receive().await.ok(),
+                Err(_) => None,
+            };
+            let (first_ms, last_ms) = page["words"].as_array().into_iter().flatten().fold(
+                (None::<i64>, None::<i64>),
+                |(first, last), word| {
+                    let start = word["start_ms"].as_i64();
+                    let end = word["end_ms"].as_i64().or(start);
+                    (
+                        match (first, start) {
+                            (Some(first), Some(start)) => Some(first.min(start)),
+                            (first, start) => first.or(start),
+                        },
+                        match (last, end) {
+                            (Some(last), Some(end)) => Some(last.max(end)),
+                            (last, end) => last.or(end),
+                        },
+                    )
+                },
+            );
+            let mut sources = Vec::new();
+            if let Some(transcript) = transcript {
+                for segment in transcript.segments {
+                    let overlaps = match (first_ms, last_ms) {
+                        (Some(first), Some(last)) => {
+                            segment.end_ms >= first && segment.start_ms <= last
+                        }
+                        _ => true,
+                    };
+                    if !overlaps {
+                        continue;
+                    }
+                    let key = if segment.id.trim().is_empty() {
+                        sources.len().to_string()
+                    } else {
+                        segment.id.clone()
+                    };
+                    let source_id: String = format!("{}:{}:{}", session_id, key, segment.start_ms)
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace() && *ch != '[' && *ch != ']')
+                        .collect();
+                    sources.push(json!({
+                        "source_id": source_id,
+                        "meeting_id": session_id.clone(),
+                        "meeting_title": title.clone(),
+                        "speaker": segment.speaker_label,
+                        "start_ms": segment.start_ms,
+                        "end_ms": segment.end_ms,
+                        "text": segment.text,
+                    }));
+                    if sources.len() >= 24 {
+                        break;
+                    }
+                }
+            }
+            if let Some(object) = page.as_object_mut() {
+                object.insert("title".into(), json!(title));
+                object.insert("sources".into(), Value::Array(sources));
+            }
+            Ok(page)
         }
         MeetingTool::GetRecurringMeetingHistory(mut input) => {
             input.open_locked = crate::meeting::access::param().as_str().map(str::to_owned);

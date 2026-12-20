@@ -52,6 +52,7 @@ pub struct WorkspaceView {
     pub(super) runtime: RuntimeHandle,
     pub(super) focus: FocusHandle,
     pub(super) library: Entity<LibraryView>,
+    pub(super) action_items: Entity<super::action_items::ActionItemsView>,
     pub(super) note: Entity<NoteView>,
     pub(super) picker: Entity<NotePicker>,
     pub(super) calendar: Entity<CalendarView>,
@@ -117,6 +118,22 @@ impl WorkspaceView {
     pub fn set_floating_bar_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.note
             .update(cx, |note, cx| note.set_floating_bar_enabled(enabled, cx));
+    }
+
+    pub fn set_transcription_provider(
+        &mut self,
+        provider: &str,
+        model: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let hosted = crate::meeting::config::hosted_stt(provider, model);
+        self.note
+            .update(cx, |note, cx| note.set_hosted_transcription(hosted, cx));
+    }
+
+    pub fn set_llm_provider(&mut self, provider: &str, model: &str, cx: &mut Context<Self>) {
+        self.chat
+            .update(cx, |chat, cx| chat.set_llm_preference(provider, model, cx));
     }
 
     pub fn set_timeline_clock(
@@ -189,12 +206,22 @@ impl WorkspaceView {
             cx.new(|cx| CalendarSidebar::new(context.runtime.clone(), calendar_sync.clone(), cx));
         let templates = cx.new(|cx| TemplatesView::new(context.runtime.clone(), cx));
         let folders = cx.new(|cx| FoldersView::new(context.runtime.clone(), cx));
+        let action_items =
+            cx.new(|cx| super::action_items::ActionItemsView::new(context.runtime.clone(), cx));
         let templates_subscription = cx.subscribe(&templates, |this, _, event, cx| match event {
             TemplatesEvent::Back => this.leave_overlay(cx),
         });
         let folders_subscription = cx.subscribe(&folders, |this, _, event, cx| match event {
             FoldersEvent::Back => this.leave_overlay(cx),
         });
+        let action_items_subscription = cx.subscribe(
+            &action_items,
+            |this, _, event: &super::action_items::ActionItemsEvent, cx| match event {
+                super::action_items::ActionItemsEvent::OpenSession(id) => {
+                    this.open_session(id.clone(), cx)
+                }
+            },
+        );
         let workspace = cx.weak_entity();
         let chat = cx.new(|cx| ChatView::new(context.runtime.clone(), workspace, cx));
         let focus = cx.focus_handle();
@@ -335,6 +362,7 @@ impl WorkspaceView {
             runtime: context.runtime,
             focus,
             library,
+            action_items,
             note,
             picker,
             calendar,
@@ -389,6 +417,7 @@ impl WorkspaceView {
                 calendar_note_subscription,
                 templates_subscription,
                 folders_subscription,
+                action_items_subscription,
             ],
         }
     }
@@ -670,6 +699,24 @@ impl WorkspaceView {
         self.navigate(Navigate::Open(Route::Session(id), false), cx);
     }
 
+    /// Opens a meeting's transcript at a verified source timestamp and starts playback.
+    pub fn open_transcript_at(&mut self, id: SessionId, start_ms: i64, cx: &mut Context<Self>) {
+        let showing = self
+            .navigation
+            .current()
+            .is_some_and(|tab| tab.route == Route::Session(id.clone()));
+        if showing && self.note.read(cx).session_id() == Some(&id) {
+            self.note.update(cx, |note, cx| {
+                note.apply_transcript_position(id, start_ms, cx)
+            });
+            return;
+        }
+        self.note.update(cx, |note, _| {
+            note.request_transcript_position(id.clone(), start_ms)
+        });
+        self.open_session(id, cx);
+    }
+
     pub fn open_route(&mut self, route: Route, new_slot: bool, cx: &mut Context<Self>) {
         self.navigate(Navigate::Open(route, new_slot), cx);
     }
@@ -906,6 +953,14 @@ impl WorkspaceView {
                 sidebar.activate(cx);
             } else {
                 sidebar.suspend();
+            }
+        });
+        let action_items_route = route == Route::ActionItems;
+        self.action_items.update(cx, |action_items, cx| {
+            if action_items_route {
+                action_items.activate(cx);
+            } else {
+                action_items.suspend();
             }
         });
         let templates_route = route == Route::Templates;

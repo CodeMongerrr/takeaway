@@ -79,6 +79,8 @@ pub struct CaptureUpdate {
     pub health: Health,
     /// A non-channel audio error interrupted capture.
     pub audio_interrupted: bool,
+    /// The user paused this capture; clock padding keeps its timeline aligned.
+    pub paused: bool,
     pub provider: Arc<str>,
 }
 
@@ -4358,6 +4360,7 @@ enum Command {
     },
     Stop(oneshot::Sender<Result<()>>),
     StopCapture(CaptureIdentity, oneshot::Sender<Result<bool>>),
+    SetPaused(bool, oneshot::Sender<Result<()>>),
     Devices(oneshot::Sender<Result<Devices>>),
     Microphone(Option<String>, oneshot::Sender<Result<()>>),
     AudioPath(SessionId, oneshot::Sender<Result<PathBuf>>),
@@ -4558,6 +4561,23 @@ impl CaptureService {
                                 .await;
                                 let _ = reply.send(result);
                             }
+                            Some(Command::SetPaused(paused, reply)) => {
+                                let result = match thread_runtime.active() {
+                                    Some(active) => {
+                                        let toggled = if paused {
+                                            thread_router.pause(&active.identity)
+                                        } else {
+                                            thread_router.resume(&active.identity)
+                                        };
+                                        toggled.await.map_err(failure)
+                                    }
+                                    None => Err(ServiceError::Conflict),
+                                };
+                                if result.is_ok() {
+                                    shared.lock().unwrap_or_else(|poison| poison.into_inner()).revision += 1;
+                                }
+                                let _ = reply.send(result);
+                            }
                             Some(Command::Devices(reply)) => {
                                 let audio = thread_router.clone();
                                 let result = tokio::task::spawn_blocking(move || Devices {
@@ -4731,6 +4751,15 @@ impl CaptureService {
         Ok(receive)
     }
 
+    /// Pauses or resumes the current capture without ending its recording or transcript timeline.
+    pub fn set_paused(&self, paused: bool) -> Result<oneshot::Receiver<Result<()>>> {
+        let (reply, receive) = oneshot::channel();
+        self.sender
+            .try_send(Command::SetPaused(paused, reply))
+            .map_err(|_| ServiceError::Busy)?;
+        Ok(receive)
+    }
+
     #[cfg(test)]
     pub(crate) async fn stop_and_wait_settled_for_test(&self) {
         if let Ok(reply) = self.stop() {
@@ -4805,6 +4834,10 @@ impl CaptureService {
             .unwrap_or_else(|poison| poison.into_inner());
         let phase = state.lifecycle.phase();
         let revision = state.revision.0;
+        let paused = self
+            .meeting_runtime
+            .active()
+            .is_some_and(|active| active.paused);
         match &state.lifecycle {
             Lifecycle::Idle(IdleState::Ready { error }) => CaptureUpdate {
                 session: None,
@@ -4815,6 +4848,7 @@ impl CaptureService {
                 revision,
                 health: Health::default(),
                 audio_interrupted: false,
+                paused,
                 provider: "".into(),
             },
             Lifecycle::Idle(IdleState::Saved { session, status }) => CaptureUpdate {
@@ -4826,6 +4860,7 @@ impl CaptureService {
                 revision,
                 health: Health::default(),
                 audio_interrupted: false,
+                paused,
                 provider: "".into(),
             },
             Lifecycle::Idle(IdleState::Failed {
@@ -4841,6 +4876,7 @@ impl CaptureService {
                 revision,
                 health: Health::default(),
                 audio_interrupted: false,
+                paused,
                 provider: "".into(),
             },
             Lifecycle::Preparing { session, status } => CaptureUpdate {
@@ -4852,6 +4888,7 @@ impl CaptureService {
                 revision,
                 health: Health::default(),
                 audio_interrupted: false,
+                paused,
                 provider: "".into(),
             },
             Lifecycle::Starting(active)
@@ -4867,6 +4904,7 @@ impl CaptureService {
                     revision,
                     health: active.health,
                     audio_interrupted: active.audio_interrupted,
+                    paused,
                     provider: active.provider.clone(),
                 }
             }

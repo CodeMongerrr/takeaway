@@ -222,6 +222,7 @@ impl Render for WorkspaceView {
                             view.child(self.note.clone())
                         }
                         Route::Calendar => view.child(self.calendar.clone()),
+                        Route::ActionItems => view.child(self.action_items.clone()),
                         Route::Templates => view.child(self.templates.clone()),
                         Route::Folders | Route::Folder(_) => view.child(self.folders.clone()),
                         // The app renders nothing for a daily summary tab.

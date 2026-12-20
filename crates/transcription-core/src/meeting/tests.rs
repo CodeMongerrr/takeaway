@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use futures_util::{FutureExt, stream};
 use takeaway_audio::meeting::*;
 use takeaway_audio::{
-    AudioProvider, CaptureConfig, CaptureEvent, CaptureFrame, CaptureStream, Error,
+    AudioProvider, CaptureChannel, CaptureConfig, CaptureEvent, CaptureFrame, CaptureStream, Error,
 };
 
 use super::*;
@@ -510,9 +510,19 @@ struct FakeAudio {
 }
 
 impl AudioProvider for FakeAudio {
-    fn open_capture(&self, _: CaptureConfig) -> Result<CaptureStream, Error> {
+    fn open_capture(&self, config: CaptureConfig) -> Result<CaptureStream, Error> {
         self.in_process_opens.fetch_add(1, Ordering::SeqCst);
-        Ok(CaptureStream::with_events(stream::empty()))
+        let frame = CaptureFrame {
+            raw_mic: Arc::from(vec![0.25; config.chunk_size]),
+            raw_speaker: Arc::from(vec![0.5; config.chunk_size]),
+            aec_mic: Some(Arc::from(vec![0.75; config.chunk_size])),
+        };
+        let events = std::iter::once(Ok(CaptureEvent::ChannelReady {
+            channel: CaptureChannel::Mic,
+            device: None,
+        }))
+        .chain((0..8).map(move |_| Ok(CaptureEvent::Frame(frame.clone()))));
+        Ok(CaptureStream::with_events(stream::iter(events)))
     }
     fn open_speaker_capture(&self, _: u32, _: usize) -> Result<CaptureStream, Error> {
         self.in_process_opens.fetch_add(1, Ordering::SeqCst);
@@ -724,19 +734,9 @@ fn the_sweep_keeps_active_and_unadopted_staging() {
 }
 
 #[tokio::test]
-async fn pausing_reaches_the_native_helper_and_is_refused_for_in_process_captures() {
+async fn pausing_reaches_the_native_helper() {
     let (_dir, audio, router) = router(FakeEngine::default());
     let runtime = router.runtime().clone();
-
-    let in_process = runtime.begin("acct", "s1", LifecycleOwner::App).unwrap();
-    router.open_capture(config(Some("USB"))).unwrap();
-    assert!(!router.can_pause(&in_process));
-    assert!(matches!(
-        router.pause(&in_process).await,
-        Err(Error::MeetingCaptureUnavailable(_))
-    ));
-    assert!(!runtime.active().unwrap().paused);
-    router.finish_capture(&in_process, CaptureEndReason::UserStopped);
 
     // Whoever hears the start already sees a capture that can pause.
     let pausable = Arc::new(StdMutex::new(None));
@@ -773,6 +773,51 @@ async fn pausing_reaches_the_native_helper_and_is_refused_for_in_process_capture
     router.resume(&capture).await.unwrap();
     assert!(!runtime.active().unwrap().paused);
     assert_eq!(reopened.resumed.load(Ordering::SeqCst), 1);
+
+    router.finish_capture(&capture, CaptureEndReason::UserStopped);
+    assert!(!router.can_pause(&capture));
+    assert!(router.pause(&capture).await.is_err());
+}
+
+#[tokio::test]
+async fn in_process_pause_discards_audio_as_gaps_and_survives_stream_reopens() {
+    let (_dir, _audio, router) = router(FakeEngine::default());
+    let runtime = router.runtime().clone();
+    let capture = runtime.begin("acct", "s", LifecycleOwner::App).unwrap();
+    let mut stream = router.open_capture(config(Some("USB"))).unwrap();
+    assert!(router.can_pause(&capture));
+    assert!(matches!(
+        stream.next_event().await,
+        Some(Ok(CaptureEvent::ChannelReady { .. }))
+    ));
+    let Some(Ok(CaptureEvent::Frame(frame))) = stream.next_event().await else {
+        panic!("the open stream delivers audio");
+    };
+    assert!(frame.raw_mic.iter().all(|sample| *sample == 0.25));
+
+    router.pause(&capture).await.unwrap();
+    assert!(runtime.active().unwrap().paused);
+    router.pause(&capture).await.unwrap();
+    let Some(Ok(CaptureEvent::Gap(frame))) = stream.next_event().await else {
+        panic!("a paused frame becomes clock padding");
+    };
+    assert!(frame.raw_mic.iter().all(|sample| *sample == 0.0));
+    assert!(frame.raw_speaker.iter().all(|sample| *sample == 0.0));
+    assert!(frame.aec_mic.unwrap().iter().all(|sample| *sample == 0.0));
+
+    // Device recovery opens another stream without losing the capture's pause.
+    let mut reopened = router.open_capture(config(Some("USB"))).unwrap();
+    let _ = reopened.next_event().await;
+    assert!(matches!(
+        reopened.next_event().await,
+        Some(Ok(CaptureEvent::Gap(_)))
+    ));
+    router.resume(&capture).await.unwrap();
+    assert!(!runtime.active().unwrap().paused);
+    assert!(matches!(
+        reopened.next_event().await,
+        Some(Ok(CaptureEvent::Frame(_)))
+    ));
 
     router.finish_capture(&capture, CaptureEndReason::UserStopped);
     assert!(!router.can_pause(&capture));

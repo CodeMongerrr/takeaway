@@ -100,6 +100,8 @@ pub struct DevelopersView {
     created_secret: Option<String>,
     creating_webhook: bool,
     testing: bool,
+    webhook_on_completed: bool,
+    webhook_on_enhanced: bool,
     webhook_url: Entity<TextInput>,
     loaded_local: bool,
     _subscriptions: Vec<Subscription>,
@@ -125,6 +127,8 @@ impl DevelopersView {
             created_secret: None,
             creating_webhook: false,
             testing: false,
+            webhook_on_completed: true,
+            webhook_on_enhanced: false,
             webhook_url,
             loaded_local: false,
             _subscriptions: subscriptions,
@@ -367,11 +371,26 @@ impl DevelopersView {
         if url.is_empty() || self.creating_webhook {
             return;
         }
+        let mut events = Vec::new();
+        if self.webhook_on_completed {
+            events.push("meeting.completed".to_owned());
+        }
+        if self.webhook_on_enhanced {
+            events.push("note.enhanced".to_owned());
+        }
+        if events.is_empty() {
+            self.toast(
+                Tone::Error,
+                i18n::t("Choose at least one post-meeting moment.", cx).to_owned(),
+                cx,
+            );
+            return;
+        }
         self.webhook_url
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.creating_webhook = true;
         self.run(
-            developers.db(move |pool| async move { webhooks::create(&pool, &url, &[]).await }),
+            developers.db(move |pool| async move { webhooks::create(&pool, &url, &events).await }),
             |this, result, cx| {
                 this.creating_webhook = false;
                 match result {
@@ -851,6 +870,26 @@ impl DevelopersView {
     }
 
     fn webhooks_section(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+        let completed_label = i18n::t_resolved("After a meeting", cx);
+        let enhanced_label = i18n::t_resolved("After notes are enhanced", cx);
+        let trigger_button = |id: &'static str,
+                              label: &crate::i18n::LocalizedText,
+                              checked: bool,
+                              colors: &Theme| {
+            let text = label.text;
+            button(
+                id,
+                if checked {
+                    Variant::Primary
+                } else {
+                    Variant::Outline
+                },
+                true,
+                colors,
+            )
+            .a11y_pressed(text, checked)
+            .child(text)
+        };
         div()
             .flex()
             .flex_col()
@@ -858,6 +897,57 @@ impl DevelopersView {
             .child(controls::section_title(i18n::t("Webhooks", cx)))
             .child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(small(colors).child(i18n::t(
+                        "Post-meeting automation: send the meeting notes and summaries, participants, action items, and transcript text to your endpoint. Locked notes are never sent.",
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .text_color(colors.muted_foreground)
+                                    .child(i18n::t("Send to this endpoint", cx)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        trigger_button(
+                                            "webhook-trigger-completed",
+                                            &completed_label,
+                                            self.webhook_on_completed,
+                                            colors,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.webhook_on_completed = !this.webhook_on_completed;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        trigger_button(
+                                            "webhook-trigger-enhanced",
+                                            &enhanced_label,
+                                            self.webhook_on_enhanced,
+                                            colors,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.webhook_on_enhanced = !this.webhook_on_enhanced;
+                                            cx.notify();
+                                        })),
+                                    ),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()

@@ -24,6 +24,8 @@ pub struct LiveMeeting {
     pub amplitude: f32,
     /// A capture-health warning such as "Microphone unavailable".
     pub warning: Option<SharedString>,
+    /// The user paused recording; resume keeps the same note and transcript timeline.
+    pub paused: bool,
 }
 
 impl LiveMeeting {
@@ -33,6 +35,7 @@ impl LiveMeeting {
             mode,
             amplitude: 0.,
             warning: None,
+            paused: false,
         }
     }
 
@@ -108,6 +111,7 @@ impl LiveState {
             mode,
             amplitude: level(mic).hypot(level(speaker)).min(1.),
             warning: capture_warning(&update.health, update.audio_interrupted).map(Into::into),
+            paused: update.paused,
         })
     }
 }
@@ -154,6 +158,7 @@ mod tests {
             revision: 1,
             health: Health::default(),
             audio_interrupted: false,
+            paused: false,
             provider: "takeaway".into(),
         }
     }
@@ -191,6 +196,10 @@ mod tests {
             state.apply(full).unwrap().warning.as_deref(),
             Some("Your disk is full, so audio isn't being saved. Free up space to record.")
         );
+
+        let mut paused = update(Phase::Listening);
+        paused.paused = true;
+        assert!(state.apply(paused).unwrap().paused);
 
         let finalizing = state.apply(update(Phase::Finalizing)).unwrap();
         assert_eq!(finalizing.mode, SessionMode::Finalizing);

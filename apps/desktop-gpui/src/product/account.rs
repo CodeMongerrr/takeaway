@@ -25,6 +25,8 @@ pub const TRIAL_PAUSED: &str =
     "Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow.";
 /// Shown when the hosted service is briefly unavailable or busy.
 pub const UNAVAILABLE: &str = "Takeaway is busy right now. Try again shortly.";
+/// The verified hosted-audio data flow, shared by onboarding, recording status and Settings.
+pub const HOSTED_AUDIO_COPY: &str = "Your audio goes to our servers and the speech and AI providers we use, and is deleted once it's transcribed.";
 
 /// Turns the hosted API's `limit_reached` refusal, or its 503 pause, into a sentence a person
 /// can act on.

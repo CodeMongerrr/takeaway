@@ -639,7 +639,7 @@ impl OnboardingView {
                 )
                 .into_any_element();
         }
-        // A small or refused trial: the way to more, and the way on.
+        // A small or refused trial: hosted plans are the path, with an easy way on.
         if let Some(phase @ (TrialPhase::Small | TrialPhase::NoTrial(_))) =
             self.state.trial.as_ref()
         {
@@ -647,7 +647,7 @@ impl OnboardingView {
             let (first, second) = if small {
                 ("Add work or school email", "Keep going")
             } else {
-                ("Keep going", "See plans")
+                ("See plans", "Keep going")
             };
             let first = i18n::t_resolved(first, cx);
             let second = i18n::t_resolved(second, cx);
@@ -669,7 +669,7 @@ impl OnboardingView {
                                     if small {
                                         this.grow_trial(cx)
                                     } else {
-                                        this.advance(cx)
+                                        this.checkout(cx)
                                     }
                                 }))
                                 .child(first.text),
@@ -687,23 +687,14 @@ impl OnboardingView {
                                 })
                                 .a11y_button(second.text)
                                 .a11y_language(second.locale)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if small {
+                                .on_click(
+                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.advance(cx)
-                                    } else {
-                                        this.checkout(cx)
-                                    }
-                                }))
+                                    }),
+                                )
                                 .child(second.text),
                         ),
                 )
-                .when(small, |column| {
-                    column.child(
-                        text(13., 18.)
-                            .text_color(colors.muted_foreground)
-                            .child(i18n::t("On-device and your own key are always free.", cx)),
-                    )
-                })
                 .into_any_element();
         }
         // Signed in: one calm line saying what they have, and the way on.

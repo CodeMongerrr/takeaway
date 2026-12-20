@@ -357,6 +357,14 @@ fn settings_pages(
     runtime: &RuntimeHandle,
     out: &std::path::Path,
 ) {
+    // Show Settings as a hosted trial/plan user sees it: Takeaway selected, with the
+    // on-device and own-key routes still one click away.
+    sql(
+        runtime,
+        "INSERT OR REPLACE INTO app_settings (id, value_json) VALUES
+            ('current_stt_provider', '\"takeaway\"'), ('current_stt_model', '\"cloud\"'),
+            ('current_llm_provider', '\"takeaway\"'), ('current_llm_model', '\"Auto\"')",
+    );
     for page in [
         "account",
         "billing",
@@ -1904,6 +1912,11 @@ fn meeting(
     set_live(cx, Some(warning));
     floating(cx, out, "floating-warning", false);
 
+    let mut paused = live.clone();
+    paused.paused = true;
+    set_live(cx, Some(paused));
+    floating(cx, out, "floating-paused", false);
+
     set_live(cx, Some(live));
     capture(cx, window, out, "meeting-batch");
     floating(cx, out, "floating-batch", false);
@@ -3173,4 +3186,15 @@ fn calendar_sleep(
     futures::executor::block_on(reply.receive()).unwrap();
     open(cx, window, Route::Session(SessionId("s-sync".into())));
     capture(cx, window, out, "note-sleep");
+    let reply = desktop_gpui::meeting::automation::record_pause_gap(
+        runtime,
+        SessionId("s-sync".into()),
+        local(19, 0),
+        local(19, 5),
+    )
+    .unwrap();
+    futures::executor::block_on(reply.receive()).unwrap();
+    open(cx, window, Route::Empty);
+    open(cx, window, Route::Session(SessionId("s-sync".into())));
+    capture(cx, window, out, "note-pause");
 }
