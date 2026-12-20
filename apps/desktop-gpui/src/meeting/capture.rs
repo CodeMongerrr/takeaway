@@ -3098,6 +3098,7 @@ mod callback_tests {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 })
             })
         });
@@ -3302,6 +3303,7 @@ mod callback_tests {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 })
             })
         });
@@ -3620,6 +3622,7 @@ mod callback_tests {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 })
             })
         });
@@ -3870,6 +3873,7 @@ mod callback_tests {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 })
             })
         });
@@ -4092,6 +4096,7 @@ mod callback_tests {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 })
             })
         });
@@ -4194,6 +4199,7 @@ mod callback_tests {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 })
             })
         });

@@ -234,6 +234,7 @@ pub async fn transcribe(
         min_speakers: None,
         max_speakers: None,
         known_speakers: Vec::new(),
+        trim_pauses: false,
     };
     // A long dictation outlives one token: its segments and checks ask for fresh ones.
     let run = takeaway_listener2_core::FRESH_TOKEN.scope(

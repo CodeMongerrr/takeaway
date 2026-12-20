@@ -474,6 +474,7 @@ async fn oversized_audio_is_uploaded_one_segment_at_a_time() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
 
     let output = run_direct_batch::<RecordingAdapter>(
@@ -531,6 +532,7 @@ async fn direct_provider_timeout_cancels_non_responding_request() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let request = tokio::spawn(run_direct_batch_with_timeout::<HangingHttpAdapter>(
         "hanging-http",
@@ -588,6 +590,7 @@ async fn rate_limited_direct_request_is_retried_until_it_succeeds() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
 
     let started = tokio::time::Instant::now();
@@ -1253,6 +1256,7 @@ async fn stereo_recording_is_uploaded_one_channel_at_a_time() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let listen_params = speech_interface::ListenParams {
         channels: 2,
@@ -1311,6 +1315,7 @@ async fn channel_split_stops_before_uploading_when_cancelled() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let listen_params = speech_interface::ListenParams {
         channels: 2,
@@ -1403,6 +1408,7 @@ async fn channel_split_drop_aborts_in_flight_split_and_cleans_up_temp_files() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let listen_params = speech_interface::ListenParams {
         channels: 2,
@@ -1504,6 +1510,7 @@ async fn a_hosted_piece_retried_after_a_timeout_carries_the_same_name() {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     };
     let attempt = || {
         run_direct_batch_with_timeout::<speech_client::TakeawayAdapter>(
@@ -1594,6 +1601,7 @@ fn hosted_params(base_url: String, file_path: &Path) -> BatchParams {
         min_speakers: None,
         max_speakers: None,
         known_speakers: vec![],
+        trim_pauses: false,
     }
 }
 
@@ -1850,5 +1858,92 @@ async fn a_retranscribe_asks_the_hosted_api_for_new_work_and_starts_from_no_kept
         [false, true]
     );
     assert_eq!(seen[0].0, seen[1].0);
+    server.abort();
+}
+
+/// Two seconds of tone, six seconds of exact silence (a pause), two more seconds of tone.
+fn paused_tone(audio: &Path) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: TARGET_SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(audio, spec).unwrap();
+    let rate = TARGET_SAMPLE_RATE;
+    for i in 0..rate * 10 {
+        let paused = (rate * 2..rate * 8).contains(&i);
+        let t = i as f32 / rate as f32;
+        let sample = if paused {
+            0
+        } else {
+            (8000.0 * (t * 440.0 * std::f32::consts::TAU).sin()) as i16
+        };
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+#[tokio::test]
+async fn a_paused_recording_uploads_without_its_paused_minutes_and_keeps_its_clock() {
+    use takeaway_audio_utils::Source;
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let seen = bodies.clone();
+    let app = Router::new().fallback(move |body: axum::body::Bytes| {
+        let seen = seen.clone();
+        async move {
+            seen.lock().unwrap().push(body.to_vec());
+            // One word half a second into whatever piece it was sent.
+            axum::Json(serde_json::json!({
+                "metadata": {},
+                "results": { "channels": [{ "alternatives": [{
+                    "transcript": "word",
+                    "confidence": 1.0,
+                    "words": [{ "word": "word", "start": 0.5, "end": 1.0, "confidence": 1.0, "channel": 0 }]
+                }]}]}
+            }))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    paused_tone(&audio);
+    let mut params = hosted_params(format!("http://{address}/stt"), &audio);
+    params.trim_pauses = true;
+
+    let output = super::direct::run_direct_batch::<speech_client::TakeawayAdapter>(
+        "takeaway",
+        params,
+        speech_interface::ListenParams::default(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let uploaded: f64 = bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(index, body)| {
+            let path = dir.path().join(format!("sent-{index}.mp3"));
+            std::fs::write(&path, body).unwrap();
+            let source = takeaway_audio_utils::source_from_path(&path).unwrap();
+            let rate = f64::from(u32::from(source.sample_rate()));
+            let channels = usize::from(u16::from(source.channels())).max(1);
+            takeaway_audio_utils::mono_frames(source, channels).count() as f64 / rate
+        })
+        .sum();
+    assert!(uploaded < 4.5, "paused seconds were uploaded: {uploaded}s of 10s");
+    let starts: Vec<f64> = output.response.results.channels[0].alternatives[0]
+        .words
+        .iter()
+        .map(|word| word.start)
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert!((starts[0] - 0.5).abs() < 1e-3, "{starts:?}");
+    assert!((starts[1] - 8.5).abs() < 1e-3, "after the pause, on the recording's clock: {starts:?}");
     server.abort();
 }

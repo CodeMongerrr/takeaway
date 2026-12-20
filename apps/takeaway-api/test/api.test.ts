@@ -1294,6 +1294,7 @@ describe("no daily limits (owner's rule)", () => {
     remaining: { transcribe_seconds: 18000, ai_tokens: 400000 },
     asOf: "2026-12-10T12:00:00Z",
     today,
+    trialAvailable: false,
   };
   const issuer = { PLATFORM_ISSUER: "https://issuer.example.com" } as Env;
 
@@ -2610,7 +2611,7 @@ describe("Platform v0.25", () => {
     );
     const change = {
       plan: "medium",
-      status: "active",
+      status: "active" as const,
       periodEnd: "2027-01-01T00:00:00Z",
     };
     await exports.PlatformHooks.planChanged("usr_plan", change);

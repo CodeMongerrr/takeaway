@@ -54,17 +54,27 @@ pub(super) fn segment_plan(
 pub(super) struct SegmentedUpload {
     _temp_dir: tempfile::TempDir,
     paths: Vec<PathBuf>,
+    /// Where each piece starts in the recording, in seconds.
+    starts: Vec<f64>,
 }
 
 impl SegmentedUpload {
     pub(super) fn paths(&self) -> &[PathBuf] {
         &self.paths
     }
+
+    pub(super) fn starts(&self) -> &[f64] {
+        &self.starts
+    }
 }
+
+/// A pause shorter than this isn't worth cutting out of an upload.
+pub(super) const PAUSE_CUT: Duration = Duration::from_secs(3);
 
 pub(super) async fn split_batch_upload(
     file_path: &str,
     segment_duration: Duration,
+    cut_silence: Option<Duration>,
     provider: &str,
 ) -> crate::Result<SegmentedUpload> {
     let failure = |message: &str| crate::BatchFailure::DirectRequestFailed {
@@ -82,8 +92,13 @@ pub(super) async fn split_batch_upload(
 
     let source = PathBuf::from(file_path);
     let output_dir = temp_dir.path().to_path_buf();
-    let paths = tokio::task::spawn_blocking(move || {
-        takeaway_mp3::encode_mono_segments(&source, &output_dir, segment_duration)
+    let pieces = tokio::task::spawn_blocking(move || {
+        takeaway_mp3::encode_mono_segments_trimmed(
+            &source,
+            &output_dir,
+            segment_duration,
+            cut_silence,
+        )
     })
     .await
     .map_err(|_error| {
@@ -101,6 +116,8 @@ pub(super) async fn split_batch_upload(
         failure("Takeaway couldn't split this recording for transcription.")
     })?;
 
+    let starts: Vec<f64> = pieces.iter().map(|piece| piece.start_secs).collect();
+    let paths: Vec<PathBuf> = pieces.into_iter().map(|piece| piece.path).collect();
     if paths.is_empty() {
         return Err(failure("This recording has no audio to transcribe.").into());
     }
@@ -114,6 +131,7 @@ pub(super) async fn split_batch_upload(
     Ok(SegmentedUpload {
         _temp_dir: temp_dir,
         paths,
+        starts,
     })
 }
 

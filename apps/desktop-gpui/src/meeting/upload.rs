@@ -201,6 +201,7 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 };
                 let batch = Arc::new(Batch {
                     cancellation: cancellation.clone(),
