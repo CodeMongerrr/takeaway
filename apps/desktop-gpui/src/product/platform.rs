@@ -605,14 +605,22 @@ impl Platform {
     }
 
     /// The session as the store holds it now, perhaps saved by another process.
-    async fn stored(&self) -> Result<Option<Tokens>> {
-        self.store
-            .read(TOKENS_KEY.into())
-            .await?
+    /// The same read, without ever a Keychain dialog: for the renewals the app makes on its own,
+    /// so a locked Keychain never asks again on every retry pass.
+    async fn stored_quietly(&self) -> Result<Option<Tokens>> {
+        Self::parse_stored(self.store.read_quietly(TOKENS_KEY.into()).await?)
+    }
+
+    fn parse_stored(saved: Option<Zeroizing<String>>) -> Result<Option<Tokens>> {
+        saved
             .map(|saved| serde_json::from_str(&saved))
             .transpose()
             // A torn or corrupt value is unreadable, not signed out.
             .map_err(|_| failure("Takeaway couldn't read your sign-in."))
+    }
+
+    async fn stored(&self) -> Result<Option<Tokens>> {
+        Self::parse_stored(self.store.read(TOKENS_KEY.into()).await?)
     }
 
     /// Takes up a session another process saved, without writing it back.
@@ -669,7 +677,7 @@ impl Platform {
             // The Keychain holds a session it couldn't hand over (locked at launch, access not
             // yet allowed): ask it again each time, never caching it as missing. Until a read
             // works it's busy, waited out, not a sign-out.
-            None if self.account().stored_sign_in => match self.stored().await {
+            None if self.account().stored_sign_in => match self.stored_quietly().await {
                 Ok(Some(stored)) => self.adopt(stored).await,
                 _ => return Err(ServiceError::Busy),
             },
@@ -2076,10 +2084,23 @@ mod tests {
     }
 
     /// A Keychain that can't be read at first (locked, access not yet allowed), then can.
-    struct LockedAtFirst(std::sync::atomic::AtomicBool, String);
+    struct LockedAtFirst(
+        std::sync::atomic::AtomicBool,
+        String,
+        /// Reads that could have put up a dialog: only the one at launch.
+        std::sync::atomic::AtomicU32,
+    );
 
     impl SecureStore for LockedAtFirst {
+        // The read a person's action would make could ask, and would get the session; the
+        // renewal must never use it.
         fn read(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+            let asked = self.2.fetch_add(1, Ordering::SeqCst);
+            let value = (asked > 0 || !self.0.load(Ordering::SeqCst))
+                .then(|| Zeroizing::new(self.1.clone()));
+            Box::pin(async move { value.map(Some).ok_or_else(|| failure("locked")) })
+        }
+        fn read_quietly(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
             let value = (!self.0.load(Ordering::SeqCst)).then(|| Zeroizing::new(self.1.clone()));
             Box::pin(async move { value.map(Some).ok_or_else(|| failure("locked")) })
         }
@@ -2101,6 +2122,7 @@ mod tests {
         let store = Arc::new(LockedAtFirst(
             std::sync::atomic::AtomicBool::new(true),
             saved,
+            Default::default(),
         ));
         let config = Config::new(&server.uri(), &server.uri(), None).unwrap();
         let platform = Platform::new(config, store.clone()).await;
@@ -2114,8 +2136,11 @@ mod tests {
             platform.access_token().await,
             Err(ServiceError::Busy)
         ));
+        // No renewal used a read that could ask: only launch did.
+        assert_eq!(store.2.load(Ordering::SeqCst), 1);
         store.0.store(false, Ordering::SeqCst);
         assert_eq!(platform.access_token().await.unwrap(), "kept");
+        assert_eq!(store.2.load(Ordering::SeqCst), 1);
     }
 
     /// Offline, or with the platform down, an expired access token keeps the sign-in: the app
