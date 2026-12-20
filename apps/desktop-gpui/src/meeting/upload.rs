@@ -171,38 +171,8 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
               -> BoxFuture<'static, Result<Transcription>> {
             let services = services.clone();
             Box::pin(async move {
-                let request = crate::dictation::transcribe::Request {
-                    preferences: config::preferences(&services.runtime).await?,
-                };
-                let target = crate::dictation::transcribe::target(&services, &request).await?;
-                if let Some(replaced) = &target.replaced {
-                    warn(replaced.clone());
-                }
-                let (_, participants, mut keywords) =
-                    services.session_hints(session.clone()).await?;
-                keywords.extend(request.keywords());
-                normalize_keywords(&mut keywords);
-                let speakers = participants.iter().collect::<HashSet<_>>().len() as u32;
-                let provider = target.provider.to_string();
-                let model = target.model.clone();
-                let params = BatchParams {
-                    session_id: session.0.to_string(),
-                    provider: target.provider,
-                    file_path: path
-                        .to_str()
-                        .ok_or_else(|| failure("Audio path is not valid UTF-8."))?
-                        .into(),
-                    model: Some(target.model),
-                    base_url: target.base_url,
-                    api_key: target.api_key,
-                    languages: request.languages(),
-                    keywords,
-                    num_speakers: (speakers > 1).then_some(speakers),
-                    min_speakers: None,
-                    max_speakers: None,
-                    known_speakers: Vec::new(),
-                    trim_pauses: false,
-                };
+                let (params, provider, model) =
+                    upload_params(&services, &session, &path, &warn).await?;
                 let batch = Arc::new(Batch {
                     cancellation: cancellation.clone(),
                     progress,
@@ -223,6 +193,48 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
             })
         },
     )
+}
+
+/// What one upload or Re-transcribe sends. A note that recorded a pause or a sleep asks hosted
+/// transcription to leave that silence out.
+pub(super) async fn upload_params(
+    services: &ProviderServices,
+    session: &SessionId,
+    path: &Path,
+    warn: &Warn,
+) -> Result<(BatchParams, String, String)> {
+    let request = crate::dictation::transcribe::Request {
+        preferences: config::preferences(&services.runtime).await?,
+    };
+    let target = crate::dictation::transcribe::target(services, &request).await?;
+    if let Some(replaced) = &target.replaced {
+        warn(replaced.clone());
+    }
+    let (_, participants, mut keywords) = services.session_hints(session.clone()).await?;
+    keywords.extend(request.keywords());
+    normalize_keywords(&mut keywords);
+    let speakers = participants.iter().collect::<HashSet<_>>().len() as u32;
+    let provider = target.provider.to_string();
+    let model = target.model.clone();
+    let params = BatchParams {
+        session_id: session.0.to_string(),
+        provider: target.provider,
+        file_path: path
+            .to_str()
+            .ok_or_else(|| failure("Audio path is not valid UTF-8."))?
+            .into(),
+        model: Some(target.model),
+        base_url: target.base_url,
+        api_key: target.api_key,
+        languages: request.languages(),
+        keywords,
+        num_speakers: (speakers > 1).then_some(speakers),
+        min_speakers: None,
+        max_speakers: None,
+        known_speakers: Vec::new(),
+        trim_pauses: services.has_recording_gaps(session.clone()).await,
+    };
+    Ok((params, provider, model))
 }
 
 struct Batch {
