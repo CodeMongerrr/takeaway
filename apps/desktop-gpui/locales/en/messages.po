@@ -1733,9 +1733,6 @@ msgstr "Show tray icon"
 msgid "Sign in"
 msgstr "Sign in"
 
-msgid "Sign in again"
-msgstr "Sign in again"
-
 msgid "Sign in to Takeaway"
 msgstr "Sign in to Takeaway"
 
