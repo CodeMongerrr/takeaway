@@ -568,11 +568,18 @@ impl ApplicationView {
 
     /// Model download percentages have no event; the host tick redraws when they move.
     pub(super) fn poll_downloads(&mut self, cx: &mut Context<Self>) {
-        let downloads = self
+        let mut downloads = self
             .native
             .as_ref()
             .map(|native| native.local.models.active_downloads())
             .unwrap_or_default();
+        // The speaker model downloads during a local run, so it shows like a speech model.
+        if let Some(percent) =
+            takeaway_asset_download::progress_percent(&takeaway_pyannote_local::segmentation::ASSET)
+        {
+            downloads.push((crate::i18n::t("Speaker model", cx).to_string(), percent));
+            downloads.sort();
+        }
         if downloads != self.notifications.downloads {
             self.notifications.downloads = downloads;
             cx.notify();
