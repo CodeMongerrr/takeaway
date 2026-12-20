@@ -273,8 +273,8 @@ async fn titles(runtime: &RuntimeHandle, edit: &Edit) -> Result<(Option<String>,
             services
                 .executor
                 .execute(
-                    "SELECT (SELECT title FROM sessions WHERE id = ?1 AND deleted_at IS NULL) AS session_title, (SELECT title FROM session_documents WHERE id = ?2 AND deleted_at IS NULL) AS summary_title".into(),
-                    vec![json!(session), json!(target)],
+                    "SELECT (SELECT title FROM sessions WHERE id = ?1 AND deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?3)))) AS session_title, (SELECT title FROM session_documents WHERE id = ?2 AND deleted_at IS NULL AND session_id IN (SELECT id FROM sessions WHERE locked = 0 OR id IN (SELECT value FROM json_each(?3)))) AS summary_title".into(),
+                    vec![json!(session), json!(target), crate::meeting::access::param()],
                 )
                 .await
                 .map_err(failure)
@@ -878,5 +878,67 @@ mod tests {
                 (Change::Added, "Add QA"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_proposal_on_a_locked_note_is_hidden_until_the_note_is_revealed() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("locked-proposal.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        runtime
+            .submit(|services| async move {
+                services.executor.execute("INSERT INTO sessions (id, title, locked) VALUES ('lp-note', 'Layoffs plan', 0)".into(), vec![]).await.map_err(failure)?;
+                services.executor.execute(r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('lp-doc', 'lp-note', 'summary', 'Secret summary', '{"type":"doc","content":[]}', '2026-11-01T00:00:00.000Z')"#.into(), vec![]).await.map_err(failure)
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        proposals::persist_chat(
+            &runtime,
+            proposals::NewProposal {
+                id: "lp-prop".into(),
+                session_id: "lp-note".into(),
+                kind: proposals::SUMMARY,
+                target_id: "lp-doc".into(),
+                current: "Old".into(),
+                proposed: "New".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let shown = |runtime: RuntimeHandle| async move {
+            let loaded = proposals::load(&runtime, "lp-prop".into()).await.unwrap();
+            let pending = proposals::pending(&runtime, "lp-note".into()).await.unwrap();
+            let titles = match loaded.clone().and_then(Edit::from_proposal) {
+                Some(edit) => titles(&runtime, &edit).await.unwrap(),
+                None => (None, None),
+            };
+            (loaded.is_some(), pending.len(), titles)
+        };
+        assert_eq!(
+            shown(runtime.clone()).await,
+            (true, 1, (Some("Layoffs plan".into()), Some("Secret summary".into())))
+        );
+        runtime
+            .submit(|services| async move {
+                services.executor.execute("UPDATE sessions SET locked = 1 WHERE id = 'lp-note'".into(), vec![]).await.map_err(failure)
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        assert_eq!(shown(runtime.clone()).await, (false, 0, (None, None)));
+        // Titles are checked on their own too, as the review tab asks for them after loading.
+        let edit = Edit { session_id: "lp-note".into(), memo: false, action: false, target_id: "lp-doc".into(), current: "Old".into(), proposed: "New".into(), source: "".into() };
+        assert_eq!(titles(&runtime, &edit).await.unwrap(), (None, None));
+        crate::meeting::access::open("lp-note");
+        let revealed = shown(runtime.clone()).await;
+        crate::meeting::access::close("lp-note");
+        assert_eq!(revealed, (true, 1, (Some("Layoffs plan".into()), Some("Secret summary".into()))));
+        runtime.shutdown().await.unwrap();
     }
 }
