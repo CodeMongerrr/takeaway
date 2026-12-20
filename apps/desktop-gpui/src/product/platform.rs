@@ -526,6 +526,10 @@ impl Platform {
         open(url).await
     }
 
+    /// What the issuer's refusal of a token request says. renewed_token recognises a refusal by
+    /// it, so the two can't drift apart if the wording changes.
+    const REFRESH_REFUSED: &'static str = "Sign in again to continue.";
+
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<Tokens> {
         let response = self
             .client
@@ -537,7 +541,7 @@ impl Platform {
         if response.status() == StatusCode::BAD_REQUEST
             || response.status() == StatusCode::UNAUTHORIZED
         {
-            return Err(failure("Sign in again to continue."));
+            return Err(failure(Self::REFRESH_REFUSED));
         }
         if !response.status().is_success() {
             return Err(failure("Sign-in didn't work. Try again."));
@@ -719,7 +723,7 @@ impl Platform {
                     return Ok(token);
                 }
                 // Offline or a server fault: the session may still be good.
-                Err(error) if !error.to_string().contains("Sign in again") => return Err(error),
+                Err(error) if error.to_string() != Self::REFRESH_REFUSED => return Err(error),
                 Err(error) => error,
             };
             // Refused. A process without this lock may have spent the token and saved the next

@@ -214,10 +214,28 @@ pub(crate) struct PaidRuns(pub HashSet<SessionId>);
 
 impl Global for PaidRuns {}
 
+/// A paid run that won't carry on (stopped, or never started): the note goes back to the retry
+/// loop, which shows its limit and lets Retranscribe ask again, instead of a blank note.
+pub(crate) fn end_paid_run(session: &SessionId, cx: &mut App) {
+    if let Some(mut runs) = cx.try_global::<PaidRuns>().cloned()
+        && runs.0.remove(session)
+    {
+        cx.set_global(runs);
+        cx.refresh_windows();
+    }
+}
+
 /// Whether the person already started a paid Retranscribe for this note.
 pub(crate) fn paid_run(session: &SessionId, cx: &App) -> bool {
     cx.try_global::<PaidRuns>()
         .is_some_and(|runs| runs.0.contains(session))
+}
+
+impl PaidRuns {
+    /// Keeps only the runs whose recording still waits; one that no longer does is done with.
+    fn keep_waiting(&mut self, waiting: &HashSet<SessionId>) {
+        self.0.retain(|session| waiting.contains(session));
+    }
 }
 
 impl Tries {
@@ -362,7 +380,7 @@ pub(crate) fn start(
                     cx.update(|cx| {
                         // A paid run whose recording no longer waits is done with.
                         if let Some(mut runs) = cx.try_global::<PaidRuns>().cloned() {
-                            runs.0.retain(|session| still_waiting.contains(session));
+                            runs.keep_waiting(&still_waiting);
                             cx.set_global(runs);
                         }
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
@@ -568,6 +586,9 @@ mod tests {
             assert_eq!(gave_up(&stopped, cx), None);
             // The retry loop now leaves it to that run, and a second press asks for it paid.
             assert!(paid_run(&stopped, cx));
+            // Stopped, or never started: it goes back to the retry loop.
+            end_paid_run(&stopped, cx);
+            assert!(!paid_run(&stopped, cx));
             assert!(!take_paid_only(&stopped, cx), "once");
             // Any other note that gave up stays a plain retry, as before.
             assert!(!take_paid_only(&other, cx));
@@ -645,6 +666,14 @@ mod tests {
             tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
             Some("This recording can't be transcribed again for free. Retranscribe runs it again.")
         );
+    }
+
+    #[test]
+    fn a_paid_run_clears_once_its_recording_no_longer_waits() {
+        let (done, running) = (SessionId("done".into()), SessionId("running".into()));
+        let mut runs = PaidRuns([done.clone(), running.clone()].into());
+        runs.keep_waiting(&[running.clone()].into());
+        assert_eq!(runs.0, [running].into());
     }
 
     #[test]

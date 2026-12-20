@@ -3836,7 +3836,7 @@ mod tests {
     fn a_failed_start_shows_in_the_note_that_asked(cx: &mut gpui::TestAppContext) {
         let fixture = open_app_with_detached_note(cx);
         let resolver: crate::meeting::capture::StartResolver = Arc::new(|_| {
-            Box::pin(async { Err(ServiceError::Failed("Sign in to continue".into())) })
+            Box::pin(async { Err(ServiceError::SignedOut("Sign in to continue".into())) })
         });
         let storage = Arc::new(super::super::ProfileStorage {
             root: fixture._profile.path().to_path_buf(),

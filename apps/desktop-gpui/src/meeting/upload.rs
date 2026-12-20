@@ -1465,9 +1465,11 @@ impl Uploads {
             return;
         }
         let Some(services) = cx.try_global::<MeetingServices>() else {
+            crate::application::retry::end_paid_run(&session, cx);
             return;
         };
         let Ok(audio) = services.capture.audio_path(session.clone()) else {
+            crate::application::retry::end_paid_run(&session, cx);
             return;
         };
         let vault = services.vault.clone();
@@ -1510,6 +1512,7 @@ impl Uploads {
                     return;
                 }
                 let Some(audio) = audio else {
+                    crate::application::retry::end_paid_run(&session, cx);
                     toasts::show(
                         toasts::Toast::error(MISSING_RECORDING)
                             .id(format!("transcript-regenerate-audio-missing-{}", session.0)),
@@ -1665,6 +1668,8 @@ impl Uploads {
             }
             Err(ServiceError::Cancelled) => {
                 self.jobs.remove(session);
+                // A stopped paid run won't finish: hand the note back to the retry loop.
+                crate::application::retry::end_paid_run(session, cx);
             }
             Err(error) => {
                 let message = message(&error);
@@ -2798,6 +2803,40 @@ mod tests {
                 && is_audio(Path::new("voice-note.opus"))
                 && !is_audio(Path::new("notes.txt"))
         );
+    }
+
+    #[gpui::test]
+    fn a_stopped_paid_run_goes_back_and_a_failed_one_shows_its_own_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::retry::{PaidRuns, paid_run};
+        let (stopped, failed) = (SessionId("stopped".into()), SessionId("failed".into()));
+        let run = |id| Run {
+            id,
+            cancellation: CancellationToken::new(),
+            retranscribe: true,
+        };
+        cx.update(|cx| cx.set_global(PaidRuns([stopped.clone(), failed.clone()].into())));
+        let uploads = cx.new(|_| {
+            let mut uploads = Uploads::default();
+            uploads.runs.insert(stopped.clone(), run(1));
+            uploads.runs.insert(failed.clone(), run(2));
+            uploads
+        });
+        uploads.update(cx, |uploads, cx| {
+            uploads.finish(&stopped, 1, Err(ServiceError::Cancelled), cx);
+            uploads.finish(&failed, 2, Err(failure("No hours left.")), cx);
+        });
+        cx.update(|cx| {
+            // Stopped: back to the retry loop, not a blank note.
+            assert!(!paid_run(&stopped, cx));
+            // Failed: its own error shows, and the next press is a paid run again.
+            assert!(paid_run(&failed, cx));
+        });
+        uploads.read_with(cx, |uploads, _| {
+            assert_eq!(uploads.job(&stopped), None);
+            assert!(matches!(uploads.job(&failed), Some(Job::Failed(_))));
+        });
     }
 
     #[gpui::test]

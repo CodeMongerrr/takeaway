@@ -3941,8 +3941,14 @@ async fn retry_pending_keeps_audio_waiting_until_it_can_be_transcribed() {
         )
         .await;
     let mut services = fixture.providers(&server.url);
-    services.cloud =
-        Arc::new(|| Box::pin(async { Err(super::model::failure("Sign in to continue")) }));
+    // Signed out as the account says it: typed, as the real cloud resolver answers.
+    services.cloud = Arc::new(|| {
+        Box::pin(async {
+            Err(desktop_runtime::ServiceError::SignedOut(
+                "Sign in to continue".into(),
+            ))
+        })
+    });
     let retry = |services: &super::config::ProviderServices| {
         super::recovery::retry_pending(
             &fixture.runtime,

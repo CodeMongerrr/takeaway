@@ -39,7 +39,6 @@ impl TranscriptionErrorKind {
         }
         match status {
             400 | 411 => Self::BadRequest,
-            410 => Self::RerunLimit,
             401 | 403 => Self::SignedOut,
             402 => Self::OutOfHours,
             413 | 422 => Self::TooLong,
