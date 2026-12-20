@@ -1032,7 +1032,7 @@ impl ProductPane {
                 Some(
                     controls::outline_button(
                         "billing-sign-in",
-                        crate::i18n::t("Sign in to Takeaway", cx),
+                        crate::i18n::t("Sign in", cx),
                         true,
                         colors,
                         Some(Box::new(cx.listener(|this, _, _, cx| {
