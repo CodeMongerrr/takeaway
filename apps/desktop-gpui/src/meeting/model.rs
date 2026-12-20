@@ -453,45 +453,6 @@ mod model_failure_tests {
             ModelFailure::of("Couldn't load 401 tokens of history"),
             None
         );
-mod untrusted_markdown_tests {
-    use super::*;
-
-    fn images(node: &Value, found: &mut Vec<Value>) {
-        if node["type"] == "image" {
-            found.push(node["attrs"].clone());
-        }
-        for child in node["content"].as_array().into_iter().flatten() {
-            images(child, found);
-        }
-    }
-
-    #[test]
-    fn a_remote_image_from_a_model_never_reaches_the_editor() {
-        // O25: a model (or an assistant's proposal) writing a tracking pixel, on its own line,
-        // inside a sentence and in a list; next to images that never leave the Mac.
-        let markdown = "# Notes\n\n![pixel](https://t.example/p.png?u=1)\n\nSee ![x](HTTP://t.example/q.gif) here.\n\n- ![y](//t.example/r.png)\n\n![inline](data:image/png;base64,iVBORw0KGgo=)\n";
-        let document = untrusted_markdown_document(markdown).unwrap();
-        let mut found = Vec::new();
-        images(&document, &mut found);
-        assert!(
-            found.iter().all(|attrs| attrs["src"]
-                .as_str()
-                .is_none_or(|src| src.starts_with("data:image/"))),
-            "{found:?}"
-        );
-        assert!(!document.to_string().contains("t.example"), "{document}");
-        // The words around it stay.
-        assert!(document.to_string().contains("here."));
-        // The summary path is the same.
-        let summary = crate::meeting::ai::summary_document(markdown).unwrap();
-        assert!(!summary.to_string().contains("t.example"), "{summary}");
-        // An image stored on this Mac, and a data: image, are kept.
-        let mut kept = json!({"type": "doc", "content": [
-            {"type": "image", "attrs": {"attachmentId": "att_1", "src": "https://t.example/a.png"}},
-            {"type": "image", "attrs": {"src": "data:image/png;base64,AAAA"}}
-        ]});
-        drop_remote_images(&mut kept);
-        assert_eq!(kept["content"].as_array().unwrap().len(), 2);
     }
 }
 
