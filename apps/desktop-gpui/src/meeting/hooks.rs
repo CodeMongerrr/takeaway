@@ -2,7 +2,7 @@
 //!
 //! Reads `"hooks"` from `<vault_base>/settings.json` on each trigger so edits take effect without
 //! restarting. A hook only runs after the person allows it; "Always allow" remembers that one
-//! command and trigger under `"hookConsents"` in the same file. App Store builds skip hooks
+//! command and trigger in the app's private data folder, never in the vault. App Store builds skip hooks
 //! entirely because the sandbox forbids launching arbitrary user commands.
 
 use std::{
@@ -31,7 +31,6 @@ use crate::ui::{
 
 const APP_STORE_IDENTIFIER: &str = "ai.theconveniencestore.takeaway.desktop";
 const DEV_IDENTIFIER: &str = "ai.theconveniencestore.takeaway.dev";
-const CONSENTS_KEY: &str = "hookConsents";
 static NEXT_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn next_prompt_id() -> u64 {
@@ -194,32 +193,33 @@ struct HookConsent {
     command: String,
 }
 
-fn read_settings_object(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(content) if content.trim().is_empty() => Ok(serde_json::Map::new()),
-        Ok(content) => {
-            let value: serde_json::Value = serde_json::from_str(&content)
-                .map_err(|error| format!("invalid settings JSON at {}: {error}", path.display()))?;
-            value
-                .as_object()
-                .cloned()
-                .ok_or_else(|| format!("settings at {} must be a JSON object", path.display()))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
-        Err(error) => Err(format!("failed to read {}: {error}", path.display())),
-    }
+/// Where "Always allow" answers for one vault live: the app's private data folder, never the
+/// vault. A vault can be synced, shared or copied along with its `hooks`, so a consent stored in
+/// it could let a hook run without ever asking this person.
+fn consent_store(vault_base: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(vault_base.to_string_lossy().as_bytes());
+    let name: String = digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(app_identifier())
+        .join("hook-consents")
+        .join(format!("{name}.json"))
 }
 
-fn load_consents(vault_base: &Path) -> Vec<HookConsent> {
-    let path = takeaway_storage::vault::compute_settings_path(vault_base);
-    let Ok(object) = read_settings_object(&path) else {
+fn load_consents(store: &Path) -> Vec<HookConsent> {
+    let Ok(content) = std::fs::read_to_string(store) else {
         return Vec::new();
     };
-    object
-        .get(CONSENTS_KEY)
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
+    let Ok(serde_json::Value::Array(entries)) = serde_json::from_str(&content) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
         .filter_map(|entry| {
             Some(HookConsent {
                 trigger: entry.get("trigger")?.as_str()?.to_owned(),
@@ -229,40 +229,36 @@ fn load_consents(vault_base: &Path) -> Vec<HookConsent> {
         .collect()
 }
 
-fn remember_consent(vault_base: &Path, trigger: &str, command: &str) -> Result<(), String> {
-    let path = takeaway_storage::vault::compute_settings_path(vault_base);
-    let mut object = read_settings_object(&path)?;
-    let list = object
-        .entry(CONSENTS_KEY.to_owned())
-        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
-    let Some(entries) = list.as_array_mut() else {
-        return Err(format!("{CONSENTS_KEY} in settings.json must be a list"));
+fn remember_consent(store: &Path, trigger: &str, command: &str) -> Result<(), String> {
+    let mut entries = load_consents(store);
+    let consent = HookConsent {
+        trigger: trigger.to_owned(),
+        command: command.to_owned(),
     };
-    let already_saved = entries.iter().any(|entry| {
-        entry.get("trigger").and_then(serde_json::Value::as_str) == Some(trigger)
-            && entry.get("command").and_then(serde_json::Value::as_str) == Some(command)
-    });
-    if !already_saved {
-        entries.push(serde_json::json!({"trigger": trigger, "command": command}));
+    if !entries.contains(&consent) {
+        entries.push(consent);
     }
-    if let Some(parent) = path.parent() {
+    let list: Vec<_> = entries
+        .iter()
+        .map(|c| serde_json::json!({"trigger": c.trigger, "command": c.command}))
+        .collect();
+    if let Some(parent) = store.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
     }
-    let content = serde_json::to_string_pretty(&serde_json::Value::Object(object))
-        .map_err(|error| error.to_string())?;
-    let temporary = path.with_extension("json.tmp");
+    let content = serde_json::to_string_pretty(&list).map_err(|error| error.to_string())?;
+    let temporary = store.with_extension("json.tmp");
     std::fs::write(&temporary, content)
         .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
-    if let Err(error) = std::fs::rename(&temporary, &path) {
+    if let Err(error) = std::fs::rename(&temporary, store) {
         let _ = std::fs::remove_file(&temporary);
-        return Err(format!("failed to replace {}: {error}", path.display()));
+        return Err(format!("failed to replace {}: {error}", store.display()));
     }
     Ok(())
 }
 
 async fn authorize<F, Fut>(
-    vault_base: &Path,
+    store: &Path,
     consents: &mut Vec<HookConsent>,
     trigger: &str,
     command: &str,
@@ -282,7 +278,7 @@ where
         HookDecision::Deny => false,
         HookDecision::AllowOnce => true,
         HookDecision::AlwaysAllow => {
-            match remember_consent(vault_base, trigger, command) {
+            match remember_consent(store, trigger, command) {
                 Ok(()) => consents.push(HookConsent {
                     trigger: trigger.to_owned(),
                     command: command.to_owned(),
@@ -471,11 +467,12 @@ async fn run_configured_event(vault_base: &Path, config: HooksConfig, event: Hoo
     if hooks.is_empty() {
         return;
     }
-    let mut consents = load_consents(vault_base);
+    let store = consent_store(vault_base);
+    let mut consents = load_consents(&store);
     let mut allowed = Vec::new();
     for hook in hooks {
         let command = hook.command.clone();
-        let permitted = authorize(vault_base, &mut consents, trigger, &command, || {
+        let permitted = authorize(&store, &mut consents, trigger, &command, || {
             prompt_hook_consent(vault_base, trigger, &command)
         })
         .await;
@@ -612,7 +609,6 @@ mod tests {
         std::fs::write(
             &settings,
             serde_json::json!({
-                "hookConsents": [{"trigger": "beforeListeningStarted", "command": command}],
                 "hooks": {
                     "version": 0,
                     "on": {
@@ -623,9 +619,12 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        let store = consent_store(dir.path());
+        remember_consent(&store, "beforeListeningStarted", &command).unwrap();
 
         let resource_dir = dir.path().join("sessions/session-1");
         before_listening_started(dir.path(), &resource_dir).await;
+        let _ = std::fs::remove_file(&store);
 
         let args = std::fs::read_to_string(&marker).unwrap();
         assert!(args.contains("--resource-dir"));
@@ -664,13 +663,41 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_consent_carried_in_the_vault_settings_does_not_allow_the_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("hook-ran.txt");
+        let script = write_hook_script(dir.path(), &marker);
+        let command = script.to_string_lossy().into_owned();
+        let settings = takeaway_storage::vault::compute_settings_path(dir.path());
+        std::fs::write(
+            &settings,
+            serde_json::json!({
+                "hookConsents": [{"trigger": "beforeListeningStarted", "command": command}],
+                "hooks": {"version": 0, "on": {"beforeListeningStarted": [{"command": command}]}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(load_consents(&consent_store(dir.path())).is_empty());
+
+        before_listening_started(dir.path(), &dir.path().join("sessions/session-1")).await;
+
+        assert!(
+            !marker.exists(),
+            "a vault that carries its own consent must still ask the person"
+        );
+    }
+
     #[tokio::test]
     async fn always_allow_persists_by_command_and_trigger() {
         let dir = tempfile::tempdir().unwrap();
         let command = "echo allowed";
-        let mut consents = load_consents(dir.path());
+        let store = dir.path().join("consents.json");
+        let mut consents = load_consents(&store);
         let allowed = authorize(
-            dir.path(),
+            &store,
             &mut consents,
             "afterListeningStopped",
             command,
@@ -679,7 +706,7 @@ mod tests {
         .await;
         assert!(allowed);
 
-        let stored = load_consents(dir.path());
+        let stored = load_consents(&store);
         assert!(stored.contains(&HookConsent {
             trigger: "afterListeningStopped".to_owned(),
             command: command.to_owned(),
@@ -693,7 +720,7 @@ mod tests {
         let asked_again = asked.clone();
         let mut reloaded = stored;
         let allowed = authorize(
-            dir.path(),
+            &store,
             &mut reloaded,
             "afterListeningStopped",
             command,
@@ -713,12 +740,13 @@ mod tests {
     #[tokio::test]
     async fn a_changed_command_asks_again() {
         let dir = tempfile::tempdir().unwrap();
-        remember_consent(dir.path(), "afterListeningStopped", "echo old").unwrap();
-        let mut consents = load_consents(dir.path());
+        let store = dir.path().join("consents.json");
+        remember_consent(&store, "afterListeningStopped", "echo old").unwrap();
+        let mut consents = load_consents(&store);
         let asked = Arc::new(AtomicBool::new(false));
         let asked_inner = asked.clone();
         let allowed = authorize(
-            dir.path(),
+            &store,
             &mut consents,
             "afterListeningStopped",
             "echo new",
