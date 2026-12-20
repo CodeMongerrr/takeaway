@@ -2960,7 +2960,10 @@ impl EditorPane {
                 .and_then(serde_json::Value::as_str)
                 .filter(|src| clipboard::openable_link(src))
         {
-            let source = gpui::ImageSource::from(src.to_owned());
+            // A note saved before remote images were blocked at write time still holds them. The
+            // box keeps its place, but the address is never handed to the image loader.
+            let source = loadable_image_source(src)
+                .unwrap_or_else(|| gpui::ImageSource::from(std::path::PathBuf::new()));
             return Some(self.render_image(node, start, style, place, source, window, cx));
         }
         let id = attachment_id?.to_owned();
@@ -5581,4 +5584,14 @@ pub(crate) fn drag_scroll_delta(pointer_y: Pixels, viewport: gpui::Bounds<Pixels
     } else {
         px(0.)
     }
+}
+
+/// What the editor may fetch for an image address: nothing from the internet, because a remote
+/// image tells its owner when, where and from what IP a note was opened.
+pub(super) fn loadable_image_source(src: &str) -> Option<gpui::ImageSource> {
+    let lower = src.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return None;
+    }
+    Some(gpui::ImageSource::from(src.to_owned()))
 }
