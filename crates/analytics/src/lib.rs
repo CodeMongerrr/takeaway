@@ -157,8 +157,36 @@ fn sanitized_entry(
                 _ => None,
             }
         }
+        // The one free-text property: what the person previewed and chose to send in "Report a
+        // problem". Everything else must pass the shape rules; this passes only if it is short
+        // and no word in it looks like a key, a token or an address.
+        "report" => value
+            .as_str()
+            .filter(|report| is_safe_report(report))
+            .map(|report| serde_json::Value::String(report.to_owned())),
         _ => sanitized_value(value),
     }
+}
+
+const MAX_REPORT_BYTES: usize = 16 * 1024;
+
+/// A previewed report with no secret, token or address in it. Fails closed: any word that looks
+/// like one drops the whole report rather than sending it.
+fn is_safe_report(report: &str) -> bool {
+    report.len() <= MAX_REPORT_BYTES
+        && !report.trim().is_empty()
+        && report.split_whitespace().all(|raw| {
+            let word = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            let lower = word.to_ascii_lowercase();
+            let a_path = raw.starts_with(['/', '~', '\\'])
+                || matches!(raw.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+            !raw.contains('@')
+                && !raw.contains("://")
+                && !a_path
+                && !is_valid_session_id(word)
+                && !looks_like_jwt(word)
+                && !has_secret_prefix(&lower)
+        })
 }
 
 fn sanitized_value(value: &serde_json::Value) -> Option<serde_json::Value> {
@@ -781,6 +809,36 @@ mod tests {
     }
 
     /// The pinned event list carries nothing that ties usage to an account or a person.
+    #[test]
+    fn a_problem_report_is_sent_only_if_nothing_in_it_looks_like_a_secret() {
+        let send = |report: &str| {
+            let mut properties = HashMap::new();
+            properties.insert("report".to_owned(), serde_json::json!(report));
+            allowed_properties("problem_report", &properties).contains_key("report")
+        };
+        assert!(send(
+            "Notes stopped saving after I paused.\n\nTakeaway 0.1.40, staging build"
+        ));
+        // check-clean:allow-start made-up values planted to prove a report never carries them
+        for secret in [
+            "mail me at jane.doe@example.com",
+            "key sk-ant-api03-Zq9fJ3kLmN0pQrStUvWxYz0123456789abcdef",
+            "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhY2N0LTEyMyJ9.c2lnbmF0dXJlLWJ5dGVz", // gitleaks:allow made-up value
+            "Bearer abc",
+            "opened /Users/janedoe/Library/Application Support/Takeaway",
+            "id 0b9c7a52-3d1e-4f6a-9b8c-7d6e5f4a3b2c",
+            "see https://example.com/private?token=abc",
+        ] {
+            assert!(!send(secret), "{secret} was sent");
+        }
+        // check-clean:allow-end
+        assert!(!send(&"word ".repeat(4000)), "an over-long report was sent");
+        // Only the one event may carry it.
+        let mut properties = HashMap::new();
+        properties.insert("report".to_owned(), serde_json::json!("hello"));
+        assert!(allowed_properties("app_crash", &properties).is_empty());
+    }
+
     #[test]
     fn no_listed_property_can_carry_an_account_or_a_person() {
         let names = allow_list::EVENTS

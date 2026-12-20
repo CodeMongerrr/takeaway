@@ -20,7 +20,6 @@ clap = { workspace = true, features = ["derive", "env"] }
 dirs = { workspace = true }
 rmcp = { workspace = true, features = ["server", "transport-io"] }
 schemars = { workspace = true }
-sentry = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

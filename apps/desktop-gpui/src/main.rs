@@ -76,18 +76,15 @@ fn main() -> anyhow::Result<()> {
         desktop_gpui::telemetry::set_telemetry_enabled(telemetry);
         desktop_gpui::telemetry::set_crash_reporting_enabled(crash);
     }
-    let _sentry_guard = desktop_gpui::telemetry::init_sentry(storage.channel, database.parent());
+    desktop_gpui::telemetry::init_error_reports(storage.channel, database.parent());
     let fmt_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
-    let sentry_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,ort=warn,tantivy=error"));
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
                 .with_writer(desktop_gpui::telemetry::redacting_stderr())
                 .with_filter(fmt_filter),
         )
-        .with(desktop_gpui::telemetry::sentry_tracing_layer().with_filter(sentry_filter))
         .init();
     desktop_gpui::telemetry::init_analytics(storage.channel, &storage.root);
     desktop_gpui::platform::assets::start(&storage.root);

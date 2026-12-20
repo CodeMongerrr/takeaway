@@ -334,6 +334,12 @@ impl AnalyticsCore {
         if !(self.enabled)() {
             return false;
         }
+        self.deliver(event, props)
+    }
+
+    /// Sends without asking the usage-data consent: for a crash or report that has its own
+    /// (error reports on, or the person chose to send this one). The allow-list still applies.
+    fn deliver(&self, event: String, props: &[(&str, Value)]) -> bool {
         let Ok(permit) = self.permits.clone().try_acquire_owned() else {
             return false;
         };
@@ -589,6 +595,18 @@ pub(super) fn track(event: impl Into<String>, props: &[(&str, Value)]) {
     if let Some(holder) = ANALYTICS.get() {
         let _ = holder.core.track(event.into(), props);
     }
+}
+
+/// Sends one event on its own consent, which the caller has already checked.
+pub(super) fn send(event: impl Into<String>, props: &[(&str, Value)]) -> bool {
+    ANALYTICS
+        .get()
+        .is_some_and(|holder| holder.core.deliver(event.into(), props))
+}
+
+/// Whether this build has a PostHog client at all.
+pub(super) fn can_send() -> bool {
+    ANALYTICS.get().is_some()
 }
 
 pub(super) fn set_properties(set: Map<String, Value>, set_once: Map<String, Value>) {
@@ -870,6 +888,82 @@ mod tests {
             })
             .collect();
         assert_eq!(events, ["app_opened"]);
+    }
+
+    /// Crashes, operational errors and reports go through the same allow-list. Secrets planted
+    /// in every field a caller can reach never appear in what is sent.
+    #[test]
+    fn seeded_secrets_never_leave_through_the_error_and_crash_paths() {
+        let rt = runtime();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/i/v0/e/"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+        });
+        let client = AnalyticsClientBuilder::default()
+            .with_posthog_endpoint("phc_test", server.uri())
+            .build();
+        let core = AnalyticsCore::new(client, rt.handle().clone(), None, None, Box::new(|| false));
+        use super::super::errors::{crash_properties, operational_error_properties};
+        // check-clean:allow-start made-up values planted to prove none is ever sent
+        let secrets = [
+            "jane.doe@example.com",
+            "/Users/janedoe/Library/Application Support/Takeaway",
+            "sk-ant-api03-Zq9fJ3kLmN0pQrStUvWxYz0123456789abcdef",
+            "0b9c7a52-3d1e-4f6a-9b8c-7d6e5f4a3b2c",
+            "https://example.com/private?token=abc",
+        ];
+        // check-clean:allow-end
+        for secret in secrets {
+            // A crash location, an operation's stage, provider and status, each holding a secret.
+            core.deliver("app_crash".into(), &crash_properties(secret));
+            core.deliver(
+                "operational_error".into(),
+                &operational_error_properties("upload", Some(secret), Some(secret), Some(500)),
+            );
+            // A previewed report that still has one in it.
+            core.deliver(
+                "problem_report".into(),
+                &[(
+                    "report",
+                    json!(format!("It broke when I opened {secret} twice")),
+                )],
+            );
+            // Fields no error event lists.
+            core.deliver(
+                "operational_error".into(),
+                &[
+                    ("operation", json!("upload")),
+                    ("message", json!(secret)),
+                    ("error", json!(secret)),
+                ],
+            );
+        }
+        // A clean report and crash do go out, so the check above is not vacuous.
+        core.deliver("app_crash".into(), &crash_properties("capture.rs:5980"));
+        core.deliver(
+            "problem_report".into(),
+            &[("report", json!("Notes stopped saving"))],
+        );
+        assert!(core.flush(Duration::from_secs(5)));
+        let requests = rt.block_on(server.received_requests()).unwrap();
+        let sent: Vec<String> = requests
+            .iter()
+            .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+            .collect();
+        for body in &sent {
+            for secret in secrets {
+                assert!(!body.contains(secret), "{secret} left in {body}");
+            }
+        }
+        assert!(sent.iter().any(|body| body.contains("capture.rs:5980")));
+        assert!(
+            sent.iter()
+                .any(|body| body.contains("Notes stopped saving"))
+        );
     }
 
     #[test]

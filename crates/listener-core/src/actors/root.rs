@@ -8,9 +8,7 @@ use ractor::{
 };
 use tracing::Instrument;
 
-use crate::actors::session::lifecycle::{
-    clear_sentry_session_context, configure_sentry_session_context, emit_session_ended,
-};
+use crate::actors::session::lifecycle::emit_session_ended;
 use crate::actors::session::supervisor::spawn_linked_session_supervisor;
 use crate::actors::{SessionConfigUpdate, SessionContext, SessionMsg, SessionParams, session_span};
 use crate::{ListenerRuntime, SessionLifecycleEvent, Snapshot, StartSessionError, State};
@@ -590,13 +588,10 @@ async fn start_session_impl(
             return Err(StartSessionError::SessionAlreadyRunning);
         }
 
-        configure_sentry_session_context(&params);
-
         let app_dir = match state.runtime.vault_base() {
             Ok(base) => base.join("sessions"),
             Err(e) => {
                 tracing::error!(error.message = %e, "failed_to_resolve_sessions_dir");
-                clear_sentry_session_context();
                 return Err(StartSessionError::FailedToResolveSessionsDir);
             }
         };
@@ -614,7 +609,6 @@ async fn start_session_impl(
         match spawn_linked_session_supervisor(ctx, myself.get_cell()).await {
             Ok((supervisor_cell, _handle)) => {
                 if supervisor_cell.get_status() == ActorStatus::Stopped {
-                    clear_sentry_session_context();
                     return Err(StartSessionError::FailedToStartSession);
                 }
 
@@ -637,7 +631,6 @@ async fn start_session_impl(
             }
             Err(e) => {
                 tracing::error!(error.message = ?e, "failed_to_start_session");
-                clear_sentry_session_context();
                 Err(StartSessionError::FailedToStartSession)
             }
         }
@@ -765,7 +758,6 @@ fn emit_tracked_session_ended(
         &tracked.session_id,
         tracked.capture_id.as_deref(),
         reason,
-        !state.sessions.has_active(),
     );
 }
 

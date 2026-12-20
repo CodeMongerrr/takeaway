@@ -1,5 +1,5 @@
 mod analytics;
-mod sentry;
+mod errors;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,7 +62,7 @@ pub fn apply_consent(snapshot: &Snapshot) {
     set_crash_reporting_enabled(crash && !CRASH_REPORTING_REVOKED.load(Ordering::SeqCst));
 }
 
-/// Serializes tests that flip the process-wide consent flags or the global Sentry client, and
+/// Serializes tests that flip the process-wide consent flags or the global analytics client, and
 /// clears revocations an earlier test left behind.
 #[cfg(test)]
 fn consent_test_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -105,16 +105,16 @@ pub fn error_reports_on() -> bool {
     crash_reporting_enabled()
 }
 
-/// A crash kept while error reports were off. Taking it removes it, so the person is asked once.
-pub struct PendingCrash(::sentry::protocol::Event<'static>);
+pub use errors::PendingCrash;
 
+/// A crash kept while error reports were off. Taking it removes it, so the person is asked once.
 pub fn take_pending_crash() -> Option<PendingCrash> {
-    sentry::take_pending_crash().map(PendingCrash)
+    errors::take_pending_crash()
 }
 
-/// Sends that one crash, which was sanitized before it was kept.
+/// Sends that one crash: only its source file and line, which were kept on disk.
 pub fn send_crash(crash: PendingCrash) {
-    sentry::send_anyway(crash.0, None);
+    errors::send_crash(crash);
 }
 
 /// "Always send" on the crash prompt: turns error reports on, the way Settings → Privacy does.
@@ -138,7 +138,7 @@ pub async fn always_send_error_reports(runtime: &desktop_runtime::RuntimeHandle)
 
 /// Whether this build can send a report at all. Builds without a reporting address can't.
 pub fn can_send_reports() -> bool {
-    sentry::can_send()
+    errors::can_send()
 }
 
 /// Whether this build can send usage data at all. Builds without a PostHog key can't.
@@ -192,7 +192,7 @@ pub fn problem_report(note: &str) -> String {
         report.push_str("\n\n");
     }
     report.push_str(&build_details());
-    let log = sentry::recent_log();
+    let log = errors::recent_log();
     if !log.is_empty() {
         report.push_str("\nRecent log\n");
         for line in log {
@@ -205,22 +205,7 @@ pub fn problem_report(note: &str) -> String {
 
 /// Sends the report the person previewed. False when this build can't send reports.
 pub fn send_problem_report(report: String) -> bool {
-    if !can_send_reports() {
-        return false;
-    }
-    let event = ::sentry::protocol::Event {
-        message: Some("problem_report".into()),
-        level: ::sentry::Level::Info,
-        ..Default::default()
-    };
-    let attachment = ::sentry::protocol::Attachment {
-        buffer: report.into_bytes(),
-        filename: "report.txt".into(),
-        content_type: Some("text/plain".into()),
-        ty: None,
-    };
-    sentry::send_anyway(event, Some(attachment));
-    true
+    errors::send_problem_report(report)
 }
 
 pub fn consent_from_settings(snapshot: &Snapshot) -> (bool, bool) {
@@ -236,7 +221,7 @@ pub fn consent_from_settings(snapshot: &Snapshot) -> (bool, bool) {
 }
 
 /// Reads managed settings (fail-closed on any validation/read error) and existing local
-/// SQLite consent flags before `init_sentry` / `init_analytics`, without modifying or creating DB files.
+/// SQLite consent flags before `init_error_reports` / `init_analytics`, without modifying or creating DB files.
 pub fn load_startup_consent(database: &Path) -> (bool, bool) {
     let managed = match database
         .parent()
@@ -346,27 +331,17 @@ fn read_database_consent_rows(database: &Path) -> Option<Vec<Value>> {
 }
 
 /// `data_dir` holds a crash kept while error reports are off, until the next launch asks.
-pub fn init_sentry(
-    channel: Option<Channel>,
-    data_dir: Option<&Path>,
-) -> Option<::sentry::ClientInitGuard> {
+pub fn init_error_reports(channel: Option<Channel>, data_dir: Option<&Path>) {
     let _ = CHANNEL.set(channel.map_or("local", Channel::name));
-    sentry::init(channel, data_dir)
+    errors::init(channel, data_dir);
 }
 
 pub fn init_analytics(channel: Option<Channel>, root: &Path) {
     analytics::init(channel, root);
 }
 
-pub fn sentry_tracing_layer<S>() -> impl tracing_subscriber::Layer<S>
-where
-    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-{
-    sentry::tracing_layer()
-}
-
-pub fn redacting_stderr() -> sentry::RedactingStderr {
-    sentry::redacting_stderr()
+pub fn redacting_stderr() -> errors::RedactingStderr {
+    errors::redacting_stderr()
 }
 
 pub fn capture_operational_error(
@@ -376,7 +351,7 @@ pub fn capture_operational_error(
     provider: Option<&str>,
     status_code: Option<u16>,
 ) {
-    sentry::capture_operational_error(operation, stage, error, provider, status_code);
+    errors::capture_operational_error(operation, stage, error, provider, status_code);
 }
 
 pub fn track(event: impl Into<String>, props: &[(&str, Value)]) {
