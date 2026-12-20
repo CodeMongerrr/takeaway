@@ -90,6 +90,8 @@ pub struct OnboardingView {
     restart_offered: bool,
     /// The (i) fine print under the open step's reason is showing.
     show_detail: bool,
+    /// The (i) beside the Google calendar line on the sign-in step is open.
+    show_signin_info: bool,
     troubleshooting_actions: bool,
     /// Set by "Connect Apple Calendar": the calendars found next are turned on and the step
     /// moves on, so connecting is one click. Settings → Calendar changes the choice later.
@@ -128,6 +130,7 @@ impl OnboardingView {
             requested: HashSet::new(),
             restart_offered: false,
             show_detail: false,
+            show_signin_info: false,
             troubleshooting_actions: false,
             calendar_auto: false,
             scroll: ScrollHandle::new(),

@@ -2558,6 +2558,9 @@ msgstr "You'll need to sign in again to use Takeaway. Your notes stay on this Ma
 msgid "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI."
 msgstr "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI."
 
+msgid "Google sign-in also shares your calendar, read-only."
+msgstr "Google sign-in also shares your calendar, read-only."
+
 msgid "<0>How we use it</0>"
 msgstr "<0>How we use it</0>"
 
