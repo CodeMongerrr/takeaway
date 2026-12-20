@@ -735,6 +735,37 @@ impl NoteView {
             && self.message.is_empty()
     }
 
+    /// Whether the open note's live recording is paused.
+    fn live_paused(&self, cx: &gpui::App) -> bool {
+        self.mode == SessionMode::Active
+            && self.current.as_ref().is_some_and(|session| {
+                LiveState::global(cx).is_some_and(|live| {
+                    live.read(cx)
+                        .session(&session.summary.id)
+                        .is_some_and(|live| live.paused)
+                })
+            })
+    }
+
+    fn toggle_recording_pause(&mut self, cx: &mut Context<Self>) {
+        let paused = self.live_paused(cx);
+        self.set_recording_paused(!paused, cx);
+    }
+
+    fn set_recording_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        let Some(services) = cx.try_global::<MeetingServices>().cloned() else {
+            return;
+        };
+        let reply = services.capture.set_paused(paused);
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = crate::meeting::host::acknowledged(reply).await {
+                    tracing::warn!(%error, "note recording pause control failed");
+                }
+            })
+            .detach();
+    }
+
     fn live_changed(&mut self, cx: &mut Context<Self>) {
         if self
             .starting
@@ -2991,11 +3022,70 @@ impl NoteView {
         )
     }
 
-    /// The header meeting control: Record, Stop while live, and nothing while the transcript
-    /// finalizes or once the meeting is over.
+    /// The header meeting control: Record, Pause/Resume and Stop while live, and nothing while
+    /// the transcript finalizes or once the meeting is over.
     fn meeting_control(&self, colors: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        (self.mode != SessionMode::Finalizing && !self.meeting_over())
-            .then(|| self.meeting_button(colors, cx))
+        (self.mode != SessionMode::Finalizing && !self.meeting_over()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .when(self.mode == SessionMode::Active, |row| {
+                    row.child(self.pause_button(colors, cx))
+                })
+                .child(self.meeting_button(colors, cx))
+        })
+    }
+
+    /// Pause while recording; swaps to the primary Resume button while paused.
+    fn pause_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let paused = self.live_paused(cx);
+        let control = crate::i18n::t_resolved(if paused { "Resume" } else { "Pause" }, cx);
+        let icon_path = if paused {
+            "meeting/PlayIcon.svg"
+        } else {
+            "meeting/PauseIcon.svg"
+        };
+        let icon_color = if paused {
+            colors.primary_foreground
+        } else {
+            colors.foreground
+        };
+        div()
+            .id("pause-note")
+            .ml_1()
+            .h(px(28.))
+            .pl(px(8.))
+            .pr(px(12.))
+            .rounded(radius::CONTROL)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.))
+            .border_1()
+            .border_color(if paused {
+                colors.primary
+            } else {
+                colors.border
+            })
+            .text_sm()
+            .line_height(px(20.))
+            .font_weight(crate::ui::theme::MEDIUM)
+            .cursor_pointer()
+            .a11y_button(control.text)
+            .a11y_language(control.locale)
+            .when(paused, |view| {
+                view.bg(colors.primary)
+                    .text_color(colors.primary_foreground)
+                    .hover(move |style| style.bg(colors.primary.opacity(0.9)))
+            })
+            .when(!paused, |view| {
+                view.bg(colors.card)
+                    .text_color(colors.foreground)
+                    .hover(|style| style.bg(colors.accent))
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_recording_pause(cx)))
+            .child(icon(icon_path, 12., icon_color))
+            .child(control.text)
     }
 
     fn meeting_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4699,6 +4789,113 @@ mod tests {
                 "a start that went live kept Starting…"
             );
         });
+        drop(window);
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    /// While recording, the note header shows Pause beside Stop; pausing swaps Pause for the
+    /// primary Resume button and keeps Stop beside it.
+    #[test]
+    fn recording_header_shows_pause_beside_stop_and_swaps_to_resume_while_paused() {
+        use gpui::Role;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let open = futures::executor::block_on(
+            runtime
+                .create_note("Design critique".into())
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        let session = open.summary.id.clone();
+        let setup_session = session.clone();
+        let paused_session = session.clone();
+        let view_session = session.clone();
+        let view_runtime = runtime.clone();
+        let level = std::rc::Rc::new(FakeLevel(std::cell::Cell::new(false)));
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(900.), px(600.)),
+            move |cx| {
+                cx.set_global(crate::i18n::LocaleState::new("en"));
+                cx.set_global(crate::platform::window_level::WindowLevels(level));
+                let live = LiveState::install(cx);
+                live.update(cx, |state, cx| {
+                    state.set(
+                        Some(crate::meeting::live::LiveMeeting::new(
+                            setup_session,
+                            SessionMode::Active,
+                        )),
+                        cx,
+                    );
+                });
+            },
+            move |window, cx| {
+                let mut note = NoteView::new(view_runtime, window, cx);
+                note.open(view_session, cx);
+                note
+            },
+        );
+        let buttons = || {
+            window
+                .draw_tree()
+                .all()
+                .into_iter()
+                .filter(|node| node.role() == Role::Button)
+                .map(|node| node.label().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let wait_for = |label: &str| {
+            let mut found = None;
+            for _ in 0..400 {
+                let buttons = buttons();
+                if buttons.iter().any(|button| button == label) {
+                    found = Some(buttons);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            found.unwrap_or_else(|| panic!("the note shows its {label} button"))
+        };
+
+        let header = wait_for("Pause");
+        let pause = header
+            .iter()
+            .position(|label| label == "Pause")
+            .expect("Pause button");
+        let stop = header
+            .iter()
+            .position(|label| label == "Stop")
+            .expect("Stop button");
+        assert_eq!(stop, pause + 1, "Pause sits beside Stop: {header:?}");
+        assert!(!header.iter().any(|label| label == "Resume"));
+
+        window.update_view(move |_, _, cx| {
+            let live = LiveState::global(cx).expect("live state");
+            let mut meeting =
+                crate::meeting::live::LiveMeeting::new(paused_session, SessionMode::Active);
+            meeting.paused = true;
+            live.update(cx, |state, cx| state.set(Some(meeting), cx));
+        });
+        let header = wait_for("Resume");
+        let resume = header
+            .iter()
+            .position(|label| label == "Resume")
+            .expect("Resume button");
+        let stop = header
+            .iter()
+            .position(|label| label == "Stop")
+            .expect("Stop button");
+        assert_eq!(stop, resume + 1, "Resume sits beside Stop: {header:?}");
+        assert!(
+            !header.iter().any(|label| label == "Pause"),
+            "Pause is replaced while paused: {header:?}"
+        );
+
         drop(window);
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }

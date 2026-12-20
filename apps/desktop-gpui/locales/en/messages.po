@@ -1868,6 +1868,9 @@ msgstr "You're out of hours"
 msgid "Recording paused {range} (Mac was asleep)"
 msgstr "Recording paused {range} (Mac was asleep)"
 
+msgid "Recording is paused. Resume when you're ready."
+msgstr "Recording is paused. Resume when you're ready."
+
 msgid "Open note"
 msgstr "Open note"
 

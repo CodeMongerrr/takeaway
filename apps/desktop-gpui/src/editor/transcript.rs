@@ -1533,6 +1533,21 @@ fn segment_color(key: &SegmentKey, colors: &Theme) -> Hsla {
     }
 }
 
+/// The transcript-batch screen's title and description, paused or recording.
+fn batch_copy(paused: bool, cx: &App) -> (&'static str, &'static str) {
+    if paused {
+        (
+            crate::i18n::t("Paused", cx),
+            crate::i18n::t("Recording is paused. Resume when you're ready.", cx),
+        )
+    } else {
+        (
+            "Recording",
+            "Your transcript and notes will be ready after you stop.",
+        )
+    }
+}
+
 /// Icon, title and muted description.
 fn status(
     colors: Theme,
@@ -2720,20 +2735,26 @@ impl Render for TranscriptView {
                         )
                     }
                     .into_any_element(),
-                    Screen::Batch => status(
-                        colors,
-                        dancing_sticks(
-                            "transcript-batch",
-                            live.map(|live| live.amplitude).unwrap_or_default(),
-                            colors.muted_foreground,
-                            (80., 36.),
-                            (3., 3.),
+                    Screen::Batch => {
+                        let paused = live.as_ref().is_some_and(|live| live.paused);
+                        let amplitude =
+                            live.as_ref().map(|live| live.amplitude).unwrap_or_default();
+                        let (title, description) = batch_copy(paused, cx);
+                        status(
+                            colors,
+                            dancing_sticks(
+                                "transcript-batch",
+                                amplitude,
+                                colors.muted_foreground,
+                                (80., 36.),
+                                (3., 3.),
+                            )
+                            .into_any_element(),
+                            title,
+                            description,
                         )
-                        .into_any_element(),
-                        "Recording",
-                        "Your transcript and notes will be ready after you stop.",
-                    )
-                    .into_any_element(),
+                        .into_any_element()
+                    }
                     Screen::Empty {
                         audio: _,
                         error: Some(error),
@@ -3775,6 +3796,23 @@ mod tests {
         let (_, highlights, _) = row_text(&row, None, Some(5), gpui::yellow(), gpui::black());
         assert!(highlights.is_empty());
         assert_eq!(normalize("  Hi \n there "), "Hi there");
+    }
+
+    #[gpui::test]
+    fn paused_batch_status_swaps_the_middle_copy(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert_eq!(
+                batch_copy(false, cx),
+                (
+                    "Recording",
+                    "Your transcript and notes will be ready after you stop."
+                )
+            );
+            assert_eq!(
+                batch_copy(true, cx),
+                ("Paused", "Recording is paused. Resume when you're ready.")
+            );
+        });
     }
 
     #[test]
