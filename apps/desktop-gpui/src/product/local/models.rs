@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicU64},
 };
 
 use desktop_runtime::{Result, RuntimeHandle};
@@ -245,6 +245,9 @@ pub struct ModelService {
     progress: Mutex<HashMap<LocalModel, DownloadStatus>>,
     capture_active: Arc<dyn Fn() -> bool + Send + Sync>,
     downloader: Option<SpeechModelDownloader>,
+    /// Bumped when a model is downloaded, cancelled or deleted, so cached installed state is
+    /// dropped instead of hiding the model's new progress or failure.
+    revision: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -263,6 +266,7 @@ impl Default for ModelService {
             progress: Mutex::new(HashMap::new()),
             capture_active: Arc::new(|| false),
             downloader: None,
+            revision: AtomicU64::new(0),
         }
     }
 }
@@ -307,6 +311,17 @@ impl ModelService {
             .collect::<Vec<_>>();
         models.sort_by_key(LocalModel::cli_name);
         models.into_iter().next()
+    }
+
+    /// Changes whenever an explicit model action starts, so the app stops trusting a cached
+    /// installed state and polls the model's new state.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn changed(&self) {
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Models downloading, with their percentage, for the app toast.
@@ -417,6 +432,7 @@ impl ModelService {
     }
 
     pub async fn download(&self, model: LocalModel) -> Result<()> {
+        self.changed();
         self.ensure_available(&model)?;
         if let Some(downloader) = &self.downloader {
             return downloader(model).await;
@@ -440,6 +456,7 @@ impl ModelService {
     }
 
     pub async fn cancel(&self, model: LocalModel) -> Result<()> {
+        self.changed();
         if self.is_in_process_busy(&model) {
             return Err(failure(
                 "Finish the active recording before changing or resetting this model",
@@ -463,6 +480,7 @@ impl ModelService {
     }
 
     pub async fn delete(&self, model: LocalModel) -> Result<()> {
+        self.changed();
         if self.is_in_process_busy(&model) {
             return Err(failure(
                 "Finish the active recording before deleting this model",
@@ -653,5 +671,33 @@ mod tests {
                 assert!(!service.state(model).await.unwrap().in_use);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn model_changes_invalidate_the_cached_installed_state() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let capturing = Arc::new(AtomicBool::new(true));
+        let capture_flag = capturing.clone();
+        let service = ModelService::default()
+            .with_capture_active(Arc::new(move || capture_flag.load(Ordering::SeqCst)));
+        let model = LocalModel::Soniqo(takeaway_local_model::SoniqoModel::ParakeetBatch);
+        let before = service.revision();
+        assert!(service.delete(model.clone()).await.is_err());
+        assert_ne!(
+            service.revision(),
+            before,
+            "attempting to delete a model drops the cached installed state so a re-download polls"
+        );
+
+        let downloader =
+            ModelService::default().with_downloader(Arc::new(|_| Box::pin(async { Ok(()) })));
+        let before = downloader.revision();
+        let _ = downloader.download(model).await;
+        assert_ne!(
+            downloader.revision(),
+            before,
+            "starting a download polls the model again"
+        );
     }
 }
