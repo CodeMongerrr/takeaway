@@ -103,9 +103,51 @@ debug = false
 # scripts archive (packaging/archive-dsym.sh), so stripped crash reports still symbolicate.
 [profile.release]
 lto = "thin"
+# One unit: LLVM sees each crate whole, so it inlines and drops more. Peak rustc RSS is checked
+# against the 7 GB runner.
+codegen-units = 1
 debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
+
+# PDF export, plugins, image decoding and prompt templates run rarely and never on a hot path:
+# optimise them for size.
+# `image` itself stays at full speed: frame signatures got 65% slower and JPEG encode 13% at "s".
+[profile.release.package.typst-library]
+opt-level = "s"
+[profile.release.package.typst-layout]
+opt-level = "s"
+[profile.release.package.typst-pdf]
+opt-level = "s"
+[profile.release.package.wasmi]
+opt-level = "s"
+[profile.release.package.hayro]
+opt-level = "s"
+[profile.release.package.hayro-interpret]
+opt-level = "s"
+[profile.release.package.hayro-syntax]
+opt-level = "s"
+[profile.release.package.hayro-font]
+opt-level = "s"
+[profile.release.package.hayro-svg]
+opt-level = "s"
+[profile.release.package.hayro-write]
+opt-level = "s"
+[profile.release.package.hayagriva]
+opt-level = "s"
+[profile.release.package.citationberg]
+opt-level = "s"
+[profile.release.package.krilla]
+opt-level = "s"
+# 0.45.1 only: typst and krilla. gpui draws every icon through 0.46, which stays at full speed.
+[profile.release.package."usvg@0.45.1"]
+opt-level = "s"
+[profile.release.package.exr]
+opt-level = "s"
+[profile.release.package.tiff]
+opt-level = "s"
+[profile.release.package.minijinja]
+opt-level = "s"
 
 [dependencies]
 anyhow = { workspace = true }
