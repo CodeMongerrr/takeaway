@@ -40,6 +40,8 @@ pub use watch::{DocumentWatch, DocumentWatchEvent, MAX_WATCH_ROWS, QueryWatch, W
 
 pub const QUEUE_CAPACITY: usize = 64;
 pub const DATABASE_POOL_SIZE: u32 = 1;
+/// Connections for reads that run beside the serial writer.
+pub const READ_POOL_SIZE: u32 = 4;
 pub const SERVICE_CAPACITY: usize = 16;
 pub const MAX_WATCHES: usize = 32;
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
@@ -175,6 +177,8 @@ pub struct Services {
     /// I/O should cancel it and persist a terminal outcome through `Services::submit` before the
     /// final abort deadline.
     pub shutdown_cutoff: CancellationToken,
+    /// Read-only pool for `RuntimeHandle::read_open`.
+    read_db: Arc<Db>,
     database: mpsc::Sender<Command>,
     background_database: mpsc::Sender<Work>,
     watch_slots: Arc<Semaphore>,
@@ -194,6 +198,63 @@ enum Command {
 }
 
 impl Services {
+    /// These services with `db` and `executor` on the read-only pool.
+    pub(crate) fn for_reads(&self) -> Self {
+        Self {
+            db: self.read_db.clone(),
+            executor: DbExecutor::new(self.read_db.clone()),
+            ..self.clone()
+        }
+    }
+
+    /// Takes the next observation number before a concurrent read starts. A write that commits
+    /// while the read runs gets a later number, so its event still wins over the older snapshot.
+    pub(crate) fn reserve_observation_seq(&self) -> u64 {
+        self.document_observations
+            .lock()
+            .expect("document observations lock")
+            .next_seq()
+    }
+
+    pub(crate) fn observe_document_at(
+        &self,
+        seq: u64,
+        document_id: &DocumentId,
+        session_id: &SessionId,
+    ) {
+        let mut tracker = self
+            .document_observations
+            .lock()
+            .expect("document observations lock");
+        tracker.record_document(document_id, seq);
+        tracker.record_session(session_id, seq);
+    }
+
+    pub(crate) fn observe_document_absence_at(
+        &self,
+        seq: u64,
+        document_id: &DocumentId,
+        session_id: Option<&SessionId>,
+    ) {
+        let mut tracker = self
+            .document_observations
+            .lock()
+            .expect("document observations lock");
+        tracker.record_document(document_id, seq);
+        if let Some(session_id) = session_id {
+            tracker.record_session(session_id, seq);
+        }
+    }
+
+    pub(crate) fn observe_session_absence_at(&self, seq: u64, session_id: &SessionId) {
+        let mut tracker = self
+            .document_observations
+            .lock()
+            .expect("document observations lock");
+        tracker.record_session(session_id, seq);
+        tracker.record_document(&DocumentId(session_id.0.clone()), seq);
+    }
+
     /// Assigns a strictly increasing observation sequence number for a `DocumentSnapshot`
     /// read or written inside the serialized database worker.
     pub fn next_document_observation_seq(&self) -> u64 {
@@ -216,35 +277,6 @@ impl Services {
         let seq = tracker.next_seq();
         tracker.record_document(document_id, seq);
         tracker.record_session(session_id, seq);
-        seq
-    }
-
-    pub(crate) fn observe_document_absence(
-        &self,
-        document_id: &DocumentId,
-        session_id: Option<&SessionId>,
-    ) -> u64 {
-        let mut tracker = self
-            .document_observations
-            .lock()
-            .expect("document observations lock");
-        let seq = tracker.next_seq();
-        tracker.record_document(document_id, seq);
-        if let Some(session_id) = session_id {
-            tracker.record_session(session_id, seq);
-        }
-        seq
-    }
-
-    pub(crate) fn observe_session_absence(&self, session_id: &SessionId) -> u64 {
-        let mut tracker = self
-            .document_observations
-            .lock()
-            .expect("document observations lock");
-        let seq = tracker.next_seq();
-        tracker.record_session(session_id, seq);
-        let default_note_id = DocumentId(session_id.0.clone());
-        tracker.record_document(&default_note_id, seq);
         seq
     }
 
@@ -380,6 +412,7 @@ impl<T> Reply<T> {
 pub struct RuntimeHandle {
     sender: mpsc::Sender<Command>,
     service_sender: mpsc::Sender<Work>,
+    read_sender: mpsc::Sender<Work>,
     admission: Arc<Mutex<bool>>,
     shutdown_requested: CancellationToken,
     state: state::Receiver<RuntimeState>,
@@ -415,6 +448,7 @@ impl RuntimeHandle {
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let (background_database, background_receiver) = mpsc::channel(8);
         let (service_sender, service_receiver) = mpsc::channel(SERVICE_CAPACITY);
+        let (read_sender, read_receiver) = mpsc::channel(SERVICE_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
         let (state_tx, state) = state::channel(RuntimeState::Starting);
         let (status_tx, status) = state::channel(StartupStatus::Opening);
@@ -422,6 +456,7 @@ impl RuntimeHandle {
         let handle = Self {
             sender,
             service_sender,
+            read_sender,
             admission: Arc::new(Mutex::new(true)),
             shutdown_requested: shutdown_requested.clone(),
             state,
@@ -463,6 +498,7 @@ impl RuntimeHandle {
                             status_tx.send_replace(status);
                         })
                         .await?;
+                        let read_db = startup::open_reads(&profile).await?;
                         let vault = Arc::new(startup.vault.clone().unwrap_or_else(|| {
                             let parent = profile.database.parent().unwrap_or(&profile.database);
                             std::fs::canonicalize(parent)
@@ -491,6 +527,7 @@ impl RuntimeHandle {
                                     DocumentObservationTracker::default(),
                                 )),
                                 db,
+                                read_db,
                                 database,
                                 background_database,
                                 watch_slots: Arc::new(Semaphore::new(MAX_WATCHES)),
@@ -508,6 +545,7 @@ impl RuntimeHandle {
                                 receiver,
                                 background_receiver,
                                 service_receiver,
+                                read_receiver,
                                 services,
                                 &state_tx,
                                 shutdown_limits,
@@ -573,6 +611,38 @@ impl RuntimeHandle {
             .try_reserve()
             .map_err(|error| queue_error(&self.metrics, error))?;
         let (work, reply) = job(&self.metrics, work);
+        self.metrics.admit();
+        permit.send(work);
+        Ok(reply)
+    }
+
+    /// A read that does not wait behind writes: it runs beside the serial database worker on its
+    /// own read-only connections, so `services.db` and `services.executor` cannot write. Use it for
+    /// opening what the user is waiting on; everything else keeps `read`, which sees every write
+    /// queued before it.
+    pub fn read_open<T, F, Fut>(&self, cancellation: CancellationToken, work: F) -> Result<Reply<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce(Services) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        let admission = self.admission.lock().map_err(types::failure)?;
+        if !*admission {
+            return Err(ServiceError::Closed);
+        }
+        self.ensure_ready()?;
+        let permit = self
+            .read_sender
+            .try_reserve()
+            .map_err(|error| queue_error(&self.metrics, error))?;
+        let (work, reply) = job(&self.metrics, move |services: Services| async move {
+            let services = services.for_reads();
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => Err(ServiceError::Cancelled),
+                result = work(services) => result,
+            }
+        });
         self.metrics.admit();
         permit.send(work);
         Ok(reply)

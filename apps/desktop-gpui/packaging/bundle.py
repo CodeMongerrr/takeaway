@@ -492,6 +492,9 @@ def build_macos_info_plist(config, version, packaging_dir=PACKAGING):
     return info
 
 
+HELPER_ENTITLEMENTS = "HelperEntitlements.plist"
+
+
 def codesign_target(path: Path, identity: str, entitlements: Path | None = None):
     command = ["codesign", "--force", "--sign", identity]
     if identity != "-":
@@ -908,7 +911,12 @@ def bundle_macos(
         for sidecar_path in sidecars:
             codesign_target(sidecar_path, identity)
         if capture_dest is not None:
-            codesign_target(capture_dest, identity, entitlements=entitlements)
+            # The recorder only needs the microphone: no calendars and no W^X exceptions.
+            codesign_target(
+                capture_dest,
+                identity,
+                entitlements=(packaging_path / HELPER_ENTITLEMENTS).resolve(),
+            )
         codesign_target(app, identity, entitlements=entitlements)
         if identity != "-":
             # A stable build reaches the public, and Gatekeeper blocks it unless notarised.

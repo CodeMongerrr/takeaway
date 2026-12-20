@@ -6,8 +6,6 @@
     <string>Takeaway records your microphone in meetings you choose to record and when you dictate.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Takeaway records the other people's voices in meetings you choose to record.</string>
-    <key>NSContactsUsageDescription</key>
-    <string>Takeaway uses your contacts to match calendar attendees with names and email addresses saved on your Mac.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>Takeaway reads your calendar to show your upcoming meetings and name their notes.</string>
     <key>NSLocalNetworkUsageDescription</key>

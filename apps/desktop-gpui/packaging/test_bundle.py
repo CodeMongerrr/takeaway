@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import stat
@@ -416,6 +417,20 @@ class ConfigAndGeneratorTests(unittest.TestCase):
                     ],
                     check=True,
                 )
+
+    def test_entitlements_grant_only_what_the_app_and_recorder_use(self):
+        app = plistlib.loads((bundle.PACKAGING / "Entitlements.plist").read_bytes())
+        self.assertEqual(
+            set(app),
+            {
+                "com.apple.security.device.audio-input",
+                "com.apple.security.personal-information.calendars",
+            },
+        )
+        helper = plistlib.loads((bundle.PACKAGING / bundle.HELPER_ENTITLEMENTS).read_bytes())
+        self.assertEqual(helper, {"com.apple.security.device.audio-input": True})
+        info = plistlib.loads((bundle.PACKAGING / "Info.plist").read_bytes())
+        self.assertNotIn("NSContactsUsageDescription", info)
 
     def test_write_macos_update_feed_points_at_the_archive_beside_it(self):
         with tempfile.TemporaryDirectory() as tmp:
