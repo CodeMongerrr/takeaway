@@ -45,6 +45,7 @@ jobs:
       docs-only: ${{ steps.paths.outputs.docs-only }}
       skip-crates: ${{ steps.paths.outputs.skip-crates }}
       skip-app: ${{ steps.paths.outputs.skip-app }}
+      capture-changed: ${{ steps.paths.outputs.capture-changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +75,11 @@ jobs:
               echo "skip-app=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+          fi
+
+          # The bundled Swift helper can change the DMG without touching Rust.
+          if ! git diff --quiet --no-renames "$BASE_SHA" HEAD -- tools/meeting-capture; then
+            echo "capture-changed=true" >> "$GITHUB_OUTPUT"
           fi
 
           # Both Rust workspaces read the API contract and the Takeaway skill.
@@ -211,6 +217,16 @@ jobs:
         run: |
           node tools/repo-guard/check-clean.ts --no-local-values
           node --test tools/repo-guard/guard.test.ts
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Enforce source length limits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          python -m pip install --only-binary=:all: --no-deps -r .github/scripts/lengths-requirements.txt
+          python -I .github/scripts/lengths.py --base "$BASE_SHA"
+          python -I -m unittest discover -s .github/scripts -p 'test_*.py'
 
   docs-only:
     needs: changes
@@ -255,6 +271,37 @@ jobs:
       - run: python3 -m unittest test_bundle
         working-directory: apps/desktop-gpui/packaging
 
+  # Measure a real bundle without signing credentials. Publishers recheck the
+  # final signed and stapled disk image before uploading anything.
+  dmg-size:
+    needs: changes
+    if: >-
+      needs.changes.outputs.skip-app != 'true' ||
+      needs.changes.outputs.skip-crates != 'true' ||
+      needs.changes.outputs.capture-changed == 'true'
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      TAKEAWAY_CHANNEL: ${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'stable' || 'staging' }}
+      APP_VERSION: "0.1.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: xcodebuild -downloadComponent MetalToolchain
+      - run: |
+          cargo build --locked --release -p takeaway-cli
+          cp target/release/takeaway apps/desktop-gpui/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin
+      - working-directory: apps/desktop-gpui
+        run: |
+          node packaging/prepare-meeting-helpers.mjs
+          cargo build --locked --release
+          python3 packaging/bundle.py bundle --no-sign --channel "$TAKEAWAY_CHANNEL" \
+            --target aarch64-apple-darwin --version "$APP_VERSION" --binary target/release/desktop-gpui \
+            --meeting-helpers ../../target/meeting-helpers
+          python3 packaging/release_checks.py size target/packaging.noindex/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+
   # Keep all four required names. A skipped required job can look green, so
   # explicitly verify every result, including which jobs were allowed to skip.
   rust-crates:
@@ -264,6 +311,7 @@ jobs:
       - api-checks
       - repo-guard
       - mac-native
+      - dmg-size
       - quick-crates
       - crates-checks
       - quick-app
@@ -275,6 +323,10 @@ jobs:
       - env:
           DOCS: ${{ needs.changes.outputs.docs-only == 'true' && 'success' || 'skipped' }}
           STANDARD: ${{ needs.changes.outputs.docs-only == 'true' && 'skipped' || 'success' }}
+          DMG: >-
+            ${{ needs.changes.outputs.skip-app == 'true' &&
+                needs.changes.outputs.skip-crates == 'true' &&
+                needs.changes.outputs.capture-changed != 'true' && 'skipped' || 'success' }}
           CRATES: ${{ needs.changes.outputs.skip-crates == 'true' && 'skipped' || 'success' }}
           APP: ${{ needs.changes.outputs.skip-app == 'true' && 'skipped' || 'success' }}
         run: |
@@ -283,6 +335,7 @@ jobs:
           test "${{ needs.api-checks.result }}" = "$STANDARD"
           test "${{ needs.repo-guard.result }}" = "$STANDARD"
           test "${{ needs.mac-native.result }}" = "$STANDARD"
+          test "${{ needs.dmg-size.result }}" = "$DMG"
           test "${{ needs.quick-crates.result }}" = "$CRATES"
           test "${{ needs.crates-checks.result }}" = "$CRATES"
           test "${{ needs.quick-app.result }}" = "$APP"

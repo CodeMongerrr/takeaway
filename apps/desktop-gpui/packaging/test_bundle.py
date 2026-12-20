@@ -190,6 +190,16 @@ def make_args(bundle_dir: Path, *, target="x86_64-unknown-linux-gnu"):
 
 
 class ReleaseGateTests(unittest.TestCase):
+    def test_dmg_budget_is_in_decimal_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Test.dmg"
+            with path.open("wb") as f:
+                f.truncate(release_checks.MAX_DMG_BYTES)
+                release_checks.check_size(path)
+                f.truncate(release_checks.MAX_DMG_BYTES + 1)
+                with self.assertRaises(ValueError):
+                    release_checks.check_size(path)
+
     def test_only_versioned_archives_matching_the_build_can_be_promoted(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

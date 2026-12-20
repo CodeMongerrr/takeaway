@@ -112,6 +112,7 @@ check() (
   VERSION=$(<"$CACHE/version")
   DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
   [[ -f "$BUNDLE/update/latest.json" ]] || { echo "No update feed: the stable updater config has no feed or key"; exit 1; }
+  python3 "$APP/packaging/release_checks.py" size "$DMG"
   # Gatekeeper must accept both downloads offline: signed, notarised, and the ticket stapled.
   codesign --verify --deep --strict "$BUNDLE/macos/Takeaway.app"
   xcrun stapler validate "$BUNDLE/macos/Takeaway.app"
