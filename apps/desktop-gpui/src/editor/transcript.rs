@@ -2737,71 +2737,96 @@ impl Render for TranscriptView {
                     Screen::Empty {
                         audio: _,
                         error: Some(error),
-                    } => status(
-                        colors,
-                        svg()
-                            .path("meeting/AlertCircleIcon.svg")
-                            .size(px(36.))
-                            .text_color(colors.muted_foreground)
-                            .into_any_element(),
-                        crate::i18n::t("Transcription failed", cx),
-                        error.clone(),
-                    )
-                    .child(
-                        div()
-                            .mt_6()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when(&*error == crate::product::account::PLAN_LIMIT, |row| {
-                                row.child(
-                                    button(
-                                        "transcript-checkout",
-                                        colors,
-                                        crate::i18n::t(
-                                            crate::product::account::choose_plan_label(cx),
-                                            cx,
+                    } => {
+                        let reason: SharedString =
+                            if &*error == crate::meeting::upload::SERVICE_BUSY {
+                                crate::i18n::t_shared(crate::meeting::upload::SERVICE_BUSY, cx)
+                            } else {
+                                error.clone()
+                            };
+                        status(
+                            colors,
+                            svg()
+                                .path("meeting/AlertCircleIcon.svg")
+                                .size(px(36.))
+                                .text_color(colors.muted_foreground)
+                                .into_any_element(),
+                            crate::i18n::t("Couldn't transcribe this meeting", cx),
+                            reason,
+                        )
+                        .child(
+                            div()
+                                .mt_6()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(&*error == crate::product::account::PLAN_LIMIT, |row| {
+                                    row.child(
+                                        button(
+                                            "transcript-checkout",
+                                            colors,
+                                            crate::i18n::t(
+                                                crate::product::account::choose_plan_label(cx),
+                                                cx,
+                                            ),
+                                            None,
+                                            true,
+                                        )
+                                        .map(|button| {
+                                            if crate::product::account::opening_plans(cx) {
+                                                // Reversed so the spinner leads the label.
+                                                button
+                                                    .flex_row_reverse()
+                                                    .opacity(0.85)
+                                                    .cursor_default()
+                                                    .child(crate::chat::spinner(
+                                                        "transcript-checkout-spinner",
+                                                        12.,
+                                                        colors.primary_foreground,
+                                                    ))
+                                            } else {
+                                                button.on_click(|_, _, cx| {
+                                                    crate::product::account::open_checkout(cx)
+                                                })
+                                            }
+                                        }),
+                                    )
+                                })
+                                .when(crate::meeting::upload::needs_settings(&error), |row| {
+                                    row.child(
+                                        button(
+                                            "transcript-settings",
+                                            colors,
+                                            crate::i18n::t("Open transcription settings", cx),
+                                            None,
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(|_, _, _, cx| {
+                                                cx.emit(TranscriptEvent::OpenSettings)
+                                            }),
                                         ),
-                                        None,
-                                        true,
                                     )
-                                    .map(|button| {
-                                        if crate::product::account::opening_plans(cx) {
-                                            // Reversed so the spinner leads the label.
-                                            button
-                                                .flex_row_reverse()
-                                                .opacity(0.85)
-                                                .cursor_default()
-                                                .child(crate::chat::spinner(
-                                                    "transcript-checkout-spinner",
-                                                    12.,
-                                                    colors.primary_foreground,
-                                                ))
-                                        } else {
-                                            button.on_click(|_, _, cx| {
-                                                crate::product::account::open_checkout(cx)
-                                            })
-                                        }
-                                    }),
-                                )
-                            })
-                            .when(crate::meeting::upload::needs_settings(&error), |row| {
-                                row.child(
-                                    button(
-                                        "transcript-settings",
-                                        colors,
-                                        crate::i18n::t("Open transcription settings", cx),
-                                        None,
-                                        false,
-                                    )
-                                    .on_click(cx.listener(
-                                        |_, _, _, cx| cx.emit(TranscriptEvent::OpenSettings),
-                                    )),
-                                )
-                            })
-                            .child(self.retranscribe_button(colors, cx)),
-                    )
-                    .into_any_element(),
+                                })
+                                .child(self.retry_button(colors, cx)),
+                        )
+                        .child(
+                            div()
+                                .id("transcript-email-support")
+                                .debug_selector(|| "transcript-email-support".into())
+                                .mt_4()
+                                .a11y_button(crate::i18n::t("Email support", cx))
+                                .text_xs()
+                                .text_color(colors.muted_foreground)
+                                .cursor_pointer()
+                                .hover(|style| style.underline())
+                                .on_click(|_, _, cx| {
+                                    cx.open_url(&crate::telemetry::support_mailto(""))
+                                })
+                                .child(crate::i18n::t("Email support", cx)),
+                        )
+                        .into_any_element()
+                    }
                     Screen::Empty { audio, error: None } => status(
                         colors,
                         waveform(colors),
@@ -3208,6 +3233,34 @@ impl TranscriptView {
             true,
         )
         .on_click(cx.listener(|this, _, _, cx| this.tab_action(TabAction::Retranscribe, cx)))
+    }
+
+    fn retry_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        button(
+            "transcript-retry",
+            colors,
+            crate::i18n::t("Retry", cx),
+            Some(("meeting/RefreshIcon.svg", 16.)),
+            true,
+        )
+        .debug_selector(|| "transcript-retry".into())
+        .on_click(cx.listener(|this, _, _, cx| this.retry_failed_note(cx)))
+    }
+
+    /// Retry on the failed-note screen: a note that gave up in the background takes the plain
+    /// retry path; an upload or re-transcription that failed here runs the existing Retranscribe
+    /// path again.
+    fn retry_failed_note(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let failed_job = matches!(self.uploads.read(cx).job(&session), Some(Job::Failed(_)));
+        if failed_job && crate::application::retry::gave_up(&session, cx).is_none() {
+            let runtime = self.runtime.clone();
+            self.uploads.update(cx, |uploads, cx| {
+                uploads.retranscribe(&runtime, session, cx)
+            });
+        } else {
+            crate::application::retry::retry_now(&session, cx);
+        }
     }
 
     fn click_segment(
@@ -3911,6 +3964,113 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    fn empty_note(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        RuntimeHandle,
+        Entity<TranscriptView>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.update(crate::ui::theme::UiFonts::init);
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        );
+        sql(
+            &runtime,
+            r#"INSERT INTO session_documents (id, session_id, kind, title, body)
+            VALUES ('n', 's', 'note', 'Sync', 'Keep my notes.')"#,
+        );
+        let runtime_view = runtime.clone();
+        let (view, cx) = cx
+            .add_window_view(|_, cx| TranscriptView::new(runtime_view, SessionId("s".into()), cx));
+        settle(cx, &|cx| view.read_with(cx, |view, _| view.loaded));
+        (directory, runtime, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_failed_note_shows_retry_and_email_support_only_when_failed(cx: &mut gpui::TestAppContext) {
+        let (_directory, runtime, _view, cx) = empty_note(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("transcript-retry").is_none(),
+            "a note without a failure has no Retry"
+        );
+        assert!(
+            cx.debug_bounds("transcript-email-support").is_none(),
+            "Email support belongs to the failed-note screen"
+        );
+        cx.update(|_, cx| {
+            let mut waiting = crate::application::retry::Waiting::default();
+            waiting.gave_up.insert(
+                SessionId("s".into()),
+                crate::meeting::upload::SERVICE_BUSY.into(),
+            );
+            cx.set_global(waiting);
+            cx.refresh_windows();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("transcript-retry").is_some(),
+            "a failed note shows Retry"
+        );
+        assert!(
+            cx.debug_bounds("transcript-email-support").is_some(),
+            "a failed note keeps Email support"
+        );
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[gpui::test]
+    fn retry_on_a_failed_note_runs_the_same_retry_once_and_keeps_the_note_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_directory, runtime, view, cx) = empty_note(cx);
+        let session = SessionId("s".into());
+        let mut kicks = cx.update(|_, cx| crate::application::retry::kick_channel_for_test(cx));
+        cx.update(|_, cx| {
+            let mut waiting = crate::application::retry::Waiting::default();
+            waiting.gave_up.insert(
+                session.clone(),
+                "Deepgram didn't accept your API key.".into(),
+            );
+            cx.set_global(waiting);
+            cx.refresh_windows();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let retry = cx
+            .debug_bounds("transcript-retry")
+            .expect("a failed note shows Retry");
+        cx.simulate_click(retry.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(kicks.try_recv().is_ok(), "Retry starts the retry loop once");
+        assert!(kicks.try_recv().is_err(), "Retry starts no second pass");
+        assert_eq!(
+            view.read_with(cx, |_, cx| crate::application::retry::gave_up(&session, cx)),
+            None
+        );
+        let body = sql(
+            &runtime,
+            "SELECT body FROM session_documents WHERE id = 'n'",
+        )[0]["body"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            body, "Keep my notes.",
+            "Retry leaves the note's text unchanged"
+        );
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 
     /// A transcript edit is marked saved only when its save finishes: after a failed save,

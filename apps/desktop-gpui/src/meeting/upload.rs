@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use desktop_runtime::{CancellationToken, Result, RuntimeHandle, ServiceError, SessionId};
+use desktop_runtime::{
+    CancellationToken, Result, RuntimeHandle, ServiceError, SessionId, TranscriptionErrorKind,
+};
 use futures::{
     StreamExt,
     channel::mpsc,
@@ -45,6 +47,9 @@ const NO_PROVIDER: &str = "Transcription isn't set up yet. Choose a service in S
 /// Ends the line shown when a provider refused its key; such errors offer transcription settings.
 const KEY_REJECTED: &str = "didn't accept your API key.";
 const MISSING_RECORDING: &str = "Recording not found. It may have been deleted.";
+/// Why a note says it could not be transcribed while the speech service is down or busy.
+pub(crate) const SERVICE_BUSY: &str =
+    "The speech service is busy. Your recording is safe on this Mac.";
 
 /// What Retranscribe sends.
 #[derive(Debug, PartialEq, Eq)]
@@ -1206,7 +1211,8 @@ enum Update {
 struct Run {
     id: u64,
     cancellation: CancellationToken,
-    /// A failed re-transcription toasts; a failed upload only shows in the transcript.
+    /// A failed re-transcription kicks the retry loop; a failed upload only shows in the
+    /// transcript.
     retranscribe: bool,
 }
 
@@ -1685,17 +1691,8 @@ impl Uploads {
                 crate::application::retry::end_paid_run(session, cx);
             }
             Err(error) => {
-                let message = message(&error);
-                if retranscribe {
-                    toasts::show(
-                        toasts::Toast::error("Re-transcription failed")
-                            .id(format!("transcript-regenerate-failed-{}", session.0))
-                            .description(message.clone()),
-                        cx,
-                    );
-                }
                 self.jobs
-                    .insert(session.clone(), Job::Failed(message.into()));
+                    .insert(session.clone(), Job::Failed(message(&error).into()));
             }
         }
         cx.notify();
@@ -1975,7 +1972,13 @@ async fn transcribe_and_retain(
     Ok(())
 }
 
-fn message(error: &ServiceError) -> String {
+pub(crate) fn message(error: &ServiceError) -> String {
+    if matches!(
+        error.transcription_kind(),
+        Some(TranscriptionErrorKind::ProviderDown | TranscriptionErrorKind::RateLimited)
+    ) {
+        return SERVICE_BUSY.to_owned();
+    }
     let text = match error {
         ServiceError::Failed(message) => message.to_string(),
         error => error.to_string(),
@@ -2033,6 +2036,24 @@ mod tests {
         assert_eq!(shown, "Deepgram didn't accept your API key.");
         assert!(super::needs_settings(&shown));
         assert!(!super::needs_settings(super::EMPTY_TRANSCRIPT));
+    }
+
+    #[test]
+    fn a_busy_speech_service_says_the_recording_is_safe() {
+        for kind in [
+            TranscriptionErrorKind::ProviderDown,
+            TranscriptionErrorKind::RateLimited,
+        ] {
+            let error = ServiceError::Transcription {
+                kind,
+                message: "busy, try again shortly".into(),
+            };
+            assert_eq!(super::message(&error), super::SERVICE_BUSY);
+        }
+        assert_eq!(
+            super::SERVICE_BUSY,
+            "The speech service is busy. Your recording is safe on this Mac."
+        );
     }
 
     #[test]

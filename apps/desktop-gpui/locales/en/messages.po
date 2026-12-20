@@ -512,6 +512,9 @@ msgstr "Could not transcribe voice input"
 msgid "Could not update the note date."
 msgstr "Could not update the note date."
 
+msgid "Couldn't transcribe this meeting"
+msgstr "Couldn't transcribe this meeting"
+
 msgid "Couldn't load your badges. Reopen this page to try again."
 msgstr "Couldn't load your badges. Reopen this page to try again."
 
@@ -1457,9 +1460,6 @@ msgstr "Re-transcribe"
 msgid "Re-transcribe this audio, or upload a transcript file."
 msgstr "Re-transcribe this audio, or upload a transcript file."
 
-msgid "Re-transcription failed"
-msgstr "Re-transcription failed"
-
 msgid "Ready"
 msgstr "Ready"
 
@@ -1955,6 +1955,9 @@ msgstr "Test delivered ({0})"
 msgid "Test failed ({0})"
 msgstr "Test failed ({0})"
 
+msgid "The speech service is busy. Your recording is safe on this Mac."
+msgstr "The speech service is busy. Your recording is safe on this Mac."
+
 msgid "The update download failed"
 msgstr "The update download failed"
 
@@ -1996,9 +1999,6 @@ msgstr "Transcript"
 
 msgid "Transcription"
 msgstr "Transcription"
-
-msgid "Transcription failed"
-msgstr "Transcription failed"
 
 msgid "Travel & places"
 msgstr "Travel & places"
