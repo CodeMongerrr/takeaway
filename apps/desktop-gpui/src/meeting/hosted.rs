@@ -9,8 +9,9 @@ use desktop_runtime::ServiceError;
 pub(crate) fn fresh_tokens(
     services: super::config::ProviderServices,
 ) -> takeaway_listener2_core::TokenSource {
-    std::sync::Arc::new(move || {
+    std::sync::Arc::new(move |refused: Option<String>| {
         let services = services.clone();
+        refuse(refused);
         Box::pin(async move {
             let request = crate::dictation::transcribe::Request {
                 preferences: super::config::preferences(&services.runtime).await.ok()?,
@@ -22,6 +23,26 @@ pub(crate) fn fresh_tokens(
                 .and_then(|target| takeaway_token(&target.provider, target.api_key))
         })
     })
+}
+
+/// The access token the hosted server just refused. The app's cloud resolver takes it on its next
+/// ask and has the account renew the session for it, instead of handing back a cached token that
+/// is still in date (a key-list stall or clock skew on the server).
+// shortcut: one cell for the process, since the token sources reach the account only through the
+// cloud resolver; carry it through CloudResolver if more than one account is ever signed in.
+static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn refuse(token: Option<String>) {
+    if let Some(token) = token
+        && let Ok(mut refused) = REFUSED.lock()
+    {
+        *refused = Some(token);
+    }
+}
+
+/// The token to renew past, once.
+pub(crate) fn take_refused() -> Option<String> {
+    REFUSED.lock().ok().and_then(|mut refused| refused.take())
 }
 
 /// A transcription failure, typed by the hosted contract's kind, so what happens next never

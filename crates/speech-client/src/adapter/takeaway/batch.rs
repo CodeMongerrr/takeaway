@@ -103,10 +103,10 @@ async fn do_transcribe_file(
     }
 }
 
-/// A fresh token that isn't the one just refused. The same one back means the session was revoked,
-/// so asking again only repeats the refusal: None, and the 401 is answered as a sign-out.
+/// A token after a refusal: the app renews its session for it, and None (a failed renewal) is
+/// answered as a sign-out. The same token back can't pass either, so it reads the same way.
 async fn renewed(refused: &str) -> Option<String> {
-    crate::fresh_token::fresh_token()
+    crate::fresh_token::fresh_token(Some(refused))
         .await
         .filter(|fresh| fresh != refused)
 }
@@ -348,7 +348,7 @@ mod tests {
             .mount(&server)
             .await;
         let source: crate::TokenSource =
-            std::sync::Arc::new(|| Box::pin(async { Some("fresh".to_owned()) }));
+            std::sync::Arc::new(|_| Box::pin(async { Some("fresh".to_owned()) }));
         let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
         let response = crate::FRESH_TOKEN
             .scope(
@@ -393,7 +393,7 @@ mod tests {
             .mount(&server)
             .await;
         let source: crate::TokenSource =
-            std::sync::Arc::new(|| Box::pin(async { Some("fresh".to_owned()) }));
+            std::sync::Arc::new(|_| Box::pin(async { Some("fresh".to_owned()) }));
         let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
         let response = crate::FRESH_TOKEN
             .scope(
@@ -420,9 +420,12 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        // The account hands back the very token just refused: the session was revoked.
-        let source: crate::TokenSource =
-            std::sync::Arc::new(|| Box::pin(async { Some("revoked".to_owned()) }));
+        // Told which token was refused, the app renews its session, and the renewal fails: the
+        // session was revoked.
+        let source: crate::TokenSource = std::sync::Arc::new(|refused: Option<String>| {
+            assert_eq!(refused.as_deref(), Some("revoked"));
+            Box::pin(async { None })
+        });
         let (client, uri, params) = (create_client(), server.uri(), ListenParams::default());
         let error = crate::FRESH_TOKEN
             .scope(

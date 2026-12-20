@@ -1753,7 +1753,7 @@ async fn each_hosted_segment_goes_with_a_fresh_token() {
     let audio = dir.path().join("audio.wav");
     rising_tone(&audio);
     let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let source: super::super::TokenSource = Arc::new(move || {
+    let source: super::super::TokenSource = Arc::new(move |_| {
         let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move { Some(format!("fresh-{n}")) })
     });
@@ -1795,7 +1795,7 @@ async fn kept_segments_ask_for_no_token() {
     rising_tone(&audio);
     let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = issued.clone();
-    let source: super::super::TokenSource = Arc::new(move || {
+    let source: super::super::TokenSource = Arc::new(move |_| {
         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async { Some("fresh".to_owned()) })
     });

@@ -1108,7 +1108,13 @@ impl Platform {
 
     /// What a hosted provider needs: a fresh token, and what the plan has left.
     pub async fn provider_access(&self) -> Result<CloudAccess> {
-        let access_token = self.access_token().await?;
+        self.provider_access_refusing(None).await
+    }
+
+    /// The same, renewing the session when the server just refused `refused`: a cached token that
+    /// is still in date is not handed back. Fails only when the renewal does (a real sign-out).
+    pub async fn provider_access_refusing(&self, refused: Option<&str>) -> Result<CloudAccess> {
+        let access_token = self.renewed_token(refused).await?;
         // Right after launch the plan may not be loaded yet; an unloaded plan isn't an empty one.
         // A spent one may have been bought since, on the website or after the checkout poll.
         let loaded = self.account();
@@ -2129,6 +2135,50 @@ mod tests {
             assert_eq!(caller.unwrap().unwrap(), "new");
         }
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_token_the_server_refused_is_renewed_even_while_in_date() {
+        // Review 12-20: a key-list stall or clock skew makes the hosted server refuse a token
+        // that is still good here. Handing the cached one back would read as a sign-out.
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        let later = now() + 3600;
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "cached", "refresh_token": "refresh-1", "expires_at": later })
+                .to_string(),
+        );
+        let refresh = Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "renewed", "refresh_token": "refresh-2", "expires_in": 600
+            })))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let platform = platform(&server, store.clone()).await;
+        assert_eq!(platform.access_token().await.unwrap(), "cached");
+        // The account may not load here; the renewal happens first either way.
+        let _ = platform.provider_access_refusing(Some("cached")).await;
+        assert_eq!(platform.access_token().await.unwrap(), "renewed");
+        drop(refresh);
+        // A renewal the platform refuses is a real sign-out.
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" })),
+            )
+            .mount(&server)
+            .await;
+        assert!(
+            platform
+                .provider_access_refusing(Some("renewed"))
+                .await
+                .is_err()
+        );
+        assert!(!platform.account().signed_in());
     }
 
     #[tokio::test]

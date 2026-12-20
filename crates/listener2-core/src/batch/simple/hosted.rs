@@ -37,7 +37,7 @@ pub(super) async fn fresh_token<A: BatchSttAdapter>() -> Option<String> {
         return None;
     }
     let source = FRESH_TOKEN.try_with(Clone::clone).ok()?;
-    source().await
+    source(None).await
 }
 
 /// Whether this run is the person's Retranscribe.

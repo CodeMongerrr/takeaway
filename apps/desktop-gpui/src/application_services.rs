@@ -453,9 +453,13 @@ impl NativeServices {
                         return Err(failure("Sign in to continue"));
                     }
                     let platform = account.platform.clone();
+                    // A token the hosted server just refused is renewed past, not handed back.
+                    let refused = crate::meeting::hosted::take_refused();
                     account
                         .runtime
-                        .service(move |_| async move { platform.provider_access().await })?
+                        .service(move |_| async move {
+                            platform.provider_access_refusing(refused.as_deref()).await
+                        })?
                         .receive()
                         .await
                 }) as BoxFuture<'static, Result<CloudAccess>>

@@ -2397,9 +2397,10 @@ impl Recovery {
             let fresh: takeaway_listener2_core::TokenSource = {
                 let (resolver, session, source) =
                     (resolver.clone(), session.clone(), source.clone());
-                Arc::new(move || {
+                Arc::new(move |refused: Option<String>| {
                     let (resolver, session, source) =
                         (resolver.clone(), session.clone(), source.clone());
+                    super::hosted::refuse(refused);
                     Box::pin(async move {
                         resolver(session, source).await.ok().and_then(|params| {
                             super::hosted::takeaway_token(&params.provider, params.api_key)
