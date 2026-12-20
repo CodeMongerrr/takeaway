@@ -146,6 +146,10 @@ pub struct NoteView {
     sidebar_expanded: bool,
     /// The note whose recording was asked for here and is still getting ready.
     starting: Option<SessionId>,
+    /// A pause/resume acknowledgement is pending; ignore repeated presses until it lands.
+    pause_pending: bool,
+    /// Error text last set by the pause control, cleared when a later request succeeds.
+    pause_error: Option<String>,
     /// The ⌘F / ⌘H find & replace bar over the shown tab.
     find: Entity<FindBar>,
     /// The open note's pre-meeting brief sources, and a brief being written.
@@ -644,6 +648,8 @@ impl NoteView {
             standalone: false,
             sidebar_expanded: true,
             starting: None,
+            pause_pending: false,
+            pause_error: None,
             find: cx.new(FindBar::new),
             brief: None,
             brief_job: None,
@@ -748,22 +754,44 @@ impl NoteView {
     }
 
     fn toggle_recording_pause(&mut self, cx: &mut Context<Self>) {
+        if self.pause_pending {
+            return;
+        }
         let paused = self.live_paused(cx);
         self.set_recording_paused(!paused, cx);
     }
 
     fn set_recording_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.pause_pending {
+            return;
+        }
         let Some(services) = cx.try_global::<MeetingServices>().cloned() else {
             return;
         };
         let reply = services.capture.set_paused(paused);
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(error) = crate::meeting::host::acknowledged(reply).await {
-                    tracing::warn!(%error, "note recording pause control failed");
+        let pending = reply.is_ok();
+        if pending {
+            self.pause_pending = true;
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let result = crate::meeting::host::acknowledged(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if pending {
+                    this.pause_pending = false;
                 }
-            })
-            .detach();
+                if let Err(error) = result {
+                    let error = error.to_string();
+                    this.message = error.clone();
+                    this.pause_error = Some(error);
+                } else if this.pause_error.as_deref() == Some(this.message.as_str()) {
+                    this.message.clear();
+                    this.pause_error = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
@@ -3039,6 +3067,7 @@ impl NoteView {
     /// Pause while recording; swaps to the primary Resume button while paused.
     fn pause_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let paused = self.live_paused(cx);
+        let pending = self.pause_pending;
         let control = crate::i18n::t_resolved(if paused { "Resume" } else { "Pause" }, cx);
         let icon_path = if paused {
             "meeting/PlayIcon.svg"
@@ -3070,9 +3099,9 @@ impl NoteView {
             .text_sm()
             .line_height(px(20.))
             .font_weight(crate::ui::theme::MEDIUM)
-            .cursor_pointer()
             .a11y_button(control.text)
             .a11y_language(control.locale)
+            .a11y_disabled(pending)
             .when(paused, |view| {
                 view.bg(colors.primary)
                     .text_color(colors.primary_foreground)
@@ -3083,7 +3112,10 @@ impl NoteView {
                     .text_color(colors.foreground)
                     .hover(|style| style.bg(colors.accent))
             })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_recording_pause(cx)))
+            .when(!pending, |view| {
+                view.cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_recording_pause(cx)))
+            })
             .child(icon(icon_path, 12., icon_color))
             .child(control.text)
     }
@@ -4797,6 +4829,7 @@ mod tests {
     /// primary Resume button and keeps Stop beside it.
     #[test]
     fn recording_header_shows_pause_beside_stop_and_swaps_to_resume_while_paused() {
+        use crate::meeting::{MeetingServices, capture::CaptureService, playback::Playback};
         use gpui::Role;
 
         let directory = tempfile::tempdir().unwrap();
@@ -4817,12 +4850,19 @@ mod tests {
         let paused_session = session.clone();
         let view_session = session.clone();
         let view_runtime = runtime.clone();
+        let (capture, pause_requests) = CaptureService::pause_test_stub();
+        let services = MeetingServices {
+            capture,
+            playback: Playback::spawn().unwrap(),
+            vault: std::path::PathBuf::new(),
+        };
         let level = std::rc::Rc::new(FakeLevel(std::cell::Cell::new(false)));
         let window = crate::ui::a11y::TestA11yWindow::open(
             gpui::size(px(900.), px(600.)),
             move |cx| {
                 cx.set_global(crate::i18n::LocaleState::new("en"));
                 cx.set_global(crate::platform::window_level::WindowLevels(level));
+                cx.set_global(services);
                 let live = LiveState::install(cx);
                 live.update(cx, |state, cx| {
                     state.set(
@@ -4861,6 +4901,32 @@ mod tests {
             }
             found.unwrap_or_else(|| panic!("the note shows its {label} button"))
         };
+        let press = |label: &str| {
+            let id = window.draw_tree().find(Role::Button, label).id;
+            window.press(id);
+        };
+        let note_message = || window.update_view(|note, _, _| note.message.clone());
+        let wait_for_message = |expected: &str| {
+            for _ in 0..400 {
+                if note_message() == expected {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!(
+                "note message is {:?}, expected {expected:?}",
+                note_message()
+            );
+        };
+        let wait_until_idle = || {
+            for _ in 0..400 {
+                if !window.update_view(|note, _, _| note.pause_pending) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("pause request stayed pending");
+        };
 
         let header = wait_for("Pause");
         let pause = header
@@ -4873,6 +4939,33 @@ mod tests {
             .expect("Stop button");
         assert_eq!(stop, pause + 1, "Pause sits beside Stop: {header:?}");
         assert!(!header.iter().any(|label| label == "Resume"));
+
+        press("Pause");
+        let (paused, reply) = pause_requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Pause sends set_paused(true)");
+        assert!(paused);
+        press("Pause");
+        assert!(
+            pause_requests
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "a second press while a pause is pending sends nothing"
+        );
+        let conflict = desktop_runtime::ServiceError::Conflict;
+        let conflict_text = conflict.to_string();
+        reply.send(Err(conflict)).expect("pause reply");
+        wait_until_idle();
+        wait_for_message(&conflict_text);
+
+        press("Pause");
+        let (paused, reply) = pause_requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Pause retries set_paused(true)");
+        assert!(paused);
+        reply.send(Ok(())).expect("pause reply");
+        wait_until_idle();
+        assert_eq!(note_message(), "");
 
         window.update_view(move |_, _, cx| {
             let live = LiveState::global(cx).expect("live state");
@@ -4895,6 +4988,26 @@ mod tests {
             !header.iter().any(|label| label == "Pause"),
             "Pause is replaced while paused: {header:?}"
         );
+
+        press("Resume");
+        let (paused, reply) = pause_requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Resume sends set_paused(false)");
+        assert!(!paused);
+        let busy = desktop_runtime::ServiceError::Busy;
+        let busy_text = busy.to_string();
+        reply.send(Err(busy)).expect("resume reply");
+        wait_until_idle();
+        wait_for_message(&busy_text);
+
+        press("Resume");
+        let (paused, reply) = pause_requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Resume retries set_paused(false)");
+        assert!(!paused);
+        reply.send(Ok(())).expect("resume reply");
+        wait_until_idle();
+        assert_eq!(note_message(), "");
 
         drop(window);
         futures::executor::block_on(runtime.shutdown()).unwrap();
