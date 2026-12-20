@@ -841,7 +841,14 @@ mod tests {
             "held stage lock must protect pending installer"
         );
         drop(stage_lock);
-        cleanup_stale_installers_in(root.path());
+        // A process another test is spawning can hold a forked copy of the lock until its exec.
+        for _ in 0..100 {
+            cleanup_stale_installers_in(root.path());
+            if !installer.parent().unwrap().exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(!installer.parent().unwrap().exists());
         assert!(keep_unrelated.exists());
     }
