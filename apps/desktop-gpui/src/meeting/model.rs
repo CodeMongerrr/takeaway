@@ -18,8 +18,9 @@ pub fn failure(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::Failed(error.to_string().into())
 }
 
-/// Why a model reply failed, decided where the answer arrives (its status, a timeout, the input's
-/// size), so views show a sentence by what happened, never by searching the error's words.
+/// Why a model reply failed. Each error keeps the words it always had, which the summary screen
+/// and others show as before; chat recognises those exact errors (never a word inside some other
+/// text) and shows its own sentence for each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelFailure {
     TooLong,
@@ -46,13 +47,59 @@ impl ModelFailure {
         }
     }
 
+    /// The error itself, in the words it has always had.
     pub fn error(self) -> ServiceError {
-        failure(self.sentence())
+        failure(match self {
+            Self::TooLong => "Provider input exceeds context limit.",
+            Self::KeyRefused => "Provider returned HTTP 401.",
+            Self::Busy => "Provider returned HTTP 429.",
+            Self::Unreachable => "Provider connection failed.",
+        })
     }
 
-    /// The failure an error carries: its sentence exactly, never a word inside some other text.
+    /// The failure an error is, by its exact words, or its chat sentence.
     pub fn of(error: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.sentence() == error)
+        const KNOWN: &[(&str, ModelFailure)] = &[
+            (
+                "Provider input exceeds context limit.",
+                ModelFailure::TooLong,
+            ),
+            (
+                "Foundation Model input exceeds context limit.",
+                ModelFailure::TooLong,
+            ),
+            (
+                "Meeting context exceeds the provider input limit.",
+                ModelFailure::TooLong,
+            ),
+            (
+                "Save this provider's API key in secure settings.",
+                ModelFailure::KeyRefused,
+            ),
+            ("Provider returned HTTP 401.", ModelFailure::KeyRefused),
+            ("Provider returned HTTP 403.", ModelFailure::KeyRefused),
+            ("Provider returned HTTP 429.", ModelFailure::Busy),
+            ("Provider returned HTTP 529.", ModelFailure::Busy),
+            ("Provider connection timed out.", ModelFailure::Unreachable),
+            ("Provider connection failed.", ModelFailure::Unreachable),
+            (
+                "Foundation Model generation timed out.",
+                ModelFailure::Unreachable,
+            ),
+            (
+                "Takeaway couldn't reach its server. Check your connection.",
+                ModelFailure::Unreachable,
+            ),
+            (
+                "Takeaway couldn't reach sign-in. Check your connection.",
+                ModelFailure::Unreachable,
+            ),
+        ];
+        KNOWN
+            .iter()
+            .find(|(words, _)| *words == error)
+            .map(|(_, kind)| *kind)
+            .or_else(|| Self::ALL.into_iter().find(|kind| kind.sentence() == error))
     }
 }
 
@@ -355,5 +402,29 @@ impl Retention {
             },
             _ => Err(failure("Invalid audio retention policy.")),
         }
+    }
+}
+
+#[cfg(test)]
+mod model_failure_tests {
+    use super::*;
+
+    #[test]
+    fn a_model_failure_keeps_its_own_words_for_every_screen() {
+        // The summary screen shows the error as it is: never chat's "Start a new chat".
+        for kind in ModelFailure::ALL {
+            let words = kind.error().to_string();
+            assert_ne!(words, kind.sentence());
+            assert_eq!(ModelFailure::of(&words), Some(kind));
+        }
+        assert_eq!(
+            ModelFailure::TooLong.error().to_string(),
+            "Provider input exceeds context limit."
+        );
+        // Untyped words are nobody's failure.
+        assert_eq!(
+            ModelFailure::of("Couldn't load 401 tokens of history"),
+            None
+        );
     }
 }

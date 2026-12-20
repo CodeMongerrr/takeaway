@@ -225,13 +225,13 @@ impl ProviderAdapter for HttpProvider {
         let hosted = self.connection.provider == "takeaway";
         Box::pin(async move {
             if body.to_string().len() > MAX_TEXT {
-                return Err(ModelFailure::TooLong.error());
+                return Err(failure("Provider input exceeds context limit."));
             }
             let response = tokio::select! {
                 _ = request.cancellation.cancelled() => return Err(ServiceError::Cancelled),
                 result = tokio::time::timeout(timeout, builder.send()) =>
-                    result.map_err(|_| ModelFailure::Unreachable.error())?
-                        .map_err(|_| ModelFailure::Unreachable.error())?,
+                    result.map_err(|_| failure("Provider connection timed out."))?
+                        .map_err(|_| failure("Provider connection failed."))?,
             };
             if !response.status().is_success() {
                 let code = response.status().as_u16();
@@ -239,25 +239,27 @@ impl ProviderAdapter for HttpProvider {
                 if hosted && matches!(code, 401 | 403) {
                     return Err(failure("Sign in to continue."));
                 }
-                match code {
-                    401 | 403 => return Err(ModelFailure::KeyRefused.error()),
-                    429 | 529 => return Err(ModelFailure::Busy.error()),
-                    // A 400 or 413 says why in its body; only "too long" is read from it, and the
-                    // body itself never reaches the screen.
-                    400 | 413 => {
-                        let body = tokio::time::timeout(timeout, refusal(response))
-                            .await
-                            .unwrap_or_default()
-                            .to_lowercase();
-                        if ["too long", "context", "too many tokens"]
-                            .iter()
-                            .any(|said| body.contains(said))
-                        {
-                            return Err(ModelFailure::TooLong.error());
-                        }
-                        return Err(failure(format!("Provider returned HTTP {code}.")));
+                // A 400 or 413 says why in its body; only a too-long prompt is read from it, and
+                // the body itself never reaches the screen. Other statuses keep their words
+                // (Provider returned HTTP 401, 429 and so on), which chat recognises exactly.
+                if matches!(code, 400 | 413) {
+                    let body = tokio::time::timeout(timeout, refusal(response))
+                        .await
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    if [
+                        "prompt is too long",
+                        "context length",
+                        "context window",
+                        "maximum context",
+                        "too many tokens",
+                    ]
+                    .iter()
+                    .any(|said| body.contains(said))
+                    {
+                        return Err(ModelFailure::TooLong.error());
                     }
-                    _ => {}
+                    return Err(failure(format!("Provider returned HTTP {code}.")));
                 }
                 // A hosted 402 or 503 body says why: a plan limit or a pause, which views reword.
                 // Other bodies are the model provider's own and stay out of what people see.
@@ -1250,7 +1252,11 @@ mod tests {
         )
         .await;
         // Says the chat is too long, as it is; the body and its account id stay out of view.
-        assert_eq!(error.to_string(), ModelFailure::TooLong.sentence());
+        assert_eq!(error.to_string(), "Provider input exceeds context limit.");
+        assert_eq!(
+            ModelFailure::of(&error.to_string()),
+            Some(ModelFailure::TooLong)
+        );
         let error = hosted_refusal(400, r#"{"error":{"message":"bad tool schema"}}"#).await;
         assert_eq!(error.to_string(), "Provider returned HTTP 400.");
     }

@@ -1380,6 +1380,34 @@ mod tests {
         ] {
             assert_eq!(shown(&failure.error().to_string()), sentence);
         }
+        // Errors from elsewhere in the app keep the sentence they always showed (review 12-20):
+        // chat's own context check, a missing own key (with its AI settings button), hosted
+        // offline, and a local model that timed out.
+        for (raw, sentence) in [
+            (
+                "Meeting context exceeds the provider input limit.",
+                "This conversation is too long for the model. Start a new chat.",
+            ),
+            (
+                "Save this provider's API key in secure settings.",
+                KEY_ERROR,
+            ),
+            (
+                "Takeaway couldn't reach its server. Check your connection.",
+                "Couldn't reach the model. Check your connection and try again.",
+            ),
+            (
+                "Foundation Model generation timed out.",
+                "Couldn't reach the model. Check your connection and try again.",
+            ),
+            ("Provider returned HTTP 401.", KEY_ERROR),
+            (
+                "Provider returned HTTP 429.",
+                "The model is busy right now. Try again in a moment.",
+            ),
+        ] {
+            assert_eq!(shown(raw), sentence, "{raw}");
+        }
         assert_eq!(
             shown(&ServiceError::Busy.to_string()),
             "Takeaway is still starting. Try again in a moment."
