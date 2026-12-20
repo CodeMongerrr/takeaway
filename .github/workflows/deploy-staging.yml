@@ -57,8 +57,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/Library/Caches/takeaway-staging-ci
-          key: staging-rust-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
-          restore-keys: staging-rust-${{ runner.os }}-
+            ~/Library/Caches/ort.pyke.io
+          key: staging-rust-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
+          restore-keys: staging-rust-v2-${{ runner.os }}-
       # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
       # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
