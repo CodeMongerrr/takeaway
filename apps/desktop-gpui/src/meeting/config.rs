@@ -73,7 +73,6 @@ pub type SecretWriter =
 pub struct ProviderServices {
     pub runtime: RuntimeHandle,
     pub api_url: String,
-    pub device_fingerprint: String,
     pub cloud: CloudResolver,
     pub local: LocalResolver,
     pub on_device: OnDeviceResolver,
@@ -87,7 +86,6 @@ pub struct Connection {
     pub base_url: String,
     pub api_key: String,
     pub self_human_id: Option<String>,
-    pub device_fingerprint: String,
 }
 
 pub struct Preferences {
@@ -210,7 +208,6 @@ impl ProviderServices {
             base_url: String::new(),
             api_key: String::new(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         };
         let local = matches!(kind, ProviderKind::Stt)
             && is_local(&connection.provider, &connection.model)
@@ -242,7 +239,10 @@ impl ProviderServices {
         if connection.provider == "takeaway" {
             let access = (self.cloud)().await?;
             if access.access_token.is_empty() {
-                return Err(failure("Sign in to use Takeaway AI."));
+                // No token at all: no session, which is a sign-in.
+                return Err(desktop_runtime::ServiceError::SignedOut(
+                    "Sign in to use Takeaway AI.".into(),
+                ));
             }
             let left = match kind {
                 ProviderKind::Stt => access.speech,
@@ -255,7 +255,6 @@ impl ProviderServices {
             connection.base_url = format!("{}/{}", self.api_url.trim_end_matches('/'), kind.key());
             connection.api_key = access.access_token;
             connection.self_human_id = Some(access.user_id);
-            connection.device_fingerprint = self.device_fingerprint.clone();
             connection.provider = "takeaway".into();
         } else {
             connection.base_url = config["base_url"]
@@ -315,7 +314,6 @@ impl ProviderServices {
                 base_url: String::new(),
                 api_key: String::new(),
                 self_human_id: None,
-                device_fingerprint: String::new(),
             }
         } else {
             self.connection(&preferences, ProviderKind::Stt, false)
@@ -404,7 +402,27 @@ impl ProviderServices {
             min_speakers: None,
             max_speakers: None,
             known_speakers: Vec::new(),
+            trim_pauses: self.has_recording_gaps(session).await,
         })
+    }
+
+    /// Whether the note recorded a pause or a sleep: only then does a hosted upload look for
+    /// silence to leave out.
+    async fn has_recording_gaps(&self, session: SessionId) -> bool {
+        let Ok(reply) = self.runtime.submit(move |services| async move {
+            let rows = services
+                .executor
+                .execute(
+                    "SELECT 1 FROM sessions WHERE id = ? AND deleted_at IS NULL AND json_valid(metadata_json) AND (json_array_length(metadata_json, '$.pause_gaps') > 0 OR json_array_length(metadata_json, '$.sleep_gaps') > 0)".into(),
+                    vec![json!(session)],
+                )
+                .await
+                .map_err(failure)?;
+            Ok(!rows.is_empty())
+        }) else {
+            return false;
+        };
+        reply.receive().await.unwrap_or(false)
     }
 
     pub(crate) async fn session_hints(

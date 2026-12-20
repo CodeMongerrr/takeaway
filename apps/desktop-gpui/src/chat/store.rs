@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use desktop_runtime::{CancellationToken, Reply, Result, RuntimeHandle, ServiceError};
+use desktop_runtime::{CancellationToken, Reply, Result, RuntimeHandle, ServiceError, SessionId};
 use serde_json::{Value, json};
 
 use crate::meeting::config::{ProviderKind, SecretResolver};
@@ -89,6 +89,8 @@ pub struct ChatMessage {
     pub created_at: Option<DateTime<Utc>>,
     /// Mentions sent with a user message, from its `metadata.contextRefs`.
     pub refs: Vec<ContextRef>,
+    /// The note open when this exchange ran, from its `metadata.contextSession`.
+    pub context_session: Option<SessionId>,
 }
 
 /// Remove `[cite:<source_id>]` tokens the model uses to reference verified transcript sources.
@@ -179,6 +181,7 @@ impl ChatMessage {
                 .collect(),
             created_at: Some(Utc::now()),
             refs: Vec::new(),
+            context_session: None,
         }
     }
 
@@ -265,12 +268,18 @@ fn message(row: &Value) -> Option<ChatMessage> {
             })
         })
         .collect();
+    let context_session = metadata["contextSession"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| SessionId(id.to_owned().into()));
     let mut message = ChatMessage {
         id: row["id"].as_str()?.to_owned(),
         user,
         parts,
         created_at: timestamp(&row["created_at"]),
         refs,
+        context_session,
     };
     if !message.renderable() {
         if content.trim().is_empty() {
@@ -410,15 +419,19 @@ async fn provider_config(runtime: &RuntimeHandle, provider: &str) -> Result<Valu
         .await
 }
 
-/// Records the user message's scope, time and mentions.
+/// Records the user message's scope, time, mentions and current note context.
 pub fn set_metadata(
     runtime: &RuntimeHandle,
     message: String,
     refs: &[ContextRef],
+    context_session: Option<SessionId>,
 ) -> Result<Reply<()>> {
     let mut metadata = json!({"chatScope": "general", "createdAt": Utc::now().timestamp_millis()});
     if !refs.is_empty() {
         metadata["contextRefs"] = Value::Array(refs.iter().map(ContextRef::to_json).collect());
+    }
+    if let Some(session) = context_session {
+        metadata["contextSession"] = json!(session.0.to_string());
     }
     runtime.submit(move |services| async move {
         services
@@ -694,5 +707,73 @@ mod tests {
             );
             runtime.shutdown().await.unwrap();
         });
+    }
+
+    #[test]
+    fn user_message_keeps_citation_markers_verbatim() {
+        let raw = "Keep [cite:s1] and [cite: s2 ] and [cite:unterminated";
+        let message = ChatMessage {
+            id: "m1".into(),
+            user: true,
+            parts: vec![Display::Text(raw.into())],
+            created_at: None,
+            refs: Vec::new(),
+            context_session: None,
+        };
+        assert_eq!(message.text(), raw);
+    }
+
+    #[test]
+    fn assistant_message_hides_citation_markers_and_keeps_the_rest() {
+        let message = ChatMessage {
+            id: "m2".into(),
+            user: false,
+            parts: vec![Display::Text(
+                "Answer [cite:s1] with [cite:s2] details [cite:unterminated".into(),
+            )],
+            created_at: None,
+            refs: Vec::new(),
+            context_session: None,
+        };
+        assert_eq!(
+            message.text(),
+            "Answer  with  details [cite:unterminated"
+        );
+    }
+
+    fn stored_row(metadata: &str) -> Value {
+        json!({
+            "id": "m1",
+            "role": "user",
+            "content": "Who owns the follow-up?",
+            "created_at": "2026-12-20T10:00:00Z",
+            "parts_json": "[]",
+            "metadata_json": metadata,
+        })
+    }
+
+    #[test]
+    fn a_chat_saved_before_the_note_context_field_still_loads() {
+        let old = message(&stored_row(
+            r#"{"chatScope":"general","createdAt":1,"contextRefs":[{"kind":"session","sessionId":"s1","source":"manual"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(old.context_session, None);
+        assert_eq!(old.refs.len(), 1);
+        let empty = message(&stored_row("")).unwrap();
+        assert_eq!(empty.context_session, None);
+        assert_eq!(empty.text(), "Who owns the follow-up?");
+    }
+
+    #[test]
+    fn the_note_context_field_adds_to_a_chat_without_changing_what_else_it_reads() {
+        // An app that doesn't know contextSession reads only the keys it knows (chatScope,
+        // contextRefs), so a downgrade ignores the new key.
+        let with = message(&stored_row(
+            r#"{"chatScope":"general","createdAt":1,"contextSession":"s9","contextRefs":[{"kind":"session","sessionId":"s1","source":"manual"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(with.context_session.as_ref().map(|id| id.0.as_ref()), Some("s9"));
+        assert_eq!(with.refs.len(), 1);
     }
 }

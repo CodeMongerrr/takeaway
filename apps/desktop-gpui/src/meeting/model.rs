@@ -18,6 +18,118 @@ pub fn failure(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::Failed(error.to_string().into())
 }
 
+/// Why a model reply failed. Each error keeps the words it always had, which the summary screen
+/// and others show as before; chat recognises those exact errors (never a word inside some other
+/// text) and shows its own sentence for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelFailure {
+    TooLong,
+    KeyRefused,
+    Busy,
+    Unreachable,
+}
+
+impl ModelFailure {
+    const ALL: [Self; 4] = [
+        Self::TooLong,
+        Self::KeyRefused,
+        Self::Busy,
+        Self::Unreachable,
+    ];
+
+    /// What people read.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::TooLong => "This conversation is too long for the model. Start a new chat.",
+            Self::KeyRefused => crate::chat::KEY_ERROR,
+            Self::Busy => "The model is busy right now. Try again in a moment.",
+            Self::Unreachable => "Couldn't reach the model. Check your connection and try again.",
+        }
+    }
+
+    /// The error itself, in the words it has always had.
+    pub fn error(self) -> ServiceError {
+        failure(match self {
+            Self::TooLong => "Provider input exceeds context limit.",
+            Self::KeyRefused => "Provider returned HTTP 401.",
+            Self::Busy => "Provider returned HTTP 429.",
+            Self::Unreachable => "Provider connection failed.",
+        })
+    }
+
+    /// The failure an error is, by its exact words, or its chat sentence.
+    pub fn of(error: &str) -> Option<Self> {
+        const KNOWN: &[(&str, ModelFailure)] = &[
+            (
+                "Provider input exceeds context limit.",
+                ModelFailure::TooLong,
+            ),
+            (
+                "Foundation Model input exceeds context limit.",
+                ModelFailure::TooLong,
+            ),
+            (
+                "Meeting context exceeds the provider input limit.",
+                ModelFailure::TooLong,
+            ),
+            (
+                "Save this provider's API key in secure settings.",
+                ModelFailure::KeyRefused,
+            ),
+            ("Provider returned HTTP 401.", ModelFailure::KeyRefused),
+            ("Provider returned HTTP 403.", ModelFailure::KeyRefused),
+            ("Provider returned HTTP 429.", ModelFailure::Busy),
+            ("Provider returned HTTP 529.", ModelFailure::Busy),
+            ("Provider connection timed out.", ModelFailure::Unreachable),
+            ("Provider connection failed.", ModelFailure::Unreachable),
+            (
+                "Foundation Model generation timed out.",
+                ModelFailure::Unreachable,
+            ),
+            (
+                "Takeaway couldn't reach its server. Check your connection.",
+                ModelFailure::Unreachable,
+            ),
+            (
+                "Takeaway couldn't reach sign-in. Check your connection.",
+                ModelFailure::Unreachable,
+            ),
+        ];
+        KNOWN
+            .iter()
+            .find(|(words, _)| *words == error)
+            .map(|(_, kind)| *kind)
+            .or_else(|| Self::ALL.into_iter().find(|kind| kind.sentence() == error))
+    }
+}
+
+/// Markdown someone else wrote (a model's reply, an assistant's proposal) as an editor document,
+/// with no image the editor would fetch from the internet: a remote image is a tracking pixel
+/// that tells its owner when, where and from what IP the note was opened. Images kept on this Mac
+/// (attachments) and inline data: images stay.
+pub fn untrusted_markdown_document(markdown: &str) -> Result<Value> {
+    let mut document = takeaway_tiptap::md_to_tiptap_json(markdown).map_err(failure)?;
+    drop_remote_images(&mut document);
+    Ok(document)
+}
+
+fn drop_remote_images(node: &mut Value) {
+    let Some(content) = node.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    content.retain(|child| {
+        let attrs = &child["attrs"];
+        child["type"] != "image"
+            || attrs["attachmentId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+            || attrs["src"]
+                .as_str()
+                .is_none_or(|src| src.to_ascii_lowercase().starts_with("data:image/"))
+    });
+    content.iter_mut().for_each(drop_remote_images);
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Word {
     pub id: String,
@@ -317,5 +429,72 @@ impl Retention {
             },
             _ => Err(failure("Invalid audio retention policy.")),
         }
+    }
+}
+
+#[cfg(test)]
+mod model_failure_tests {
+    use super::*;
+
+    #[test]
+    fn a_model_failure_keeps_its_own_words_for_every_screen() {
+        // The summary screen shows the error as it is: never chat's "Start a new chat".
+        for kind in ModelFailure::ALL {
+            let words = kind.error().to_string();
+            assert_ne!(words, kind.sentence());
+            assert_eq!(ModelFailure::of(&words), Some(kind));
+        }
+        assert_eq!(
+            ModelFailure::TooLong.error().to_string(),
+            "Provider input exceeds context limit."
+        );
+        // Untyped words are nobody's failure.
+        assert_eq!(
+            ModelFailure::of("Couldn't load 401 tokens of history"),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod untrusted_markdown_tests {
+    use super::*;
+
+    fn images(node: &Value, found: &mut Vec<Value>) {
+        if node["type"] == "image" {
+            found.push(node["attrs"].clone());
+        }
+        for child in node["content"].as_array().into_iter().flatten() {
+            images(child, found);
+        }
+    }
+
+    #[test]
+    fn a_remote_image_from_a_model_never_reaches_the_editor() {
+        // O25: a model (or an assistant's proposal) writing a tracking pixel, on its own line,
+        // inside a sentence and in a list; next to images that never leave the Mac.
+        let markdown = "# Notes\n\n![pixel](https://t.example/p.png?u=1)\n\nSee ![x](HTTP://t.example/q.gif) here.\n\n- ![y](//t.example/r.png)\n\n![inline](data:image/png;base64,iVBORw0KGgo=)\n";
+        let document = untrusted_markdown_document(markdown).unwrap();
+        let mut found = Vec::new();
+        images(&document, &mut found);
+        assert!(
+            found.iter().all(|attrs| attrs["src"]
+                .as_str()
+                .is_none_or(|src| src.starts_with("data:image/"))),
+            "{found:?}"
+        );
+        assert!(!document.to_string().contains("t.example"), "{document}");
+        // The words around it stay.
+        assert!(document.to_string().contains("here."));
+        // The summary path is the same.
+        let summary = crate::meeting::ai::summary_document(markdown).unwrap();
+        assert!(!summary.to_string().contains("t.example"), "{summary}");
+        // An image stored on this Mac, and a data: image, are kept.
+        let mut kept = json!({"type": "doc", "content": [
+            {"type": "image", "attrs": {"attachmentId": "att_1", "src": "https://t.example/a.png"}},
+            {"type": "image", "attrs": {"src": "data:image/png;base64,AAAA"}}
+        ]});
+        drop_remote_images(&mut kept);
+        assert_eq!(kept["content"].as_array().unwrap().len(), 2);
     }
 }

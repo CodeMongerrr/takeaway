@@ -473,8 +473,15 @@ impl RuntimeHandle {
         id: SessionId,
         cancel: CancellationToken,
     ) -> Result<Reply<OpenSession>> {
-        self.read(cancel, move |services| async move {
-            load_session(&services, id).await
+        self.read_open(cancel, move |services| async move {
+            let started = std::time::Instant::now();
+            let session = load_session(&services, id).await;
+            // How long opening a note took, for the 100 ms budget (never the note's content).
+            tracing::info!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "note_open"
+            );
+            session
         })
     }
 
@@ -484,7 +491,7 @@ impl RuntimeHandle {
         session_id: Option<SessionId>,
         cancel: CancellationToken,
     ) -> Result<Reply<Option<DocumentSnapshot>>> {
-        self.read(cancel, move |services| async move {
+        self.read_open(cancel, move |services| async move {
             load_document_observation_inner(&services, id, session_id)
                 .await
                 .map(DocumentWatchEvent::into_snapshot)
@@ -497,7 +504,7 @@ impl RuntimeHandle {
         session_id: Option<SessionId>,
         cancel: CancellationToken,
     ) -> Result<Reply<DocumentWatchEvent>> {
-        self.read(cancel, move |services| async move {
+        self.read_open(cancel, move |services| async move {
             load_document_observation_inner(&services, id, session_id).await
         })
     }
@@ -592,6 +599,8 @@ async fn load_document_observation_inner(
     id: DocumentId,
     session_id: Option<SessionId>,
 ) -> Result<DocumentWatchEvent> {
+    // Before the read, so a write that commits during it is numbered after this snapshot.
+    let seq = services.reserve_observation_seq();
     let rows = match &session_id {
         Some(session_id) => services
             .executor
@@ -613,13 +622,16 @@ async fn load_document_observation_inner(
     match rows.into_iter().next() {
         Some(row) => {
             let mut snapshot: DocumentSnapshot = serde_json::from_value(row).map_err(failure)?;
-            snapshot.observed_seq =
-                Some(services.observe_document(&snapshot.id, &snapshot.session_id));
+            services.observe_document_at(seq, &snapshot.id, &snapshot.session_id);
+            snapshot.observed_seq = Some(seq);
             Ok(DocumentWatchEvent::Present(snapshot))
         }
-        None => Ok(DocumentWatchEvent::Absent {
-            observed_seq: Some(services.observe_document_absence(&id, session_id.as_ref())),
-        }),
+        None => {
+            services.observe_document_absence_at(seq, &id, session_id.as_ref());
+            Ok(DocumentWatchEvent::Absent {
+                observed_seq: Some(seq),
+            })
+        }
     }
 }
 
@@ -631,6 +643,7 @@ fn map_write_error(error: takeaway_db_execute::Error) -> ServiceError {
 }
 
 async fn load_session(services: &Services, id: SessionId) -> Result<OpenSession> {
+    let seq = services.reserve_observation_seq();
     let row = takeaway_db_app::get_session(services.db.pool(), &id.0)
         .await
         .map_err(failure)?
@@ -642,7 +655,8 @@ async fn load_session(services: &Services, id: SessionId) -> Result<OpenSession>
         Some(row) => {
             let doc_id: DocumentId = row.id.into();
             let session_id: SessionId = row.session_id.into();
-            let observed_seq = Some(services.observe_document(&doc_id, &session_id));
+            services.observe_document_at(seq, &doc_id, &session_id);
+            let observed_seq = Some(seq);
             Some(DocumentSnapshot {
                 id: doc_id,
                 session_id,
@@ -653,7 +667,7 @@ async fn load_session(services: &Services, id: SessionId) -> Result<OpenSession>
             })
         }
         None => {
-            services.observe_session_absence(&id);
+            services.observe_session_absence_at(seq, &id);
             None
         }
     };

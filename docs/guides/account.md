@@ -90,7 +90,7 @@ Takeaway then shows the sign-in step until you sign in again. Your notes stay on
 2. Download your data first if you want a copy.
 3. Select **Delete my account**.
 
-Deleting it ends your paid plan now. It also deletes your account in our other apps.
+Deleting it ends your paid plan now.
 
 If you own a team with other people in it, you can't delete your account yet. Remove them from **Manage team** first, or email [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) to hand the team to someone else.
 

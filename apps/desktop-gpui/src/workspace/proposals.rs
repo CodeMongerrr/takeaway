@@ -226,8 +226,8 @@ async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
         }
         None => return Err(failure("Summary not found")),
     };
-    let body: Arc<str> = takeaway_tiptap::md_to_tiptap_json(&proposal.proposed)
-        .map_err(failure)?
+    // An assistant wrote it: no remote image the editor would fetch (O25).
+    let body: Arc<str> = crate::meeting::model::untrusted_markdown_document(&proposal.proposed)?
         .to_string()
         .into();
     runtime

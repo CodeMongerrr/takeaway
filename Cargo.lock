@@ -9755,6 +9755,7 @@ dependencies = [
  "tokio",
  "url",
  "user-error",
+ "uuid",
 ]
 
 [[package]]

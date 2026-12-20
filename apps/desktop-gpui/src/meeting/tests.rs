@@ -39,7 +39,6 @@ impl Fixture {
         super::config::ProviderServices {
             runtime: self.runtime.clone(),
             api_url: url.clone(),
-            device_fingerprint: "fixture-device".into(),
             cloud: Arc::new(|| {
                 Box::pin(async {
                     Ok(super::config::CloudAccess {
@@ -3942,8 +3941,14 @@ async fn retry_pending_keeps_audio_waiting_until_it_can_be_transcribed() {
         )
         .await;
     let mut services = fixture.providers(&server.url);
-    services.cloud =
-        Arc::new(|| Box::pin(async { Err(super::model::failure("Sign in to continue")) }));
+    // Signed out as the account says it: typed, as the real cloud resolver answers.
+    services.cloud = Arc::new(|| {
+        Box::pin(async {
+            Err(desktop_runtime::ServiceError::SignedOut(
+                "Sign in to continue".into(),
+            ))
+        })
+    });
     let retry = |services: &super::config::ProviderServices| {
         super::recovery::retry_pending(
             &fixture.runtime,
@@ -4026,8 +4031,12 @@ fn retries_are_decided_by_kind_whatever_the_words_say() {
         5
     );
     // The app's own answers before any request still stop the pass.
-    assert!(super::recovery::is_refusal(&super::model::failure(
-        "Sign in to transcribe this recording."
+    assert!(super::recovery::is_refusal(
+        &desktop_runtime::ServiceError::SignedOut("Sign in to transcribe this recording.".into())
+    ));
+    // Words alone are not a refusal (review 12-20).
+    assert!(!super::recovery::is_refusal(&super::model::failure(
+        "Sign in again to continue."
     )));
 }
 
@@ -4220,6 +4229,7 @@ async fn a_chunk_nobody_spoke_in_is_released_without_an_upload() {
                 min_speakers: None,
                 max_speakers: None,
                 known_speakers: Vec::new(),
+                trim_pauses: false,
             })
         })
     });
@@ -6706,6 +6716,7 @@ fn summary_context() -> super::ai::SummaryContext {
             transcripts: Vec::new(),
             pre_meeting_memo: "Initial note".into(),
             post_meeting_memo: String::new(),
+            recording_pauses: String::new(),
         },
     }
 }
@@ -8118,7 +8129,7 @@ async fn startup_recovery_finalizes_already_repaired_inherited_transcript_on_ret
 }
 
 #[tokio::test]
-async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
+async fn no_llm_request_carries_a_device_identifier() {
     use futures::StreamExt;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -8138,7 +8149,6 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         base_url: server.uri(),
         api_key: "tok".into(),
         self_human_id: None,
-        device_fingerprint: "dev-fp-123".into(),
     })
     .unwrap();
     let mut stream = takeaway
@@ -8160,7 +8170,6 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         base_url: server.uri(),
         api_key: "sk-test".into(),
         self_human_id: None,
-        device_fingerprint: "dev-fp-123".into(),
     })
     .unwrap();
     let mut stream = byok
@@ -8178,13 +8187,10 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 2);
-    assert_eq!(
-        requests[0]
-            .headers
-            .get("x-device-fingerprint")
-            .and_then(|value| value.to_str().ok()),
-        Some("dev-fp-123")
-    );
+    // No request, hosted or not, carries a device identifier: nothing reads one (O27).
+    for request in &requests {
+        assert!(!request.headers.contains_key("x-device-fingerprint"));
+    }
     assert_eq!(
         requests[0]
             .headers
@@ -8193,10 +8199,6 @@ async fn http_provider_sends_device_fingerprint_only_to_takeaway() {
         Some("meeting_summary")
     );
     assert!(!requests[1].headers.contains_key("x-takeaway-feature"));
-    assert!(
-        !requests[1].headers.contains_key("x-device-fingerprint"),
-        "non-takeaway LLM provider must not receive x-device-fingerprint"
-    );
 }
 
 #[cfg(unix)]

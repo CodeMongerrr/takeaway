@@ -18,7 +18,7 @@ case "$SCAN" in *" 0 commits scanned"*) echo "pre-push: gitleaks scanned no comm
 git log --all --format=%B $PUSHED | gitleaks stdin -v --redact --no-banner --config "$CONFIG"
 # Only noreply or @localhost authors and committers. The address itself is never printed.
 # shellcheck disable=SC2086
-if git log --all --format='%ae%n%ce' $PUSHED | sort -u | grep -qvE '(@users\.noreply\.github\.com|@localhost)$'; then
+if git log --all --format='%ae%n%ce' $PUSHED | sort -u | grep -qvE '(@users\.noreply\.github\.com|@localhost)$|^noreply@github\.com$'; then
   echo "pre-push: a commit carries an email that isn't noreply or @localhost. Fix history first." >&2
   exit 1
 fi

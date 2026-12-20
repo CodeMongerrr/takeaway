@@ -526,6 +526,10 @@ impl Platform {
         open(url).await
     }
 
+    /// What the issuer's refusal of a token request says. renewed_token recognises a refusal by
+    /// it, so the two can't drift apart if the wording changes.
+    const REFRESH_REFUSED: &'static str = "Sign in again to continue.";
+
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<Tokens> {
         let response = self
             .client
@@ -537,7 +541,7 @@ impl Platform {
         if response.status() == StatusCode::BAD_REQUEST
             || response.status() == StatusCode::UNAUTHORIZED
         {
-            return Err(failure("Sign in again to continue."));
+            return Err(failure(Self::REFRESH_REFUSED));
         }
         if !response.status().is_success() {
             return Err(failure("Sign-in didn't work. Try again."));
@@ -601,14 +605,22 @@ impl Platform {
     }
 
     /// The session as the store holds it now, perhaps saved by another process.
-    async fn stored(&self) -> Result<Option<Tokens>> {
-        self.store
-            .read(TOKENS_KEY.into())
-            .await?
+    /// The same read, without ever a Keychain dialog: for the renewals the app makes on its own,
+    /// so a locked Keychain never asks again on every retry pass.
+    async fn stored_quietly(&self) -> Result<Option<Tokens>> {
+        Self::parse_stored(self.store.read_quietly(TOKENS_KEY.into()).await?)
+    }
+
+    fn parse_stored(saved: Option<Zeroizing<String>>) -> Result<Option<Tokens>> {
+        saved
             .map(|saved| serde_json::from_str(&saved))
             .transpose()
             // A torn or corrupt value is unreadable, not signed out.
             .map_err(|_| failure("Takeaway couldn't read your sign-in."))
+    }
+
+    async fn stored(&self) -> Result<Option<Tokens>> {
+        Self::parse_stored(self.store.read(TOKENS_KEY.into()).await?)
     }
 
     /// Takes up a session another process saved, without writing it back.
@@ -660,8 +672,16 @@ impl Platform {
         let _refreshing = self.refreshing.lock().await;
         // Read after the lock, so a caller that waited sees the token the other one renewed.
         let current = self.tokens.lock().await.clone();
-        let Some(mut current) = current else {
-            return Err(failure("Sign in to continue"));
+        let mut current = match current {
+            Some(current) => current,
+            // The Keychain holds a session it couldn't hand over (locked at launch, access not
+            // yet allowed): ask it again each time, never caching it as missing. Until a read
+            // works it's busy, waited out, not a sign-out.
+            None if self.account().stored_sign_in => match self.stored_quietly().await {
+                Ok(Some(stored)) => self.adopt(stored).await,
+                _ => return Err(ServiceError::Busy),
+            },
+            None => return Err(ServiceError::SignedOut("Sign in to continue".into())),
         };
         let usable = |tokens: &Tokens| {
             tokens.expires_at > now() + REFRESH_EARLY_SECONDS
@@ -692,7 +712,7 @@ impl Platform {
         loop {
             let Some(refresh) = current.refresh_token.clone() else {
                 self.forget().await;
-                return Err(failure("Sign in again to continue."));
+                return Err(ServiceError::SignedOut("Sign in again to continue.".into()));
             };
             let error = match self
                 .token_request(&[
@@ -714,7 +734,7 @@ impl Platform {
                     return Ok(token);
                 }
                 // Offline or a server fault: the session may still be good.
-                Err(error) if !error.to_string().contains("Sign in again") => return Err(error),
+                Err(error) if error.to_string() != Self::REFRESH_REFUSED => return Err(error),
                 Err(error) => error,
             };
             // Refused. A process without this lock may have spent the token and saved the next
@@ -744,7 +764,8 @@ impl Platform {
                         continue;
                     }
                     self.forget().await;
-                    return Err(error);
+                    // The account refused the session itself: the one sign-out.
+                    return Err(ServiceError::SignedOut(error.to_string().into()));
                 }
             }
         }
@@ -1108,7 +1129,13 @@ impl Platform {
 
     /// What a hosted provider needs: a fresh token, and what the plan has left.
     pub async fn provider_access(&self) -> Result<CloudAccess> {
-        let access_token = self.access_token().await?;
+        self.provider_access_refusing(None).await
+    }
+
+    /// The same, renewing the session when the server just refused `refused`: a cached token that
+    /// is still in date is not handed back. Fails only when the renewal does (a real sign-out).
+    pub async fn provider_access_refusing(&self, refused: Option<&str>) -> Result<CloudAccess> {
+        let access_token = self.renewed_token(refused).await?;
         // Right after launch the plan may not be loaded yet; an unloaded plan isn't an empty one.
         // A spent one may have been bought since, on the website or after the checkout poll.
         let loaded = self.account();
@@ -2056,6 +2083,66 @@ mod tests {
         }
     }
 
+    /// A Keychain that can't be read at first (locked, access not yet allowed), then can.
+    struct LockedAtFirst(
+        std::sync::atomic::AtomicBool,
+        String,
+        /// Reads that could have put up a dialog: only the one at launch.
+        std::sync::atomic::AtomicU32,
+    );
+
+    impl SecureStore for LockedAtFirst {
+        // The read a person's action would make could ask, and would get the session; the
+        // renewal must never use it.
+        fn read(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+            let asked = self.2.fetch_add(1, Ordering::SeqCst);
+            let value = (asked > 0 || !self.0.load(Ordering::SeqCst))
+                .then(|| Zeroizing::new(self.1.clone()));
+            Box::pin(async move { value.map(Some).ok_or_else(|| failure("locked")) })
+        }
+        fn read_quietly(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+            let value = (!self.0.load(Ordering::SeqCst)).then(|| Zeroizing::new(self.1.clone()));
+            Box::pin(async move { value.map(Some).ok_or_else(|| failure("locked")) })
+        }
+        fn write(&self, _: String, _: Zeroizing<String>) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn remove(&self, _: String) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// O63: a sign-in the Keychain holds but won't hand over yet is busy, not a sign-out, and
+    /// the next renewal asks the Keychain again: once it can be read, the session goes on.
+    #[tokio::test]
+    async fn a_locked_keychain_at_launch_waits_and_a_later_read_goes_through() {
+        let server = MockServer::start().await;
+        let saved = serde_json::json!({ "access_token": "kept", "refresh_token": "refresh-1", "expires_at": now() + 3600 })
+            .to_string();
+        let store = Arc::new(LockedAtFirst(
+            std::sync::atomic::AtomicBool::new(true),
+            saved,
+            Default::default(),
+        ));
+        let config = Config::new(&server.uri(), &server.uri(), None).unwrap();
+        let platform = Platform::new(config, store.clone()).await;
+        assert!(platform.account().stored_sign_in);
+        assert!(matches!(
+            platform.access_token().await,
+            Err(ServiceError::Busy)
+        ));
+        // Asked again, not cached as missing.
+        assert!(matches!(
+            platform.access_token().await,
+            Err(ServiceError::Busy)
+        ));
+        // No renewal used a read that could ask: only launch did.
+        assert_eq!(store.2.load(Ordering::SeqCst), 1);
+        store.0.store(false, Ordering::SeqCst);
+        assert_eq!(platform.access_token().await.unwrap(), "kept");
+        assert_eq!(store.2.load(Ordering::SeqCst), 1);
+    }
+
     /// Offline, or with the platform down, an expired access token keeps the sign-in: the app
     /// stays open on it. So does a Keychain it can't read. Only a refused refresh or signing out
     /// ends it.
@@ -2129,6 +2216,177 @@ mod tests {
             assert_eq!(caller.unwrap().unwrap(), "new");
         }
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_token_the_server_refused_is_renewed_even_while_in_date() {
+        // Review 12-20: a key-list stall or clock skew makes the hosted server refuse a token
+        // that is still good here. Handing the cached one back would read as a sign-out.
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        let later = now() + 3600;
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "cached", "refresh_token": "refresh-1", "expires_at": later })
+                .to_string(),
+        );
+        let refresh = Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "renewed", "refresh_token": "refresh-2", "expires_in": 600
+            })))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let platform = platform(&server, store.clone()).await;
+        assert_eq!(platform.access_token().await.unwrap(), "cached");
+        // The account may not load here; the renewal happens first either way.
+        let _ = platform.provider_access_refusing(Some("cached")).await;
+        assert_eq!(platform.access_token().await.unwrap(), "renewed");
+        drop(refresh);
+        // A renewal the platform refuses is a real sign-out.
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" })),
+            )
+            .mount(&server)
+            .await;
+        assert!(
+            platform
+                .provider_access_refusing(Some("renewed"))
+                .await
+                .is_err()
+        );
+        assert!(!platform.account().signed_in());
+    }
+
+    /// A refresh the account refuses while another process keeps rotating the session: each read
+    /// of the store finds a newer one than the last.
+    struct RotatingStore(Arc<MemoryStore>, std::sync::atomic::AtomicU32);
+
+    impl wiremock::Respond for RotatingStore {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            let n = self.1.fetch_add(1, Ordering::SeqCst);
+            *self.0.0.lock().unwrap() = Some(
+                serde_json::json!({ "access_token": format!("other-{n}"), "refresh_token": format!("rotated-{n}"), "expires_at": 1 })
+                    .to_string(),
+            );
+            ResponseTemplate::new(400)
+                .set_body_json(serde_json::json!({ "error": "invalid_grant" }))
+        }
+    }
+
+    /// Review 12-20: only the account refusing the session signs anyone out. Each path that
+    /// answers "Sign in…" without that keeps the session, and the hosted run waits.
+    #[tokio::test]
+    async fn only_a_refused_session_is_typed_signed_out() {
+        use speech_client::Renewal;
+        let session = |access: &str, expires_at: u64| {
+            serde_json::json!({ "access_token": access, "refresh_token": "refresh-1", "expires_at": expires_at })
+                .to_string()
+        };
+        let kept = |platform: &Platform, store: &MemoryStore| {
+            assert!(platform.account().stored_sign_in, "the sign-in is kept");
+            assert!(
+                !store.2.load(Ordering::SeqCst),
+                "the store is never cleared"
+            );
+        };
+
+        // 1. Offline at launch, then a key-list stall: the token renews, but the account load
+        // just after gets 401 twice (api_with's "Sign in again").
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(session("cached", now() + 3600));
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "renewed", "refresh_token": "refresh-2", "expires_in": 600
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let stalled = platform(&server, store.clone()).await;
+        let error = stalled
+            .provider_access_refusing(Some("cached"))
+            .await
+            .err()
+            .expect("the account load was refused");
+        assert!(!matches!(error, ServiceError::SignedOut(_)), "{error}");
+        assert_eq!(
+            crate::meeting::hosted::renewal(Err(error)),
+            Renewal::Unavailable
+        );
+        kept(&stalled, &store);
+
+        // 2. A refused refresh, then a store that can't be read: unconfirmed, not a sign-out.
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(session("old", 1));
+        let unreadable = platform(&server, store.clone()).await;
+        *store.0.lock().unwrap() = Some("not json".into());
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" })),
+            )
+            .mount(&server)
+            .await;
+        let error = unreadable.access_token().await.unwrap_err();
+        assert!(!matches!(error, ServiceError::SignedOut(_)), "{error}");
+        assert_eq!(
+            crate::meeting::hosted::renewal(Err(error)),
+            Renewal::Unavailable
+        );
+        kept(&unreadable, &store);
+
+        // 3. Another process rotated the session again after we took up its first rotation.
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(session("old", 1));
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(RotatingStore(store.clone(), Default::default()))
+            .mount(&server)
+            .await;
+        let rotated = platform(&server, store.clone()).await;
+        let error = rotated.access_token().await.unwrap_err();
+        assert!(!matches!(error, ServiceError::SignedOut(_)), "{error}");
+        assert_eq!(
+            crate::meeting::hosted::renewal(Err(error)),
+            Renewal::Unavailable
+        );
+        kept(&rotated, &store);
+
+        // The one sign-out: the account refuses the refresh and the store still holds it.
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(session("old", 1));
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" })),
+            )
+            .mount(&server)
+            .await;
+        let refused = platform(&server, store.clone()).await;
+        let error = refused.access_token().await.unwrap_err();
+        assert!(matches!(error, ServiceError::SignedOut(_)), "{error}");
+        assert_eq!(
+            crate::meeting::hosted::renewal(Err(error)),
+            Renewal::SignedOut
+        );
+        assert!(
+            store.2.load(Ordering::SeqCst),
+            "the refused session is forgotten"
+        );
     }
 
     #[tokio::test]

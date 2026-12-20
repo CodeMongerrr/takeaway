@@ -234,10 +234,16 @@ pub async fn transcribe(
         min_speakers: None,
         max_speakers: None,
         known_speakers: Vec::new(),
+        trim_pauses: false,
     };
+    // A long dictation outlives one token: its segments and checks ask for fresh ones.
+    let run = takeaway_listener2_core::FRESH_TOKEN.scope(
+        crate::meeting::hosted::fresh_tokens(services.clone()),
+        run_batch(Arc::new(Batch(cancellation.clone())), params),
+    );
     let output = tokio::select! {
         _ = cancellation.cancelled() => return Err(ServiceError::Cancelled),
-        result = run_batch(Arc::new(Batch(cancellation.clone())), params) => {
+        result = run => {
             result.map_err(|error| failed(error.to_string()))?
         }
     };
@@ -267,6 +273,137 @@ pub fn text(response: &Response) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_hosted_dictation_whose_token_runs_out_mid_job_asks_the_account_again() {
+        use serde_json::json;
+        use wiremock::matchers::{method, path, path_regex};
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, ready) = desktop_runtime::RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.path().join("db.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        for (id, value) in [
+            ("current_stt_provider", json!("takeaway")),
+            ("current_stt_model", json!("cloud")),
+        ] {
+            runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(
+                            "INSERT OR REPLACE INTO app_settings (id, value_json) VALUES (?, ?)"
+                                .into(),
+                            vec![json!(id), json!(value.to_string())],
+                        )
+                        .await
+                        .map_err(crate::meeting::model::failure)?;
+                    Ok(())
+                })
+                .unwrap()
+                .receive()
+                .await
+                .unwrap();
+        }
+        let server = wiremock::MockServer::start().await;
+        // The token the job goes in with has run out by its first check; any later one works.
+        let submitted = Arc::new(std::sync::Mutex::new(String::new()));
+        struct Submit(Arc<std::sync::Mutex<String>>);
+        impl wiremock::Respond for Submit {
+            fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+                *self.0.lock().unwrap() = request
+                    .headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                wiremock::ResponseTemplate::new(202).set_body_json(json!({ "id": "chunk_d" }))
+            }
+        }
+        struct Check(Arc<std::sync::Mutex<String>>);
+        impl wiremock::Respond for Check {
+            fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+                let token = request
+                    .headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                if token == *self.0.lock().unwrap() {
+                    return wiremock::ResponseTemplate::new(401).set_body_string("sign in again");
+                }
+                wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "metadata": {},
+                    "results": { "channels": [{ "alternatives": [{
+                        "transcript": "hello", "confidence": 1.0,
+                        "words": [{ "word": "hello", "start": 0.0, "end": 0.2, "confidence": 1.0 }]
+                    }] }] }
+                }))
+            }
+        }
+        wiremock::Mock::given(method("POST"))
+            .and(path("/stt/jobs"))
+            .respond_with(Submit(submitted.clone()))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex("^/stt/jobs/.+"))
+            .respond_with(Check(submitted))
+            .mount(&server)
+            .await;
+        // Each ask of the account hands out the next token.
+        let issued = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let services = ProviderServices {
+            runtime: runtime.clone(),
+            api_url: server.uri(),
+            cloud: Arc::new(move || {
+                let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(crate::meeting::config::CloudAccess {
+                        access_token: format!("token-{n}"),
+                        user_id: "owner".into(),
+                        speech: true,
+                        language: true,
+                    })
+                })
+            }),
+            local: Arc::new(|_| Box::pin(async { Ok(String::new()) })),
+            on_device: Arc::new(|| Box::pin(async { Default::default() })),
+            secret: Arc::new(|_, _| Box::pin(async { Ok(None) })),
+            secret_write: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
+        };
+        let audio = dir.path().join("dictation.wav");
+        let mut writer = hound::WavWriter::create(
+            &audio,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for i in 0..16_000 {
+            let t = i as f32 / 16_000.0;
+            writer
+                .write_sample((8000.0 * (t * 220.0 * std::f32::consts::TAU).sin()) as i16)
+                .unwrap();
+        }
+        writer.finalize().unwrap();
+        let request = Request {
+            preferences: crate::meeting::config::preferences(&runtime).await.unwrap(),
+        };
+        let text = transcribe(
+            &services,
+            &request,
+            "owner",
+            &audio,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(text, "hello");
+    }
 
     fn target(provider: BatchProvider, model: &str) -> Target {
         Target {

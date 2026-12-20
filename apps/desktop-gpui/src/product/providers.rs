@@ -2445,7 +2445,6 @@ mod tests {
         let services = ProviderServices {
             runtime: runtime.clone(),
             api_url: String::new(),
-            device_fingerprint: String::new(),
             cloud: Arc::new(|| Box::pin(async { Err(ServiceError::Closed) })),
             local: Arc::new(|_| Box::pin(async { Err(ServiceError::Closed) })),
             on_device: Arc::new(move || {

@@ -37,7 +37,11 @@ pub(super) async fn fresh_token<A: BatchSttAdapter>() -> Option<String> {
         return None;
     }
     let source = FRESH_TOKEN.try_with(Clone::clone).ok()?;
-    source().await
+    // Only a token: anything else leaves the segment its current one, whose own 401 decides.
+    match source(None).await {
+        speech_client::Renewal::Token(token) => Some(token),
+        _ => None,
+    }
 }
 
 /// Whether this run is the person's Retranscribe.
@@ -147,6 +151,9 @@ pub(super) fn takes_as_is(file_path: &str) -> bool {
 pub(super) fn reencodes(file_path: &str) -> bool {
     !takes_as_is(file_path) || audio_channels(file_path).is_some_and(|channels| channels > 1)
 }
+
+/// The piece length for a hosted recording that must be cut but whose provider names no cap.
+pub(super) const FALLBACK_PIECE: Duration = Duration::from_secs(3600);
 
 /// The hosted API's fixed name for one upload, `chunk_<recording>_<digest>`, with `digest` the
 /// first 32 hex (128 bits) of the upload's SHA-256. A retry of the same piece, even after a restart, gets the

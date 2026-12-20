@@ -741,6 +741,7 @@ impl ProductPane {
             cx,
         );
         let signing_out = self.account_ui.signing_out;
+        let sign_out_disabled = signing_out || self.account_ui.busy;
         let sign_out_focused = self.account_focus.sign_out.is_focused(window);
         page(crate::i18n::t_resolved("Account", cx))
             .child(container(
@@ -758,7 +759,7 @@ impl ProductPane {
                         .id("account-sign-out")
                         .a11y_button(sign_out_label.text)
                         .a11y_language(sign_out_label.locale)
-                        .a11y_disabled(signing_out)
+                        .a11y_disabled(sign_out_disabled)
                         .h(px(36.))
                         .px_4()
                         .flex()
@@ -776,8 +777,8 @@ impl ProductPane {
                         .bg(colors.background)
                         .text_sm()
                         .font_weight(crate::ui::theme::MEDIUM)
-                        .when(signing_out, |view| view.opacity(0.5).cursor_default())
-                        .when(!signing_out, |view| {
+                        .when(sign_out_disabled, |view| view.opacity(0.5).cursor_default())
+                        .when(!sign_out_disabled, |view| {
                             view.cursor_pointer()
                                 .hover(|style| style.bg(colors.accent))
                                 .a11y_keyboard_activate(
@@ -841,7 +842,7 @@ impl ProductPane {
                                 true,
                                 colors,
                                 Some(Box::new(move |_, _, cx: &mut gpui::App| {
-                                    cx.open_url(url.as_str())
+                                    delete_account(url.as_str(), cx)
                                 })),
                             )
                             .into_any_element(),
@@ -1481,9 +1482,24 @@ impl gpui::Render for RefreshTip {
     }
 }
 
+/// Delete account: usage after this starts under a new anonymous id, even if the deletion
+/// finishes in the browser while the app is still signed in.
+fn delete_account(url: &str, cx: &mut gpui::App) {
+    crate::telemetry::clear_plan();
+    cx.open_url(url);
+}
+
 #[cfg(test)]
 mod tests {
     use super::amount;
+
+    #[gpui::test]
+    fn delete_account_starts_a_new_usage_id(cx: &mut gpui::TestAppContext) {
+        let calls = || crate::telemetry::CLEAR_PLAN_CALLS.with(|calls| calls.get());
+        let before = calls();
+        cx.update(|cx| super::delete_account("https://example.com/delete", cx));
+        assert_eq!(calls(), before + 1);
+    }
 
     #[test]
     fn allowance_amounts_read_as_time_or_counts() {
@@ -1514,6 +1530,16 @@ mod tests {
             "the slot frees after the action finishes"
         );
         assert!(ui.signing_out);
+    }
+
+    #[test]
+    fn sign_out_is_disabled_while_another_account_action_runs() {
+        let mut ui = super::AccountUi::default();
+        assert!(ui.begin_action(&super::Action::RefreshAccount));
+        assert!(ui.busy);
+        assert!(!ui.signing_out);
+        assert!(!ui.begin_action(&super::Action::SignOut));
+        assert!(!ui.signing_out);
     }
 
     #[test]

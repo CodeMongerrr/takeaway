@@ -18,7 +18,7 @@ use super::{
         Message, Part, ProviderAdapter, ProviderEvent, ProviderResolver, Request, Role, Structured,
     },
     config::{Connection, ProviderKind, ProviderServices, preferences},
-    model::{MAX_TEXT, failure},
+    model::{MAX_TEXT, ModelFailure, failure},
 };
 
 const CLOUD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -220,10 +220,6 @@ impl ProviderAdapter for HttpProvider {
                 },
             );
             builder = builder.header("x-takeaway-feature", request.feature);
-            if !self.connection.device_fingerprint.is_empty() {
-                builder =
-                    builder.header("x-device-fingerprint", &self.connection.device_fingerprint);
-            }
         }
         let timeout = self.timeout;
         let hosted = self.connection.provider == "takeaway";
@@ -239,9 +235,31 @@ impl ProviderAdapter for HttpProvider {
             };
             if !response.status().is_success() {
                 let code = response.status().as_u16();
-                // Takeaway's own 401 is a sign-out, never an API key problem: the person has none.
-                if hosted && code == 401 {
+                // Takeaway's own 401 or 403 is a sign-out, never an API key problem: the person has none.
+                if hosted && matches!(code, 401 | 403) {
                     return Err(failure("Sign in to continue."));
+                }
+                // A 400 or 413 says why in its body; only a too-long prompt is read from it, and
+                // the body itself never reaches the screen. Other statuses keep their words
+                // (Provider returned HTTP 401, 429 and so on), which chat recognises exactly.
+                if matches!(code, 400 | 413) {
+                    let body = tokio::time::timeout(timeout, refusal(response))
+                        .await
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    if [
+                        "prompt is too long",
+                        "context length",
+                        "context window",
+                        "maximum context",
+                        "too many tokens",
+                    ]
+                    .iter()
+                    .any(|said| body.contains(said))
+                    {
+                        return Err(ModelFailure::TooLong.error());
+                    }
+                    return Err(failure(format!("Provider returned HTTP {code}.")));
                 }
                 // A hosted 402 or 503 body says why: a plan limit or a pause, which views reword.
                 // Other bodies are the model provider's own and stay out of what people see.
@@ -1139,7 +1157,6 @@ mod tests {
             base_url: format!("{}/v1", server.uri()),
             api_key: "test-key".into(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap();
 
@@ -1169,6 +1186,10 @@ mod tests {
     }
 
     async fn hosted_refusal(status: u16, body: &str) -> ServiceError {
+        refusal_from("takeaway", status, body).await
+    }
+
+    async fn refusal_from(provider: &str, status: u16, body: &str) -> ServiceError {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1179,12 +1200,11 @@ mod tests {
             .mount(&server)
             .await;
         let provider = HttpProvider::new(Connection {
-            provider: "takeaway".into(),
+            provider: provider.into(),
             model: "hosted".into(),
             base_url: format!("{}/v1", server.uri()),
             api_key: "token".into(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap();
         provider
@@ -1231,7 +1251,54 @@ mod tests {
             r#"{"error":{"message":"prompt is too long","code":400},"user_id":"user_1"}"#,
         )
         .await;
+        // Says the chat is too long, as it is; the body and its account id stay out of view.
+        assert_eq!(error.to_string(), "Provider input exceeds context limit.");
+        assert_eq!(
+            ModelFailure::of(&error.to_string()),
+            Some(ModelFailure::TooLong)
+        );
+        let error = hosted_refusal(400, r#"{"error":{"message":"bad tool schema"}}"#).await;
         assert_eq!(error.to_string(), "Provider returned HTTP 400.");
+    }
+
+    #[tokio::test]
+    async fn a_model_failure_is_typed_by_its_status_not_its_words() {
+        // Own key refused: the key message, whatever the body says.
+        let refused = refusal_from("anthropic", 401, "nope").await;
+        assert_eq!(
+            ModelFailure::of(&refused.to_string()),
+            Some(ModelFailure::KeyRefused)
+        );
+        let forbidden = refusal_from("anthropic", 403, "").await;
+        assert_eq!(
+            ModelFailure::of(&forbidden.to_string()),
+            Some(ModelFailure::KeyRefused)
+        );
+        // Busy, even with a body that never says so.
+        for status in [429, 529] {
+            let busy = refusal_from("anthropic", status, "{}").await;
+            assert_eq!(
+                ModelFailure::of(&busy.to_string()),
+                Some(ModelFailure::Busy),
+                "{status}"
+            );
+        }
+        // Too long, said in the 400's body, which the old word rules never saw.
+        let long = refusal_from(
+            "anthropic",
+            400,
+            r#"{"type":"error","error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+        )
+        .await;
+        assert_eq!(
+            ModelFailure::of(&long.to_string()),
+            Some(ModelFailure::TooLong)
+        );
+        // Takeaway's own 403 is a sign-out: the person has no key to check.
+        assert_eq!(
+            hosted_refusal(403, "").await.to_string(),
+            "Sign in to continue."
+        );
     }
 
     #[tokio::test]
@@ -1311,7 +1378,6 @@ mod tests {
             base_url: format!("{}/openai/v1///?api-version=2024-06-01", server.uri()),
             api_key: "   ".into(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap();
 
@@ -1358,7 +1424,6 @@ mod tests {
                 base_url: base_url.into(),
                 api_key: String::new(),
                 self_human_id: None,
-                device_fingerprint: String::new(),
             })
             .unwrap()
             .timeout
@@ -1487,7 +1552,6 @@ mod tests {
             base_url: format!("http://{addr}/v1"),
             api_key: String::new(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap();
         assert_eq!(provider.timeout, LOCAL_TIMEOUT);
@@ -1518,7 +1582,6 @@ mod tests {
             base_url: format!("http://{addr}/v1"),
             api_key: String::new(),
             self_human_id: None,
-            device_fingerprint: String::new(),
         })
         .unwrap()
         .with_timeout(Duration::from_millis(60))

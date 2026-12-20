@@ -85,7 +85,8 @@ impl Pipeline {
         mode: ChannelMode,
         recorder: Option<&ActorRef<RecMsg>>,
     ) -> Result<DispatchFrameResult, String> {
-        if mode != ChannelMode::SpeakerOnly {
+        // Gap padding (a pause or an outage) is stand-in silence, not a stalled microphone.
+        if mode != ChannelMode::SpeakerOnly && frame.captured {
             self.dropouts.observe(&frame.capture.raw_mic);
         }
 
@@ -641,6 +642,42 @@ mod tests {
             },
             mic_muted: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_pause_never_reads_as_mic_dropouts() {
+        let runtime = Arc::new(DropoutRuntime::default());
+        let mut pipeline = Pipeline::new(runtime.clone(), "session".to_string());
+        let frame = |captured, value: f32| SourceFrame {
+            captured,
+            capture: CaptureFrame {
+                raw_mic: Arc::from(vec![value; 1_600]),
+                raw_speaker: Arc::from(vec![0.0_f32; 1_600]),
+                aec_mic: None,
+            },
+            mic_muted: false,
+        };
+
+        pipeline
+            .dispatch_frame(frame(true, 0.01), ChannelMode::MicAndSpeaker, None)
+            .await
+            .unwrap();
+        for _ in 0..DROPOUT_WINDOW_SAMPLES.div_ceil(1_600) * 2 {
+            pipeline
+                .dispatch_frame(frame(false, 0.0), ChannelMode::MicAndSpeaker, None)
+                .await
+                .unwrap();
+        }
+        assert!(runtime.0.lock().unwrap().is_empty());
+
+        // The same silence from the device itself is still a dropout.
+        for _ in 0..DROPOUT_WINDOW_SAMPLES.div_ceil(1_600) {
+            pipeline
+                .dispatch_frame(frame(true, 0.0), ChannelMode::MicAndSpeaker, None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(runtime.0.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

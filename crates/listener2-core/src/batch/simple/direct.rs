@@ -14,7 +14,7 @@ use speech_client::{
 use speech_interface::batch::{Alternatives, Channel, Response, Results};
 use tracing::Instrument;
 
-use super::super::upload::{audio_duration, segment_plan, split_batch_upload};
+use super::super::upload::{PAUSE_CUT, audio_duration, segment_plan, split_batch_upload};
 use super::super::{
     BatchParams, BatchRunMode, BatchRunOutput, format_user_friendly_error, log_batch_failure,
     session_span,
@@ -129,7 +129,12 @@ pub(super) async fn run_direct_batch<A: BatchSttAdapter>(
     let timeout = direct_batch_timeout_for_audio(audio_duration);
 
     let plan = segment_plan(&params.file_path, audio_duration, limit)
-        .or_else(|| hosted::segments::<A>(&params.file_path, limit));
+        .or_else(|| hosted::segments::<A>(&params.file_path, limit))
+        .or_else(|| {
+            // A recording with pauses in it goes up as pieces with the pauses left out.
+            (A::HOSTED && params.trim_pauses)
+                .then(|| limit.map_or(hosted::FALLBACK_PIECE, |limit| limit.max_duration))
+        });
     match plan {
         Some(segment_duration) => {
             run_segmented_batch::<A>(provider, params, listen_params, segment_duration, timeout)
@@ -283,7 +288,9 @@ pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
     segment_duration: Duration,
     timeout: Duration,
 ) -> crate::Result<BatchRunOutput> {
-    let segments = split_batch_upload(&params.file_path, segment_duration, provider).await?;
+    // Paused time is nobody's to pay for: hosted pieces leave it out.
+    let cut = (A::HOSTED && params.trim_pauses).then_some(PAUSE_CUT);
+    let segments = split_batch_upload(&params.file_path, segment_duration, cut, provider).await?;
     listen_params.channels = 1;
 
     let kept = hosted::Kept::for_recording::<A>(&params.file_path);
@@ -291,10 +298,6 @@ pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
     for path in segments.paths() {
         let mut segment_params = params.clone();
         segment_params.file_path = path.to_string_lossy().into_owned();
-        // A long recording outlives one token: each hosted segment goes with a fresh one.
-        if let Some(token) = hosted::fresh_token::<A>().await {
-            segment_params.api_key = token;
-        }
         let name = match &kept {
             Some(_) => hosted::name::<A>(&params.session_id, &segment_params.file_path).await,
             None => None,
@@ -304,6 +307,11 @@ pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
         {
             responses.push(response);
             continue;
+        }
+        // A long recording outlives one token: each segment sent goes with a fresh one. A kept
+        // segment, sent nowhere, needs none.
+        if let Some(token) = hosted::fresh_token::<A>().await {
+            segment_params.api_key = token;
         }
 
         let output = run_direct_batch_with_timeout::<A>(
@@ -325,7 +333,7 @@ pub(super) async fn run_segmented_batch<A: BatchSttAdapter>(
     Ok(BatchRunOutput {
         session_id: params.session_id,
         mode: BatchRunMode::Direct,
-        response: merge_segment_responses(responses, segment_duration),
+        response: merge_segment_responses_at(responses, segments.starts()),
     })
 }
 
@@ -334,6 +342,14 @@ pub(super) fn merge_segment_responses(
     responses: Vec<Response>,
     segment_duration: Duration,
 ) -> Response {
+    let starts: Vec<f64> = (0..responses.len())
+        .map(|index| segment_duration.as_secs_f64() * index as f64)
+        .collect();
+    merge_segment_responses_at(responses, &starts)
+}
+
+/// Like `merge_segment_responses`, with each piece's own start in the recording.
+pub(super) fn merge_segment_responses_at(responses: Vec<Response>, starts: &[f64]) -> Response {
     let mut metadata = serde_json::Value::Null;
     let mut speaker_labels = Vec::new();
     let mut speaker_segments = Vec::new();
@@ -342,7 +358,7 @@ pub(super) fn merge_segment_responses(
     let mut words = Vec::new();
 
     for (index, response) in responses.into_iter().enumerate() {
-        let offset = segment_duration.as_secs_f64() * index as f64;
+        let offset = starts.get(index).copied().unwrap_or_default();
         let segment_speaker_labels = response
             .metadata
             .get("speaker_labels")
@@ -448,8 +464,7 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
         let mut client = speech_client::BatchClient::<A>::builder()
             .api_base(params.base_url.clone())
             .api_key(params.api_key.clone())
-            .params(listen_params)
-            .extra_header("x-device-fingerprint", takeaway_host::fingerprint());
+            .params(listen_params);
         if let Some(name) = hosted::name::<A>(&params.session_id, &params.file_path).await {
             client = client.extra_header(hosted::NAME_HEADER, name);
             if hosted::retranscribing() {

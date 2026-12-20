@@ -111,34 +111,15 @@ impl Phase {
         if plain.contains(&raw.as_str()) || raw.starts_with("Sign in") {
             return Self::Failed(raw);
         }
-        let lower = raw.to_lowercase();
-        let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+        // Typed where the reply failed (meeting::model::ModelFailure): its sentence as it is.
+        if let Some(failure) = crate::meeting::model::ModelFailure::of(&raw) {
+            return Self::Failed(failure.sentence().into());
+        }
         Self::Failed(
-            if has(&[
-                "context length",
-                "context window",
-                "maximum context",
-                "too long",
-                "tokens",
-                "input limit",
-            ]) {
-                "This conversation is too long for the model. Start a new chat."
-            } else if has(&[
-                "api key",
-                "unauthorized",
-                "401",
-                "403",
-                "forbidden",
-                "authenticat",
-            ]) {
-                KEY_ERROR
-            } else if has(&["rate limit", "429", "overloaded", "529"]) {
-                "The model is busy right now. Try again in a moment."
-            } else if has(&["timed out", "timeout", "connect", "network", "dns"]) {
-                "Couldn't reach the model. Check your connection and try again."
-            } else if has(&["starting", "work queue"]) {
+            if raw == ServiceError::Busy.to_string() || raw == "still starting" {
                 "Takeaway is still starting. Try again in a moment."
             } else {
+                // Anything untyped, from a provider or elsewhere: a sentence, never its words.
                 "Something went wrong with that reply. Try again."
             }
             .into(),
@@ -214,6 +195,8 @@ pub struct ChatView {
     run: u64,
     /// Stops the current reply, including while its chat is saved and its context loads.
     cancel: CancellationToken,
+    /// The note context captured when the current reply started, for quote-source provenance.
+    reply_context: Option<SessionId>,
     session: Option<Arc<ChatSession>>,
     queue: Vec<Queued>,
     next_queued: u64,
@@ -316,6 +299,7 @@ impl ChatView {
             phase: Phase::Ready,
             run: 0,
             cancel: CancellationToken::new(),
+            reply_context: None,
             session: None,
             queue: Vec::new(),
             next_queued: 0,
@@ -595,7 +579,18 @@ impl ChatView {
                 this.loading = false;
                 match result {
                     Ok(messages) => {
-                        this.entries = messages.into_iter().map(Entry::new).collect();
+                        let mut context_session = None;
+                        this.entries = messages
+                            .into_iter()
+                            .map(|mut message| {
+                                if message.user {
+                                    context_session = message.context_session.clone();
+                                } else if message.context_session.is_none() {
+                                    message.context_session = context_session.clone();
+                                }
+                                Entry::new(message)
+                            })
+                            .collect();
                         this.scroll.scroll_to_bottom();
                     }
                     Err(ServiceError::Cancelled) => {}
@@ -807,6 +802,7 @@ impl ChatView {
             parts: vec![Display::Text(text)],
             created_at: Some(Utc::now()),
             refs,
+            context_session: self.context.clone(),
         };
         self.entries.push(Entry::new(user.clone()));
         crate::telemetry::track("message_sent", &[]);
@@ -821,7 +817,8 @@ impl ChatView {
         let Some(user) = self.entries.iter().rev().find(|entry| entry.message.user) else {
             return;
         };
-        let user = user.message.clone();
+        let mut user = user.message.clone();
+        user.context_session = self.context.clone();
         let previous = self
             .entries
             .last()
@@ -894,6 +891,8 @@ impl ChatView {
         );
         let runtime = self.runtime.clone();
         let context = self.context.clone();
+        self.reply_context = context.clone();
+        let metadata_context = context.clone();
         let refs = self.chat_refs();
         let observer = self.observer();
         let tool_context = self.tool_context(&user, cx);
@@ -930,7 +929,12 @@ impl ChatView {
                 // The user row exists once the session starts streaming; its metadata keeps
                 // the mentions for later turns and reloads.
                 let reply = sent.await.map_err(failure)?;
-                if let Ok(metadata) = store::set_metadata(&runtime, user.id.clone(), &user.refs) {
+                if let Ok(metadata) = store::set_metadata(
+                    &runtime,
+                    user.id.clone(),
+                    &user.refs,
+                    metadata_context,
+                ) {
                     let _ = metadata.receive().await;
                 }
                 reply
@@ -998,6 +1002,7 @@ impl ChatView {
             // The chat was never written.
             self.group = None;
         }
+        let reply_context = self.reply_context.take();
         self._poll = None;
         self.session = None;
         self.drain_pending();
@@ -1005,8 +1010,9 @@ impl ChatView {
         match result {
             Ok(reply) => {
                 self.phase = Phase::Ready;
-                self.entries
-                    .push(Entry::new(ChatMessage::from_reply(&reply)));
+                let mut message = ChatMessage::from_reply(&reply);
+                message.context_session = reply_context.clone();
+                self.entries.push(Entry::new(message));
             }
             Err(ServiceError::Cancelled) => {
                 self.phase = Phase::Ready;
@@ -1032,6 +1038,7 @@ impl ChatView {
                         parts,
                         created_at: None,
                         refs: Vec::new(),
+                        context_session: reply_context,
                     });
                     entry.persisted = false;
                     self.entries.push(entry);
@@ -1078,6 +1085,7 @@ impl ChatView {
     /// Leaves an in-flight reply running in the background; it is still saved to its chat.
     fn detach_run(&mut self) {
         self.run += 1;
+        self.reply_context = None;
         self.stale = false;
         self._poll = None;
         self.session = None;
@@ -1214,6 +1222,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.run += 1;
+        self.reply_context = None;
         self.phase = Phase::Busy;
         self.stream_reasoning = reasoning.into();
         self.stream_text = text.into();
@@ -1532,11 +1541,68 @@ mod tests {
             Phase::Failed(text) => text,
             phase => panic!("{phase:?}"),
         };
+        use crate::meeting::model::ModelFailure;
+        // Each typed failure shows its own sentence, the ones people already know.
+        for (failure, sentence) in [
+            (
+                ModelFailure::TooLong,
+                "This conversation is too long for the model. Start a new chat.",
+            ),
+            (ModelFailure::KeyRefused, KEY_ERROR),
+            (
+                ModelFailure::Busy,
+                "The model is busy right now. Try again in a moment.",
+            ),
+            (
+                ModelFailure::Unreachable,
+                "Couldn't reach the model. Check your connection and try again.",
+            ),
+        ] {
+            assert_eq!(shown(&failure.error().to_string()), sentence);
+        }
+        // Errors from elsewhere in the app keep the sentence they always showed (review 12-20):
+        // chat's own context check, a missing own key (with its AI settings button), hosted
+        // offline, and a local model that timed out.
+        for (raw, sentence) in [
+            (
+                "Meeting context exceeds the provider input limit.",
+                "This conversation is too long for the model. Start a new chat.",
+            ),
+            (
+                "Save this provider's API key in secure settings.",
+                KEY_ERROR,
+            ),
+            (
+                "Takeaway couldn't reach its server. Check your connection.",
+                "Couldn't reach the model. Check your connection and try again.",
+            ),
+            (
+                "Foundation Model generation timed out.",
+                "Couldn't reach the model. Check your connection and try again.",
+            ),
+            ("Provider returned HTTP 401.", KEY_ERROR),
+            (
+                "Provider returned HTTP 429.",
+                "The model is busy right now. Try again in a moment.",
+            ),
+        ] {
+            assert_eq!(shown(raw), sentence, "{raw}");
+        }
         assert_eq!(
-            shown("Request failed: the prompt (5120 tokens) exceeds the context length of 4096"),
-            "This conversation is too long for the model. Start a new chat."
+            shown(&ServiceError::Busy.to_string()),
+            "Takeaway is still starting. Try again in a moment."
         );
-        assert_eq!(shown("HTTP 401 Unauthorized"), KEY_ERROR);
+        // Untyped text is never read for words (O29): a "401" or "tokens" inside some other error
+        // isn't a key problem or a long chat.
+        let generic = "Something went wrong with that reply. Try again.";
+        for untyped in [
+            "HTTP 401 Unauthorized",
+            "Couldn't load 401 tokens of history",
+            "Request failed: the prompt (5120 tokens) exceeds the context length of 4096",
+            "The calendar connection was reset",
+        ] {
+            assert_eq!(shown(untyped), generic, "{untyped}");
+        }
         assert_eq!(shown("Sign in to continue."), "Sign in to continue.");
         assert_eq!(
             shown(crate::product::account::PLAN_LIMIT),
@@ -1904,6 +1970,7 @@ mod tests {
                 parts: Vec::new(),
                 created_at: None,
                 refs: Vec::new(),
+                context_session: None,
             };
             chat.tool_context(&user, cx).summary
         });
@@ -1983,6 +2050,7 @@ mod tests {
                         ))],
                         created_at: None,
                         refs: Vec::new(),
+                        context_session: None,
                     })
                 })
                 .collect();
@@ -2086,6 +2154,7 @@ mod tests {
                 parts: vec![Display::Text("Secret reply from earlier chat".into())],
                 created_at: None,
                 refs: Vec::new(),
+                context_session: None,
             })];
             cx.notify();
         });
@@ -2150,6 +2219,7 @@ mod tests {
                     parts: vec![Display::Text(md.into())],
                     created_at: None,
                     refs: Vec::new(),
+                    context_session: None,
                 }),
                 Entry::new(ChatMessage {
                     id: "m-2".into(),
@@ -2160,6 +2230,7 @@ mod tests {
                     )],
                     created_at: None,
                     refs: Vec::new(),
+                    context_session: None,
                 }),
             ];
             cx.notify();
@@ -2318,6 +2389,7 @@ mod tests {
                 )],
                 created_at: None,
                 refs: Vec::new(),
+                context_session: None,
             })];
             entries.extend((1..16).map(|index| {
                 Entry::new(ChatMessage {
@@ -2328,6 +2400,7 @@ mod tests {
                     ))],
                     created_at: None,
                     refs: Vec::new(),
+                    context_session: None,
                 })
             }));
             chat.entries = entries;

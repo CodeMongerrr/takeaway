@@ -1733,9 +1733,6 @@ msgstr "Show tray icon"
 msgid "Sign in"
 msgstr "Sign in"
 
-msgid "Sign in again"
-msgstr "Sign in again"
-
 msgid "Sign in to Takeaway"
 msgstr "Sign in to Takeaway"
 
@@ -1981,9 +1978,6 @@ msgstr "This note"
 
 msgid "This section uses a custom format."
 msgstr "This section uses a custom format."
-
-msgid "This test build always sends them."
-msgstr "This test build always sends them."
 
 msgid "Ticket"
 msgstr "Ticket"
@@ -2504,8 +2498,8 @@ msgstr "Share Takeaway, get a month free"
 msgid "Friends get the free trial for their email"
 msgstr "Friends get the free trial for their email"
 
-msgid "You get a free month when they pay"
-msgstr "You get a free month when they pay"
+msgid "You earn a free month when a friend first pays. Earned months wait on your account until free months switch on."
+msgstr "You earn a free month when a friend first pays. Earned months wait on your account until free months switch on."
 
 msgid "Up to 12 free months a year"
 msgstr "Up to 12 free months a year"
@@ -2767,3 +2761,15 @@ msgstr "Untitled action item"
 
 msgid "When notifications are on"
 msgstr "When notifications are on"
+
+msgid "Speaker"
+msgstr "Speaker"
+
+msgid "Change plan"
+msgstr "Change plan"
+
+msgid "Your team manages seats and billing."
+msgstr "Your team manages seats and billing."
+
+msgid "Resume your plan in the billing portal."
+msgstr "Resume your plan in the billing portal."

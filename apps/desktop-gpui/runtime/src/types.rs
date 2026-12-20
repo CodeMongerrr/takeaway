@@ -37,6 +37,10 @@ pub enum ServiceError {
     Unsupported(Arc<str>),
     #[error("{0}")]
     Failed(Arc<str>),
+    /// The person has no session: the account refused it, or they never signed in. Set only
+    /// there, so a passing fault that happens to say "Sign in…" never signs anyone out.
+    #[error("{0}")]
+    SignedOut(Arc<str>),
     /// Transcription failed in a way the app acts on by `kind`, never by the words in `message`.
     #[error("{message}")]
     Transcription {
@@ -67,6 +71,10 @@ pub enum TranscriptionErrorKind {
     RateLimited,
     /// No model route serves transcription right now.
     NoRoute,
+    /// The server won't take this request as sent: trying the same again won't change its answer.
+    BadRequest,
+    /// Past the free re-run limit: only a paid Retranscribe gets past it.
+    RerunLimit,
     Other,
 }
 
@@ -106,6 +114,8 @@ mod transcription_error_tests {
             (TranscriptionErrorKind::ProviderDown, "provider_down"),
             (TranscriptionErrorKind::RateLimited, "rate_limited"),
             (TranscriptionErrorKind::NoRoute, "no_route"),
+            (TranscriptionErrorKind::BadRequest, "bad_request"),
+            (TranscriptionErrorKind::RerunLimit, "rerun_limit"),
             (TranscriptionErrorKind::Other, "other"),
         ];
         for (kind, name) in names {
@@ -122,10 +132,7 @@ mod transcription_error_tests {
         .unwrap();
         for listed in contract["errors"].as_array().unwrap() {
             let kind = listed["kind"].as_str().unwrap();
-            // bad_request is the server's own fault or a client bug: nothing to act on but show it.
-            if kind != "bad_request" {
-                assert!(names.iter().any(|(_, name)| *name == kind), "{kind}");
-            }
+            assert!(names.iter().any(|(_, name)| *name == kind), "{kind}");
         }
     }
 

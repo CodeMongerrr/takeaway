@@ -1783,14 +1783,13 @@ impl PreferencesView {
                         consent_rows(
                             crate::telemetry::can_share_usage(),
                             crate::telemetry::can_send_reports(),
-                            crate::telemetry::is_test_build(),
                         )
                         .into_iter()
-                        .map(|(key, label, note)| {
+                        .map(|(key, label)| {
                             self.switch_row(
                                 key,
                                 i18n::t_resolved(label, cx),
-                                note.map(|note| i18n::t(note, cx)),
+                                None,
                                 true,
                                 &colors,
                                 cx,
@@ -2589,23 +2588,15 @@ impl PreferencesView {
     }
 }
 
-/// Privacy's consent switches as (setting, label, note). Each shows only when this build can act
+/// Privacy's consent switches as (setting, label). Each shows only when this build can act
 /// on it: usage data needs a PostHog key, error reports a reporting address.
-fn consent_rows(
-    usage: bool,
-    reports: bool,
-    test_build: bool,
-) -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+fn consent_rows(usage: bool, reports: bool) -> Vec<(&'static str, &'static str)> {
     let mut rows = Vec::new();
     if usage {
-        rows.push(("telemetry_consent", "Share usage data", None));
+        rows.push(("telemetry_consent", "Share usage data"));
     }
     if reports {
-        rows.push((
-            "crash_reporting_consent",
-            "Share error reports",
-            test_build.then_some("This test build always sends them."),
-        ));
+        rows.push(("crash_reporting_consent", "Share error reports"));
     }
     rows
 }
@@ -2824,23 +2815,17 @@ mod tests {
             consent_rows(
                 crate::telemetry::can_share_usage(),
                 crate::telemetry::can_send_reports(),
-                true,
             )
             .is_empty()
         );
         assert_eq!(
-            consent_rows(true, false, true),
-            [("telemetry_consent", "Share usage data", None)]
+            consent_rows(true, false),
+            [("telemetry_consent", "Share usage data")]
         );
         assert_eq!(
-            consent_rows(false, true, true),
-            [(
-                "crash_reporting_consent",
-                "Share error reports",
-                Some("This test build always sends them.")
-            )]
+            consent_rows(false, true),
+            [("crash_reporting_consent", "Share error reports")]
         );
-        assert_eq!(consent_rows(false, true, false)[0].2, None);
     }
 
     #[test]

@@ -16,6 +16,23 @@ pub const VERSION: &str = match option_env!("APP_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+/// The channel our publish scripts built this CLI for (staging or stable). None in a build from
+/// source, which is what lets it honour POSTHOG_HOST and SENTRY_DSN.
+pub const CHANNEL: Option<&str> = match option_env!("TAKEAWAY_CHANNEL") {
+    Some(channel) if !channel.is_empty() => Some(channel),
+    _ => None,
+};
+
+/// `--version`: "takeaway 0.1.40 (staging)" for an official build, so packaging can check the
+/// bundled CLI was built with its channel.
+pub fn version_line() -> &'static str {
+    static LINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LINE.get_or_init(|| match CHANNEL {
+        Some(channel) => format!("{VERSION} ({channel})"),
+        None => VERSION.to_owned(),
+    })
+}
+
 pub async fn run(mut args: Args) -> Result<u8> {
     if matches!(&args.command, cli::Command::Doctor) {
         let ready = commands::doctor::run(&args, args.json).await?;

@@ -86,6 +86,9 @@ pub struct TranscriptView {
     playing_ms: Option<i64>,
     /// A timestamp to reveal once segments and audio are loaded.
     pending_reveal: Option<i64>,
+    /// Whether the current reveal has scrolled; transcript updates and late audio load must not
+    /// scroll again for the same click.
+    reveal_scrolled: bool,
     picker: Option<speakers::SpeakerPicker>,
     /// Monotonic token per opened `SpeakerPicker` so an older assignment reply cannot clear
     /// a newer picker or split preview.
@@ -418,6 +421,7 @@ impl TranscriptView {
             hovered: None,
             playing_ms: None,
             pending_reveal: None,
+            reveal_scrolled: false,
             picker: None,
             next_picker_id: 0,
             find: None,
@@ -482,6 +486,7 @@ impl TranscriptView {
     /// Scrolls to a verified source timestamp and plays from it when saved audio is ready.
     pub fn reveal_at(&mut self, start_ms: i64, cx: &mut Context<Self>) {
         self.pending_reveal = Some(start_ms.max(0));
+        self.reveal_scrolled = false;
         self.apply_pending_reveal(cx);
     }
 
@@ -492,18 +497,22 @@ impl TranscriptView {
         let Some(start_ms) = self.pending_reveal else {
             return;
         };
-        let index = self
-            .segments
-            .iter()
-            .position(|segment| segment.end_ms >= start_ms)
-            .unwrap_or(self.segments.len().saturating_sub(1));
-        let item =
-            index + usize::from(self.error.is_some()) + usize::from(self.has_detached_drafts());
-        if self.scroll.scroll_to_item(item) {
-            self.user_scrolled_away = true;
+        if !self.reveal_scrolled {
+            let index = self
+                .segments
+                .iter()
+                .position(|segment| segment.end_ms >= start_ms)
+                .unwrap_or(self.segments.len().saturating_sub(1));
+            let item =
+                index + usize::from(self.error.is_some()) + usize::from(self.has_detached_drafts());
+            if self.scroll.scroll_to_item(item) {
+                self.user_scrolled_away = true;
+            }
+            self.reveal_scrolled = true;
         }
         if self.audio.is_some() && self.live(cx).is_none() {
             self.pending_reveal = None;
+            self.reveal_scrolled = false;
             if !self.edit_mode {
                 self.playing_ms = Some(start_ms);
                 self.seek(start_ms, cx);
@@ -4098,6 +4107,69 @@ mod tests {
         view.read_with(cx, |view, cx| {
             assert_eq!(view.uploads.read(cx).job(&session), None);
         });
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[gpui::test]
+    fn revealing_a_transcript_source_scrolls_once_without_saved_audio(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_directory, runtime, view, cx, _) = editing(cx);
+        view.update(cx, |view, cx| {
+            view.set_edit_mode(false, cx);
+            let base = view.segments[0].clone();
+            view.segments = (0..30)
+                .map(|index| {
+                    let mut segment = base.clone();
+                    segment.id = format!("seg-{index}");
+                    segment.start_ms = index as i64 * 1000;
+                    segment.end_ms = index as i64 * 1000 + 500;
+                    segment.text = format!("Segment {index} words here.");
+                    for (word_index, word) in segment.words.iter_mut().enumerate() {
+                        word.id = Some(format!("w-{index}-{word_index}"));
+                        word.text = format!("word{index}{word_index} ");
+                        word.start_ms = segment.start_ms;
+                        word.end_ms = segment.end_ms;
+                    }
+                    segment
+                })
+                .collect();
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(640.), px(480.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.audio.is_none()));
+
+        // Revealing a cited line scrolls to it even without saved audio.
+        view.update(cx, |view, cx| view.reveal_at(29_000, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let scrolled = view.read_with(cx, |view, _| view.scroll.handle().offset().y);
+        assert!(scrolled < px(0.), "reveal should scroll to the cited line");
+
+        // A later transcript refresh must not scroll back for the same click.
+        view.update(cx, |view, cx| {
+            view.scroll.handle().set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |view, cx| view.apply_pending_reveal(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let after_refresh = view.read_with(cx, |view, _| view.scroll.handle().offset().y);
+        assert_eq!(
+            after_refresh,
+            px(0.),
+            "a later refresh must not scroll again for the same click"
+        );
+
+        // Clicking another source reveals again.
+        view.update(cx, |view, cx| view.reveal_at(29_000, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let revealed_again = view.read_with(cx, |view, _| view.scroll.handle().offset().y);
+        assert!(revealed_again < px(0.), "another click should reveal again");
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 

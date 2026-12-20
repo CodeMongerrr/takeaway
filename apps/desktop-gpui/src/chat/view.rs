@@ -684,8 +684,8 @@ impl ChatView {
     }
 
     /// Verified transcript sources explicitly cited by `[cite:<source_id>]`, or exact quotes
-    /// the answer takes from the current note's saved transcript. Uncited tool results and
-    /// paraphrases never create a source card.
+    /// the answer takes from its own note's saved transcript while that note is still open.
+    /// Uncited tool results and paraphrases never create a source card.
     fn message_sources(
         &self,
         entry: &Entry,
@@ -759,6 +759,7 @@ impl ChatView {
         let has_explicit_citations = !sources.is_empty();
         if !has_explicit_citations
             && self.context.is_some()
+            && entry.message.context_session == self.context
             && self.context_sources_for == self.context
             && !self.context_sources.is_empty()
         {
@@ -806,13 +807,13 @@ impl ChatView {
                     let title = source["meeting_title"]
                         .as_str()
                         .filter(|title| !title.trim().is_empty())
-                        .unwrap_or("Meeting")
-                        .to_owned();
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::i18n::t("Meeting", cx).to_owned());
                     let speaker = source["speaker"]
                         .as_str()
                         .filter(|speaker| !speaker.trim().is_empty())
-                        .unwrap_or("Speaker")
-                        .to_owned();
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::i18n::t("Speaker", cx).to_owned());
                     let text = source["text"]
                         .as_str()
                         .unwrap_or_default()
@@ -2282,5 +2283,110 @@ impl Render for ChatView {
             })
             .children(self.fullscreen_table(window, cx))
             .children(self.toast_card(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use desktop_runtime::{Profile, RuntimeHandle, ServiceError};
+    use gpui::{TestAppContext, WeakEntity};
+
+    use super::*;
+
+    fn wait(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("chat did not settle");
+    }
+
+    #[gpui::test]
+    fn quote_fallback_ignores_answers_from_another_note(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(crate::ui::theme::UiFonts::init);
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let setup = runtime
+            .submit(|services| async move {
+                for sql in [
+                    "INSERT INTO sessions (id, title) VALUES ('a', 'Alpha'), ('b', 'Beta')",
+                    r#"INSERT INTO transcripts (id, session_id, started_at_ms, ended_at_ms, words_json)
+                    VALUES ('ta', 'a', 0, 2000, '[{"id":"a1","text":"We ship the beta on Friday.","start_ms":0,"end_ms":2000,"channel":0}]'),
+                           ('tb', 'b', 0, 2000, '[{"id":"b1","text":"We ship the beta on Friday.","start_ms":0,"end_ms":2000,"channel":0}]')"#,
+                    "INSERT INTO chat_groups (id, title) VALUES ('g', 'Earlier chat')",
+                    r#"INSERT INTO chat_messages (id, chat_group_id, role, content, metadata_json, parts_json)
+                    VALUES ('u1', 'g', 'user', 'What did we decide?', '{"contextSession":"a"}', '[{"type":"text","text":"What did we decide?"}]'),
+                           ('a1', 'g', 'assistant', '', '{}', '[{"type":"text","text":"We decided \"we ship the beta on friday\"."}]')"#,
+                ] {
+                    services
+                        .executor
+                        .execute(sql.into(), vec![])
+                        .await
+                        .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        futures::executor::block_on(setup.receive()).unwrap();
+
+        let chat = cx.new(|cx| ChatView::new(runtime.clone(), WeakEntity::new_invalid(), cx));
+        chat.update(cx, |chat, cx| {
+            chat.set_route(Route::Session(SessionId("b".into())), cx)
+        });
+        wait(cx, |cx| {
+            chat.read_with(cx, |chat, _| !chat.context_sources.is_empty())
+        });
+        assert!(chat.read_with(cx, |chat, _| {
+            chat.context_sources_for == Some(SessionId("b".into()))
+        }));
+
+        chat.update(cx, |chat, cx| chat.select_group("g".into(), cx));
+        wait(cx, |cx| chat.read_with(cx, |chat, _| chat.entries.len() == 2));
+        let has_sources = chat.update(cx, |chat, cx| {
+            let entry = chat
+                .entries
+                .iter()
+                .find(|entry| !entry.message.user)
+                .expect("assistant reply");
+            chat.message_sources(entry, &Theme::light(), cx).is_some()
+        });
+        assert!(
+            !has_sources,
+            "quote fallback must not use another open note's transcript for this answer"
+        );
+
+        chat.update(cx, |chat, cx| {
+            chat.set_route(Route::Session(SessionId("a".into())), cx)
+        });
+        wait(cx, |cx| {
+            chat.read_with(cx, |chat, _| {
+                chat.context_sources_for == Some(SessionId("a".into()))
+                    && !chat.context_sources.is_empty()
+            })
+        });
+        let has_sources = chat.update(cx, |chat, cx| {
+            let entry = chat
+                .entries
+                .iter()
+                .find(|entry| !entry.message.user)
+                .expect("assistant reply");
+            chat.message_sources(entry, &Theme::light(), cx).is_some()
+        });
+        assert!(
+            has_sources,
+            "quote fallback still attaches an answer to the note it was generated in"
+        );
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

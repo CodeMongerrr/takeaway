@@ -15,6 +15,12 @@ fn failure(message: &str) -> ServiceError {
 
 pub trait SecureStore: Send + Sync {
     fn read(&self, key: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>>;
+    /// A read that never puts up a dialog (unlock the keychain, allow access): one the app makes
+    /// on its own, over and over, rather than one the person's own action makes. A store that
+    /// would have to ask fails instead.
+    fn read_quietly(&self, key: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+        self.read(key)
+    }
     fn write(&self, key: String, value: Zeroizing<String>) -> BoxFuture<'static, Result<()>>;
     fn remove(&self, key: String) -> BoxFuture<'static, Result<()>>;
 }
@@ -31,11 +37,29 @@ impl KeyringStore {
     }
 }
 
-impl SecureStore for KeyringStore {
-    fn read(&self, key: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+impl KeyringStore {
+    fn get(
+        &self,
+        key: String,
+        quiet: bool,
+    ) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
         let service = self.service.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
+                // macOS's legacy keychain call can ask to unlock or allow; with interaction off
+                // for just this read, a locked keychain fails instead. Off-thread, so held only
+                // for the read itself.
+                #[cfg(target_os = "macos")]
+                let _quiet = if quiet {
+                    Some(
+                        security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+                            .map_err(|_| storage_error())?,
+                    )
+                } else {
+                    None
+                };
+                #[cfg(not(target_os = "macos"))]
+                let _ = quiet;
                 let entry = keyring::Entry::new(&service, &key).map_err(|_| storage_error())?;
                 match entry.get_password() {
                     Ok(value) => Ok(Some(Zeroizing::new(value))),
@@ -46,6 +70,16 @@ impl SecureStore for KeyringStore {
             .await
             .map_err(|_| storage_error())?
         })
+    }
+}
+
+impl SecureStore for KeyringStore {
+    fn read(&self, key: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+        self.get(key, false)
+    }
+
+    fn read_quietly(&self, key: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+        self.get(key, true)
     }
 
     fn write(&self, key: String, value: Zeroizing<String>) -> BoxFuture<'static, Result<()>> {
