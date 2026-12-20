@@ -152,7 +152,10 @@ impl Tries {
                 Ok(()) => {
                     self.0.remove(&report.session);
                 }
-                Err(error) if !offline(error) => {
+                // Busy (the app or its Keychain not ready yet) sent nothing: not a failed try.
+                Err(error)
+                    if !offline(error) && !matches!(error, desktop_runtime::ServiceError::Busy) =>
+                {
                     let failing = self.0.entry(report.session.clone()).or_default();
                     failing.error = error.to_string().into();
                     // Only the re-run limit: any other refusal never starts a billed run.
@@ -666,6 +669,25 @@ mod tests {
             tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
             Some("This recording can't be transcribed again for free. Retranscribe runs it again.")
         );
+    }
+
+    #[test]
+    fn busy_is_never_a_failed_try() {
+        // O63: the app or its Keychain not ready yet sends nothing, however often it happens.
+        let mut tries = Tries::default();
+        let now = std::time::Instant::now();
+        for _ in 0..MAX_TRIES * 2 {
+            tries.record(&[report("s", Err(ServiceError::Busy))], now);
+        }
+        assert!(tries.gave_up(now).is_empty());
+        // A real failure still counts.
+        for _ in 0..MAX_TRIES {
+            tries.record(
+                &[report("s", Err(ServiceError::Failed("boom".into())))],
+                now,
+            );
+        }
+        assert!(tries.gave_up(now).contains_key(&SessionId("s".into())));
     }
 
     #[test]

@@ -664,13 +664,16 @@ impl Platform {
         let _refreshing = self.refreshing.lock().await;
         // Read after the lock, so a caller that waited sees the token the other one renewed.
         let current = self.tokens.lock().await.clone();
-        let Some(mut current) = current else {
-            // A session the Keychain holds but couldn't give us isn't a sign-out.
-            return Err(if self.account().stored_sign_in {
-                failure("Sign in to continue")
-            } else {
-                ServiceError::SignedOut("Sign in to continue".into())
-            });
+        let mut current = match current {
+            Some(current) => current,
+            // The Keychain holds a session it couldn't hand over (locked at launch, access not
+            // yet allowed): ask it again each time, never caching it as missing. Until a read
+            // works it's busy, waited out, not a sign-out.
+            None if self.account().stored_sign_in => match self.stored().await {
+                Ok(Some(stored)) => self.adopt(stored).await,
+                _ => return Err(ServiceError::Busy),
+            },
+            None => return Err(ServiceError::SignedOut("Sign in to continue".into())),
         };
         let usable = |tokens: &Tokens| {
             tokens.expires_at > now() + REFRESH_EARLY_SECONDS
@@ -2070,6 +2073,49 @@ mod tests {
         fn remove(&self, _: String) -> BoxFuture<'static, Result<()>> {
             Box::pin(async { Ok(()) })
         }
+    }
+
+    /// A Keychain that can't be read at first (locked, access not yet allowed), then can.
+    struct LockedAtFirst(std::sync::atomic::AtomicBool, String);
+
+    impl SecureStore for LockedAtFirst {
+        fn read(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+            let value = (!self.0.load(Ordering::SeqCst)).then(|| Zeroizing::new(self.1.clone()));
+            Box::pin(async move { value.map(Some).ok_or_else(|| failure("locked")) })
+        }
+        fn write(&self, _: String, _: Zeroizing<String>) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn remove(&self, _: String) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// O63: a sign-in the Keychain holds but won't hand over yet is busy, not a sign-out, and
+    /// the next renewal asks the Keychain again: once it can be read, the session goes on.
+    #[tokio::test]
+    async fn a_locked_keychain_at_launch_waits_and_a_later_read_goes_through() {
+        let server = MockServer::start().await;
+        let saved = serde_json::json!({ "access_token": "kept", "refresh_token": "refresh-1", "expires_at": now() + 3600 })
+            .to_string();
+        let store = Arc::new(LockedAtFirst(
+            std::sync::atomic::AtomicBool::new(true),
+            saved,
+        ));
+        let config = Config::new(&server.uri(), &server.uri(), None).unwrap();
+        let platform = Platform::new(config, store.clone()).await;
+        assert!(platform.account().stored_sign_in);
+        assert!(matches!(
+            platform.access_token().await,
+            Err(ServiceError::Busy)
+        ));
+        // Asked again, not cached as missing.
+        assert!(matches!(
+            platform.access_token().await,
+            Err(ServiceError::Busy)
+        ));
+        store.0.store(false, Ordering::SeqCst);
+        assert_eq!(platform.access_token().await.unwrap(), "kept");
     }
 
     /// Offline, or with the platform down, an expired access token keeps the sign-in: the app
