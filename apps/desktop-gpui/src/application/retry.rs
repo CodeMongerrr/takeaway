@@ -24,6 +24,9 @@ pub(crate) struct Waiting {
     /// Notes that failed `MAX_TRIES` times in a row, or for good, with the last error, left
     /// alone until the person retries.
     pub gave_up: HashMap<SessionId, Arc<str>>,
+    /// Of those, the notes the service refused for good as sent (the free re-run limit): only a
+    /// real, paid Retranscribe gets past it, never a plain retry.
+    pub paid_only: HashSet<SessionId>,
     pub sign_in: bool,
     pub offline: bool,
 }
@@ -35,6 +38,7 @@ impl Waiting {
         Self {
             sessions,
             gave_up: HashMap::new(),
+            paid_only: HashSet::new(),
             sign_in: error.is_some_and(needs_sign_in),
             offline: error.is_some_and(offline),
         }
@@ -133,6 +137,8 @@ struct Failing {
     tries: u32,
     error: Arc<str>,
     busy_since: Option<std::time::Instant>,
+    /// Refused as sent (bad_request): a plain retry gets the same answer.
+    paid_only: bool,
 }
 
 /// Each waiting note's failed passes in a row. Offline passes don't count: nothing was sent.
@@ -150,6 +156,8 @@ impl Tries {
                 Err(error) if !offline(error) => {
                     let failing = self.0.entry(report.session.clone()).or_default();
                     failing.error = error.to_string().into();
+                    failing.paid_only =
+                        error.transcription_kind() == Some(TranscriptionErrorKind::BadRequest);
                     match error.transcription_kind() {
                         Some(
                             TranscriptionErrorKind::ProviderDown
@@ -170,6 +178,15 @@ impl Tries {
                 Err(_) => {}
             }
         }
+    }
+
+    /// The notes whose last refusal only a paid Retranscribe gets past.
+    fn paid_only(&self) -> HashSet<SessionId> {
+        self.0
+            .iter()
+            .filter(|(_, failing)| failing.paid_only)
+            .map(|(session, _)| session.clone())
+            .collect()
     }
 
     /// The notes that ran out of tries, or out of patience with a busy service, with their last
@@ -216,6 +233,16 @@ pub fn retry_now(session: &SessionId, cx: &mut App) {
 /// Retranscribe on a note that ran out of tries hands it its tries back instead of finding
 /// nothing to do: it left `Waiting`, so the usual chunk path doesn't see it. True if it did.
 pub(crate) fn retry_if_gave_up(session: &SessionId, cx: &mut App) -> bool {
+    // The free re-run limit: a plain retry is refused for a day, so clear the error and let
+    // Retranscribe run for real (x-takeaway-retranscribe), as the note's message says (O34).
+    if let Some(mut waiting) = cx.try_global::<Waiting>().cloned()
+        && waiting.paid_only.remove(session)
+    {
+        waiting.gave_up.remove(session);
+        cx.set_global(waiting);
+        cx.refresh_windows();
+        return false;
+    }
     let stopped = cx
         .try_global::<Waiting>()
         .is_some_and(|waiting| waiting.gave_up.contains_key(session));
@@ -286,6 +313,11 @@ pub(crate) fn start(
                     gave_up.retain(|session, _| sessions.contains(session));
                     sessions.retain(|session| !gave_up.contains_key(session));
                     let mut waiting = Waiting::after(sessions, error.as_ref());
+                    waiting.paid_only = tries
+                        .paid_only()
+                        .into_iter()
+                        .filter(|session| gave_up.contains_key(session))
+                        .collect();
                     waiting.gave_up = gave_up;
                     let idle = waiting.sessions.is_empty();
                     cx.update(|cx| {
@@ -467,6 +499,33 @@ mod tests {
         assert!(kicks.try_recv().is_ok(), "a pass starts now");
     }
 
+    #[gpui::test]
+    fn retranscribe_after_the_free_rerun_limit_runs_the_real_retranscribe(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stopped = SessionId("s".into());
+        let (sender, mut kicks) = mpsc::unbounded();
+        cx.update(|cx| {
+            cx.set_global(Retry(sender));
+            let mut waiting = Waiting::default();
+            waiting.gave_up.insert(
+                stopped.clone(),
+                "This recording can't be transcribed again for free. Retranscribe runs it again."
+                    .into(),
+            );
+            waiting.paid_only.insert(stopped.clone());
+            cx.set_global(waiting);
+            // false: upload::retranscribe goes on to the paid run, with x-takeaway-retranscribe.
+            assert!(!retry_if_gave_up(&stopped, cx));
+            assert_eq!(gave_up(&stopped, cx), None);
+            assert!(cx.global::<Waiting>().paid_only.is_empty());
+        });
+        assert!(
+            kicks.try_recv().is_err(),
+            "no plain retry, which would be refused again"
+        );
+    }
+
     #[test]
     fn a_note_that_ran_out_of_tries_shows_its_error_until_retried() {
         let session = SessionId("s".into());
@@ -496,6 +555,7 @@ mod tests {
         let mut tries = Tries::default();
         let now = std::time::Instant::now();
         tries.record(&[report("s", Err(ceiling))], now);
+        assert!(tries.paid_only().contains(&SessionId("s".into())));
         assert_eq!(
             tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
             Some("This recording can't be transcribed again for free. Retranscribe runs it again.")
