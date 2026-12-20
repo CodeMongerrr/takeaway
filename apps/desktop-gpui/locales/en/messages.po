@@ -1676,9 +1676,6 @@ msgstr "Send message"
 msgid "Send sanitized crash and error reports to help improve Takeaway."
 msgstr "Send sanitized crash and error reports to help improve Takeaway."
 
-msgid "Sent. Thank you."
-msgstr "Sent. Thank you."
-
 msgid "Session note views"
 msgstr "Session note views"
 
@@ -1943,12 +1940,6 @@ msgstr "Team"
 msgid "Teams"
 msgstr "Teams"
 
-msgid "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
-msgstr "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
-
-msgid "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
-msgstr "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
-
 msgid "Template content with Jinja2, like {{ variable }} or {% if condition %}"
 msgstr "Template content with Jinja2, like {{ variable }} or {% if condition %}"
 
@@ -2116,9 +2107,6 @@ msgstr "What are my action items from this meeting?"
 
 msgid "What are my outstanding action items across my meetings?"
 msgstr "What are my outstanding action items across my meetings?"
-
-msgid "What happened?"
-msgstr "What happened?"
 
 msgid "What key decisions were made in my recent meetings?"
 msgstr "What key decisions were made in my recent meetings?"
@@ -2768,6 +2756,9 @@ msgstr "When notifications are on"
 msgid "Speaker"
 msgstr "Speaker"
 
+msgid "Speaker labels"
+msgstr "Speaker labels"
+
 msgid "Change plan"
 msgstr "Change plan"
 
@@ -2776,3 +2767,69 @@ msgstr "Your team manages seats and billing."
 
 msgid "Resume your plan in the billing portal."
 msgstr "Resume your plan in the billing portal."
+
+msgid "Run this hook?"
+msgstr "Run this hook?"
+
+msgid "A hook you added wants to run {trigger}."
+msgstr "A hook you added wants to run {trigger}."
+
+msgid "Don't allow"
+msgstr "Don't allow"
+
+msgid "Allow once"
+msgstr "Allow once"
+
+msgid "Always allow"
+msgstr "Always allow"
+
+msgid "after this meeting ends"
+msgstr "after this meeting ends"
+
+msgid "before this meeting starts"
+msgstr "before this meeting starts"
+
+msgid "when a note is written"
+msgstr "when a note is written"
+
+msgid "when this happens"
+msgstr "when this happens"
+
+msgid "Getting the speech model"
+msgstr "Getting the speech model"
+
+msgid "{done} of {total} MB"
+msgstr "{done} of {total} MB"
+
+msgid "Couldn't get the speech model. Check your connection."
+msgstr "Couldn't get the speech model. Check your connection."
+
+msgid "Tell us what went wrong. Adding logs is optional."
+msgstr "Tell us what went wrong. Adding logs is optional."
+
+msgid "What happened? (optional)"
+msgstr "What happened? (optional)"
+
+msgid "Include recent logs"
+msgstr "Include recent logs"
+
+msgid "Preview logs"
+msgstr "Preview logs"
+
+msgid "Hide logs"
+msgstr "Hide logs"
+
+msgid "The last 100 warnings and errors from recent logs. Read them before you send. Names or file names can still show up."
+msgstr "The last 100 warnings and errors from recent logs. Read them before you send. Names or file names can still show up."
+
+msgid "A report is linked to your account so we can reply."
+msgstr "A report is linked to your account so we can reply."
+
+msgid "Send report"
+msgstr "Send report"
+
+msgid "Sent"
+msgstr "Sent"
+
+msgid "Thanks. If we need more, we'll write to your account email."
+msgstr "Thanks. If we need more, we'll write to your account email."

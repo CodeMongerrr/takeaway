@@ -30,8 +30,15 @@ pub fn start(root: &Path) {
         root.join("assets"),
         base_url(crate::launch::COMPILED_CHANNEL),
     );
-    takeaway_asset_download::prefetch(&takeaway_embedding::ASSET);
-    takeaway_asset_download::prefetch(&takeaway_pyannote_local::segmentation::ASSET);
+    for asset in launch_assets() {
+        takeaway_asset_download::prefetch(asset);
+    }
+}
+
+/// What every launch fetches. The speaker segmentation model is left out: only a local
+/// transcription run asks for it, so a hosted-only install never downloads it.
+fn launch_assets() -> [&'static takeaway_asset_download::Asset; 1] {
+    [&takeaway_embedding::ASSET]
 }
 
 #[cfg(test)]
@@ -57,6 +64,16 @@ mod tests {
             let extension = asset.bundled.unwrap().rsplit('.').next().unwrap();
             assert_eq!(asset.file, format!("{sha}.{extension}"));
         }
+    }
+
+    #[test]
+    fn a_launch_fetches_no_speaker_segmentation_model() {
+        let launch = launch_assets();
+        assert!(
+            launch
+                .iter()
+                .all(|asset| asset.file != takeaway_pyannote_local::segmentation::ASSET.file)
+        );
     }
 
     #[test]
