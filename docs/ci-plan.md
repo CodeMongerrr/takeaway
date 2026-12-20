@@ -6,6 +6,8 @@
 
 Only PRs targeting `staging` start PR CI. A release PR from `staging` into `main` reuses the full staging push checks on the same head SHA. This saves one full run per release. Keep the four required names unchanged and route changes through staging. A different head or a separate check on the test merge commit may require fresh checks. Pushes to both branches and `merge_group` still run the full suite.
 
+PRs changing only `*.md` or `docs/**` use a 10-minute Ubuntu job. Changes under `.github/` always use normal CI. The docs job checks the PR history and diff with checksum-pinned Gitleaks, runs the full repository guard and rejects binary or executable files, hidden controls and insecure HTTP links. All four required checks depend on its success.
+
 | When | Work | Estimated minutes saved | Cost and risk |
 | --- | --- | --- | --- |
 | Now | Format each affected workspace on Ubuntu. Run Clippy and library tests for small changed portable crates plus two smoke packages. Start the corresponding Mac jobs after a pass. Run Worker and guard checks independently. | Aim for failures in 2–3 min, 10–38 earlier. | Adds up to 3 min on green runs. Keep native crates off Linux. |

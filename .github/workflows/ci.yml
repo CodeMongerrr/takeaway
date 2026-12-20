@@ -24,6 +24,8 @@ env:
 
 jobs:
   api-checks:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -40,6 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      docs-only: ${{ steps.paths.outputs.docs-only }}
       skip-crates: ${{ steps.paths.outputs.skip-crates }}
       skip-app: ${{ steps.paths.outputs.skip-app }}
     steps:
@@ -53,6 +56,26 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          # Check the whole merge diff, including deletions. Even Markdown in
+          # .github stays on the normal path. An empty diff never opts in.
+          paths="$RUNNER_TEMP/pr-paths"
+          git diff --name-only -z --no-renames --ignore-submodules=none "$BASE_SHA" HEAD -- > "$paths"
+          if [[ -s "$paths" ]]; then
+            docs_only=true
+            while IFS= read -r -d '' path; do
+              if [[ $path == .github/* || ( $path != *.md && $path != docs/* ) ]]; then
+                docs_only=false
+                break
+              fi
+            done < "$paths"
+            if [[ $docs_only == true ]]; then
+              echo "docs-only=true" >> "$GITHUB_OUTPUT"
+              echo "skip-crates=true" >> "$GITHUB_OUTPUT"
+              echo "skip-app=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
           # Both Rust workspaces read the API contract and the Takeaway skill.
           unrelated=(
             ':(exclude,glob)*.md'
@@ -166,26 +189,62 @@ jobs:
     steps: *rust-steps
 
   repo-guard:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &full-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # The scan reads every commit, so it needs the whole history.
           fetch-depth: 0
       # The guard uses only Node built-ins. Scan before any package install scripts.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - &guard-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22.23.4"
           package-manager-cache: false
       # CI has no *.local.json files, so account values can't be looked for there.
-      - run: |
+      - &run-guard
+        run: |
           node tools/repo-guard/check-clean.ts --no-local-values
           node --test tools/repo-guard/guard.test.ts
 
+  docs-only:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docs-only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - *full-checkout
+      - run: python3 -I .github/scripts/check-docs.py "$BASE_SHA"
+      - *guard-node
+      - *run-guard
+      - name: Scan PR history and the merged diff with Gitleaks
+        shell: bash
+        run: |
+          version=$(jq -er .version .github/gitleaks.json)
+          sha256=$(jq -er .sha256 .github/gitleaks.json)
+          dir=$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXXXX")
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_x64.tar.gz" \
+            -o "$dir/release.tar.gz"
+          echo "$sha256  $dir/release.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$dir/release.tar.gz" -C "$dir" gitleaks
+          "$dir/gitleaks" git --redact --ignore-gitleaks-allow \
+            --log-opts="--diff-merges=first-parent --no-renames $BASE_SHA..$HEAD_SHA" .
+          git diff --no-renames --unified=0 "$BASE_SHA" HEAD -- |
+            "$dir/gitleaks" stdin --redact --ignore-gitleaks-allow
+
   # test_bundle includes a Darwin-only native binary check.
   mac-native:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -201,6 +260,7 @@ jobs:
   rust-crates:
     needs: &required-lanes
       - changes
+      - docs-only
       - api-checks
       - repo-guard
       - mac-native
@@ -213,13 +273,16 @@ jobs:
     timeout-minutes: 5
     steps: &required-steps
       - env:
+          DOCS: ${{ needs.changes.outputs.docs-only == 'true' && 'success' || 'skipped' }}
+          STANDARD: ${{ needs.changes.outputs.docs-only == 'true' && 'skipped' || 'success' }}
           CRATES: ${{ needs.changes.outputs.skip-crates == 'true' && 'skipped' || 'success' }}
           APP: ${{ needs.changes.outputs.skip-app == 'true' && 'skipped' || 'success' }}
         run: |
           test "${{ needs.changes.result }}" = success
-          test "${{ needs.api-checks.result }}" = success
-          test "${{ needs.repo-guard.result }}" = success
-          test "${{ needs.mac-native.result }}" = success
+          test "${{ needs.docs-only.result }}" = "$DOCS"
+          test "${{ needs.api-checks.result }}" = "$STANDARD"
+          test "${{ needs.repo-guard.result }}" = "$STANDARD"
+          test "${{ needs.mac-native.result }}" = "$STANDARD"
           test "${{ needs.quick-crates.result }}" = "$CRATES"
           test "${{ needs.crates-checks.result }}" = "$CRATES"
           test "${{ needs.quick-app.result }}" = "$APP"
