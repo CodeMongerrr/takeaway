@@ -420,7 +420,7 @@ impl Render for InviteDialog {
                     ))
                     .child(bullet(
                         "product/CheckIcon.svg",
-                        "You get a free month when they pay",
+                        "You earn a free month when a friend first pays. Earned months wait on your account until free months switch on.",
                     ))
                     .child(bullet(
                         "product/CheckIcon.svg",
