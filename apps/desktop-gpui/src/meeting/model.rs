@@ -101,6 +101,8 @@ impl ModelFailure {
             .map(|(_, kind)| *kind)
             .or_else(|| Self::ALL.into_iter().find(|kind| kind.sentence() == error))
     }
+}
+
 /// Markdown someone else wrote (a model's reply, an assistant's proposal) as an editor document,
 /// with no image the editor would fetch from the internet: a remote image is a tracking pixel
 /// that tells its owner when, where and from what IP the note was opened. Images kept on this Mac
