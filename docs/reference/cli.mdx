@@ -13,7 +13,7 @@ takeaway [--base DIR] [--db-path FILE] [--json] <command>
 | --- | --- | --- |
 | `--base DIR` | `TAKEAWAY_BASE` | Use `DIR/app.db`. |
 | `--db-path FILE` | `TAKEAWAY_DB_PATH` | Use an explicit SQLite file. |
-| `--json` | — | Emit a versioned JSON response or machine-readable JSON error. |
+| `--json` | None | Emit a versioned JSON response or machine-readable JSON error. |
 
 `--db-path` takes precedence over `--base`. Without either option, the CLI opens `app.db` in Takeaway's application-data folder.
 
@@ -25,7 +25,7 @@ The installed command is `takeaway`.
 | --- | --- | --- |
 | `meetings list` | `-q, --query TEXT`, `--series-id ID`, `--folder PATH`, `--limit 1..200`, `--offset NUMBER` | Meetings, newest first. Defaults to 20 results. `--folder` includes subfolders. Each meeting includes `folder_path`, or `null` outside a folder. |
 | `meetings folders` | `-q, --query TEXT`, `--limit 1..200`, `--offset NUMBER` | Folder paths with `path`, `name`, and `parent_path`, including empty and parent folders. Defaults to 100 results. |
-| `meetings get ID` | — | Metadata, canonical memo, summaries, participants, and action items. |
+| `meetings get ID` | None | Metadata, canonical memo, summaries, participants, and action items. |
 | `meetings note ID` | `--kind note\|summary\|all` | The selected note documents. Defaults to `note`. |
 | `meetings transcript ID` | `--limit 1..500`, `--offset NUMBER` | A bounded transcript word page. Defaults to 200 words from offset 0. |
 | `meetings history ID` | `--limit 1..200`, `--offset NUMBER` | A page of meetings from the same recurring series. Defaults to 20 from offset 0. |
@@ -43,8 +43,8 @@ These commands insert or inspect staged edits. They do not apply the edit to the
 | --- | --- | --- |
 | `proposals create` | `--meeting ID`, `--kind summary\|memo`, `--target ID`, `--content TEXT` or `--content-file FILE` | Stages a pending replacement. `--target` is required when the meeting has multiple summaries. |
 | `proposals list` | `--meeting ID`, `--status pending\|applied\|declined\|all`, `--limit 1..200`, `--offset NUMBER` | Proposals, newest first. Defaults to pending rows, 20 results. |
-| `proposals show ID` | — | Proposal metadata and a unified diff. |
-| `proposals decline ID` | — | Marks a pending proposal declined. The meeting is unchanged. |
+| `proposals show ID` | None | Proposal metadata and a unified diff. |
+| `proposals decline ID` | None | Marks a pending proposal declined. The meeting is unchanged. |
 
 ## JSON response contract
 
