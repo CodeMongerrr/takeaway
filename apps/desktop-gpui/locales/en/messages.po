@@ -2767,3 +2767,15 @@ msgstr "Untitled action item"
 
 msgid "When notifications are on"
 msgstr "When notifications are on"
+
+msgid "Speaker"
+msgstr "Speaker"
+
+msgid "Change plan"
+msgstr "Change plan"
+
+msgid "Your team manages seats and billing."
+msgstr "Your team manages seats and billing."
+
+msgid "Resume your plan in the billing portal."
+msgstr "Resume your plan in the billing portal."

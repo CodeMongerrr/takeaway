@@ -6706,6 +6706,7 @@ fn summary_context() -> super::ai::SummaryContext {
             transcripts: Vec::new(),
             pre_meeting_memo: "Initial note".into(),
             post_meeting_memo: String::new(),
+            recording_pauses: String::new(),
         },
     }
 }

@@ -104,6 +104,7 @@ common_derives! {
         pub transcripts: Vec<Transcript>,
         pub pre_meeting_memo: String,
         pub post_meeting_memo: String,
+        pub recording_pauses: String,
     }
 }
 
@@ -279,6 +280,7 @@ End with next steps."#
             }],
             pre_meeting_memo: String::new(),
             post_meeting_memo: String::new(),
+            recording_pauses: String::new(),
         }, @"
     # Context
 
@@ -334,6 +336,7 @@ End with next steps."#
             }],
             pre_meeting_memo: "- follow up on PR review\n- align on priorities".to_string(),
             post_meeting_memo: "- check CI\n- ship before EOD".to_string(),
+            recording_pauses: String::new(),
         }, @"
     # Context
 

@@ -15,6 +15,11 @@
 # Takeaway
 
 {{ post_meeting_memo }}
+{% endif %}{% if !recording_pauses.is_empty() %}
+
+# Recording pauses
+
+{{ recording_pauses }}
 {% endif %}
 
 # Transcript
