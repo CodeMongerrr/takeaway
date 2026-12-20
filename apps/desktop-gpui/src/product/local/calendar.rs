@@ -917,7 +917,9 @@ mod tests {
         let started = std::time::Instant::now();
         let asked = tokio::time::timeout(
             REQUEST_TIMEOUT * 10,
-            calendar_http()
+            // The service's own client, the one both syncs use.
+            CalendarService::new()
+                .http
                 .get(format!(
                     "http://{address}/calendar/v3/users/me/calendarList"
                 ))
