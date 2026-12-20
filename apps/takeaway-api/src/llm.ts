@@ -5,6 +5,7 @@ import {
   refusedResponse,
   signIn,
   spent,
+  readBodyText,
   tooMany,
   twice,
   unboundedBody,
@@ -339,8 +340,17 @@ export async function llmRoute(
   const me = user(env, claims.sub);
   const refused = unboundedBody(req, MAX_LLM_BODY_BYTES);
   if (refused) return refused;
-  const body = await req.json<Body>().catch(() => null);
-  if (!body || typeof body !== "object" || !Array.isArray(body.messages))
+  const text = await readBodyText(req, MAX_LLM_BODY_BYTES);
+  if (text instanceof Response) return text;
+  let body: Body | null = null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      body = parsed as Body;
+  } catch {
+    body = null;
+  }
+  if (!body || !Array.isArray(body.messages))
     return new Response("expected a Messages API body", { status: 400 });
   scoped(body, featureOf(req));
   const routed = await generate(req, env, token, body);

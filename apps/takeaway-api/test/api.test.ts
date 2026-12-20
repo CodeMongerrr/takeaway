@@ -445,6 +445,17 @@ describe("tokens", () => {
         .status,
     ).toBe(200);
   });
+
+  it("refuses a signed token missing or with malformed claims", async () => {
+    for (const claims of [
+      { scope: null as unknown as string },
+      { client_id: 7 as unknown as string },
+      { iat: undefined },
+      { iat: "now" as unknown as number },
+      { sid: 9 as unknown as string },
+    ])
+      expect((await call("/me", { claims })).status).toBe(401);
+  });
 });
 
 describe("sign-out", () => {
@@ -475,6 +486,32 @@ describe("sign-out", () => {
     expect(
       (await call("/me", { claims: { sub: "usr_kv", sid: "sid_2" } })).status,
     ).toBe(200);
+  });
+
+  it("revokes a token issued in the same second as a sign-out", async () => {
+    const signedOutAt = Math.floor(Date.now() / 1000);
+    await exports.PlatformHooks.revoke("usr_same_sec", {
+      signedOutAt,
+      sids: [],
+    });
+    expect(
+      (
+        await call("/allowance", {
+          claims: { sub: "usr_same_sec", iat: signedOutAt },
+        })
+      ).status,
+    ).toBe(401);
+    await env.PLATFORM_REVOCATIONS.put(
+      "u:usr_same_sec_kv",
+      JSON.stringify({ signedOutAt, sids: [] }),
+    );
+    expect(
+      (
+        await call("/me", {
+          claims: { sub: "usr_same_sec_kv", iat: signedOutAt },
+        })
+      ).status,
+    ).toBe(401);
   });
 });
 
@@ -935,6 +972,23 @@ describe("routes", () => {
     ).toBe(-32601);
   });
 
+  it("refuse a connector request body over the size limit", async () => {
+    const big = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ping",
+      pad: "x".repeat(32 * 1024),
+    });
+    const res = await exports.McpHandler.fetch(
+      new Request("https://internal/takeaway/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: big,
+      }),
+    );
+    expect(res.status).toBe(413);
+  });
+
   it("pass a well-formed device hash to the trial start and drop anything else", async () => {
     const device = "ab".repeat(32);
     const start = (userId: string, body?: string) =>
@@ -1122,6 +1176,28 @@ describe("audit fixes", () => {
       expect(big.status).toBe(413);
     }
     expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("refuse a malformed Content-Length and a body bigger than its Content-Length", async () => {
+    const auth = {
+      Authorization: `Bearer ${await token({ sub: "usr_len_check" })}`,
+    };
+    const malformed = await exports.default.fetch(
+      new Request(`${ORIGIN}/assistants/disconnect`, {
+        method: "POST",
+        headers: { ...auth, "content-length": "+10" },
+        body: JSON.stringify({ clientId: "client_one" }),
+      }),
+    );
+    expect(malformed.status).toBe(411);
+    const lying = await exports.default.fetch(
+      new Request(`${ORIGIN}/assistants/disconnect`, {
+        method: "POST",
+        headers: { ...auth, "content-length": "10" },
+        body: JSON.stringify({ clientId: "x".repeat(2000) }),
+      }),
+    );
+    expect(lying.status).toBe(413);
   });
 
   it("hold about a minute for a minute of the app's MP3, so two chunks fit in three minutes", async () => {
@@ -1376,6 +1452,9 @@ describe("invite emails", () => {
     expect(inviteEmails({ emails: ["not an email"] })).toBeNull();
     expect(
       inviteEmails({ emails: Array(21).fill("a@example.net") }),
+    ).toBeNull();
+    expect(
+      inviteEmails({ emails: [`${"a".repeat(250)}@b.co`] }),
     ).toBeNull();
   });
 });
@@ -2747,6 +2826,21 @@ describe("background transcription (phase 2)", () => {
     await vi.waitFor(() =>
       expect(soniox.deleted).toEqual(["/v1/files/file_1"]),
     );
+  });
+
+  it("refuse a Soniox callback body over the size limit", async () => {
+    const big = JSON.stringify({ id: "job_1", pad: "x".repeat(32 * 1024) });
+    const res = await exports.default.fetch(
+      new Request(`${ORIGIN}/soniox/webhook`, {
+        method: "POST",
+        headers: {
+          "x-takeaway-webhook": "whsec_test",
+          "content-type": "application/json",
+        },
+        body: big,
+      }),
+    );
+    expect(res.status).toBe(413);
   });
 
   it("survive a sleep: the app sends the same piece again and gets the running job, not a second one", async () => {
@@ -4955,6 +5049,36 @@ describe("Report a problem (O38)", () => {
     );
     expect(full.status).toBe(429);
     expect(await kept("usr_full")).toHaveLength(10);
+  });
+
+  it("keeps reports when Platform refuses to delete the account", async () => {
+    await env.REPORTS!.put(
+      "reports/usr_team_keep/r1",
+      JSON.stringify({ message: "keep me" }),
+    );
+    const ctx = createExecutionContext();
+    const refusing = Object.assign({}, env, {
+      PLATFORM: {
+        checkSession: async () => ({ ok: true }),
+        deleteAccount: async () => ({ status: "owns_team" }),
+      },
+    }) as unknown as Env;
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/account`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${await token({ sub: "usr_team_keep" })}`,
+        },
+      }),
+      refusing,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "owns_team" });
+    expect(
+      (await env.REPORTS!.list({ prefix: "reports/usr_team_keep/" })).objects,
+    ).toHaveLength(1);
   });
 
   it("deletes a report after 30 days, and every report with the account", async () => {

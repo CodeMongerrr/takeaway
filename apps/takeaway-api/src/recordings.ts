@@ -8,6 +8,7 @@ import {
 import {
   admitRecording,
   alert,
+  contentLength,
   endHold,
   limitReached,
   meetingRef,
@@ -78,14 +79,14 @@ export const transcriptionError = (
 
 /** Refuses a recording body before anything is admitted or held for it. */
 export function badUpload(req: Request): Response | null {
-  const size = Number(req.headers.get("content-length") ?? NaN);
+  const size = contentLength(req);
   if (!req.body || size === 0)
     return transcriptionError(
       "bad_request",
       400,
       "send the recording as the request body",
     );
-  if (!Number.isSafeInteger(size) || size < 0)
+  if (size === undefined)
     return transcriptionError(
       "bad_request",
       411,
@@ -121,7 +122,7 @@ export interface Piece {
  * or the answer that refuses it. Nothing is held or sent anywhere before this says yes.
  */
 export async function readPiece(req: Request): Promise<Piece | Response> {
-  const size = Number(req.headers.get("content-length"));
+  const size = contentLength(req)!;
   const reader = req.body!.getReader();
   const head: Uint8Array[] = [];
   let got = 0;
