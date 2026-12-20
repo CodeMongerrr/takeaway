@@ -807,13 +807,13 @@ impl ChatView {
                     let title = source["meeting_title"]
                         .as_str()
                         .filter(|title| !title.trim().is_empty())
-                        .unwrap_or("Meeting")
-                        .to_owned();
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::i18n::t("Meeting", cx).to_owned());
                     let speaker = source["speaker"]
                         .as_str()
                         .filter(|speaker| !speaker.trim().is_empty())
-                        .unwrap_or("Speaker")
-                        .to_owned();
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::i18n::t("Speaker", cx).to_owned());
                     let text = source["text"]
                         .as_str()
                         .unwrap_or_default()

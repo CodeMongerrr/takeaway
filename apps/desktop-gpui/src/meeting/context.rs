@@ -295,6 +295,7 @@ async fn load_context_opt(
             transcripts: vec![transcript],
             pre_meeting_memo: content.pre_memo,
             post_meeting_memo: content.memo,
+            recording_pauses: content.recording_pauses,
         },
     };
     Ok(Some(AiContext {
@@ -470,7 +471,6 @@ async fn snapshot(
             history.push(Message { id: string(&row, "id")?.into(), role: serde_json::from_value(row["role"].clone()).map_err(failure)?, parts });
         }
         let recording_pauses = recording_pauses(string(row, "metadata_json")?);
-        memo = with_recording_pauses(memo, &recording_pauses);
         Ok(Some(Snapshot {
             session: Session { title: Some(title), started_at: Some(string(row, "created_at")?.into()), ended_at: None, event: event_name.map(|name| takeaway_template_app::Event { name }) },
             recording_pauses, memo, pre_memo, participants, template, summary, history, meeting_chat,
@@ -935,13 +935,14 @@ mod tests {
                 .await
                 .unwrap()
                 .expect("paused summary context");
+        assert!(paused_summary.user.post_meeting_memo.is_empty());
         assert!(
             paused_summary
                 .user
-                .post_meeting_memo
+                .recording_pauses
                 .contains("Paused by the user: 2026-12-16T17:00:00Z to 2026-12-16T17:03:00Z")
         );
-        assert!(paused_summary.user.post_meeting_memo.contains("Mac asleep"));
+        assert!(paused_summary.user.recording_pauses.contains("Mac asleep"));
         let paused_chat = load(&runtime, SessionId("s-pauses".into())).await.unwrap();
         let Part::Text { text } = &paused_chat.history[0].parts[0] else {
             panic!("meeting context starts with its system prompt");
@@ -949,6 +950,59 @@ mod tests {
         assert!(text.contains("Recording interruptions (no audio was captured"));
         assert!(text.contains("Paused by the user: 2026-12-16T17:00:00Z"));
 
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recording_pauses_stay_separate_from_the_users_memo() {
+        let root = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: root.path().join("recording-pauses-memo.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let setup = runtime
+            .submit(|services| async move {
+                for sql in [
+                    r#"INSERT INTO sessions (id,title,metadata_json) VALUES
+                    ('s-pauses','Paused Weekly','{"pause_gaps":[{"from":"2026-12-16T17:00:00Z","to":"2026-12-16T17:03:00Z"}],"sleep_gaps":[{"from":"2026-12-16T18:00:00Z","to":"2026-12-16T18:02:00Z"}]}')"#,
+                    r#"INSERT INTO session_documents (id,session_id,kind,title,body_format,body) VALUES
+                    ('s-pauses-note','s-pauses','note','Memo','markdown','- Ask about launch
+- Confirm owner')"#,
+                ] {
+                    services
+                        .executor
+                        .execute(sql.into(), vec![])
+                        .await
+                        .map_err(failure)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        setup.receive().await.unwrap();
+
+        let (_, context) =
+            load_summary(&runtime, SessionId("s-pauses".into()), None, None, false)
+                .await
+                .unwrap()
+                .expect("summary context");
+        let user = context.user;
+        assert_eq!(
+            user.post_meeting_memo,
+            "- Ask about launch\n- Confirm owner"
+        );
+        assert!(!user.post_meeting_memo.contains("Paused by the user"));
+        assert!(!user.post_meeting_memo.contains("Mac asleep"));
+        assert!(
+            user.recording_pauses
+                .contains("Paused by the user: 2026-12-16T17:00:00Z to 2026-12-16T17:03:00Z")
+        );
+        assert!(user.recording_pauses.contains("Mac asleep"));
+        let rendered = takeaway_template_app::render(takeaway_template_app::Template::EnhanceUser(
+            Box::new(user),
+        ))
+        .unwrap();
+        assert!(rendered.contains("# Recording pauses\n\nRecording interruptions (no audio was captured"));
         runtime.shutdown().await.unwrap();
     }
 
