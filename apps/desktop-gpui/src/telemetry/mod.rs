@@ -293,19 +293,26 @@ pub struct ProblemReportForm {
     pub show_logs: bool,
     pub sending: bool,
     pub sent: Option<bool>,
+    /// The report built when the preview or form state was last shown or edited. Send hands out
+    /// this exact value, so logs added after the preview opened never go out unseen.
+    snapshot: Option<ProblemReportBody>,
 }
 
 impl ProblemReportForm {
-    pub fn body(&self, message: &str) -> ProblemReportBody {
-        problem_report_body(message, self.include_logs)
+    pub fn body(&mut self, message: &str) -> ProblemReportBody {
+        let include_logs = self.include_logs;
+        self.snapshot
+            .get_or_insert_with(|| problem_report_body(message, include_logs))
+            .clone()
     }
 
-    pub fn preview_logs(&self, message: &str) -> Option<String> {
-        self.show_logs
-            .then(|| self.body(message).logs.unwrap_or_default())
+    pub fn preview_logs(&mut self, message: &str) -> Option<String> {
+        let body = self.body(message);
+        self.show_logs.then(|| body.logs.unwrap_or_default())
     }
 
     pub fn edited(&mut self) {
+        self.snapshot = None;
         if self.sent == Some(false) {
             self.sent = None;
         }
@@ -342,6 +349,7 @@ impl ProblemReportForm {
         if ok {
             self.include_logs = false;
             self.show_logs = false;
+            self.snapshot = None;
         }
     }
 }
@@ -744,6 +752,50 @@ mod tests {
         form.finish_send(true);
         assert_eq!(form.sent, Some(true));
         assert!(form.begin_send("The app froze on Stop").is_none());
+    }
+
+    #[test]
+    fn sent_report_matches_the_logs_previewed() {
+        let _recent_log = sentry::recent_log_test_guard();
+        let before = "WARN report_snapshot_before_preview_unique_line";
+        let after = "WARN report_snapshot_after_preview_unique_line";
+        sentry::remember_log_line_for_test(before);
+        let mut form = ProblemReportForm::default();
+        form.toggle_include_logs();
+        form.toggle_logs_preview();
+        let preview = form
+            .preview_logs("The app froze on Stop")
+            .expect("the open preview shows logs");
+        assert!(preview.contains(before), "{preview}");
+
+        sentry::remember_log_line_for_test(after);
+        assert_eq!(
+            form.preview_logs("The app froze on Stop").as_deref(),
+            Some(preview.as_str()),
+            "a log line added after the preview opened must not change the preview"
+        );
+        let outgoing = form
+            .begin_send("The app froze on Stop")
+            .expect("Send report builds the payload");
+        assert_eq!(
+            outgoing.logs.as_deref(),
+            Some(preview.as_str()),
+            "Send posts the exact report the preview showed"
+        );
+        assert!(
+            !outgoing.logs.as_deref().unwrap_or_default().contains(after),
+            "a log line added after the preview opened is not sent"
+        );
+
+        form.finish_send(false);
+        form.edited();
+        let refreshed = form
+            .preview_logs("The app froze on Stop")
+            .expect("an explicit edit refreshes the snapshot");
+        assert!(
+            refreshed.contains(after),
+            "editing the form refreshes the snapshot: {refreshed}"
+        );
     }
 
     #[test]

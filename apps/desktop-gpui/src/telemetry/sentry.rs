@@ -496,6 +496,17 @@ pub(super) fn recent_log() -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
+pub(super) fn remember_log_line_for_test(line: &str) {
+    remember_log_line(line);
+}
+
+#[cfg(test)]
+pub(super) fn recent_log_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn remember_log_line(line: &str) {
     let line = line.trim_end();
     if line.is_empty() {
@@ -834,6 +845,7 @@ mod tests {
 
     #[test]
     fn the_recent_log_keeps_the_last_redacted_lines() {
+        let _recent_log = recent_log_test_guard();
         let mut out = Vec::new();
         {
             let mut writer = RedactingWriter::with_home_dir(&mut out, None);
