@@ -2753,8 +2753,8 @@ msgstr "When notifications are on"
 msgid "Speaker"
 msgstr "Speaker"
 
-msgid "Speaker model"
-msgstr "Speaker model"
+msgid "Speaker labels"
+msgstr "Speaker labels"
 
 msgid "Change plan"
 msgstr "Change plan"

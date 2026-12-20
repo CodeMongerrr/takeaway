@@ -577,7 +577,7 @@ impl ApplicationView {
         if let Some(percent) =
             takeaway_asset_download::progress_percent(&takeaway_pyannote_local::segmentation::ASSET)
         {
-            downloads.push((crate::i18n::t("Speaker model", cx).to_string(), percent));
+            downloads.push((crate::i18n::t("Speaker labels", cx).to_string(), percent));
             downloads.sort();
         }
         if downloads != self.notifications.downloads {
