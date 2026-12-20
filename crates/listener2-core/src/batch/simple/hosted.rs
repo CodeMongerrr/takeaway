@@ -37,7 +37,11 @@ pub(super) async fn fresh_token<A: BatchSttAdapter>() -> Option<String> {
         return None;
     }
     let source = FRESH_TOKEN.try_with(Clone::clone).ok()?;
-    source(None).await
+    // Only a token: anything else leaves the segment its current one, whose own 401 decides.
+    match source(None).await {
+        speech_client::Renewal::Token(token) => Some(token),
+        _ => None,
+    }
 }
 
 /// Whether this run is the person's Retranscribe.

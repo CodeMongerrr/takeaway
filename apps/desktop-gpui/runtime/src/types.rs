@@ -67,9 +67,10 @@ pub enum TranscriptionErrorKind {
     RateLimited,
     /// No model route serves transcription right now.
     NoRoute,
-    /// The server won't take this request as sent, such as a fourth free re-run: trying the same
-    /// again won't change its answer.
+    /// The server won't take this request as sent: trying the same again won't change its answer.
     BadRequest,
+    /// Past the free re-run limit: only a paid Retranscribe gets past it.
+    RerunLimit,
     Other,
 }
 
@@ -110,6 +111,7 @@ mod transcription_error_tests {
             (TranscriptionErrorKind::RateLimited, "rate_limited"),
             (TranscriptionErrorKind::NoRoute, "no_route"),
             (TranscriptionErrorKind::BadRequest, "bad_request"),
+            (TranscriptionErrorKind::RerunLimit, "rerun_limit"),
             (TranscriptionErrorKind::Other, "other"),
         ];
         for (kind, name) in names {

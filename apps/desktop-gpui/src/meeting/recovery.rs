@@ -2402,9 +2402,9 @@ impl Recovery {
                         (resolver.clone(), session.clone(), source.clone());
                     super::hosted::refuse(refused);
                     Box::pin(async move {
-                        resolver(session, source).await.ok().and_then(|params| {
+                        super::hosted::renewal(resolver(session, source).await.map(|params| {
                             super::hosted::takeaway_token(&params.provider, params.api_key)
-                        })
+                        }))
                     })
                 })
             };

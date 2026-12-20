@@ -156,8 +156,9 @@ impl Tries {
                 Err(error) if !offline(error) => {
                     let failing = self.0.entry(report.session.clone()).or_default();
                     failing.error = error.to_string().into();
+                    // Only the re-run limit: any other refusal never starts a billed run.
                     failing.paid_only =
-                        error.transcription_kind() == Some(TranscriptionErrorKind::BadRequest);
+                        error.transcription_kind() == Some(TranscriptionErrorKind::RerunLimit);
                     match error.transcription_kind() {
                         Some(
                             TranscriptionErrorKind::ProviderDown
@@ -170,7 +171,8 @@ impl Tries {
                         Some(
                             TranscriptionErrorKind::RejectedFormat
                             | TranscriptionErrorKind::TooLong
-                            | TranscriptionErrorKind::BadRequest,
+                            | TranscriptionErrorKind::BadRequest
+                            | TranscriptionErrorKind::RerunLimit,
                         ) => failing.tries = MAX_TRIES,
                         _ => failing.tries += 1,
                     }
@@ -233,16 +235,6 @@ pub fn retry_now(session: &SessionId, cx: &mut App) {
 /// Retranscribe on a note that ran out of tries hands it its tries back instead of finding
 /// nothing to do: it left `Waiting`, so the usual chunk path doesn't see it. True if it did.
 pub(crate) fn retry_if_gave_up(session: &SessionId, cx: &mut App) -> bool {
-    // The free re-run limit: a plain retry is refused for a day, so clear the error and let
-    // Retranscribe run for real (x-takeaway-retranscribe), as the note's message says (O34).
-    if let Some(mut waiting) = cx.try_global::<Waiting>().cloned()
-        && waiting.paid_only.remove(session)
-    {
-        waiting.gave_up.remove(session);
-        cx.set_global(waiting);
-        cx.refresh_windows();
-        return false;
-    }
     let stopped = cx
         .try_global::<Waiting>()
         .is_some_and(|waiting| waiting.gave_up.contains_key(session));
@@ -250,6 +242,22 @@ pub(crate) fn retry_if_gave_up(session: &SessionId, cx: &mut App) -> bool {
         retry_now(session, cx);
     }
     stopped
+}
+
+/// The person pressed Retranscribe on a note past the free re-run limit: a plain retry is refused
+/// for a day, so its error clears and Retranscribe runs for real, billed, as the note's message
+/// says (O34). True when it was such a note.
+pub(crate) fn take_paid_only(session: &SessionId, cx: &mut App) -> bool {
+    let Some(mut waiting) = cx.try_global::<Waiting>().cloned() else {
+        return false;
+    };
+    if !waiting.paid_only.remove(session) {
+        return false;
+    }
+    waiting.gave_up.remove(session);
+    cx.set_global(waiting);
+    cx.refresh_windows();
+    true
 }
 
 /// Tries again now, gives every note its tries back, and starts the backoff over. Retry and
@@ -514,15 +522,26 @@ mod tests {
                     .into(),
             );
             waiting.paid_only.insert(stopped.clone());
+            let other = SessionId("t".into());
+            waiting
+                .gave_up
+                .insert(other.clone(), "Transcription failed.".into());
             cx.set_global(waiting);
-            // false: upload::retranscribe goes on to the paid run, with x-takeaway-retranscribe.
-            assert!(!retry_if_gave_up(&stopped, cx));
+            // The limit's note: its error clears, and upload::retranscribe runs it for real.
+            assert!(take_paid_only(&stopped, cx));
             assert_eq!(gave_up(&stopped, cx), None);
-            assert!(cx.global::<Waiting>().paid_only.is_empty());
+            assert!(!take_paid_only(&stopped, cx), "once");
+            // Any other note that gave up stays a plain retry, as before.
+            assert!(!take_paid_only(&other, cx));
+            assert!(retry_if_gave_up(&other, cx));
         });
         assert!(
+            kicks.try_recv().is_ok(),
+            "the other note's plain retry starts a pass"
+        );
+        assert!(
             kicks.try_recv().is_err(),
-            "no plain retry, which would be refused again"
+            "and the limit's note started none"
         );
     }
 
@@ -544,18 +563,34 @@ mod tests {
 
     #[test]
     fn the_free_rerun_ceiling_says_why_on_the_first_pass() {
-        // The Worker's 410 for a fourth free re-run (kind bad_request), as the hosted path types it.
-        let ceiling = crate::meeting::hosted::transcription_failure(
-            takeaway_listener2_core::Error::from(takeaway_listener2_core::BatchFailure::Rejected {
-                provider: "takeaway".into(),
-                message: "This recording can't be transcribed again for free. Retranscribe runs it again.".into(),
-                kind: speech_client::TranscriptionErrorKind::BadRequest,
-            }),
+        // The hosted path's error for an answer, typed from its status and body as the wire does.
+        let refusal = |status: u16, body: &str, message: &str| {
+            crate::meeting::hosted::transcription_failure(takeaway_listener2_core::Error::from(
+                takeaway_listener2_core::BatchFailure::Rejected {
+                    provider: "takeaway".into(),
+                    message: message.into(),
+                    kind: speech_client::TranscriptionErrorKind::from_response(status, body),
+                },
+            ))
+        };
+        // The Worker's 410 for a fourth free re-run.
+        let ceiling = refusal(
+            410,
+            r#"{"kind":"bad_request"}"#,
+            "This recording can't be transcribed again for free. Retranscribe runs it again.",
         );
         let mut tries = Tries::default();
         let now = std::time::Instant::now();
         tries.record(&[report("s", Err(ceiling))], now);
         assert!(tries.paid_only().contains(&SessionId("s".into())));
+        // Any other refusal (a missing body or chunk name) gives up too, but never starts a
+        // billed run: Retranscribe on it is a plain retry.
+        for (status, body) in [(400, r#"{"kind":"bad_request"}"#), (411, ""), (400, "")] {
+            let mut other = Tries::default();
+            other.record(&[report("t", Err(refusal(status, body, "refused")))], now);
+            assert!(other.paid_only().is_empty(), "{status} {body}");
+            assert!(other.gave_up(now).contains_key(&SessionId("t".into())));
+        }
         assert_eq!(
             tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
             Some("This recording can't be transcribed again for free. Retranscribe runs it again.")

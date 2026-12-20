@@ -13,16 +13,31 @@ pub(crate) fn fresh_tokens(
         let services = services.clone();
         refuse(refused);
         Box::pin(async move {
-            let request = crate::dictation::transcribe::Request {
-                preferences: super::config::preferences(&services.runtime).await.ok()?,
+            let request = match super::config::preferences(&services.runtime).await {
+                Ok(preferences) => crate::dictation::transcribe::Request { preferences },
+                Err(_) => return speech_client::Renewal::Unavailable,
             };
-            crate::dictation::transcribe::target(&services, &request)
-                .await
-                .ok()
-                // Never a key the person chose for another provider: that one goes only there.
-                .and_then(|target| takeaway_token(&target.provider, target.api_key))
+            renewal(
+                crate::dictation::transcribe::target(&services, &request)
+                    .await
+                    // Never a key the person chose for another provider: that one goes only there.
+                    .map(|target| takeaway_token(&target.provider, target.api_key)),
+            )
         })
     })
+}
+
+/// What a token source answers. Signed out only when the account says so (its sign-in is gone
+/// or the issuer refused the session, both answered "Sign in…"); offline, a server fault, a held
+/// lock or a switch to another provider are no token for now, waited out.
+pub(crate) fn renewal(token: desktop_runtime::Result<Option<String>>) -> speech_client::Renewal {
+    use speech_client::Renewal;
+    match token {
+        Ok(Some(token)) => Renewal::Token(token),
+        Ok(None) => Renewal::Unavailable,
+        Err(error) if error.to_string().starts_with("Sign in") => Renewal::SignedOut,
+        Err(_) => Renewal::Unavailable,
+    }
 }
 
 /// The access token the hosted server just refused. The app's cloud resolver takes it on its next
@@ -61,6 +76,7 @@ pub(crate) fn transcription_failure(error: takeaway_listener2_core::Error) -> Se
         Wire::RateLimited => Kind::RateLimited,
         Wire::NoRoute => Kind::NoRoute,
         Wire::BadRequest => Kind::BadRequest,
+        Wire::RerunLimit => Kind::RerunLimit,
         Wire::Other => Kind::Other,
     };
     ServiceError::Transcription {
@@ -97,6 +113,33 @@ mod tests {
             takeaway_token(&BatchProvider::Deepgram, "dg-secret".into()),
             None
         );
+    }
+
+    #[test]
+    fn only_a_refused_session_is_a_sign_out_to_the_hosted_run() {
+        use desktop_runtime::ServiceError;
+        use speech_client::Renewal;
+        let failed = |words: &str| Err(ServiceError::Failed(words.into()));
+        assert_eq!(renewal(Ok(Some("t".into()))), Renewal::Token("t".into()));
+        // The issuer refused the refresh token, or the sign-in is gone.
+        assert_eq!(
+            renewal(failed("Sign in again to continue.")),
+            Renewal::SignedOut
+        );
+        assert_eq!(renewal(failed("Sign in to continue")), Renewal::SignedOut);
+        // Offline, an issuer fault, a lock held by another process, a switch of provider.
+        for transient in [
+            "Takeaway couldn't reach sign-in. Check your connection.",
+            crate::product::account::UNAVAILABLE,
+            "Sign-in answered 503.",
+        ] {
+            assert_eq!(
+                renewal(failed(transient)),
+                Renewal::Unavailable,
+                "{transient}"
+            );
+        }
+        assert_eq!(renewal(Ok(None)), Renewal::Unavailable);
     }
 
     #[test]
