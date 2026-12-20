@@ -640,8 +640,12 @@ mod allow_list_tests {
                 let keys = listed(name).unwrap_or_else(|| {
                     panic!("{name} in {} is not on the allow-list", path.display())
                 });
-                for pair in call.split("(\"").skip(1) {
-                    let key = pair.split('"').next().unwrap();
+                // A key opens a `("key", value)` pair; `json!("value")` is a value, not a key.
+                for (at, _) in call
+                    .match_indices("(\"")
+                    .filter(|(at, _)| !call[..*at].ends_with('!'))
+                {
+                    let key = call[at + 2..].split('"').next().unwrap();
                     assert!(
                         keys.contains(&key),
                         "{name}.{key} in {} is not on the allow-list",
