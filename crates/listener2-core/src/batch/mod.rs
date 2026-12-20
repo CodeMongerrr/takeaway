@@ -139,6 +139,10 @@ pub struct BatchParams {
     /// provider.
     #[serde(default)]
     pub known_speakers: Vec<KnownSpeaker>,
+    /// The recording has pauses in it: a hosted upload leaves them out, and its words are put
+    /// back on the recording's clock.
+    #[serde(default)]
+    pub trim_pauses: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -424,6 +428,7 @@ mod tests {
             min_speakers: None,
             max_speakers: None,
             known_speakers: vec![],
+            trim_pauses: false,
         }
     }
 

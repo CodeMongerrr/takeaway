@@ -148,6 +148,9 @@ pub(super) fn reencodes(file_path: &str) -> bool {
     !takes_as_is(file_path) || audio_channels(file_path).is_some_and(|channels| channels > 1)
 }
 
+/// The piece length for a hosted recording that must be cut but whose provider names no cap.
+pub(super) const FALLBACK_PIECE: Duration = Duration::from_secs(3600);
+
 /// The hosted API's fixed name for one upload, `chunk_<recording>_<digest>`, with `digest` the
 /// first 32 hex (128 bits) of the upload's SHA-256. A retry of the same piece, even after a restart, gets the
 /// same name, so the server holds and bills it once (Platform v0.24); a different piece, segment

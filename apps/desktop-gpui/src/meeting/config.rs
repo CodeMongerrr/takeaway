@@ -404,7 +404,27 @@ impl ProviderServices {
             min_speakers: None,
             max_speakers: None,
             known_speakers: Vec::new(),
+            trim_pauses: self.has_recording_gaps(session).await,
         })
+    }
+
+    /// Whether the note recorded a pause or a sleep: only then does a hosted upload look for
+    /// silence to leave out.
+    async fn has_recording_gaps(&self, session: SessionId) -> bool {
+        let Ok(reply) = self.runtime.submit(move |services| async move {
+            let rows = services
+                .executor
+                .execute(
+                    "SELECT 1 FROM sessions WHERE id = ? AND deleted_at IS NULL AND json_valid(metadata_json) AND (json_array_length(metadata_json, '$.pause_gaps') > 0 OR json_array_length(metadata_json, '$.sleep_gaps') > 0)".into(),
+                    vec![json!(session)],
+                )
+                .await
+                .map_err(failure)?;
+            Ok(!rows.is_empty())
+        }) else {
+            return false;
+        };
+        reply.receive().await.unwrap_or(false)
     }
 
     pub(crate) async fn session_hints(

@@ -2631,6 +2631,7 @@ mod tests {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 })
             })
         });
@@ -2740,6 +2741,7 @@ mod tests {
                     min_speakers: None,
                     max_speakers: None,
                     known_speakers: Vec::new(),
+                    trim_pauses: false,
                 })
             })
         });
