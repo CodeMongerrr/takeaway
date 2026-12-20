@@ -1168,40 +1168,48 @@ impl WorkspaceView {
                 if generation != this.generation {
                     return;
                 }
-                match result {
-                    Ok(page) => {
-                        if this.page.as_ref().is_some_and(|previous| {
-                            previous.offset == page.offset
-                                && previous.has_more == page.has_more
-                                && previous.items.len() == page.items.len()
-                                && previous.items.iter().zip(page.items.iter()).all(|(a, b)| {
-                                    a.id == b.id
-                                        && a.title == b.title
-                                        && a.created_at == b.created_at
-                                        && a.folder_path == b.folder_path
-                                        && a.tag_line == b.tag_line
-                                        && a.event_start == b.event_start
-                                        && a.event_end == b.event_end
-                                        && a.has_event == b.has_event
-                                        && a.has_content == b.has_content
-                                })
-                        }) {
-                            return;
-                        }
-                        let page = Arc::new(page);
-                        this.page = Some(page.clone());
-                        this.library
-                            .update(cx, |library, cx| library.set_page(page, cx));
-                    }
-                    Err(error) => this.set_status(
-                        format!("Library refresh failed: {error}. Previous notes retained."),
-                        cx,
-                    ),
-                }
-                cx.notify();
+                this.finish_reload(result, cx);
             });
         })
         .detach();
+    }
+
+    fn finish_reload(
+        &mut self,
+        result: desktop_runtime::Result<LibraryPage>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(page) => {
+                if self.page.as_ref().is_some_and(|previous| {
+                    previous.offset == page.offset
+                        && previous.has_more == page.has_more
+                        && previous.items.len() == page.items.len()
+                        && previous.items.iter().zip(page.items.iter()).all(|(a, b)| {
+                            a.id == b.id
+                                && a.title == b.title
+                                && a.created_at == b.created_at
+                                && a.folder_path == b.folder_path
+                                && a.tag_line == b.tag_line
+                                && a.event_start == b.event_start
+                                && a.event_end == b.event_end
+                                && a.has_event == b.has_event
+                                && a.has_content == b.has_content
+                        })
+                }) {
+                    return;
+                }
+                let page = Arc::new(page);
+                self.page = Some(page.clone());
+                self.library
+                    .update(cx, |library, cx| library.set_page(page, cx));
+            }
+            Err(error) => self.set_status(
+                format!("Library refresh failed: {error}. Previous notes retained."),
+                cx,
+            ),
+        }
+        cx.notify();
     }
 
     /// Opens the Invite window.
@@ -1435,5 +1443,46 @@ impl Drop for WorkspaceView {
         self.watch_cancel.cancel();
         self.events_cancel.cancel();
         self.subscriptions.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn first_use_waits_for_successful_library_load(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        let lane = LaneContext {
+            runtime: runtime.clone(),
+        };
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let workspace = cx.new(|cx| WorkspaceView::new(lane, ready, window, cx));
+            // Deliver the replies synchronously before the background startup task runs.
+            workspace.update(cx, |workspace, cx| {
+                workspace.ready = true;
+                assert!(!workspace.show_first_use(cx));
+                workspace.finish_reload(Err(desktop_runtime::ServiceError::Closed), cx);
+                assert!(!workspace.show_first_use(cx));
+                workspace.finish_reload(
+                    Ok(LibraryPage {
+                        items: Arc::from([]),
+                        offset: 0,
+                        has_more: false,
+                    }),
+                    cx,
+                );
+                assert!(workspace.show_first_use(cx));
+                workspace.finish_reload(Err(desktop_runtime::ServiceError::Closed), cx);
+                assert!(workspace.show_first_use(cx));
+            });
+        });
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

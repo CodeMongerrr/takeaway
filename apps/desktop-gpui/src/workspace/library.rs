@@ -26,6 +26,8 @@ const BULK_ROWS: usize = 64;
 
 pub struct LibraryView {
     page: Arc<LibraryPage>,
+    // The initial empty page is a placeholder until the first successful read.
+    has_loaded: bool,
     events: EventWindow,
     view: View,
     timeline: Timeline,
@@ -213,6 +215,7 @@ impl LibraryView {
                 offset: 0,
                 has_more: false,
             }),
+            has_loaded: false,
             events: EventWindow::default(),
             view: View::default(),
             timeline: Timeline::default(),
@@ -278,6 +281,7 @@ impl LibraryView {
             self.timeline = Timeline::default();
         }
         self.page = page;
+        self.has_loaded = true;
         self.rebuild(true, cx);
     }
 
@@ -302,6 +306,10 @@ impl LibraryView {
             self.use_24_hour_time,
             self.timezone,
         )
+    }
+
+    pub(super) fn has_loaded(&self) -> bool {
+        self.has_loaded
     }
 
     /// Nothing to list: no notes and no meetings, with the default sort and grouping.
