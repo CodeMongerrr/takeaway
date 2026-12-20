@@ -467,6 +467,8 @@ export async function runChecked(route: Route, c: Call): Promise<Response> {
 export default alertOnErrors({
   async fetch(req, env, ctx): Promise<Response> {
     const path = new URL(req.url).pathname;
+    if (path === "/health" && (req.method === "GET" || req.method === "HEAD"))
+      return new Response(req.method === "HEAD" ? null : "ok");
     // Soniox's callback carries its own secret, not a person's token.
     if (req.method === "POST" && path === "/soniox/webhook")
       return sonioxCallback(req, env, ctx);
