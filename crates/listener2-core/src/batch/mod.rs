@@ -167,6 +167,10 @@ pub async fn run_batch(
         session_id: params.session_id.clone(),
     });
 
+    // The speaker model downloads while the transcript is made, and only for a local run.
+    if wants_segmentation_model(&params) {
+        takeaway_pyannote_local::segmentation::prefetch();
+    }
     let session_id = params.session_id.clone();
     let result = run_batch_inner(runtime.clone(), params).await;
 
@@ -402,9 +406,25 @@ pub(super) fn format_user_friendly_error(error: &str) -> String {
     error.to_string()
 }
 
+/// Only a run that diarizes on this machine needs the speaker model.
+fn wants_segmentation_model(params: &BatchParams) -> bool {
+    diarize::is_local_batch(params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_local_run_wants_the_speaker_model() {
+        let mut params = test_fixtures::params(BatchProvider::Takeaway, "", "/tmp/a.wav");
+        assert!(!wants_segmentation_model(&params));
+        params.provider = BatchProvider::Deepgram;
+        params.base_url = "https://api.deepgram.com/v1".into();
+        assert!(!wants_segmentation_model(&params));
+        params.provider = BatchProvider::Soniqo;
+        assert!(wants_segmentation_model(&params));
+    }
 
     fn listen_params(model: Option<&str>) -> speech_interface::ListenParams {
         speech_interface::ListenParams {
