@@ -1542,8 +1542,11 @@ fn batch_copy(paused: bool, cx: &App) -> (&'static str, &'static str) {
         )
     } else {
         (
-            "Recording",
-            "Your transcript and notes will be ready after you stop.",
+            crate::i18n::t("Recording", cx),
+            crate::i18n::t(
+                "Your transcript and notes will be ready after you stop.",
+                cx,
+            ),
         )
     }
 }
@@ -3813,6 +3816,25 @@ mod tests {
                 ("Paused", "Recording is paused. Resume when you're ready.")
             );
         });
+    }
+
+    #[test]
+    fn batch_copy_strings_are_in_the_english_catalog() {
+        let catalog = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/en/messages.po"),
+        )
+        .unwrap();
+        for text in [
+            "Recording",
+            "Your transcript and notes will be ready after you stop.",
+        ] {
+            assert!(
+                catalog
+                    .lines()
+                    .any(|line| line == format!("msgid \"{text}\"")),
+                "{text} is missing from the English catalog"
+            );
+        }
     }
 
     #[test]

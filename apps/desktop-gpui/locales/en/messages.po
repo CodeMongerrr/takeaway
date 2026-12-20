@@ -2836,3 +2836,9 @@ msgstr "Sent"
 
 msgid "Thanks. If we need more, we'll write to your account email."
 msgstr "Thanks. If we need more, we'll write to your account email."
+
+msgid "Recording"
+msgstr "Recording"
+
+msgid "Your transcript and notes will be ready after you stop."
+msgstr "Your transcript and notes will be ready after you stop."
