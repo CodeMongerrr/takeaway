@@ -3253,7 +3253,8 @@ impl TranscriptView {
     fn retry_failed_note(&mut self, cx: &mut Context<Self>) {
         let session = self.session.clone();
         let failed_job = matches!(self.uploads.read(cx).job(&session), Some(Job::Failed(_)));
-        if failed_job && crate::application::retry::gave_up(&session, cx).is_none() {
+        let paid_only = crate::application::retry::is_paid_only(&session, cx);
+        if paid_only || (failed_job && crate::application::retry::gave_up(&session, cx).is_none()) {
             let runtime = self.runtime.clone();
             self.uploads.update(cx, |uploads, cx| {
                 uploads.retranscribe(&runtime, session, cx)
@@ -4070,6 +4071,44 @@ mod tests {
             body, "Keep my notes.",
             "Retry leaves the note's text unchanged"
         );
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[gpui::test]
+    fn retry_on_a_paid_limit_failure_starts_the_paid_path_not_a_plain_retry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_directory, runtime, _view, cx) = empty_note(cx);
+        let session = SessionId("s".into());
+        let mut kicks = cx.update(|_, cx| crate::application::retry::kick_channel_for_test(cx));
+        cx.update(|_, cx| {
+            let mut waiting = crate::application::retry::Waiting::default();
+            waiting.gave_up.insert(
+                session.clone(),
+                "This recording can't be transcribed again for free. Retranscribe runs it again."
+                    .into(),
+            );
+            waiting.paid_only.insert(session.clone());
+            cx.set_global(waiting);
+            cx.refresh_windows();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let retry = cx
+            .debug_bounds("transcript-retry")
+            .expect("a paid-limit failure shows Retry");
+        cx.simulate_click(retry.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            kicks.try_recv().is_err(),
+            "Retry asks for the paid run instead of starting a free pass"
+        );
+        cx.update(|_, cx| {
+            assert!(
+                !crate::application::retry::is_paid_only(&session, cx),
+                "Retry takes the note out of the paid-only set so uploads.retranscribe runs"
+            );
+            assert_eq!(crate::application::retry::gave_up(&session, cx), None);
+        });
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 

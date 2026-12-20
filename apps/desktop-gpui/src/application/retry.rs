@@ -267,6 +267,13 @@ pub(crate) fn gave_up(session: &SessionId, cx: &App) -> Option<Arc<str>> {
         .and_then(|waiting| waiting.gave_up_on(session))
 }
 
+/// Whether the note stopped at the paid re-run limit, so Retry must ask for the paid run instead
+/// of starting a free retry.
+pub(crate) fn is_paid_only(session: &SessionId, cx: &App) -> bool {
+    cx.try_global::<Waiting>()
+        .is_some_and(|waiting| waiting.paid_only.contains(session))
+}
+
 /// The person asked to transcribe a note that ran out of tries: clear its error at once and try
 /// every waiting note again. A plain retry: segments that already came back are reused, never
 /// sent or billed again (Retranscribe is for a note that already has its transcript).
