@@ -256,6 +256,26 @@ pub fn show(toast: Toast, cx: &mut App) {
     });
 }
 
+#[cfg(test)]
+pub(crate) fn active(cx: &App) -> Vec<(Tone, SharedString, Option<SharedString>)> {
+    let Some(store) = cx.try_global::<ToastStore>() else {
+        return Vec::new();
+    };
+    let toasts = store.0.read(cx);
+    toasts
+        .items
+        .iter()
+        .filter(|item| item.leaving.is_none())
+        .map(|item| {
+            (
+                item.toast.tone,
+                item.toast.message.clone(),
+                item.toast.description.clone(),
+            )
+        })
+        .collect()
+}
+
 pub fn dismiss(id: &str, cx: &mut App) {
     let Some(store) = cx.try_global::<ToastStore>().map(|store| store.0.clone()) else {
         return;
