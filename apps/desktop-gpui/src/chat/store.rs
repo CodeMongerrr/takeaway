@@ -695,4 +695,34 @@ mod tests {
             runtime.shutdown().await.unwrap();
         });
     }
+
+    #[test]
+    fn user_message_keeps_citation_markers_verbatim() {
+        let raw = "Keep [cite:s1] and [cite: s2 ] and [cite:unterminated";
+        let message = ChatMessage {
+            id: "m1".into(),
+            user: true,
+            parts: vec![Display::Text(raw.into())],
+            created_at: None,
+            refs: Vec::new(),
+        };
+        assert_eq!(message.text(), raw);
+    }
+
+    #[test]
+    fn assistant_message_hides_citation_markers_and_keeps_the_rest() {
+        let message = ChatMessage {
+            id: "m2".into(),
+            user: false,
+            parts: vec![Display::Text(
+                "Answer [cite:s1] with [cite:s2] details [cite:unterminated".into(),
+            )],
+            created_at: None,
+            refs: Vec::new(),
+        };
+        assert_eq!(
+            message.text(),
+            "Answer  with  details [cite:unterminated"
+        );
+    }
 }
