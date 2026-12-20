@@ -21,9 +21,76 @@ static UUID_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
         .expect("valid regex")
 });
-static SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(bearer\s+|api[_ -]?key[=:]\s*|token[=:]\s*)[a-z0-9._~+/=-]{8,}")
+static SECRET_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(bearer\s+)[a-z0-9._~+/=-]{8,}").expect("valid regex"));
+/// `access_token=…`, `refresh_token: …`, `api-key=…`, `client_secret=…`, `password=…`: any word
+/// ending in one of these names, then `=` or `:`, then the value (quoted or not).
+static KEYED_SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b([a-z0-9_-]*(?:token|api[_ -]?key|apikey|secret|password|passwd|key)\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"',;&]+)"#,
+    )
+    .expect("valid regex")
+});
+/// Provider keys such as `sk-…`, `sk-ant-…` and `sk-or-v1-…`.
+static SK_KEY_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{12,}").expect("valid regex"));
+/// A JWT: three base64url parts, the first of which always starts `eyJ`.
+static JWT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*").expect("valid regex")
+});
+/// A web address: the host stays, the user info, port, path and query go.
+static URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b((?:https?|wss?|ftp)://)(?:[^\s/@"']*@)?([^\s/"'?#:)]+)(?::\d+)?[^\s"')]*"#)
         .expect("valid regex")
+});
+/// An absolute Unix path with at least one folder: the folders go, even ones with spaces in
+/// their names, and the file name stays.
+static UNIX_PATH_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(^|[\s"'(=:,\[])/(?:[^/"'\n]+/)+([^\s"')/]+)"#).expect("valid regex")
+});
+static WINDOWS_PATH_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b[A-Za-z]:[\\/](?:[^\s"'\\/]+[\\/])*([^\s"'\\/]+)"#).expect("valid regex")
+});
+/// "Sarah's AirPods": a possessive name on a thing people name after themselves.
+static OWNED_DEVICE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b[\p{Lu}][\p{L}]+['\u{2019}]s\s+(?:AirPods(?:\s(?:Pro|Max))?|iPhone|iPad|MacBook(?:\s(?:Pro|Air))?|Mac(?:\s(?:mini|Studio|Pro))?|iMac|Apple\sWatch|Headphones|Headset|Speakers?|Mic(?:rophone)?|Beats\s?\w*|Galaxy\s?\w*|Pixel\s?\w*)",
+    )
+    .expect("valid regex")
+});
+/// `device="…"`, `microphone: …`, `hostname=…`: what a field named for a device or a computer holds.
+static DEVICE_FIELD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b([a-z_]*(?:device|microphone|mic|speaker|headset|hostname|computer|machine)[a-z_]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)"#,
+    )
+    .expect("valid regex")
+});
+/// What a field named for a title, a person or calendar text holds when it is quoted.
+static TEXT_FIELD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b([a-z_]*(?:title|summary|description|subject|attendees?|organizer|location|agenda|notes?|body)\s*[=:]\s*)("[^"]*"|'[^']*')"#,
+    )
+    .expect("valid regex")
+});
+static QUOTED_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""[^"\n]{2,}""#).expect("valid regex"));
+/// This computer's name and the signed-in person's account name, when the system tells us.
+static LOCAL_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let mut names = Vec::new();
+    if let Ok(output) = std::process::Command::new("hostname").output()
+        && output.status.success()
+    {
+        let full = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let short = full.split('.').next().unwrap_or_default().to_owned();
+        names.extend([full, short]);
+    }
+    if let Some(user) = std::env::var_os("USER").or_else(|| std::env::var_os("USERNAME")) {
+        names.push(user.to_string_lossy().into_owned());
+    }
+    names.retain(|name| name.chars().count() >= 3);
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    names.dedup();
+    names
 });
 
 /// Where a crash waits while error reports are off, until the next launch asks about it.
@@ -159,6 +226,20 @@ fn redact_sensitive_text(value: &str, home_dir: Option<&str>) -> String {
     if let Some(home) = home_dir {
         redacted = redacted.replace(home, "[HOME]");
     }
+    // Web addresses first: their query strings carry tokens, and their paths look like folders.
+    redacted = URL_REGEX.replace_all(&redacted, "$1$2").into_owned();
+    redacted = JWT_REGEX
+        .replace_all(&redacted, "[SECRET_REDACTED]")
+        .into_owned();
+    redacted = SK_KEY_REGEX
+        .replace_all(&redacted, "[SECRET_REDACTED]")
+        .into_owned();
+    redacted = KEYED_SECRET_REGEX
+        .replace_all(&redacted, "$1[SECRET_REDACTED]")
+        .into_owned();
+    redacted = SECRET_REGEX
+        .replace_all(&redacted, "$1[SECRET_REDACTED]")
+        .into_owned();
     redacted = EMAIL_REGEX
         .replace_all(&redacted, "[EMAIL_REDACTED]")
         .into_owned();
@@ -171,9 +252,58 @@ fn redact_sensitive_text(value: &str, home_dir: Option<&str>) -> String {
     redacted = UUID_REGEX
         .replace_all(&redacted, "[ID_REDACTED]")
         .into_owned();
-    SECRET_REGEX
-        .replace_all(&redacted, "$1[SECRET_REDACTED]")
-        .into_owned()
+    redacted = UNIX_PATH_REGEX
+        .replace_all(&redacted, "$1[PATH]/$2")
+        .into_owned();
+    redacted = WINDOWS_PATH_REGEX
+        .replace_all(&redacted, "[PATH]/$1")
+        .into_owned();
+    redacted = OWNED_DEVICE_REGEX
+        .replace_all(&redacted, "[DEVICE_REDACTED]")
+        .into_owned();
+    redacted = DEVICE_FIELD_REGEX
+        .replace_all(&redacted, "$1[DEVICE_REDACTED]")
+        .into_owned();
+    for name in LOCAL_NAMES.iter() {
+        redacted = replace_whole_word(&redacted, name, "[DEVICE_REDACTED]");
+    }
+    redacted = TEXT_FIELD_REGEX
+        .replace_all(&redacted, "$1\"[TEXT_REDACTED]\"")
+        .into_owned();
+    // A warning about a meeting or a calendar can quote its title or text, in any form.
+    let lowered = redacted.to_lowercase();
+    if ["calendar", "meeting", "event", "invite"]
+        .iter()
+        .any(|word| lowered.contains(word))
+    {
+        redacted = QUOTED_REGEX
+            .replace_all(&redacted, "\"[TEXT_REDACTED]\"")
+            .into_owned();
+    }
+    redacted
+}
+
+/// Replaces `needle` where it stands alone as a word, whatever its case.
+fn replace_whole_word(text: &str, needle: &str, with: &str) -> String {
+    let lowered = text.to_lowercase();
+    let needle = needle.to_lowercase();
+    // Lowercasing can change a text's length (rare): leave such a line as it is.
+    if needle.is_empty() || lowered.len() != text.len() {
+        return text.to_owned();
+    }
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = 0;
+    while let Some(found) = lowered[rest..].find(&needle) {
+        let start = rest + found;
+        let end = start + needle.len();
+        let alone = !word(text[..start].chars().next_back()) && !word(text[end..].chars().next());
+        out.push_str(&text[rest..start]);
+        out.push_str(if alone { with } else { &text[start..end] });
+        rest = end;
+    }
+    out.push_str(&text[rest..]);
+    out
 }
 
 fn sanitize_stacktrace(stacktrace: &mut Stacktrace) {
@@ -841,6 +971,171 @@ mod tests {
         );
         assert!(before_send(kept).is_none(), "and only once");
         let _ = std::fs::remove_file(path);
+    }
+
+    /// A value that reads as a secret to the cleaner but is not written out in this file whole, so
+    /// the repository's own secret scan has nothing to find.
+    fn fake(parts: &[&str]) -> String {
+        parts.concat()
+    }
+
+    fn cleaned(line: &str) -> String {
+        redact_sensitive_text(line, Some("/Users/alice"))
+    }
+
+    #[test]
+    fn token_key_and_secret_values_are_hidden_in_every_form() {
+        let value = fake(&["abc123", "DEF456", "ghi"]);
+        for name in [
+            "access_token=",
+            "refresh_token: ",
+            "token=",
+            "api-key=",
+            "apikey: ",
+            "client_secret=",
+            "password=",
+            "key=",
+        ] {
+            let line = format!("WARN call failed {name}{value}");
+            let out = cleaned(&line);
+            assert!(!out.contains(&value), "{line} -> {out}");
+            assert!(out.contains("[SECRET_REDACTED]"), "{line} -> {out}");
+        }
+        let quoted = cleaned(&format!("WARN call failed password=\"{value}\""));
+        assert!(!quoted.contains(&value), "{quoted}");
+        // The name stays, so the line still says what failed.
+        assert!(cleaned(&format!("WARN x access_token={value}")).contains("access_token="));
+    }
+
+    #[test]
+    fn provider_keys_are_hidden() {
+        for key in [
+            fake(&["sk-", "proj-AbCdEf0123456789xyz"]),
+            fake(&["sk-", "ant-api03-AbCdEf0123456789"]),
+            fake(&["sk-", "or-v1-0123456789abcdef"]),
+        ] {
+            let out = cleaned(&format!("ERROR request rejected for {key} at upstream"));
+            assert!(!out.contains(&key), "{out}");
+            assert!(out.contains("[SECRET_REDACTED]"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_jwt_is_hidden() {
+        // check-clean:allow-start made-up token pieces for the redaction test
+        let jwt = fake(&[
+            "eyJhbGciOiJIUzI1NiJ9",
+            ".",
+            "eyJzdWIiOiJ1c2VyLTEifQ",
+            ".",
+            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+        ]);
+        // check-clean:allow-end
+        let out = cleaned(&format!("WARN verify failed for {jwt}"));
+        assert!(!out.contains("eyJ"), "{out}");
+        assert!(out.contains("[SECRET_REDACTED]"), "{out}");
+    }
+
+    #[test]
+    fn a_bearer_value_is_hidden() {
+        let value = fake(&["abcdef", "0123456789ZZ"]);
+        let out = cleaned(&format!("WARN sent Authorization: Bearer {value} upstream"));
+        assert!(!out.contains(&value), "{out}");
+        assert!(out.contains("Bearer [SECRET_REDACTED]"), "{out}");
+    }
+
+    #[test]
+    fn paths_outside_home_keep_only_the_file_name() {
+        let out = cleaned("WARN open failed /Volumes/Work Drive/Clients/acme/call.mp3 busy");
+        assert!(!out.contains("Clients") && !out.contains("acme"), "{out}");
+        let out = cleaned("WARN open failed \"/var/folders/xy/T/takeaway/audio.wav\"");
+        assert!(
+            out.contains("[PATH]/audio.wav") && !out.contains("folders"),
+            "{out}"
+        );
+        // check-clean:allow-start made-up Windows path for the redaction test
+        let out = cleaned(r"WARN open failed C:\Users\Sarah\Desktop\plan.docx");
+        // check-clean:allow-end
+        assert!(
+            out.contains("[PATH]/plan.docx") && !out.contains("Sarah"),
+            "{out}"
+        );
+        // Under home, the existing rule still applies.
+        assert!(cleaned("WARN x /Users/alice/notes/a.md").contains("[HOME]/notes/a.md"));
+    }
+
+    #[test]
+    fn web_addresses_keep_only_the_host() {
+        let out = cleaned(
+            "WARN GET https://user:pw@api.example.com:8443/v1/meetings/42?token=zzz&q=acme failed",
+        );
+        assert!(out.contains("https://api.example.com"), "{out}");
+        for gone in ["meetings", "acme", "zzz", "user:pw", "8443"] {
+            assert!(!out.contains(gone), "{gone} in {out}");
+        }
+        assert_eq!(
+            cleaned("WARN ws wss://rt.example.com/stream?a=1 closed"),
+            "WARN ws wss://rt.example.com closed"
+        );
+    }
+
+    #[test]
+    fn device_and_computer_names_are_hidden() {
+        assert!(!cleaned("WARN audio input changed to Sarah's AirPods Pro").contains("Sarah"));
+        assert!(
+            !cleaned("WARN audio::capture device=\"Studio Display Microphone\" lost")
+                .contains("Studio")
+        );
+        assert!(!cleaned("INFO host hostname=Sarahs-MacBook.local up").contains("Sarahs"));
+        assert!(!cleaned("WARN machine: Sarahs-iMac failed").contains("Sarahs"));
+        // This computer's own name, wherever it appears, as a whole word only.
+        assert_eq!(
+            replace_whole_word("WARN on Sarahs-Mac and macOS", "sarahs-mac", "[D]"),
+            "WARN on [D] and macOS"
+        );
+        assert_eq!(replace_whole_word("machine", "mac", "[D]"), "machine");
+    }
+
+    #[test]
+    fn meeting_and_calendar_text_is_masked() {
+        let out =
+            cleaned("WARN calendar sync skipped event \"Layoffs planning with HR\" for alice");
+        assert!(!out.contains("Layoffs"), "{out}");
+        let out = cleaned("WARN note save failed title: \"Acme exit call\" summary='Board only'");
+        assert!(!out.contains("Acme") && !out.contains("Board"), "{out}");
+        // Lines about something else keep their quoted words.
+        assert!(cleaned("WARN audio \"device changed\"").contains("device changed"));
+    }
+
+    #[test]
+    fn a_cleaned_report_previews_what_it_sends() {
+        let _recent_log = recent_log_test_guard();
+        let mut out = Vec::new();
+        {
+            let mut writer = RedactingWriter::with_home_dir(&mut out, Some("/Users/alice".into()));
+            writeln!(
+                writer,
+                "WARN sync failed access_token={} at https://api.example.com/v1/x?y=1",
+                fake(&["abc123", "DEF456", "ghi"])
+            )
+            .unwrap();
+            writeln!(writer, "ERROR open /Volumes/Work/Clients/acme/a.wav failed").unwrap();
+        }
+        let mut form = crate::telemetry::ProblemReportForm::default();
+        form.toggle_include_logs();
+        form.toggle_logs_preview();
+        let preview = form.preview_logs("It broke").expect("preview shows logs");
+        let sent = form.begin_send("It broke").expect("send builds the body");
+        assert_eq!(sent.logs.as_deref(), Some(preview.as_str()));
+        for hidden in [
+            &fake(&["abc123", "DEF456", "ghi"])[..],
+            "/v1/x",
+            "Clients",
+            "acme",
+        ] {
+            assert!(!preview.contains(hidden), "{hidden} in {preview}");
+        }
+        assert!(preview.contains("api.example.com"), "{preview}");
     }
 
     #[test]
