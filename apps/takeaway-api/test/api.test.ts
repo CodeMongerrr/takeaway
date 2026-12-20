@@ -1729,21 +1729,38 @@ describe("generate", () => {
     return { res, text };
   }
 
-  it("send a pre-meeting brief as meeting_brief, metered as itself, and never again as a summary", async () => {
+  it("send a pre-meeting brief as meeting_brief, and as a summary where Platform has no route yet", async () => {
     const brief = { "x-takeaway-feature": "meeting_brief" };
     expect((await ask("usr_gen_brief", brief)).res.status).toBe(200);
     expect(await platform.generated("usr_gen_brief")).toMatchObject([
       { feature: "meeting_brief", maxTokens: 512 },
     ]);
-    // Platform routes any feature name; no_route means no priced route at all, which a summary
-    // would hit too. So a brief is asked once, and is never billed as a summary.
+    // Production before launch: no route for the brief, so it goes as a summary, same budget.
     await platform.setGenerate("usr_gen_brief_old", {
       noRouteFor: "meeting_brief",
     });
-    await ask("usr_gen_brief_old", brief);
-    const asked = await platform.generated("usr_gen_brief_old");
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatchObject({ feature: "meeting_brief" });
+    expect((await ask("usr_gen_brief_old", brief)).res.status).toBe(200);
+    expect(await platform.generated("usr_gen_brief_old")).toMatchObject([
+      { feature: "meeting_brief" },
+      { feature: "meeting_summary", maxTokens: 512 },
+    ]);
+    // Nothing else is asked twice: a summary with no route, and a brief refused for its plan.
+    await platform.setGenerate("usr_gen_summary_none", {
+      noRouteFor: "meeting_summary",
+    });
+    await ask("usr_gen_summary_none", {
+      "x-takeaway-feature": "meeting_summary",
+    });
+    expect(await platform.generated("usr_gen_summary_none")).toHaveLength(1);
+    await platform.setGenerate("usr_gen_brief_limit", {
+      ok: false,
+      reason: "limit",
+      ranOut: "ai_tokens",
+      allowance: { plan: "light" },
+      resetsAt: "2027-01-01T00:00:00Z",
+    });
+    expect((await ask("usr_gen_brief_limit", brief)).res.status).toBe(402);
+    expect(await platform.generated("usr_gen_brief_limit")).toHaveLength(1);
   });
 
   it("wait out Platform's busy on an AI call, and answer busy only once it lasts", async () => {
