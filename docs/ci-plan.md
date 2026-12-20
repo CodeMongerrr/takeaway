@@ -4,12 +4,16 @@
 
 ## Feedback and merge policy
 
+Only PRs targeting `staging` start PR CI. A release PR from `staging` into `main` reuses the full staging push checks on the same head SHA. This saves one full run per release. Keep the four required names unchanged and route changes through staging. A different head or a separate check on the test merge commit may require fresh checks. Pushes to both branches and `merge_group` still run the full suite.
+
 | When | Work | Estimated minutes saved | Cost and risk |
 | --- | --- | --- | --- |
 | Now | Format each affected workspace on Ubuntu. Run Clippy and library tests for small changed portable crates plus two smoke packages. Start the corresponding Mac jobs after a pass. Run Worker and guard checks independently. | Aim for failures in 2–3 min, 10–38 earlier. | Adds up to 3 min on green runs. Keep native crates off Linux. |
 | Now | Run full locked Clippy and tests in parallel on separate standard Macs with the CI profile. Cancel superseded PR runs. | App 8–15, crates 5–10 before the fast lane. | Cold dependency builds repeat. Six Macs can contend with deploys. Watch audio test timeouts. |
 | Now | On other PRs, skip unrelated Rust workspaces. Count deletions and both sides of renames. Keep API contracts, skills, CLI docs, channel config and design tokens with their consumers. | Avoid 34–41 per skipped workspace at baseline. | Unknown inputs run both. Keep the full-history guard on every run. |
 | Now | Support `merge_group` with full checks. Preserve `takeaway-api`, `rust-crates`, `mac-app` and `mac-checks`. | 0 directly | One full run per merge group if enabled. |
+| Later | Require those four checks on staging and main with up-to-date branches or a [merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue). | 0–40 per avoided rebase run | Owner setting. Deployment also requires successful push CI for the exact revision. |
+| Later | Use locked Cargo metadata from both revisions and both workspaces to expand reverse dependencies. Keep full coverage for manifest, graph, build input or feature uncertainty. | 0–10 on narrow PRs | Compare with full runs first. Most shared crates feed the app. |
 | Later | Keep fixed seeds, native suites and push checks. Only move redundant slow copies to nightly after mandatory full merge checks cover the exact commit and direct pushes are blocked. | 0 now, potentially 20–35 per push | Delayed detection. Fresh billing seeds already run nightly. |
 | Later | Run the static site's frozen install, build and link checks on Ubuntu for site and shared content changes once its source and build command are identified. | 0 here | No site workspace in this checkout. Missing shared inputs could hide breakage. |
 

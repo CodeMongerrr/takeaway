@@ -2,8 +2,12 @@
 name: CI
 
 on:
+  # Release PRs into main reuse the full staging push checks on their head SHA.
   pull_request:
-    branches: [staging, main]
+    branches: [staging]
+  # Test the synthetic merge commit in full if a branch adopts a merge queue.
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [staging, main]
 
@@ -30,9 +34,66 @@ jobs:
       - run: pnpm -F @takeaway/api typecheck
       - run: pnpm -F @takeaway/api test
 
+  # Compare the full PR merge tree to its base, including both sides of renames.
+  # Only skip known unrelated paths. Pushes, merge groups and unknown paths run both.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip-crates: ${{ steps.paths.outputs.skip-crates }}
+      skip-app: ${{ steps.paths.outputs.skip-app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: paths
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Both Rust workspaces read the API contract and the Takeaway skill.
+          unrelated=(
+            ':(exclude,glob)*.md'
+            ':(exclude)docs/guides'
+            ':(exclude)docs/api.md'
+            ':(exclude)docs/ci-plan.md'
+            ':(exclude)apps/takeaway-api/README.md'
+            ':(exclude)apps/takeaway-api/src'
+            ':(exclude)apps/takeaway-api/test'
+            ':(exclude)apps/takeaway-api/tsconfig.json'
+            ':(exclude)apps/takeaway-api/vitest.config.ts'
+            ':(exclude,glob)apps/takeaway-api/wrangler*.jsonc'
+            ':(exclude)tools/repo-guard'
+            ':(exclude)tools/meeting-capture'
+          )
+          # desktop-identity tests read the app's channel configs.
+          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- . "${unrelated[@]}" \
+              ':(exclude)apps/desktop-gpui' ':(exclude)packages/design-system' &&
+            git diff --quiet --no-renames "$BASE_SHA" HEAD -- apps/desktop-gpui/packaging/config
+          then
+            echo "skip-crates=true" >> "$GITHUB_OUTPUT"
+          fi
+          # Only these CLI and test helpers have no app consumers outside Cargo.
+          # Stop excluding their sources if the app acquires a transitive dependency.
+          root_only=(':(exclude)apps/cli' ':(exclude)docs/reference')
+          for crate in audacity audio-snapshot cli-docs openrouter template-eval; do
+            if grep -Fxq "name = \"$crate\"" apps/desktop-gpui/Cargo.lock; then
+              continue
+            elif [[ $? == 1 ]]; then
+              root_only+=(":(exclude)crates/$crate/src")
+            fi
+          done
+          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- . "${unrelated[@]}" "${root_only[@]}"; then
+            echo "skip-app=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # Fast feedback on Linux before paying for a full native build. Each workspace
   # uses its own rust-toolchain.toml. Keep the quick subset independent of GPUI.
   quick-crates:
+    needs: changes
+    if: needs.changes.outputs.skip-crates != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -59,6 +120,8 @@ jobs:
           cargo test --config .github/ci-rust.toml --locked --lib "${packages[@]}"
 
   quick-app:
+    needs: changes
+    if: needs.changes.outputs.skip-app != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -137,6 +200,7 @@ jobs:
   # explicitly verify every result, including which jobs were allowed to skip.
   rust-crates:
     needs: &required-lanes
+      - changes
       - api-checks
       - repo-guard
       - mac-native
@@ -148,14 +212,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps: &required-steps
-      - run: |
+      - env:
+          CRATES: ${{ needs.changes.outputs.skip-crates == 'true' && 'skipped' || 'success' }}
+          APP: ${{ needs.changes.outputs.skip-app == 'true' && 'skipped' || 'success' }}
+        run: |
+          test "${{ needs.changes.result }}" = success
           test "${{ needs.api-checks.result }}" = success
           test "${{ needs.repo-guard.result }}" = success
           test "${{ needs.mac-native.result }}" = success
-          test "${{ needs.quick-crates.result }}" = success
-          test "${{ needs.crates-checks.result }}" = success
-          test "${{ needs.quick-app.result }}" = success
-          test "${{ needs.app-checks.result }}" = success
+          test "${{ needs.quick-crates.result }}" = "$CRATES"
+          test "${{ needs.crates-checks.result }}" = "$CRATES"
+          test "${{ needs.quick-app.result }}" = "$APP"
+          test "${{ needs.app-checks.result }}" = "$APP"
 
   mac-app:
     needs: *required-lanes
