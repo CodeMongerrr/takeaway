@@ -22,7 +22,7 @@ Takeaway needs a transcription provider before it can write a transcript. When n
 2. Under **Configure providers**, set up a provider. Some providers ask for an **API key**.
 3. Come back to the note and press **Re-transcribe**.
 
-If you see **You've used everything your plan includes. Choose a plan to keep going.**, your hosted hours for the month are used up. Press **Choose a plan** to move up a plan, or wait for next month's hours. During the free trial you may see **Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow.** Press **Use on-device** to keep going on this Mac, or try again tomorrow. See [When your trial or hours run out](account.md#when-your-trial-or-hours-run-out).
+If you see **You've used everything your plan includes. Choose a plan to keep going.**, your hosted hours for the month are used up. Press **Choose a plan** to move up a plan, or wait for next month's hours. If hosted is busy for everyone you may see **Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow.** That is a pause on our side, not a limit on your hours. Press **Use on-device** to keep going on this Mac, or try again tomorrow. See [When your trial or hours run out](account.md#when-your-trial-or-hours-run-out).
 
 If the **Clean notes** tab shows **Turn on AI notes**, the transcript works but no model is set to write the notes. Press **Choose a plan**, or press **Add API key** to open **Intelligence**. See [Models](models.md) for the choices. On-device models can take a few minutes to warm up before summary text appears.
 
