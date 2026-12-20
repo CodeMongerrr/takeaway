@@ -1040,7 +1040,7 @@ pub(super) async fn generate(
 }
 
 fn markdown_body(markdown: &str) -> Option<String> {
-    takeaway_tiptap::md_to_tiptap_json(markdown)
+    crate::meeting::model::untrusted_markdown_document(markdown)
         .ok()
         .map(|doc| doc.to_string())
 }
