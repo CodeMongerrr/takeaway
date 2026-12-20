@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bundle  # noqa: E402
+import release_checks  # noqa: E402
 
 
 FAKE_PRINT_PACKAGE_SCRIPT = """#!/usr/bin/env python3
@@ -186,6 +187,42 @@ def make_args(bundle_dir: Path, *, target="x86_64-unknown-linux-gnu"):
         meeting_helpers=None,
         bundle_dir=bundle_dir,
     )
+
+
+class ReleaseGateTests(unittest.TestCase):
+    def test_only_versioned_archives_matching_the_build_can_be_promoted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = bundle.load_config("staging", "aarch64-apple-darwin")
+            base = config["updater"]["endpoints"][0].removesuffix("/latest.json")
+            archive = root / "Takeaway Staging.app.tar.gz"
+            for path in (archive, bundle.zstd_archive_path(archive)):
+                path.write_bytes(path.suffix.encode())
+                path.with_name(path.name + ".sig").write_text("signature")
+            feed = bundle.write_macos_update_feed(
+                config, "aarch64-apple-darwin", "1.2.3", archive, root / "update",
+                versioned=True,
+            )
+
+            def verify():
+                release_checks.verify_archives(feed.parent, base, "1.2.3", "Takeaway-Staging")
+
+            with mock.patch("urllib.request.build_opener") as opener:
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.status = 200
+                response.read.side_effect = [b".gz", b"", b".zst", b""]
+                verify()
+                for chunks in ([b"wrong", b""], [b".gz", b"", b"wrong", b""]):
+                    response.read.side_effect = chunks
+                    with self.assertRaises(ValueError):
+                        verify()
+                response.status = 302
+                with self.assertRaises(ValueError):
+                    verify()
+                response.status = 200
+                feed.write_text(feed.read_text().replace("releases/1.2.3/", ""))
+                with self.assertRaises(ValueError):
+                    verify()
 
 
 class ConfigAndGeneratorTests(unittest.TestCase):

@@ -73,17 +73,10 @@ echo "== Upload"
 # before its files are there.
 # The models and fonts this build downloads on first use, before anything that points at it.
 "$APP/packaging/upload-models.sh" "$STAGING_BUCKET" "$STAGING_DOWNLOADS"
+put "releases/$VERSION/Takeaway-Staging.app.tar.gz" "$BUNDLE/update/Takeaway-Staging.app.tar.gz" application/gzip no-cache
+put "releases/$VERSION/Takeaway-Staging.app.tar.zst" "$ZST" application/zstd no-cache
+python3 "$APP/packaging/release_checks.py" archives "$BUNDLE/update" "$STAGING_DOWNLOADS" "$VERSION" Takeaway-Staging
 put Takeaway-Staging.dmg "$DMG" application/x-apple-diskimage no-cache
-put Takeaway-Staging.app.tar.gz "$BUNDLE/update/Takeaway-Staging.app.tar.gz" application/gzip no-cache
-put Takeaway-Staging.app.tar.zst "$ZST" application/zstd no-cache
 put latest.json "$BUNDLE/update/latest.json" application/json no-store
-
-served=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-[[ "$served" == "$VERSION" ]] || { echo "The feed serves $served, not $VERSION"; exit 1; }
-want=$(shasum -a 256 "$BUNDLE/update/Takeaway-Staging.app.tar.gz" | cut -d' ' -f1)
-got=$(curl -fsS "$STAGING_DOWNLOADS/Takeaway-Staging.app.tar.gz" | shasum -a 256 | cut -d' ' -f1)
-[[ "$want" == "$got" ]] || { echo "The served update archive differs from the build"; exit 1; }
-want=$(shasum -a 256 "$ZST" | cut -d' ' -f1)
-got=$(curl -fsS "$STAGING_DOWNLOADS/Takeaway-Staging.app.tar.zst" | shasum -a 256 | cut -d' ' -f1)
-[[ "$want" == "$got" ]] || { echo "The served zstd update archive differs from the build"; exit 1; }
+python3 "$APP/packaging/release_checks.py" feed "$BUNDLE/update" "$STAGING_DOWNLOADS"
 echo "Staging $VERSION is live"

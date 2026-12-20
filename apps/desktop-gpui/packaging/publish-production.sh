@@ -152,20 +152,12 @@ upload() (
   put "releases/$VERSION/Takeaway.dmg" "$DMG" application/x-apple-diskimage "public, max-age=31536000, immutable"
   put "releases/$VERSION/Takeaway.app.tar.gz" "$BUNDLE/update/Takeaway.app.tar.gz" application/gzip no-cache
   put "releases/$VERSION/Takeaway.app.tar.zst" "$BUNDLE/update/Takeaway.app.tar.zst" application/zstd no-cache
+  python3 "$APP/packaging/release_checks.py" archives "$BUNDLE/update" "$PRODUCTION_DOWNLOADS" "$VERSION" Takeaway
   put "releases/$VERSION/latest.json" "$BUNDLE/update/latest.json" application/json no-cache
   put Takeaway.dmg "$DMG" application/x-apple-diskimage no-cache
   put latest.json "$BUNDLE/update/latest.json" application/json no-store
 
-  served=$(feed_version)
-  [[ "$served" == "$VERSION" ]] || { echo "The feed serves $served, not $VERSION"; exit 1; }
-  url=$(curl -fsS "$PRODUCTION_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["platforms"]["darwin-aarch64"]["url"])')
-  want=$(shasum -a 256 "$BUNDLE/update/Takeaway.app.tar.gz" | cut -d' ' -f1)
-  got=$(curl -fsS "$url" | shasum -a 256 | cut -d' ' -f1)
-  [[ "$want" == "$got" ]] || { echo "The update archive at $url differs from the build"; exit 1; }
-  url=$(curl -fsS "$PRODUCTION_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["platforms"]["darwin-aarch64-zst"]["url"])')
-  want=$(shasum -a 256 "$BUNDLE/update/Takeaway.app.tar.zst" | cut -d' ' -f1)
-  got=$(curl -fsS "$url" | shasum -a 256 | cut -d' ' -f1)
-  [[ "$want" == "$got" ]] || { echo "The zstd update archive at $url differs from the build"; exit 1; }
+  python3 "$APP/packaging/release_checks.py" feed "$BUNDLE/update" "$PRODUCTION_DOWNLOADS"
   echo "Production $VERSION is live"
 )
 

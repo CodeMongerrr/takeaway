@@ -3,8 +3,6 @@
 name: Deploy production
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -20,8 +18,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  api:
+  verify-ci:
     if: vars.TAKEAWAY_PRODUCTION_DEPLOY == 'on' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/require_ci.py
+
+  api:
+    needs: verify-ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -58,8 +72,6 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 150
     environment: production
-    outputs:
-      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,16 +146,7 @@ jobs:
           path: apps/desktop-gpui/target/dsym/*.dSYM.zip
           if-no-files-found: error
           retention-days: 90
-
-  # A tag per published version, on the commit it was built from.
-  tag:
-    needs: mac
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.mac.outputs.version }}
-        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" > /dev/null
+      - name: Record the release for manual tagging
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: echo "Published v$VERSION from $GITHUB_SHA. The release lead can tag this commit." >> "$GITHUB_STEP_SUMMARY"
