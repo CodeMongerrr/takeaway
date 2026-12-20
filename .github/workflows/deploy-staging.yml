@@ -6,6 +6,11 @@ on:
   push:
     branches: [staging]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, above the live one. Empty bumps the live patch."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -90,6 +95,7 @@ jobs:
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
       - name: Build and publish the staging Mac app
         env:
+          APP_VERSION: ${{ inputs.version }}
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
