@@ -632,6 +632,8 @@ mod allow_list_tests {
                     .trim_start()
                     .strip_prefix('"')
                     .and_then(|rest| rest.split('"').next())
+                    // Skips this test's own search string, which is followed by `")`.
+                    .filter(|name| name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
                 else {
                     continue;
                 };

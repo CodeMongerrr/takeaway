@@ -844,7 +844,7 @@ mod tests {
             let snapshot =
                 crate::product::settings::decode(&watch.snapshots.borrow().rows).unwrap();
             super::super::apply_consent(&snapshot);
-            assert!(core.track("before_opt_out".into(), &[]));
+            assert!(core.track("app_opened".into(), &[]));
 
             let saved = crate::product::settings::save(
                 &settings,
@@ -853,9 +853,9 @@ mod tests {
                 json!(false),
             )
             .unwrap();
-            assert!(!core.track("right_after_opt_out".into(), &[]));
+            assert!(!core.track("app_started".into(), &[]));
             assert_eq!(saved.receive().await.unwrap().value, json!(false));
-            assert!(!core.track("after_opt_out_is_stored".into(), &[]));
+            assert!(!core.track("app_exit_requested".into(), &[]));
             watch.unsubscribe().await.unwrap();
             settings.shutdown().await.unwrap();
         });
@@ -869,7 +869,7 @@ mod tests {
                 body["event"].as_str().unwrap_or_default().to_owned()
             })
             .collect();
-        assert_eq!(events, ["before_opt_out"]);
+        assert_eq!(events, ["app_opened"]);
     }
 
     #[test]
