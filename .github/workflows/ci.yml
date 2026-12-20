@@ -361,3 +361,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps: *required-steps
+
+  # Partial reruns mix timestamps from multiple attempts. Timing is advisory.
+  timings:
+    needs: [takeaway-api, rust-crates, mac-app, mac-checks]
+    if: ${{ !cancelled() && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/ci-timings.py >> "$GITHUB_STEP_SUMMARY"
