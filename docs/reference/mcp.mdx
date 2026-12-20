@@ -13,9 +13,9 @@ Locked meetings stay hidden. The server and the CLI never list, read, export or 
 
 | Parameter | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `query` | string | — | Case-insensitive title or meeting ID substring. An empty result list means no matches. Do not invent meetings. |
-| `series_id` | string | — | Exact recurring series ID. |
-| `folder_path` | string | — | Folder path from `list_folders`, such as `Projects/Launch`. Includes meetings in its subfolders. |
+| `query` | string | Optional | Case-insensitive title or meeting ID substring. An empty result list means no matches. Do not invent meetings. |
+| `series_id` | string | Optional | Exact recurring series ID. |
+| `folder_path` | string | Optional | Folder path from `list_folders`, such as `Projects/Launch`. Includes meetings in its subfolders. |
 | `limit` | integer | `20` | Clamped to `1..200`. |
 | `offset` | integer | `0` | Number of results to skip. |
 
@@ -25,7 +25,7 @@ Each meeting includes `folder_path`, which is `null` when the meeting is not in 
 
 | Parameter | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `query` | string | — | Case-insensitive folder path substring. |
+| `query` | string | Optional | Case-insensitive folder path substring. |
 | `limit` | integer | `100` | Clamped to `1..200`. |
 | `offset` | integer | `0` | Number of results to skip. |
 
@@ -62,7 +62,7 @@ When available, `speakers` provides the names referenced by transcript speaker a
 | --- | --- | --- | --- |
 | `meeting_id` | string | required | A returned Takeaway meeting ID. |
 | `content` | string | required | Complete replacement summary in markdown. |
-| `target_id` | string | — | Summary document ID. Required when the meeting has multiple summaries. |
+| `target_id` | string | Optional | Summary document ID. Required when the meeting has multiple summaries. |
 
 The result is a pending proposal. It does not change the meeting until a human applies it in the desktop app.
 
@@ -79,7 +79,7 @@ The result is a pending proposal. It does not change the meeting until a human a
 
 | Parameter | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `meeting_id` | string | — | Limit results to one meeting. |
+| `meeting_id` | string | Optional | Limit results to one meeting. |
 | `status` | string | `pending` | `pending`, `applied`, `declined`, or `all`. |
 | `limit` | integer | `20` | Clamped to `1..200`. |
 | `offset` | integer | `0` | Number of results to skip. |

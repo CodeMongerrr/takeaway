@@ -41,7 +41,7 @@ async fn chat_paths(runtime: &RuntimeHandle) -> Result<Vec<String>> {
 
 /// The folder library as chat sees it: a folder holding only locked notes not revealed this
 /// session (`?1`) is left out, so the model never learns it exists, unless chat created it (`?2`).
-const CHAT_LIBRARY_SQL: &str = "WITH hidden AS (SELECT folder_path FROM sessions
+pub(crate) const CHAT_LIBRARY_SQL: &str = "WITH hidden AS (SELECT folder_path FROM sessions
         WHERE deleted_at IS NULL AND folder_path != '' AND locked != 0 AND id NOT IN (SELECT value FROM json_each(?1))),
     shown AS (SELECT folder_path FROM sessions
         WHERE deleted_at IS NULL AND folder_path != '' AND (locked = 0 OR id IN (SELECT value FROM json_each(?1)))

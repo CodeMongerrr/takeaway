@@ -408,7 +408,7 @@ impl ProviderServices {
 
     /// Whether the note recorded a pause or a sleep: only then does a hosted upload look for
     /// silence to leave out.
-    async fn has_recording_gaps(&self, session: SessionId) -> bool {
+    pub(crate) async fn has_recording_gaps(&self, session: SessionId) -> bool {
         let Ok(reply) = self.runtime.submit(move |services| async move {
             let rows = services
                 .executor

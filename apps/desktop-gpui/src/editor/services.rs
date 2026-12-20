@@ -16,10 +16,10 @@ pub(super) async fn mentions(
         let rows = services.executor.execute(
             "SELECT id, label, kind FROM (
               SELECT id, name AS label, 'human' AS kind FROM humans WHERE deleted_at IS NULL
-              UNION ALL SELECT id, title AS label, 'session' AS kind FROM sessions WHERE deleted_at IS NULL
+              UNION ALL SELECT id, title AS label, 'session' AS kind FROM sessions WHERE deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?2)))
               UNION ALL SELECT id, name AS label, 'organization' AS kind FROM organizations WHERE deleted_at IS NULL
-            ) WHERE instr(lower(label), lower(?)) > 0 ORDER BY label COLLATE NOCASE, kind, id LIMIT 5".into(),
-            vec![json!(query)],
+            ) WHERE instr(lower(label), lower(?1)) > 0 ORDER BY label COLLATE NOCASE, kind, id LIMIT 5".into(),
+            vec![json!(query), crate::meeting::access::param()],
         ).await.map_err(|error| ServiceError::Failed(error.to_string().into()))?;
         Ok(rows.into_iter().filter_map(|row| {
             let id = row["id"].as_str()?.to_owned();
@@ -116,5 +116,39 @@ pub(super) async fn watch(
             _ = cancel.cancelled() => {},
             _ = sender.send(Err(error.to_string())) => {},
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desktop_runtime::Profile;
+
+    #[test]
+    fn a_locked_note_title_is_not_offered_as_a_mention_until_revealed() {
+        futures::executor::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let (runtime, ready) = RuntimeHandle::start(Profile {
+                database: directory.path().join("mentions.sqlite"),
+            })
+            .unwrap();
+            ready.receive().await.unwrap();
+            runtime
+                .submit(|services| async move {
+                    services.executor.execute("INSERT INTO sessions (id, title, locked, created_at, updated_at) VALUES ('editor-open', 'Orchid plan', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'), ('editor-secret', 'Orchid layoffs', 1, '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')".into(), vec![]).await.map_err(|error| ServiceError::Failed(error.to_string().into()))
+                })
+                .unwrap()
+                .receive()
+                .await
+                .unwrap();
+            let labels = |found: Vec<MentionCandidate>| found.into_iter().map(|item| item.label).collect::<Vec<_>>();
+            let found = mentions(runtime.clone(), "orchid".into(), CancellationToken::new()).await.unwrap();
+            assert_eq!(labels(found), ["Orchid plan"]);
+            crate::meeting::access::open("editor-secret");
+            let found = mentions(runtime.clone(), "orchid".into(), CancellationToken::new()).await.unwrap();
+            crate::meeting::access::close("editor-secret");
+            assert_eq!(labels(found), ["Orchid layoffs", "Orchid plan"]);
+            runtime.shutdown().await.unwrap();
+        });
     }
 }

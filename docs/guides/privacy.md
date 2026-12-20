@@ -48,6 +48,8 @@ Takeaway's own chat can't see a locked note, not even its title or folder, until
 
 Takeaway needs a free account, even with an on-device model or your own key.
 
+This version sends no usage data or error reports.
+
 Takeaway also connects to a few services whatever you choose.
 
 - Official builds sign in and check your account with our servers.

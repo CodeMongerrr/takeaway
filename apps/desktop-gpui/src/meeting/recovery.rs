@@ -2592,6 +2592,7 @@ mod tests {
         api_key: String,
     ) -> BatchParams {
         BatchParams {
+            trim_pauses: false,
             session_id: session.0.to_string(),
             provider,
             file_path: path.to_string_lossy().into_owned(),

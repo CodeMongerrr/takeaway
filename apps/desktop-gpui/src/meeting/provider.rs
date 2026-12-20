@@ -936,28 +936,9 @@ fn tool_definitions() -> Vec<Value> {
             }),
             &["content"],
         ),
-        tool(
-            "apply_session_correction",
-            "Apply a correction to a session summary, visible session title, and/or transcript. Use this when the user corrects note content, for example 'it's not X but Y'. Prefer summary_and_transcript for factual meeting corrections unless the user explicitly asks for one target only. Read the note first if you need exact summary text.",
-            json!({
-                "sessionId": session,
-                "target": {"type": "string", "enum": ["summary", "transcript", "summary_and_transcript"], "default": "summary_and_transcript", "description": "Which session content to correct. Use summary only or transcript only when the user explicitly scopes the correction."},
-                "enhancedNoteId": string("Optional summary ID to restrict summary edits. Defaults to summaries in the target session."),
-                "oldText": {"type": "string", "minLength": 1, "description": "Exact text currently present in the note or transcript."},
-                "newText": string("Replacement text."),
-                "dictionaryTerms": {"type": "array", "items": {"type": "string", "minLength": 1}, "default": [], "description": "Uncommon names, company/product names, acronyms, or jargon from the correction to save for future transcription. Skip common names."},
-            }),
-            &["oldText", "newText"],
-        ),
-        tool(
-            "move_meeting_contents",
-            "Move a finished recording, transcript, generated summaries, notes, and action items from one meeting onto another existing meeting. Use this when the user says a recording or notes landed on the wrong meeting. Resolve both meeting IDs with list_meetings or search_meetings first and never guess IDs. The target meeting must not already have a recording or transcript.",
-            json!({
-                "sourceMeetingId": string("Meeting that currently has the recording or notes. Defaults to the current note (the one marked as current in context)."),
-                "targetMeetingId": string("Existing meeting that should receive the recording and notes."),
-            }),
-            &["targetMeetingId"],
-        ),
+        // shortcut: apply_session_correction and move_meeting_contents are switched off. They
+        // round-trip notes through markdown (tables, attachments and task ids are lost) and the
+        // move leaves attachments behind. Offer them again once they edit the document itself.
     ]
 }
 
@@ -1034,6 +1015,17 @@ pub fn default_base(provider: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chat_is_not_offered_the_two_markdown_rebuilding_edits() {
+        let names: Vec<_> = tool_definitions()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
+        assert!(names.contains(&"edit_summary".to_owned()));
+        assert!(!names.contains(&"apply_session_correction".to_owned()));
+        assert!(!names.contains(&"move_meeting_contents".to_owned()));
+    }
 
     #[test]
     fn fragmented_unicode_and_tool_arguments_survive_stream_boundaries() {
