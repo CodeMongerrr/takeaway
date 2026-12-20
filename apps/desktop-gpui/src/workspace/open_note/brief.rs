@@ -1457,7 +1457,9 @@ mod tests {
         assert_eq!(final_brief("Confirm pricing\n- One\n- Two"), None);
     }
 
-    struct Fake(Arc<std::sync::Mutex<Option<(String, bool, &'static str)>>>);
+    /// What the brief asked: its prompt, whether structured, and the feature it named.
+    type Asked = Arc<std::sync::Mutex<Option<(String, bool, &'static str)>>>;
+    struct Fake(Asked);
 
     impl crate::meeting::ai::ProviderAdapter for Fake {
         fn stream(

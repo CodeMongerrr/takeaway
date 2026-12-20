@@ -427,6 +427,7 @@ impl AiServices {
     /// One system and user prompt without tools, streaming text to
     /// `observe`. A structured reply returns its JSON text. `feature` names the work, as the
     /// hosted service meters and caps it (a brief is not a summary).
+    #[allow(clippy::too_many_arguments)]
     pub async fn generate(
         &self,
         feature: &'static str,
