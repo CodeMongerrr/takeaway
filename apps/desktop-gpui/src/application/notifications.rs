@@ -973,6 +973,41 @@ mod tests {
     }
 
     #[test]
+    fn switching_from_a_failed_local_model_to_cloud_clears_its_error() {
+        use crate::product::local::models::{DownloadStatus, ModelService};
+
+        let model = LocalModel::Soniqo(takeaway_local_model::SoniqoModel::ParakeetBatch);
+        let models = ModelService::default();
+        models
+            .record_progress_for_test(model.clone(), DownloadStatus::Failed("offline".to_owned()));
+        let mut tracker = SpeechModelTracker::default();
+        let selected = model.cli_name();
+        let step = tracker.sync(selected, None, models.revision());
+        let (polled, generation) = step.poll.expect("follows the selected local model");
+        let failed = model_state(
+            &model,
+            false,
+            Some(DownloadStatus::Failed("offline".to_owned())),
+        );
+        assert!(matches!(
+            tracker.apply_result(&polled, generation, Some(&failed)),
+            Some(SpeechModelNotice::Show(_, SpeechModelStage::Failed))
+        ));
+
+        // Switching to cloud abandons the failed download: no active download or selected
+        // local model remains, so the old error line and polling stop.
+        let unfinished = models.unfinished_download();
+        let step = tracker.sync("cloud", unfinished.as_ref(), models.revision());
+        assert!(
+            step.poll.is_none(),
+            "switching to cloud must not keep polling the failed local model"
+        );
+        assert!(step.clear_notice, "the old error line is cleared");
+        assert!(tracker.key.is_empty());
+        assert_eq!(tracker.installed, None);
+    }
+
+    #[test]
     fn a_poll_from_the_previous_model_is_ignored_and_the_new_model_polls() {
         use crate::product::local::models::DownloadStatus;
 

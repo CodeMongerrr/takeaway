@@ -296,17 +296,14 @@ impl ModelService {
         ]
     }
 
-    /// A local model with a download in progress or a remembered failure, if any.
+    /// A local model with a download in progress, if any. A remembered failure belongs to the
+    /// model that was selected when it failed, so choosing cloud or another model abandons it.
     pub fn unfinished_download(&self) -> Option<LocalModel> {
         let progress = self.progress.lock().ok()?;
         let mut models = progress
             .iter()
             .filter_map(|(model, status)| {
-                matches!(
-                    status,
-                    DownloadStatus::Downloading(_) | DownloadStatus::Failed(_)
-                )
-                .then(|| model.clone())
+                matches!(status, DownloadStatus::Downloading(_)).then(|| model.clone())
             })
             .collect::<Vec<_>>();
         models.sort_by_key(LocalModel::cli_name);
@@ -322,6 +319,14 @@ impl ModelService {
     fn changed(&self) {
         self.revision
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_progress_for_test(&self, model: LocalModel, status: DownloadStatus) {
+        self.progress
+            .lock()
+            .expect("model progress lock")
+            .insert(model, status);
     }
 
     /// Models downloading, with their percentage, for the app toast.
