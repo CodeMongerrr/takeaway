@@ -4933,6 +4933,23 @@ describe("Report a problem (O38)", () => {
     expect(await kept("usr_big")).toEqual([]);
   });
 
+  it("take a person's reports with them when Platform deletes the user, and hand them over on export", async () => {
+    await env.REPORTS!.put(
+      "reports/usr_kept/r1",
+      JSON.stringify({ message: "the app froze" }),
+    );
+    await env.REPORTS!.put("reports/usr_other/r1", "{}");
+    const exported = await new Response(
+      await exports.PlatformHooks.exportUser("usr_kept"),
+    ).text();
+    expect(exported.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+      { report: "r1", message: "the app froze" },
+    ]);
+    await exports.PlatformHooks.deleteUser("usr_kept");
+    expect((await env.REPORTS!.list({ prefix: "reports/usr_kept/" })).objects).toEqual([]);
+    expect((await env.REPORTS!.list({ prefix: "reports/usr_other/" })).objects).toHaveLength(1);
+  });
+
   it("caps reports a minute and reports kept per account", async () => {
     const statuses: number[] = [];
     for (let i = 0; i < 4; i++)

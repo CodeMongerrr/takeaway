@@ -88,6 +88,34 @@ export async function sweepReports(env: Env, now = Date.now()) {
   } while (cursor);
 }
 
+/** Everything the person sent with Report a problem, as NDJSON lines, for their data export. */
+export function exportReports(env: Env, userId: string): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let cursor: string | undefined;
+      try {
+        do {
+          const page = await env.REPORTS?.list({ prefix: prefixOf(userId), cursor });
+          for (const { key } of page?.objects ?? []) {
+            const text = await (await env.REPORTS!.get(key))?.text();
+            if (text === undefined) continue;
+            controller.enqueue(
+              encoder.encode(
+                `${JSON.stringify({ report: key.slice(prefixOf(userId).length), ...JSON.parse(text) })}\n`,
+              ),
+            );
+          }
+          cursor = page?.truncated ? page.cursor : undefined;
+        } while (cursor);
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+  });
+}
+
 /** A deleted account takes its reports with it. */
 export async function dropReports(env: Env, userId: string) {
   if (!env.REPORTS) return;
