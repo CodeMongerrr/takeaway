@@ -1,0 +1,28 @@
+# Faster Takeaway CI
+
+[PR 1](https://github.com/The-Convenience-Store/takeaway/actions/runs/50618193430) took 41m16s for the Mac app and 34m26s for shared crates, including 20m33s and 12m31s of Clippy. The Worker took 2m21s. Estimates below are per affected run, exclude queues and overlap. Measure before adding more jobs.
+
+## Feedback and merge policy
+
+| When | Work | Estimated minutes saved | Cost and risk |
+| --- | --- | --- | --- |
+| Now | Format each affected workspace on Ubuntu. Run Clippy and library tests for small changed portable crates plus two smoke packages. Start the corresponding Mac jobs after a pass. Run Worker and guard checks independently. | Aim for failures in 2–3 min, 10–38 earlier. | Adds up to 3 min on green runs. Keep native crates off Linux. |
+| Now | Run full locked Clippy and tests in parallel on separate standard Macs with the CI profile. Cancel superseded PR runs. | App 8–15, crates 5–10 before the fast lane. | Cold dependency builds repeat. Six Macs can contend with deploys. Watch audio test timeouts. |
+| Now | On other PRs, skip unrelated Rust workspaces. Count deletions and both sides of renames. Keep API contracts, skills, CLI docs, channel config and design tokens with their consumers. | Avoid 34–41 per skipped workspace at baseline. | Unknown inputs run both. Keep the full-history guard on every run. |
+| Now | Support `merge_group` with full checks. Preserve `takeaway-api`, `rust-crates`, `mac-app` and `mac-checks`. | 0 directly | One full run per merge group if enabled. |
+| Later | Keep fixed seeds, native suites and push checks. Only move redundant slow copies to nightly after mandatory full merge checks cover the exact commit and direct pushes are blocked. | 0 now, potentially 20–35 per push | Delayed detection. Fresh billing seeds already run nightly. |
+| Later | Run the static site's frozen install, build and link checks on Ubuntu for site and shared content changes once its source and build command are identified. | 0 here | No site workspace in this checkout. Missing shared inputs could hide breakage. |
+
+## Cache policy
+
+GitHub uses [one eviction pool](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy) across prefixes. On Dec 20 the API reported 14.99 GB across three staging entries, newest 7.07 GB. Target **10 GB** with 8 GB for staging, 1 GB for production downloads and 1 GB headroom. CI writes **0 GB** now to protect about 35 minutes per staging cache hit.
+
+Later, measure compressed sizes across two lockfile changes. Only pilot a cache if all retained generations plus headroom fit. Give any pilot a maximum of 0.5 GB from verified spare capacity. Save only on trusted staging pushes, restore read-only on PRs, and stop saves if the budget is exceeded. Never cache credentials, signing material, local config or the entire Cargo home.
+
+| Layer and scope | When and key inputs | Warm minutes saved | Cost and risk |
+| --- | --- | --- | --- |
+| Cargo downloads | Later, `ci-src-v1` + OS, arch and both lock hashes. Only registry index, crate archives and git DBs. | 0.5–2 | Large GPUI git history can consume the pilot alone. |
+| Rust toolchains | Now use runner tools and both rustup pins. Later consider `ci-tools-v1` + OS, arch and toolchain file hash. | 0–0.5 | Downloading a cached toolchain can be slower. |
+| Compiled dependencies | Keep `staging-rust-v2-` release reuse and `production-rust-` downloads keyed by OS, both locks and toolchain pins. Later compare a trimmed `ci-deps-v1` with [sccache GHA](https://github.com/mozilla/sccache/blob/main/docs/GHA.md) separately. Scope by workspace, arch, compiler, SDK, profile, flags and lock. | 5–15 | Reject unbounded writes. Keep production builds clean and signing outside CI. |
+| Xcode and Swift | Now use image Xcode and Metal. Later try SwiftPM download repositories under `ci-spm-v1` + arch, Xcode build, SDK and Package.swift / Package.resolved hashes. | 0–2 | Avoid DerivedData and patched Soniqo checkouts. |
+| Node | Now run the guard with Node alone and use a frozen Worker install. Later consider a pnpm store under `ci-pnpm-v1` + OS, arch, Node, pnpm and lock hash. | 0.1–0.3 | Native modules vary by platform. Avoid caching node_modules. |

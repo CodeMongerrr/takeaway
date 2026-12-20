@@ -19,7 +19,7 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  takeaway-api:
+  api-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,13 +30,56 @@ jobs:
       - run: pnpm -F @takeaway/api typecheck
       - run: pnpm -F @takeaway/api test
 
-  # The shared crates link Apple frameworks and Swift bridges, so they are checked on macOS.
-  # No build cache: the repo's 10 GB cache budget is kept for the staging deploy, whose cache
-  # saves about 35 minutes a deploy. These checks run beside the deploy, so a cold build is fine.
-  rust-crates:
+  # Fast feedback on Linux before paying for a full native build. Each workspace
+  # uses its own rust-toolchain.toml. Keep the quick subset independent of GPUI.
+  quick-crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: cargo fmt --all -- --check
+      - name: Lint and test portable crates
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Always exercise the two dependency-free libraries. Only pass fixed
+          # package names to Cargo, even when a PR changes arbitrary filenames.
+          packages=(-p audio-mime -p voiceprint)
+          for crate in askama-utils audacity audio calendar-interface cli-docs frontmatter \
+            fs-format meeting-import notification-interface openai-transcription tiptap; do
+            if [[ -z "$BASE_SHA" ]] || ! git diff --quiet --no-renames "$BASE_SHA" HEAD -- "crates/$crate"; then
+              packages+=(-p "$crate")
+            fi
+          done
+          cargo clippy --config .github/ci-rust.toml --locked --all-targets --no-deps "${packages[@]}" -- -D warnings
+          cargo test --config .github/ci-rust.toml --locked --lib "${packages[@]}"
+
+  quick-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all -- --check
+        working-directory: apps/desktop-gpui
+
+  # Each workspace needs Apple frameworks and a different Rust toolchain. Run lint
+  # beside tests on separate runners. Two target caches would crowd out the staging
+  # build in the 10 GB cache budget and add about 35 minutes to deploys.
+  crates-checks:
+    needs: quick-crates
     runs-on: macos-15
     timeout-minutes: 90
-    steps:
+    strategy: &rust-strategy
+      fail-fast: false
+      matrix:
+        check: [test, clippy]
+    steps: &rust-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -44,30 +87,23 @@ jobs:
       # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
       - run: xcodebuild -downloadComponent MetalToolchain
-      - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
-      - run: cargo test --locked --workspace
+      - if: matrix.check == 'clippy'
+        run: cargo clippy --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace --all-targets --no-deps -- -D warnings
+      - if: matrix.check == 'test'
+        run: cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace
 
-  mac-app:
+  app-checks:
+    needs: quick-app
     runs-on: macos-15
     timeout-minutes: 120
     defaults:
       run:
         working-directory: apps/desktop-gpui
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
-      # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
-      - run: xcodebuild -downloadComponent MetalToolchain
-      - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
-      - run: cargo test --locked --workspace
+    strategy: *rust-strategy
+    steps: *rust-steps
 
-  # The recorder helper's Swift tests, the packaging tests and the secret scan, which the jobs
-  # above never ran. A standard macOS runner, free for this public repo; no build cache needed.
-  mac-checks:
-    runs-on: macos-26
+  repo-guard:
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,10 +111,69 @@ jobs:
           persist-credentials: false
           # The scan reads every commit, so it needs the whole history.
           fetch-depth: 0
-      - uses: ./.github/actions/pnpm_install
+      # The guard uses only Node built-ins. Scan before any package install scripts.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.4"
+          package-manager-cache: false
       # CI has no *.local.json files, so account values can't be looked for there.
-      - run: pnpm check:clean --no-local-values
-      - run: pnpm test:guard
+      - run: |
+          node tools/repo-guard/check-clean.ts --no-local-values
+          node --test tools/repo-guard/guard.test.ts
+
+  # test_bundle includes a Darwin-only native binary check.
+  mac-native:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: swift test --package-path tools/meeting-capture
       - run: python3 -m unittest test_bundle
         working-directory: apps/desktop-gpui/packaging
+
+  # Keep all four required names. A skipped required job can look green, so
+  # explicitly verify every result, including which jobs were allowed to skip.
+  rust-crates:
+    needs: &required-lanes
+      - api-checks
+      - repo-guard
+      - mac-native
+      - quick-crates
+      - crates-checks
+      - quick-app
+      - app-checks
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: &required-steps
+      - run: |
+          test "${{ needs.api-checks.result }}" = success
+          test "${{ needs.repo-guard.result }}" = success
+          test "${{ needs.mac-native.result }}" = success
+          test "${{ needs.quick-crates.result }}" = success
+          test "${{ needs.crates-checks.result }}" = success
+          test "${{ needs.quick-app.result }}" = success
+          test "${{ needs.app-checks.result }}" = success
+
+  mac-app:
+    needs: *required-lanes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *required-steps
+
+  mac-checks:
+    needs: *required-lanes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *required-steps
+
+  takeaway-api:
+    needs: *required-lanes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *required-steps
