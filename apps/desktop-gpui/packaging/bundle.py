@@ -932,14 +932,14 @@ def bundle_macos(
         sign_updater_artifact(updater, version=args.version, env=run_env)
         if zst:
             sign_updater_artifact(zst, version=args.version, env=run_env)
-        # Production keeps every release under releases/<version>/ (publish-production.sh).
+        # Both publishers verify versioned archives before switching the live feed.
         write_macos_update_feed(
             config,
             args.target,
             args.version,
             updater,
             bundle_dir / "update",
-            versioned=args.channel == "stable",
+            versioned=args.channel in ("stable", "staging"),
         )
 
     # 10. DMG.
