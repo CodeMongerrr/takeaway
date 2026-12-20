@@ -8295,3 +8295,50 @@ async fn a_delete_whose_calendar_update_fails_still_reports_success() {
     assert!(matches!(deleted, Ok(Some(_))), "{deleted:?}");
     fixture.close().await;
 }
+
+#[tokio::test]
+async fn an_upload_asks_to_leave_paused_time_out_only_when_the_note_recorded_a_pause() {
+    let fixture = Fixture::new().await;
+    let server = provider_fixture().await;
+    fixture
+        .setting("current_stt_provider", json!("deepgram"))
+        .await;
+    fixture.setting("current_stt_model", json!("nova-3")).await;
+    fixture
+        .setting("ai_provider:stt:deepgram", json!({"base_url": server.url}))
+        .await;
+    let services = fixture.providers(&server.url);
+    let path = fixture.directory.join("upload.wav");
+    let warn: super::upload::Warn = Arc::new(|_| {});
+    let trims = |services: &super::config::ProviderServices| {
+        let session = fixture.session.clone();
+        let path = path.clone();
+        let warn = warn.clone();
+        let services = services.clone();
+        async move {
+            super::upload::upload_params(&services, &session, &path, &warn)
+                .await
+                .unwrap()
+                .0
+                .trim_pauses
+        }
+    };
+
+    assert!(!trims(&services).await, "no gaps recorded");
+    for key in ["pause_gaps", "sleep_gaps"] {
+        fixture
+            .sql(
+                "UPDATE sessions SET metadata_json = ? WHERE id = ?",
+                vec![
+                    json!(
+                        json!({key: [{"from":"2026-12-16T18:50:00Z","to":"2026-12-16T18:53:00Z"}]})
+                            .to_string()
+                    ),
+                    json!(fixture.session),
+                ],
+            )
+            .await;
+        assert!(trims(&services).await, "{key} recorded");
+    }
+    fixture.close().await;
+}
