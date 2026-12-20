@@ -2645,11 +2645,32 @@ msgstr "Edit action item"
 msgid "Edit follow-up"
 msgstr "Edit follow-up"
 
-msgid "Follow-ups from your notes and summaries appear here."
-msgstr "Follow-ups from your notes and summaries appear here."
+msgid "Follow-ups from your meetings and notes will appear here."
+msgstr "Follow-ups from your meetings and notes will appear here."
 
-msgid "Follow-ups from your notes and summaries. Edit, assign, or check one off; open the meeting to see its source."
-msgstr "Follow-ups from your notes and summaries. Edit, assign, or check one off; open the meeting to see its source."
+msgid "No open action items"
+msgstr "No open action items"
+
+msgid "Everything here is checked off. Switch to Done or All to review completed items."
+msgstr "Everything here is checked off. Switch to Done or All to review completed items."
+
+msgid "No completed items yet"
+msgstr "No completed items yet"
+
+msgid "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
+msgstr "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
+
+msgid "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
+msgstr "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
+
+msgid "All caught up"
+msgstr "All caught up"
+
+msgid "Couldn't load action items"
+msgstr "Couldn't load action items"
+
+msgid "Your follow-ups are still saved. Try loading them again."
+msgstr "Your follow-ups are still saved. Try loading them again."
 
 msgid "From earlier notes with the same people or series. It stays in this note as your agenda and is not used as transcript evidence."
 msgstr "From earlier notes with the same people or series. It stays in this note as your agenda and is not used as transcript evidence."
