@@ -22,6 +22,7 @@ import {
 import { recordRoute, viewPiece } from "./recordings";
 import {
   dropReports,
+  exportReports,
   fileReport,
   MAX_REPORT_BYTES,
   sweepReports,
@@ -42,6 +43,7 @@ export class PlatformHooks extends WorkerEntrypoint<Env> implements Hooks {
   }
 
   async deleteUser(userId: string) {
+    await dropReports(this.env, userId);
     await user(this.env, userId).forget();
     return { done: true as const };
   }
@@ -51,9 +53,9 @@ export class PlatformHooks extends WorkerEntrypoint<Env> implements Hooks {
     await user(this.env, userId).forgetAllowance();
   }
 
-  /** Notes live on the person's devices, so there is nothing here to export. */
-  async exportUser(_userId: string) {
-    return new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+  /** Notes live on the person's devices; what is kept here is the reports they sent. */
+  async exportUser(userId: string) {
+    return exportReports(this.env, userId);
   }
 }
 
