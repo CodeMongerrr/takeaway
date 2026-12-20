@@ -112,6 +112,7 @@ strip = "symbols"
 
 # PDF export, plugins, image decoding and prompt templates run rarely and never on a hot path:
 # optimise them for size.
+# `image` itself stays at full speed: frame signatures got 65% slower and JPEG encode 13% at "s".
 [profile.release.package.typst-library]
 opt-level = "s"
 [profile.release.package.typst-layout]
@@ -140,8 +141,6 @@ opt-level = "s"
 opt-level = "s"
 # 0.45.1 only: typst and krilla. gpui draws every icon through 0.46, which stays at full speed.
 [profile.release.package."usvg@0.45.1"]
-opt-level = "s"
-[profile.release.package.image]
 opt-level = "s"
 [profile.release.package.exr]
 opt-level = "s"
