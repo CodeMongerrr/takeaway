@@ -214,6 +214,8 @@ pub struct ChatView {
     run: u64,
     /// Stops the current reply, including while its chat is saved and its context loads.
     cancel: CancellationToken,
+    /// The note context captured when the current reply started, for quote-source provenance.
+    reply_context: Option<SessionId>,
     session: Option<Arc<ChatSession>>,
     queue: Vec<Queued>,
     next_queued: u64,
@@ -316,6 +318,7 @@ impl ChatView {
             phase: Phase::Ready,
             run: 0,
             cancel: CancellationToken::new(),
+            reply_context: None,
             session: None,
             queue: Vec::new(),
             next_queued: 0,
@@ -595,7 +598,18 @@ impl ChatView {
                 this.loading = false;
                 match result {
                     Ok(messages) => {
-                        this.entries = messages.into_iter().map(Entry::new).collect();
+                        let mut context_session = None;
+                        this.entries = messages
+                            .into_iter()
+                            .map(|mut message| {
+                                if message.user {
+                                    context_session = message.context_session.clone();
+                                } else if message.context_session.is_none() {
+                                    message.context_session = context_session.clone();
+                                }
+                                Entry::new(message)
+                            })
+                            .collect();
                         this.scroll.scroll_to_bottom();
                     }
                     Err(ServiceError::Cancelled) => {}
@@ -807,6 +821,7 @@ impl ChatView {
             parts: vec![Display::Text(text)],
             created_at: Some(Utc::now()),
             refs,
+            context_session: self.context.clone(),
         };
         self.entries.push(Entry::new(user.clone()));
         crate::telemetry::track("message_sent", &[]);
@@ -821,7 +836,8 @@ impl ChatView {
         let Some(user) = self.entries.iter().rev().find(|entry| entry.message.user) else {
             return;
         };
-        let user = user.message.clone();
+        let mut user = user.message.clone();
+        user.context_session = self.context.clone();
         let previous = self
             .entries
             .last()
@@ -894,6 +910,8 @@ impl ChatView {
         );
         let runtime = self.runtime.clone();
         let context = self.context.clone();
+        self.reply_context = context.clone();
+        let metadata_context = context.clone();
         let refs = self.chat_refs();
         let observer = self.observer();
         let tool_context = self.tool_context(&user, cx);
@@ -930,7 +948,12 @@ impl ChatView {
                 // The user row exists once the session starts streaming; its metadata keeps
                 // the mentions for later turns and reloads.
                 let reply = sent.await.map_err(failure)?;
-                if let Ok(metadata) = store::set_metadata(&runtime, user.id.clone(), &user.refs) {
+                if let Ok(metadata) = store::set_metadata(
+                    &runtime,
+                    user.id.clone(),
+                    &user.refs,
+                    metadata_context,
+                ) {
                     let _ = metadata.receive().await;
                 }
                 reply
@@ -998,6 +1021,7 @@ impl ChatView {
             // The chat was never written.
             self.group = None;
         }
+        let reply_context = self.reply_context.take();
         self._poll = None;
         self.session = None;
         self.drain_pending();
@@ -1005,8 +1029,9 @@ impl ChatView {
         match result {
             Ok(reply) => {
                 self.phase = Phase::Ready;
-                self.entries
-                    .push(Entry::new(ChatMessage::from_reply(&reply)));
+                let mut message = ChatMessage::from_reply(&reply);
+                message.context_session = reply_context.clone();
+                self.entries.push(Entry::new(message));
             }
             Err(ServiceError::Cancelled) => {
                 self.phase = Phase::Ready;
@@ -1032,6 +1057,7 @@ impl ChatView {
                         parts,
                         created_at: None,
                         refs: Vec::new(),
+                        context_session: reply_context,
                     });
                     entry.persisted = false;
                     self.entries.push(entry);
@@ -1078,6 +1104,7 @@ impl ChatView {
     /// Leaves an in-flight reply running in the background; it is still saved to its chat.
     fn detach_run(&mut self) {
         self.run += 1;
+        self.reply_context = None;
         self.stale = false;
         self._poll = None;
         self.session = None;
@@ -1214,6 +1241,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.run += 1;
+        self.reply_context = None;
         self.phase = Phase::Busy;
         self.stream_reasoning = reasoning.into();
         self.stream_text = text.into();
@@ -1904,6 +1932,7 @@ mod tests {
                 parts: Vec::new(),
                 created_at: None,
                 refs: Vec::new(),
+                context_session: None,
             };
             chat.tool_context(&user, cx).summary
         });
@@ -1983,6 +2012,7 @@ mod tests {
                         ))],
                         created_at: None,
                         refs: Vec::new(),
+                        context_session: None,
                     })
                 })
                 .collect();
@@ -2086,6 +2116,7 @@ mod tests {
                 parts: vec![Display::Text("Secret reply from earlier chat".into())],
                 created_at: None,
                 refs: Vec::new(),
+                context_session: None,
             })];
             cx.notify();
         });
@@ -2150,6 +2181,7 @@ mod tests {
                     parts: vec![Display::Text(md.into())],
                     created_at: None,
                     refs: Vec::new(),
+                    context_session: None,
                 }),
                 Entry::new(ChatMessage {
                     id: "m-2".into(),
@@ -2160,6 +2192,7 @@ mod tests {
                     )],
                     created_at: None,
                     refs: Vec::new(),
+                    context_session: None,
                 }),
             ];
             cx.notify();
@@ -2318,6 +2351,7 @@ mod tests {
                 )],
                 created_at: None,
                 refs: Vec::new(),
+                context_session: None,
             })];
             entries.extend((1..16).map(|index| {
                 Entry::new(ChatMessage {
@@ -2328,6 +2362,7 @@ mod tests {
                     ))],
                     created_at: None,
                     refs: Vec::new(),
+                    context_session: None,
                 })
             }));
             chat.entries = entries;

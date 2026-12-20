@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use desktop_runtime::{CancellationToken, Reply, Result, RuntimeHandle, ServiceError};
+use desktop_runtime::{CancellationToken, Reply, Result, RuntimeHandle, ServiceError, SessionId};
 use serde_json::{Value, json};
 
 use crate::meeting::config::{ProviderKind, SecretResolver};
@@ -89,6 +89,8 @@ pub struct ChatMessage {
     pub created_at: Option<DateTime<Utc>>,
     /// Mentions sent with a user message, from its `metadata.contextRefs`.
     pub refs: Vec<ContextRef>,
+    /// The note open when this exchange ran, from its `metadata.contextSession`.
+    pub context_session: Option<SessionId>,
 }
 
 /// Remove `[cite:<source_id>]` tokens the model uses to reference verified transcript sources.
@@ -179,6 +181,7 @@ impl ChatMessage {
                 .collect(),
             created_at: Some(Utc::now()),
             refs: Vec::new(),
+            context_session: None,
         }
     }
 
@@ -265,12 +268,18 @@ fn message(row: &Value) -> Option<ChatMessage> {
             })
         })
         .collect();
+    let context_session = metadata["contextSession"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| SessionId(id.to_owned().into()));
     let mut message = ChatMessage {
         id: row["id"].as_str()?.to_owned(),
         user,
         parts,
         created_at: timestamp(&row["created_at"]),
         refs,
+        context_session,
     };
     if !message.renderable() {
         if content.trim().is_empty() {
@@ -410,15 +419,19 @@ async fn provider_config(runtime: &RuntimeHandle, provider: &str) -> Result<Valu
         .await
 }
 
-/// Records the user message's scope, time and mentions.
+/// Records the user message's scope, time, mentions and current note context.
 pub fn set_metadata(
     runtime: &RuntimeHandle,
     message: String,
     refs: &[ContextRef],
+    context_session: Option<SessionId>,
 ) -> Result<Reply<()>> {
     let mut metadata = json!({"chatScope": "general", "createdAt": Utc::now().timestamp_millis()});
     if !refs.is_empty() {
         metadata["contextRefs"] = Value::Array(refs.iter().map(ContextRef::to_json).collect());
+    }
+    if let Some(session) = context_session {
+        metadata["contextSession"] = json!(session.0.to_string());
     }
     runtime.submit(move |services| async move {
         services
@@ -705,6 +718,7 @@ mod tests {
             parts: vec![Display::Text(raw.into())],
             created_at: None,
             refs: Vec::new(),
+            context_session: None,
         };
         assert_eq!(message.text(), raw);
     }
@@ -719,6 +733,7 @@ mod tests {
             )],
             created_at: None,
             refs: Vec::new(),
+            context_session: None,
         };
         assert_eq!(
             message.text(),
