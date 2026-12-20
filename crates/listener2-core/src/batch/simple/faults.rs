@@ -102,6 +102,7 @@ async fn serve(act: impl Fn(usize, &str) -> Act + Send + Sync + 'static) -> (Str
 }
 
 fn params(base_url: String, audio: &std::path::Path) -> BatchParams {
+        trim_pauses: false,
     BatchParams {
         session_id: "fault-test".into(),
         provider: BatchProvider::Takeaway,

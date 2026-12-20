@@ -2591,6 +2591,7 @@ mod tests {
         base_url: String,
         api_key: String,
     ) -> BatchParams {
+        trim_pauses: false,
         BatchParams {
             session_id: session.0.to_string(),
             provider,
