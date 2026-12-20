@@ -1457,7 +1457,10 @@ impl Uploads {
     ) {
         // Past the free re-run limit: a real, billed Retranscribe. Any other note that gave up
         // gets a plain retry, which reuses what came back and bills nothing new.
-        let paid = crate::application::retry::take_paid_only(&session, cx);
+        // A note whose paid run already started (and failed, or still runs: `start` refuses a
+        // second while one runs) is asked for again as a paid run, never a free retry.
+        let paid = crate::application::retry::take_paid_only(&session, cx)
+            || crate::application::retry::paid_run(&session, cx);
         if !paid && crate::application::retry::retry_if_gave_up(&session, cx) {
             return;
         }

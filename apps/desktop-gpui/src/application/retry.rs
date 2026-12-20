@@ -74,10 +74,9 @@ impl Waiting {
 
 /// Whether signing in would let the recording go on: the service said so, or the app knew first.
 fn needs_sign_in(error: &desktop_runtime::ServiceError) -> bool {
-    match error.transcription_kind() {
-        Some(kind) => kind == TranscriptionErrorKind::SignedOut,
-        None => error.to_string().starts_with("Sign in"),
-    }
+    // The account's typed answer, never the words of some other error.
+    matches!(error, desktop_runtime::ServiceError::SignedOut(_))
+        || error.transcription_kind() == Some(TranscriptionErrorKind::SignedOut)
 }
 
 /// Whether a failed pass could not reach the network at all. A transcription failure says so by
@@ -207,6 +206,27 @@ impl Tries {
     }
 }
 
+/// Notes whose paid Retranscribe the person started. The retry loop leaves them to that run:
+/// never a free retry racing it (which the Worker refuses, showing the old limit again), and the
+/// note shows the run's own outcome. A note leaves once its recording no longer waits.
+#[derive(Clone, Default)]
+pub(crate) struct PaidRuns(pub HashSet<SessionId>);
+
+impl Global for PaidRuns {}
+
+/// Whether the person already started a paid Retranscribe for this note.
+pub(crate) fn paid_run(session: &SessionId, cx: &App) -> bool {
+    cx.try_global::<PaidRuns>()
+        .is_some_and(|runs| runs.0.contains(session))
+}
+
+impl Tries {
+    /// Forgets notes a paid run now owns, so a pass rebuilds no limit error for them.
+    fn leave_to(&mut self, paid: &HashSet<SessionId>) {
+        self.0.retain(|session, _| !paid.contains(session));
+    }
+}
+
 struct Retry(mpsc::UnboundedSender<()>);
 
 impl Global for Retry {}
@@ -256,6 +276,9 @@ pub(crate) fn take_paid_only(session: &SessionId, cx: &mut App) -> bool {
     }
     waiting.gave_up.remove(session);
     cx.set_global(waiting);
+    let mut runs = cx.try_global::<PaidRuns>().cloned().unwrap_or_default();
+    runs.0.insert(session.clone());
+    cx.set_global(runs);
     cx.refresh_windows();
     true
 }
@@ -290,9 +313,14 @@ pub(crate) fn start(
         let mut backoff = Backoff::default();
         let mut tries = Tries::default();
         loop {
+            let paid = cx
+                .update(|cx| cx.try_global::<PaidRuns>().map(|runs| runs.0.clone()))
+                .unwrap_or_default();
+            tries.leave_to(&paid);
             let skip: HashSet<SessionId> = tries
                 .gave_up(std::time::Instant::now())
                 .into_keys()
+                .chain(paid.iter().cloned())
                 .collect();
             let (work, vault, activities, resolver) = (
                 runtime.clone(),
@@ -317,7 +345,10 @@ pub(crate) fn start(
                     tries.record(&pass.reports, now);
                     let mut gave_up = tries.gave_up(now);
                     let mut sessions = pass.waiting;
-                    sessions.retain(|session| !services.capture.is_active(session));
+                    let still_waiting = sessions.clone();
+                    sessions.retain(|session| {
+                        !services.capture.is_active(session) && !paid.contains(session)
+                    });
                     gave_up.retain(|session, _| sessions.contains(session));
                     sessions.retain(|session| !gave_up.contains_key(session));
                     let mut waiting = Waiting::after(sessions, error.as_ref());
@@ -329,6 +360,11 @@ pub(crate) fn start(
                     waiting.gave_up = gave_up;
                     let idle = waiting.sessions.is_empty();
                     cx.update(|cx| {
+                        // A paid run whose recording no longer waits is done with.
+                        if let Some(mut runs) = cx.try_global::<PaidRuns>().cloned() {
+                            runs.0.retain(|session| still_waiting.contains(session));
+                            cx.set_global(runs);
+                        }
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
                             super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
                             // A sleep-ended recording whose transcript only lands now.
@@ -530,6 +566,8 @@ mod tests {
             // The limit's note: its error clears, and upload::retranscribe runs it for real.
             assert!(take_paid_only(&stopped, cx));
             assert_eq!(gave_up(&stopped, cx), None);
+            // The retry loop now leaves it to that run, and a second press asks for it paid.
+            assert!(paid_run(&stopped, cx));
             assert!(!take_paid_only(&stopped, cx), "once");
             // Any other note that gave up stays a plain retry, as before.
             assert!(!take_paid_only(&other, cx));
@@ -583,6 +621,18 @@ mod tests {
         let now = std::time::Instant::now();
         tries.record(&[report("s", Err(ceiling))], now);
         assert!(tries.paid_only().contains(&SessionId("s".into())));
+        // Once the person starts the paid run, a pass rebuilds no limit error for it.
+        let mut owned = Tries::default();
+        owned.record(
+            &[report(
+                "s",
+                Err(refusal(410, r#"{"kind":"rerun_limit"}"#, "limit")),
+            )],
+            now,
+        );
+        owned.leave_to(&[SessionId("s".into())].into());
+        assert!(owned.gave_up(now).is_empty());
+        assert!(owned.paid_only().is_empty());
         // Any other refusal (a missing body or chunk name) gives up too, but never starts a
         // billed run: Retranscribe on it is a plain retry.
         for (status, body) in [(400, r#"{"kind":"bad_request"}"#), (411, ""), (400, "")] {
@@ -690,7 +740,7 @@ mod tests {
 
     #[test]
     fn a_sign_in_error_is_not_offline() {
-        let error = ServiceError::Failed("Sign in to transcribe this recording.".into());
+        let error = ServiceError::SignedOut("Sign in to transcribe this recording.".into());
         let waiting = Waiting::after(HashSet::new(), Some(&error));
         assert!(waiting.sign_in && !waiting.offline);
         assert_eq!(waiting.note(), "Waiting to transcribe. Sign in to start.");

@@ -37,6 +37,10 @@ pub enum ServiceError {
     Unsupported(Arc<str>),
     #[error("{0}")]
     Failed(Arc<str>),
+    /// The person has no session: the account refused it, or they never signed in. Set only
+    /// there, so a passing fault that happens to say "Sign in…" never signs anyone out.
+    #[error("{0}")]
+    SignedOut(Arc<str>),
     /// Transcription failed in a way the app acts on by `kind`, never by the words in `message`.
     #[error("{message}")]
     Transcription {

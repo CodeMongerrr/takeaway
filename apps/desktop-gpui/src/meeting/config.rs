@@ -239,7 +239,10 @@ impl ProviderServices {
         if connection.provider == "takeaway" {
             let access = (self.cloud)().await?;
             if access.access_token.is_empty() {
-                return Err(failure("Sign in to use Takeaway AI."));
+                // No token at all: no session, which is a sign-in.
+                return Err(desktop_runtime::ServiceError::SignedOut(
+                    "Sign in to use Takeaway AI.".into(),
+                ));
             }
             let left = match kind {
                 ProviderKind::Stt => access.speech,

@@ -27,15 +27,15 @@ pub(crate) fn fresh_tokens(
     })
 }
 
-/// What a token source answers. Signed out only when the account says so (its sign-in is gone
-/// or the issuer refused the session, both answered "Sign in…"); offline, a server fault, a held
-/// lock or a switch to another provider are no token for now, waited out.
+/// What a token source answers. Signed out only on the account's typed answer (it refused the
+/// session, or there is none); anything else, whatever its words (offline, a server fault, a held
+/// lock, a refusal the account can't confirm, a switch of provider), is no token for now.
 pub(crate) fn renewal(token: desktop_runtime::Result<Option<String>>) -> speech_client::Renewal {
     use speech_client::Renewal;
     match token {
         Ok(Some(token)) => Renewal::Token(token),
         Ok(None) => Renewal::Unavailable,
-        Err(error) if error.to_string().starts_with("Sign in") => Renewal::SignedOut,
+        Err(ServiceError::SignedOut(_)) => Renewal::SignedOut,
         Err(_) => Renewal::Unavailable,
     }
 }
@@ -121,14 +121,17 @@ mod tests {
         use speech_client::Renewal;
         let failed = |words: &str| Err(ServiceError::Failed(words.into()));
         assert_eq!(renewal(Ok(Some("t".into()))), Renewal::Token("t".into()));
-        // The issuer refused the refresh token, or the sign-in is gone.
+        // The account refused the session, or there is none.
         assert_eq!(
-            renewal(failed("Sign in again to continue.")),
+            renewal(Err(ServiceError::SignedOut(
+                "Sign in again to continue.".into()
+            ))),
             Renewal::SignedOut
         );
-        assert_eq!(renewal(failed("Sign in to continue")), Renewal::SignedOut);
-        // Offline, an issuer fault, a lock held by another process, a switch of provider.
+        // Words alone never sign anyone out (review 12-20).
         for transient in [
+            "Sign in again to continue.",
+            "Sign in to continue",
             "Takeaway couldn't reach sign-in. Check your connection.",
             crate::product::account::UNAVAILABLE,
             "Sign-in answered 503.",

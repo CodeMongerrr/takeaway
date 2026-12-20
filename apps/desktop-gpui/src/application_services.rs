@@ -446,11 +446,15 @@ impl NativeServices {
             cloud: Arc::new(move || {
                 let account = provider_account.clone();
                 Box::pin(async move {
-                    let account = account.ok_or_else(|| failure("Sign in to continue"))?;
+                    let account = account.ok_or_else(|| {
+                        desktop_runtime::ServiceError::SignedOut("Sign in to continue".into())
+                    })?;
                     // With no stored sign-in there is nothing to check, so don't queue for a
                     // runtime service slot to find that out.
-                    if account.platform.signed_out() {
-                        return Err(failure("Sign in to continue"));
+                    if account.platform.signed_out() && !account.platform.account().stored_sign_in {
+                        return Err(desktop_runtime::ServiceError::SignedOut(
+                            "Sign in to continue".into(),
+                        ));
                     }
                     let platform = account.platform.clone();
                     // A token the hosted server just refused is renewed past, not handed back.

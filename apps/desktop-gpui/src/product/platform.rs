@@ -661,7 +661,12 @@ impl Platform {
         // Read after the lock, so a caller that waited sees the token the other one renewed.
         let current = self.tokens.lock().await.clone();
         let Some(mut current) = current else {
-            return Err(failure("Sign in to continue"));
+            // A session the Keychain holds but couldn't give us isn't a sign-out.
+            return Err(if self.account().stored_sign_in {
+                failure("Sign in to continue")
+            } else {
+                ServiceError::SignedOut("Sign in to continue".into())
+            });
         };
         let usable = |tokens: &Tokens| {
             tokens.expires_at > now() + REFRESH_EARLY_SECONDS
@@ -692,7 +697,7 @@ impl Platform {
         loop {
             let Some(refresh) = current.refresh_token.clone() else {
                 self.forget().await;
-                return Err(failure("Sign in again to continue."));
+                return Err(ServiceError::SignedOut("Sign in again to continue.".into()));
             };
             let error = match self
                 .token_request(&[
@@ -744,7 +749,8 @@ impl Platform {
                         continue;
                     }
                     self.forget().await;
-                    return Err(error);
+                    // The account refused the session itself: the one sign-out.
+                    return Err(ServiceError::SignedOut(error.to_string().into()));
                 }
             }
         }
@@ -2179,6 +2185,133 @@ mod tests {
                 .is_err()
         );
         assert!(!platform.account().signed_in());
+    }
+
+    /// A refresh the account refuses while another process keeps rotating the session: each read
+    /// of the store finds a newer one than the last.
+    struct RotatingStore(Arc<MemoryStore>, std::sync::atomic::AtomicU32);
+
+    impl wiremock::Respond for RotatingStore {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            let n = self.1.fetch_add(1, Ordering::SeqCst);
+            *self.0.0.lock().unwrap() = Some(
+                serde_json::json!({ "access_token": format!("other-{n}"), "refresh_token": format!("rotated-{n}"), "expires_at": 1 })
+                    .to_string(),
+            );
+            ResponseTemplate::new(400)
+                .set_body_json(serde_json::json!({ "error": "invalid_grant" }))
+        }
+    }
+
+    /// Review 12-20: only the account refusing the session signs anyone out. Each path that
+    /// answers "Sign in…" without that keeps the session, and the hosted run waits.
+    #[tokio::test]
+    async fn only_a_refused_session_is_typed_signed_out() {
+        use speech_client::Renewal;
+        let session = |access: &str, expires_at: u64| {
+            serde_json::json!({ "access_token": access, "refresh_token": "refresh-1", "expires_at": expires_at })
+                .to_string()
+        };
+        let kept = |platform: &Platform, store: &MemoryStore| {
+            assert!(platform.account().stored_sign_in, "the sign-in is kept");
+            assert!(
+                !store.2.load(Ordering::SeqCst),
+                "the store is never cleared"
+            );
+        };
+
+        // 1. Offline at launch, then a key-list stall: the token renews, but the account load
+        // just after gets 401 twice (api_with's "Sign in again").
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(session("cached", now() + 3600));
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "renewed", "refresh_token": "refresh-2", "expires_in": 600
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let stalled = platform(&server, store.clone()).await;
+        let error = stalled
+            .provider_access_refusing(Some("cached"))
+            .await
+            .err()
+            .expect("the account load was refused");
+        assert!(!matches!(error, ServiceError::SignedOut(_)), "{error}");
+        assert_eq!(
+            crate::meeting::hosted::renewal(Err(error)),
+            Renewal::Unavailable
+        );
+        kept(&stalled, &store);
+
+        // 2. A refused refresh, then a store that can't be read: unconfirmed, not a sign-out.
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(session("old", 1));
+        let unreadable = platform(&server, store.clone()).await;
+        *store.0.lock().unwrap() = Some("not json".into());
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" })),
+            )
+            .mount(&server)
+            .await;
+        let error = unreadable.access_token().await.unwrap_err();
+        assert!(!matches!(error, ServiceError::SignedOut(_)), "{error}");
+        assert_eq!(
+            crate::meeting::hosted::renewal(Err(error)),
+            Renewal::Unavailable
+        );
+        kept(&unreadable, &store);
+
+        // 3. Another process rotated the session again after we took up its first rotation.
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(session("old", 1));
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(RotatingStore(store.clone(), Default::default()))
+            .mount(&server)
+            .await;
+        let rotated = platform(&server, store.clone()).await;
+        let error = rotated.access_token().await.unwrap_err();
+        assert!(!matches!(error, ServiceError::SignedOut(_)), "{error}");
+        assert_eq!(
+            crate::meeting::hosted::renewal(Err(error)),
+            Renewal::Unavailable
+        );
+        kept(&rotated, &store);
+
+        // The one sign-out: the account refuses the refresh and the store still holds it.
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(session("old", 1));
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" })),
+            )
+            .mount(&server)
+            .await;
+        let refused = platform(&server, store.clone()).await;
+        let error = refused.access_token().await.unwrap_err();
+        assert!(matches!(error, ServiceError::SignedOut(_)), "{error}");
+        assert_eq!(
+            crate::meeting::hosted::renewal(Err(error)),
+            Renewal::SignedOut
+        );
+        assert!(
+            store.2.load(Ordering::SeqCst),
+            "the refused session is forgotten"
+        );
     }
 
     #[tokio::test]

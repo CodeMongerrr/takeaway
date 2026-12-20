@@ -3712,7 +3712,12 @@ mod callback_tests {
         let counter = asked.clone();
         let resolver: RecoveryResolver = Arc::new(move |_, _| {
             counter.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Err(failure("Sign in to continue")) })
+            // No session, as the account answers it.
+            Box::pin(async {
+                Err(desktop_runtime::ServiceError::SignedOut(
+                    "Sign in to continue".into(),
+                ))
+            })
         });
         let started = {
             let mut guard = state.lock().unwrap();

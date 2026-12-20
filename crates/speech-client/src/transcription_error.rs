@@ -26,6 +26,10 @@ pub enum TranscriptionErrorKind {
 impl TranscriptionErrorKind {
     /// The server's `kind`, or the one the contract gives the status alone.
     pub fn from_response(status: u16, body: &str) -> Self {
+        // Every 410 is the re-run limit, also from a Worker deployed before it said rerun_limit.
+        if status == 410 {
+            return Self::RerunLimit;
+        }
         #[derive(serde::Deserialize)]
         struct Body {
             kind: TranscriptionErrorKind,
@@ -99,6 +103,19 @@ mod tests {
             "../../../apps/takeaway-api/contract/transcription.json"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn a_410_is_the_rerun_limit_even_from_a_worker_before_it_said_so() {
+        // A Worker deployed before rerun_limit still sends bad_request with its 410.
+        assert_eq!(
+            TranscriptionErrorKind::from_response(410, r#"{"kind":"bad_request"}"#),
+            TranscriptionErrorKind::RerunLimit
+        );
+        assert_eq!(
+            TranscriptionErrorKind::from_response(400, r#"{"kind":"bad_request"}"#),
+            TranscriptionErrorKind::BadRequest
+        );
     }
 
     #[test]

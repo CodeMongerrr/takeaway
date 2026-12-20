@@ -703,10 +703,10 @@ pub(super) fn is_refusal(error: &ServiceError) -> bool {
     use desktop_runtime::TranscriptionErrorKind as Kind;
     match error.transcription_kind() {
         Some(kind) => matches!(kind, Kind::SignedOut | Kind::OutOfHours | Kind::Paused),
-        // The app's own answers before any request: no session, or no plan.
+        // The app's own answers before any request: no session (typed), or no plan.
         None => {
-            let text = error.to_string();
-            text.starts_with("Sign in") || text == crate::product::account::PLAN_LIMIT
+            matches!(error, ServiceError::SignedOut(_))
+                || error.to_string() == crate::product::account::PLAN_LIMIT
         }
     }
 }

@@ -4025,8 +4025,12 @@ fn retries_are_decided_by_kind_whatever_the_words_say() {
         5
     );
     // The app's own answers before any request still stop the pass.
-    assert!(super::recovery::is_refusal(&super::model::failure(
-        "Sign in to transcribe this recording."
+    assert!(super::recovery::is_refusal(
+        &desktop_runtime::ServiceError::SignedOut("Sign in to transcribe this recording.".into())
+    ));
+    // Words alone are not a refusal (review 12-20).
+    assert!(!super::recovery::is_refusal(&super::model::failure(
+        "Sign in again to continue."
     )));
 }
 
