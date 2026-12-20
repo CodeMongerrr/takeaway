@@ -59,6 +59,9 @@ pub struct NewProposal {
     pub proposed: String,
 }
 
+/// A proposal on a locked note stays hidden until the note is revealed (`?` is the open list).
+const READABLE: &str = "session_id IN (SELECT id FROM sessions WHERE locked = 0 OR id IN (SELECT value FROM json_each(?)))";
+
 const COLUMNS: &str = "SELECT id, session_id, kind, target_id, base_updated_at, current_markdown, proposed_markdown, status, source FROM session_proposals";
 
 async fn rows(runtime: &RuntimeHandle, sql: String, params: Vec<Value>) -> Result<Vec<Value>> {
@@ -77,8 +80,8 @@ async fn rows(runtime: &RuntimeHandle, sql: String, params: Vec<Value>) -> Resul
 pub async fn load(runtime: &RuntimeHandle, id: Arc<str>) -> Result<Option<Proposal>> {
     Ok(rows(
         runtime,
-        format!("{COLUMNS} WHERE id = ? LIMIT 1"),
-        vec![json!(id)],
+        format!("{COLUMNS} WHERE id = ? AND {READABLE} LIMIT 1"),
+        vec![json!(id), crate::meeting::access::param()],
     )
     .await?
     .first()
@@ -90,9 +93,9 @@ pub async fn pending(runtime: &RuntimeHandle, session: Arc<str>) -> Result<Vec<P
     Ok(rows(
         runtime,
         format!(
-            "{COLUMNS} WHERE session_id = ? AND status = 'pending' ORDER BY created_at DESC, id DESC"
+            "{COLUMNS} WHERE session_id = ? AND status = 'pending' AND {READABLE} ORDER BY created_at DESC, id DESC"
         ),
-        vec![json!(session)],
+        vec![json!(session), crate::meeting::access::param()],
     )
     .await?
     .iter()
