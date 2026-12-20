@@ -513,6 +513,10 @@ impl ApplicationView {
                     if let Some(account) = native.account.clone() {
                         this.watch_platform(account, cx);
                     }
+                    cx.set_global(crate::product::local::models::SpeechModelControls {
+                        models: native.local.models.clone(),
+                        runtime: native.local.runtime.clone(),
+                    });
                     this.native = Some(native);
                     // Events that queued while services started run now, not on the 1 s fallback.
                     crate::platform::wake::wake();

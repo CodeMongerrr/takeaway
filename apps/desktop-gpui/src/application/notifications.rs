@@ -31,6 +31,9 @@ pub(super) struct Notifications {
     update_failed: bool,
     downloading: bool,
     downloads: Vec<(String, u8)>,
+    speech_model_key: String,
+    speech_model_installed: Option<bool>,
+    speech_model_polling: bool,
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -467,6 +470,100 @@ impl ApplicationView {
             self.notifications.downloads = downloads;
             cx.notify();
         }
+        self.poll_speech_model(cx);
+    }
+
+    /// Follows an on-device speech model download until it is installed, updating the note's
+    /// progress or failure line.
+    fn poll_speech_model(&mut self, cx: &mut Context<Self>) {
+        let Some((models, runtime)) = self
+            .native
+            .as_ref()
+            .map(|native| (native.local.models.clone(), native.local.runtime.clone()))
+        else {
+            return;
+        };
+        let selected = self
+            .notifications
+            .preferences
+            .as_ref()
+            .map(|prefs| choice(prefs, "current_stt_model").to_owned())
+            .unwrap_or_default();
+        let selected_local =
+            (selected.starts_with("soniqo-") || selected == "apple-speech").then_some(selected);
+        let target = if let Some(local) = selected_local {
+            Some(local)
+        } else if let Some(unfinished) = models.unfinished_download() {
+            Some(unfinished.cli_name().to_owned())
+        } else {
+            None
+        };
+        let Some(selected) = target else {
+            if !self.notifications.speech_model_key.is_empty() {
+                self.notifications.speech_model_key.clear();
+                self.notifications.speech_model_installed = None;
+            }
+            crate::product::local::models::clear_speech_model_notice(cx);
+            return;
+        };
+        if self.notifications.speech_model_key != selected {
+            self.notifications.speech_model_key = selected.clone();
+            self.notifications.speech_model_installed = None;
+            crate::product::local::models::clear_speech_model_notice(cx);
+        }
+        if self.notifications.speech_model_installed == Some(true)
+            || self.notifications.speech_model_polling
+        {
+            return;
+        }
+        let Ok(model) = crate::product::local::models::ModelService::resolve(&selected) else {
+            return;
+        };
+        self.notifications.speech_model_polling = true;
+        let model_for_state = model.clone();
+        cx.spawn(async move |this, cx| {
+            let state = match runtime
+                .service(move |_| async move { models.state(model_for_state).await })
+            {
+                Ok(reply) => reply.receive().await.ok(),
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.notifications.speech_model_polling = false;
+                let Some(state) = state else {
+                    return;
+                };
+                let selected_now = this
+                    .notifications
+                    .preferences
+                    .as_ref()
+                    .map(|prefs| choice(prefs, "current_stt_model").to_owned())
+                    .unwrap_or_default();
+                let is_selected_model = selected_now == model.cli_name();
+                if state.installed {
+                    this.notifications.speech_model_installed = Some(true);
+                    crate::product::local::models::clear_speech_model_notice(cx);
+                } else if state.unavailable.is_some() {
+                    crate::product::local::models::clear_speech_model_notice(cx);
+                } else {
+                    let stage =
+                        crate::product::local::models::SpeechModelStage::from_state(&model, &state);
+                    if stage == crate::product::local::models::SpeechModelStage::Ready {
+                        if !is_selected_model {
+                            this.notifications.speech_model_key.clear();
+                        }
+                        crate::product::local::models::clear_speech_model_notice(cx);
+                    } else {
+                        crate::product::local::models::set_speech_model_notice(
+                            model.clone(),
+                            stage,
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// The registry's notice for the current state; `None` before preferences load and while

@@ -3101,6 +3101,106 @@ impl NoteView {
         )
     }
 
+    /// The speech-model download line shown in the note until the model is ready.
+    fn speech_model_status(&self, colors: &Theme, cx: &gpui::App) -> Option<AnyElement> {
+        use crate::product::local::models::{
+            SpeechModelLine, current_speech_model_notice, retry_speech_model_download,
+        };
+        let (_, stage) = current_speech_model_notice(cx)?;
+        match stage.line(crate::i18n::current_locale(cx))? {
+            SpeechModelLine::Downloading {
+                label,
+                size,
+                percent,
+                locale,
+            } => {
+                let summary = format!("{label}, {size}");
+                Some(
+                    div()
+                        .id("note-speech-model")
+                        .a11y_status(summary, false)
+                        .a11y_language(locale)
+                        .flex_none()
+                        .px_3()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(colors.foreground)
+                        .child(div().id("note-speech-model-label").child(label))
+                        .child(
+                            div()
+                                .id("note-speech-model-bar")
+                                .w(px(140.))
+                                .h(px(4.))
+                                .rounded(radius::ROUND)
+                                .bg(colors.border)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(percent as f32 / 100.))
+                                        .rounded(radius::ROUND)
+                                        .bg(colors.primary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("note-speech-model-size")
+                                .text_xs()
+                                .text_color(colors.muted_foreground)
+                                .child(size),
+                        )
+                        .into_any_element(),
+                )
+            }
+            SpeechModelLine::Failed {
+                message,
+                retry,
+                locale,
+            } => Some(
+                div()
+                    .id("note-speech-model")
+                    .a11y_status(message.clone(), false)
+                    .a11y_language(locale)
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .child(
+                        div()
+                            .id("note-speech-model-error")
+                            .text_color(colors.destructive)
+                            .child(message),
+                    )
+                    .child(
+                        div()
+                            .id("note-speech-model-retry")
+                            .a11y_button(retry.clone())
+                            .a11y_language(locale)
+                            .h(px(28.))
+                            .px_3()
+                            .rounded(radius::CONTROL)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(colors.primary)
+                            .text_color(colors.primary_foreground)
+                            .text_xs()
+                            .font_weight(crate::ui::theme::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.primary.opacity(0.9)))
+                            .child(retry)
+                            .on_click(|_, _, cx| retry_speech_model_download(cx)),
+                    )
+                    .into_any_element(),
+            ),
+        }
+    }
+
     fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme(window);
         let tabs = self.tabs();
@@ -3775,6 +3875,9 @@ impl Render for NoteView {
                     )
                 },
             )
+            .when_some(self.speech_model_status(&colors, cx), |view, status| {
+                view.child(status)
+            })
             .children(
                 self.clock
                     .recording_gaps(&self.details.metadata_json, crate::i18n::current_locale(cx))

@@ -2800,3 +2800,12 @@ msgstr "when a note is written"
 
 msgid "when this happens"
 msgstr "when this happens"
+
+msgid "Getting the speech model"
+msgstr "Getting the speech model"
+
+msgid "{done} of {total} MB"
+msgstr "{done} of {total} MB"
+
+msgid "Couldn't get the speech model. Check your connection."
+msgstr "Couldn't get the speech model. Check your connection."
