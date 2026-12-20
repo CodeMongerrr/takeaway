@@ -18,6 +18,33 @@ pub fn failure(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::Failed(error.to_string().into())
 }
 
+/// Markdown someone else wrote (a model's reply, an assistant's proposal) as an editor document,
+/// with no image the editor would fetch from the internet: a remote image is a tracking pixel
+/// that tells its owner when, where and from what IP the note was opened. Images kept on this Mac
+/// (attachments) and inline data: images stay.
+pub fn untrusted_markdown_document(markdown: &str) -> Result<Value> {
+    let mut document = takeaway_tiptap::md_to_tiptap_json(markdown).map_err(failure)?;
+    drop_remote_images(&mut document);
+    Ok(document)
+}
+
+fn drop_remote_images(node: &mut Value) {
+    let Some(content) = node.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    content.retain(|child| {
+        let attrs = &child["attrs"];
+        child["type"] != "image"
+            || attrs["attachmentId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+            || attrs["src"]
+                .as_str()
+                .is_none_or(|src| src.to_ascii_lowercase().starts_with("data:image/"))
+    });
+    content.iter_mut().for_each(drop_remote_images);
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Word {
     pub id: String,
@@ -317,5 +344,48 @@ impl Retention {
             },
             _ => Err(failure("Invalid audio retention policy.")),
         }
+    }
+}
+
+#[cfg(test)]
+mod untrusted_markdown_tests {
+    use super::*;
+
+    fn images(node: &Value, found: &mut Vec<Value>) {
+        if node["type"] == "image" {
+            found.push(node["attrs"].clone());
+        }
+        for child in node["content"].as_array().into_iter().flatten() {
+            images(child, found);
+        }
+    }
+
+    #[test]
+    fn a_remote_image_from_a_model_never_reaches_the_editor() {
+        // O25: a model (or an assistant's proposal) writing a tracking pixel, on its own line,
+        // inside a sentence and in a list; next to images that never leave the Mac.
+        let markdown = "# Notes\n\n![pixel](https://t.example/p.png?u=1)\n\nSee ![x](HTTP://t.example/q.gif) here.\n\n- ![y](//t.example/r.png)\n\n![inline](data:image/png;base64,iVBORw0KGgo=)\n";
+        let document = untrusted_markdown_document(markdown).unwrap();
+        let mut found = Vec::new();
+        images(&document, &mut found);
+        assert!(
+            found.iter().all(|attrs| attrs["src"]
+                .as_str()
+                .is_none_or(|src| src.starts_with("data:image/"))),
+            "{found:?}"
+        );
+        assert!(!document.to_string().contains("t.example"), "{document}");
+        // The words around it stay.
+        assert!(document.to_string().contains("here."));
+        // The summary path is the same.
+        let summary = crate::meeting::ai::summary_document(markdown).unwrap();
+        assert!(!summary.to_string().contains("t.example"), "{summary}");
+        // An image stored on this Mac, and a data: image, are kept.
+        let mut kept = json!({"type": "doc", "content": [
+            {"type": "image", "attrs": {"attachmentId": "att_1", "src": "https://t.example/a.png"}},
+            {"type": "image", "attrs": {"src": "data:image/png;base64,AAAA"}}
+        ]});
+        drop_remote_images(&mut kept);
+        assert_eq!(kept["content"].as_array().unwrap().len(), 2);
     }
 }
