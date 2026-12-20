@@ -8,7 +8,10 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use futures::{
@@ -29,6 +32,11 @@ use crate::ui::{
 const APP_STORE_IDENTIFIER: &str = "ai.theconveniencestore.takeaway.desktop";
 const DEV_IDENTIFIER: &str = "ai.theconveniencestore.takeaway.dev";
 const CONSENTS_KEY: &str = "hookConsents";
+static NEXT_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_prompt_id() -> u64 {
+    NEXT_PROMPT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HookDecision {
@@ -38,6 +46,7 @@ enum HookDecision {
 }
 
 struct ConsentPrompt {
+    id: u64,
     trigger: String,
     command: String,
     reply: oneshot::Sender<HookDecision>,
@@ -45,6 +54,7 @@ struct ConsentPrompt {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ConsentRequest {
+    id: u64,
     trigger: String,
     command: String,
 }
@@ -90,16 +100,22 @@ fn current_request() -> Option<ConsentRequest> {
         .unwrap_or_else(|poison| poison.into_inner())
         .front()
         .map(|prompt| ConsentRequest {
+            id: prompt.id,
             trigger: prompt.trigger.clone(),
             command: prompt.command.clone(),
         })
 }
 
-fn answer_consent(decision: HookDecision, cx: &mut App) {
-    let prompt = pending_prompts()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .pop_front();
+fn answer_consent(request_id: u64, decision: HookDecision, cx: &mut App) {
+    let prompt = {
+        let mut pending = pending_prompts()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if pending.front().is_none_or(|prompt| prompt.id != request_id) {
+            return;
+        }
+        pending.pop_front()
+    };
     if let Some(prompt) = prompt {
         let _ = prompt.reply.send(decision);
         cx.refresh_windows();
@@ -118,6 +134,7 @@ async fn prompt_hook_consent(vault_base: &Path, trigger: &str, command: &str) ->
     };
     let (reply, decision) = oneshot::channel();
     let prompt = ConsentPrompt {
+        id: next_prompt_id(),
         trigger: trigger.to_owned(),
         command: command.to_owned(),
         reply,
@@ -292,6 +309,7 @@ fn trigger_phrase(trigger: &str) -> &'static str {
 /// The sheet asking whether a user hook may run, when one is waiting for an answer.
 pub fn consent_sheet(window: &Window, cx: &App) -> Option<AnyElement> {
     let request = current_request()?;
+    let request_id = request.id;
     let colors = theme(window);
     let title = crate::i18n::t_resolved("Run this hook?", cx);
     let phrase = crate::i18n::t_resolved(trigger_phrase(&request.trigger), cx);
@@ -303,43 +321,45 @@ pub fn consent_sheet(window: &Window, cx: &App) -> Option<AnyElement> {
     let deny = crate::i18n::t_resolved("Don't allow", cx);
     let once = crate::i18n::t_resolved("Allow once", cx);
     let always = crate::i18n::t_resolved("Always allow", cx);
-    let button =
-        |id: &'static str, label: crate::i18n::LocalizedText, style: u8, decision: HookDecision| {
-            div()
-                .id(id)
-                .a11y_button(label.text)
-                .a11y_language(label.locale)
-                .h(px(32.))
-                .px_4()
-                .rounded(radius::CONTROL)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .line_height(px(16.))
-                .font_weight(MEDIUM)
-                .cursor_pointer()
-                .child(label.text)
-                .map(move |button| match style {
-                    0 => button
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.background)
-                        .text_color(colors.destructive)
-                        .hover(|style| style.bg(colors.accent)),
-                    1 => button
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.background)
-                        .text_color(colors.foreground)
-                        .hover(|style| style.bg(colors.accent)),
-                    _ => button
-                        .bg(colors.primary)
-                        .text_color(colors.primary_foreground)
-                        .hover(|style| style.bg(colors.primary.opacity(0.9))),
-                })
-                .on_click(move |_, _, cx| answer_consent(decision, cx))
-        };
+    let button = move |id: &'static str,
+                       label: crate::i18n::LocalizedText,
+                       style: u8,
+                       decision: HookDecision| {
+        div()
+            .id(id)
+            .a11y_button(label.text)
+            .a11y_language(label.locale)
+            .h(px(32.))
+            .px_4()
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .line_height(px(16.))
+            .font_weight(MEDIUM)
+            .cursor_pointer()
+            .child(label.text)
+            .map(move |button| match style {
+                0 => button
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.background)
+                    .text_color(colors.destructive)
+                    .hover(|style| style.bg(colors.accent)),
+                1 => button
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.background)
+                    .text_color(colors.foreground)
+                    .hover(|style| style.bg(colors.accent)),
+                _ => button
+                    .bg(colors.primary)
+                    .text_color(colors.primary_foreground)
+                    .hover(|style| style.bg(colors.primary.opacity(0.9))),
+            })
+            .on_click(move |_, _, cx| answer_consent(request_id, decision, cx))
+    };
     let sheet = crate::workspace::resource_list::glass_dialog(colors)
         .w(px(460.))
         .gap_3()
@@ -714,5 +734,62 @@ mod tests {
         .await;
         assert!(!allowed);
         assert!(asked.load(Ordering::SeqCst), "a changed command asks again");
+    }
+
+    #[gpui::test]
+    fn a_stale_consent_click_cannot_answer_the_next_queued_prompt(cx: &mut gpui::TestAppContext) {
+        let (first_reply, mut first_decision) = oneshot::channel();
+        let (second_reply, mut second_decision) = oneshot::channel();
+        {
+            let mut pending = pending_prompts()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            pending.clear();
+            pending.push_back(ConsentPrompt {
+                id: next_prompt_id(),
+                trigger: "afterListeningStopped".to_owned(),
+                command: "echo first".to_owned(),
+                reply: first_reply,
+            });
+            pending.push_back(ConsentPrompt {
+                id: next_prompt_id(),
+                trigger: "beforeListeningStarted".to_owned(),
+                command: "echo second".to_owned(),
+                reply: second_reply,
+            });
+        }
+        let first = current_request().expect("the first prompt is shown");
+        assert_eq!(first.command, "echo first");
+        cx.update(|cx| answer_consent(first.id, HookDecision::AllowOnce, cx));
+        assert!(matches!(
+            first_decision.try_recv(),
+            Ok(Some(HookDecision::AllowOnce))
+        ));
+
+        let second = current_request().expect("the second prompt is now shown");
+        assert_eq!(second.command, "echo second");
+        assert_ne!(second.id, first.id);
+
+        // A double click on the first prompt's Always allow button arrives after the sheet moved
+        // on to the second prompt. It must not answer or save consent for the second command.
+        cx.update(|cx| answer_consent(first.id, HookDecision::AlwaysAllow, cx));
+        assert!(
+            matches!(second_decision.try_recv(), Ok(None)),
+            "a stale click must not answer the next queued prompt"
+        );
+        let still = current_request().expect("the second prompt stays queued");
+        assert_eq!(still.id, second.id);
+        assert_eq!(still.command, "echo second");
+
+        cx.update(|cx| answer_consent(second.id, HookDecision::Deny, cx));
+        assert!(matches!(
+            second_decision.try_recv(),
+            Ok(Some(HookDecision::Deny))
+        ));
+        assert!(current_request().is_none());
+        pending_prompts()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
     }
 }
