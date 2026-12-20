@@ -14,6 +14,24 @@ use uuid::Uuid;
 use super::failure;
 use crate::product::services::Scope;
 
+/// How long a calendar request may wait to connect, or wait for its next bytes. Per read, not for
+/// the whole request, so a long page that keeps arriving is never cut off; a connection that goes
+/// quiet (dead after sleep, a captive portal) gives up and the next sync tries again, rather than
+/// holding every later sync behind it forever.
+const REQUEST_TIMEOUT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(500)
+} else {
+    std::time::Duration::from_secs(30)
+};
+
+fn calendar_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(REQUEST_TIMEOUT)
+        .read_timeout(REQUEST_TIMEOUT)
+        .build()
+        .unwrap_or_default()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalendarSyncIssue {
     SyncFailed,
@@ -295,7 +313,7 @@ impl CalendarService {
             page: Arc::new(Mutex::new((Scope::default(), 0))),
             sync_issues: Arc::new(Mutex::new(BTreeMap::new())),
             google: None,
-            http: reqwest::Client::new(),
+            http: calendar_http(),
         }
     }
 
@@ -882,6 +900,39 @@ fn default_window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O18: a calendar server that takes the connection and never answers ends within the
+    /// timeout, so the next sync can run.
+    #[tokio::test]
+    async fn a_calendar_request_that_stalls_ends_within_its_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // Accepts, reads nothing, answers nothing, and keeps the socket open.
+        let held = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                kept.push(socket);
+            }
+        });
+        let started = std::time::Instant::now();
+        let asked = tokio::time::timeout(
+            REQUEST_TIMEOUT * 10,
+            calendar_http()
+                .get(format!(
+                    "http://{address}/calendar/v3/users/me/calendarList"
+                ))
+                .send(),
+        )
+        .await
+        .expect("the request ends by its own timeout, not the test's");
+        assert!(asked.is_err_and(|error| error.is_timeout()));
+        assert!(
+            started.elapsed() < REQUEST_TIMEOUT * 4,
+            "{:?}",
+            started.elapsed()
+        );
+        held.abort();
+    }
 
     /// Settings › Calendar lists exactly these providers, and Outlook isn't one.
     #[test]
