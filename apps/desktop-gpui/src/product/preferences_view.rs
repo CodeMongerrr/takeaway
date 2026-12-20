@@ -1052,4 +1052,38 @@ mod tests {
         drop(view);
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
+
+    #[test]
+    fn report_problem_hides_send_report_without_a_signed_in_account() {
+        use gpui::{Role, px, size};
+
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let rt = runtime.clone();
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            size(px(900.), px(900.)),
+            |cx| cx.set_global(crate::i18n::LocaleState::default()),
+            move |_, cx| {
+                let mut view = PreferencesView::new(rt, None, cx);
+                view.select("privacy", cx);
+                view
+            },
+        );
+        let tree = window.draw_tree();
+        assert!(
+            tree.try_find(Role::Button, "Send report").is_none(),
+            "a build with no signed-in account must not offer Send report:\n{}",
+            tree.outline()
+        );
+        assert!(
+            tree.try_find(Role::Link, "Email support").is_some(),
+            "the support email link is offered instead:\n{}",
+            tree.outline()
+        );
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
 }

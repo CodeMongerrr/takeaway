@@ -59,6 +59,17 @@ fn tildify_path_in(path: &str, home: Option<&std::path::Path>) -> String {
     }
 }
 
+/// Only the authenticated report endpoint can send: a build without a platform account, or one
+/// with nobody signed in, offers the support email instead.
+fn can_send_problem_report(cx: &gpui::App) -> bool {
+    cx.try_global::<crate::application_services::PlatformAccount>()
+        .is_some()
+        && {
+            let account = crate::product::account::current(cx);
+            account.signed_in() || account.stored_sign_in
+        }
+}
+
 /// The quiet support link on the report form and its Sent state.
 fn email_support_link(note: String, colors: &Theme, cx: &gpui::App) -> AnyElement {
     let label = i18n::t_resolved("Email support", cx);
@@ -1849,6 +1860,7 @@ impl PreferencesView {
     /// shown before anything goes. Nothing is sent until Send report, and a report never carries
     /// meeting content or account tokens.
     fn report_a_problem(&mut self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let can_send = can_send_problem_report(cx);
         let section = div()
             .pt_10()
             .flex()
@@ -2044,31 +2056,33 @@ impl PreferencesView {
                     colors,
                 ))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .line_height(px(16.))
-                            .text_color(colors.muted_foreground)
-                            .child(footer.text),
-                    )
-                    .when_some(error, |view, error| {
-                        view.child(
+            .when(can_send, |view| {
+                view.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
                             div()
-                                .id("problem-report-error")
-                                .a11y_status(error.text, true)
-                                .a11y_language(error.locale)
-                                .text_sm()
-                                .text_color(colors.destructive)
-                                .child(error.text),
+                                .text_xs()
+                                .line_height(px(16.))
+                                .text_color(colors.muted_foreground)
+                                .child(footer.text),
                         )
-                    })
-                    .child(div().flex().child(send_button)),
-            )
+                        .when_some(error, |view, error| {
+                            view.child(
+                                div()
+                                    .id("problem-report-error")
+                                    .a11y_status(error.text, true)
+                                    .a11y_language(error.locale)
+                                    .text_sm()
+                                    .text_color(colors.destructive)
+                                    .child(error.text),
+                            )
+                        })
+                        .child(div().flex().child(send_button)),
+                )
+            })
             .child(email_support_link(message, colors, cx))
             .into_any_element()
     }
