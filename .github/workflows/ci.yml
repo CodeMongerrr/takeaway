@@ -1,6 +1,11 @@
 # Checks for Takeaway's API, the shared Rust crates and the Mac app.
 name: CI
 
+# A pull request run is named with the base it was tested on. After the merge the run's list of pull requests is empty
+# (the branch is deleted), so require_ci.py reads the base from this title. It is only trusted when .github did not
+# change in the merge, which means the workflow that set it is the one on the base.
+run-name: ${{ github.event_name == 'pull_request' && format('pr-base:{0}', github.event.pull_request.base.sha) || github.event.head_commit.message }}
+
 on:
   # Release PRs into main reuse the full staging push checks on their head SHA.
   pull_request:

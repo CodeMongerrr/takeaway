@@ -245,10 +245,10 @@ class PullRequestTestedTests(unittest.TestCase):
             self.S: {"commit": {"tree": {"sha": "TS"}}, "parents": [{"sha": self.B}, {"sha": self.H}]},
             self.B: {"commit": {"tree": {"sha": "TB"}}, "parents": []},
         }
-        self.pulls = [dict(number=7, merge_commit_sha=self.S, head={"sha": self.H, "repo": {"full_name": "o/r"}}, base={"ref": "staging"})]
-        pr_ref = {"number": 7, "head": {"sha": self.H}, "base": {"sha": self.B}}
+        self.pulls = [dict(number=7, merge_commit_sha=self.S, head={"sha": self.H, "ref": "feature", "repo": {"full_name": "o/r"}}, base={"ref": "staging"})]
+        # As in the real data after a merge: the run's list of pull requests is empty, the base is in its title.
         self.pr_runs = [dict(id=30, event="pull_request", status="completed", conclusion="success", head_sha=self.H, created_at="2026-12-21T10:00:00Z",
-                             head_repository={"full_name": "o/r"}, pull_requests=[pr_ref])]
+                             head_repository={"full_name": "o/r"}, head_branch="feature", display_title=f"pr-base:{self.B}", pull_requests=[])]
         self.push = {
             ("staging", self.B): dict(id=31, event="push", head_branch="staging", head_sha=self.B, status="completed", conclusion="success", head_repository={"full_name": "o/r"}),
             ("staging", self.S): dict(id=32, event="push", head_branch="staging", head_sha=self.S, status="completed", conclusion="success", head_repository={"full_name": "o/r"}),
@@ -302,16 +302,16 @@ class PullRequestTestedTests(unittest.TestCase):
         self.pulls = []
         self.refused()
         self.setUp()
-        for change in (dict(merge_commit_sha="x" * 40), dict(head={"sha": "z" * 40, "repo": {"full_name": "o/r"}}),
-                       dict(head={"sha": self.H, "repo": {"full_name": "fork/r"}}), dict(base={"ref": "main"})):
+        for change in (dict(merge_commit_sha="x" * 40), dict(head={"sha": "z" * 40, "ref": "feature", "repo": {"full_name": "o/r"}}),
+                       dict(head={"sha": self.H, "ref": "feature", "repo": {"full_name": "fork/r"}}), dict(base={"ref": "main"}),
+                       dict(head={"sha": self.H, "ref": "other-branch", "repo": {"full_name": "o/r"}})):
             with self.subTest(change=change):
                 self.pulls = [{**self.pulls[0], **change}]
                 self.refused()
 
     def test_a_run_of_another_base_or_head_or_state_is_refused(self):
         run = self.pr_runs[0]
-        other_base = {"number": 7, "head": {"sha": self.H}, "base": {"sha": self.OLD}}
-        for change in (dict(pull_requests=[other_base]), dict(conclusion="failure"), dict(status="in_progress"),
+        for change in (dict(display_title=f"pr-base:{self.OLD}"), dict(display_title="Update the readme"), dict(conclusion="failure"), dict(status="in_progress"),
                        dict(event="push"), dict(head_repository={"full_name": "fork/r"}), dict(head_sha="z" * 40)):
             with self.subTest(change=change):
                 self.pr_runs = [{**run, **change}]

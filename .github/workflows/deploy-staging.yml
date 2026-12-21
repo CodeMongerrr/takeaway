@@ -13,6 +13,10 @@ on:
         description: "Version to publish, above the live one. Empty bumps the live patch."
         required: false
         default: ""
+      rehearsal:
+        description: "Prebuilt path only: verify, sign and notarise and run every check, but deploy no API and upload nothing."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -88,6 +92,7 @@ jobs:
       - uses: ./.github/actions/pnpm_install
       # Typecheck and test already passed on this exact commit in the push CI that verify-ci checks.
       - name: Deploy the staging API
+        if: ${{ !inputs.rehearsal }}
         working-directory: apps/takeaway-api
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -147,7 +152,11 @@ jobs:
       - name: Remove the signing keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      - name: "Check the signatures (rehearsal, nothing is uploaded)"
+        if: ${{ inputs.rehearsal }}
+        run: apps/desktop-gpui/packaging/publish-staging.sh check
       - name: Check and publish the staging Mac app
+        if: ${{ !inputs.rehearsal }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -109,12 +109,12 @@ def pr_tested_run(sha):
         if pr is None:
             raise SystemExit("No pull request from this repository merged as this commit")
         runs = api(f"workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=30")["workflow_runs"]
+        # The list of pull requests on a run is empty once the branch is gone, so the run is matched by head commit,
+        # repository and branch, and the base it was tested on is read from its title (see run-name in ci.yml).
         mine = [r for r in runs if r["head_repository"]["full_name"] == repository and r["head_sha"] == head
-                and any(x["number"] == pr["number"] for x in r["pull_requests"])]
+                and r["head_branch"] == pr["head"]["ref"] and r["event"] == "pull_request"]
         run = max(mine, key=lambda r: r["created_at"], default=None)  # never fall back to an older green run
-        tested = next((x for x in (run or {}).get("pull_requests", []) if x["number"] == pr["number"]), None)
-        if not run or run["event"] != "pull_request" or run["status"] != "completed" or run["conclusion"] != "success" \
-                or tested["base"]["sha"] != base or tested["head"]["sha"] != head:
+        if not run or run["status"] != "completed" or run["conclusion"] != "success" or run["display_title"] != f"pr-base:{base}":
             raise SystemExit("The pull request's latest run is not a green run of this head on this base")
         needed = AGGREGATORS | {"changes", "repo-guard"}
         if needed - successful_jobs(run):
