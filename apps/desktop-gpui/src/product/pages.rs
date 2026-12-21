@@ -1905,7 +1905,6 @@ impl PreferencesView {
     fn report_a_problem(&mut self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let can_send = can_send_problem_report(cx);
         let section = div()
-            .pt_10()
             .flex()
             .flex_col()
             .gap_3()
@@ -2986,6 +2985,9 @@ fn preview_canvas(colors: Theme) -> Div {
     div()
         .absolute()
         .inset_0()
+        // The card clips its corners only by radius, so the preview rounds its own top ones to
+        // sit inside the card's border.
+        .rounded_t(radius::LG - px(1.))
         .p_3()
         .flex()
         .flex_col()

@@ -1867,7 +1867,12 @@ fn drop_overlay(colors: Theme) -> impl IntoElement {
     let (last, rest) = formats.split_last().unwrap_or((&formats[0], &[]));
     div()
         .absolute()
-        .inset_0()
+        // An even margin all round, and the large-card radius like the cards around it.
+        .top(px(16.))
+        .right(px(16.))
+        .bottom(px(16.))
+        .left(px(16.))
+        .rounded(radius::XL)
         .flex()
         .items_center()
         .justify_center()
