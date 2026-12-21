@@ -17,6 +17,8 @@ Takeaway shows the sign-in step during setup, and again whenever you're signed o
 1. Click **Continue with email** or **Continue with Google**. Your browser opens.
 2. Sign in, then press Allow to come back to Takeaway.
 
+If the browser doesn't open, select **Open sign-in** on the **Browser didn't open?** line. It opens the same sign-in page again.
+
 Once you're signed in, Takeaway keeps working when you're offline or our servers are down. Your notes, recording, on-device models and your own key all stay available.
 
 ## Your free trial

@@ -25,6 +25,10 @@ On-device transcription keeps audio on your Mac. Soniqo requires Apple Silicon. 
 
 Select **Delete** on the same row to remove a model.
 
+While a model downloads, its row in **Manage local models** shows **Downloading** and a percentage. A notice in the sidebar shows the model and its progress. An open note shows **Getting the speech model** with a progress bar and how many MB are done. If the download fails, select **Retry** on that line.
+
+Speaker labels use a separate model. A local run downloads it the first time it needs it, so it isn't fetched if you only use hosted transcription. While it downloads, the sidebar notice lists it as **Speaker labels** with its percentage.
+
 For summaries on your Mac, choose Apple Intelligence, Ollama or LM Studio in **Intelligence**. Apple Intelligence needs macOS 26 on a Mac that supports it, with Apple Intelligence turned on in System Settings. Ollama and LM Studio need their own app running on your Mac with a model loaded. None of them needs a key. On-device models can take a few minutes to warm up before summary text appears.
 
 ## Add a provider key
@@ -49,7 +53,9 @@ The Takeaway app you download needs a free Takeaway account, even if you only us
 Takeaway is also a provider under **Model being used** on both pages. Your 14-day free trial or a plan covers Takeaway's transcription and AI. In **Intelligence**, Auto picks the model for you, or you can choose one from the list. See [Account and plans](account.md). With this provider, your audio and transcripts go to our servers and to the speech and AI providers we use.
 
 1. Open **Settings** and choose **Account**.
-2. Select **Get started**. Your browser opens.
+2. Select **Sign in**. Your browser opens.
 3. Sign in, then press Allow to come back to Takeaway.
+
+If the browser doesn't open, select **Reopen sign-in page** under **Finish sign-in**. It opens the same sign-in page again.
 
 After **Sign out**, Takeaway shows the sign-in screen until you sign in again. See [Privacy](privacy.md).
