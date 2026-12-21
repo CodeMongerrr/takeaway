@@ -103,6 +103,7 @@ fn payload(
             "distinct_id": distinct_id,
             "$session_id": new_id(),
             "$geoip_disable": true,
+            "$process_person_profile": false,
             "surface": "cli",
             "analytics_schema_version": 1,
             "app_version": takeaway_cli::VERSION,
@@ -204,6 +205,7 @@ mod tests {
             keys,
             [
                 "$geoip_disable",
+                "$process_person_profile",
                 "$session_id",
                 "analytics_schema_version",
                 "app_version",
@@ -215,5 +217,8 @@ mod tests {
             ]
         );
         assert_eq!(properties["$geoip_disable"], true);
+        assert_eq!(properties["$process_person_profile"], false);
+        assert!(properties.get("$set").is_none());
+        assert!(properties.get("$set_once").is_none());
     }
 }

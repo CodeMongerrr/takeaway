@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 use takeaway_analytics::{
-    AnalyticsClient, AnalyticsClientBuilder, AnalyticsPayload, PropertiesPayload,
+    AnalyticsClient, AnalyticsClientBuilder, AnalyticsPayload, PERSON_FIELDS,
 };
 use takeaway_desktop_identity::Channel;
 use tokio::sync::Semaphore;
@@ -187,12 +187,6 @@ impl Drop for InFlightGuard {
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct Plan {
-    plan: String,
-    trial: &'static str,
-}
-
 struct AnalyticsCore {
     client: AnalyticsClient,
     permits: Arc<Semaphore>,
@@ -202,12 +196,12 @@ struct AnalyticsCore {
     first_open_claimed: Arc<AtomicBool>,
     install_id: InstallId,
     session: Mutex<SessionTracker>,
-    last_plan: Mutex<Option<Plan>>,
-    pending_plan: Mutex<Option<Plan>>,
-    last_settings: Mutex<Option<Map<String, Value>>>,
-    pending_settings: Mutex<Option<Map<String, Value>>>,
+    /// The approved anonymous person fields carried on every event instead of a PostHog person
+    /// profile: plan, trial, languages, current providers and models, AI setup and account state.
+    person_fields: Mutex<Map<String, Value>>,
     runtime: tokio::runtime::Handle,
     enabled: Box<dyn Fn() -> bool + Send + Sync>,
+    error_reports_enabled: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 struct AnalyticsHolder {
@@ -240,6 +234,7 @@ pub(super) fn init(channel: Option<Channel>, root: &Path) {
         Some(root.join(FIRST_OPENED_MARKER)),
         Some(root.join(INSTALL_ID_FILE)),
         Box::new(super::telemetry_enabled),
+        Box::new(super::error_reports_on),
     );
     let _ = ANALYTICS.set(AnalyticsHolder {
         _runtime: runtime,
@@ -254,6 +249,7 @@ impl AnalyticsCore {
         first_open_marker: Option<PathBuf>,
         install_id: Option<PathBuf>,
         enabled: Box<dyn Fn() -> bool + Send + Sync>,
+        error_reports_enabled: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         Self {
             client,
@@ -264,16 +260,36 @@ impl AnalyticsCore {
             first_open_claimed: Arc::new(AtomicBool::new(false)),
             install_id: InstallId::load(install_id),
             session: Mutex::new(SessionTracker::new(SystemTime::now())),
-            last_plan: Mutex::new(None),
-            pending_plan: Mutex::new(None),
-            last_settings: Mutex::new(None),
-            pending_settings: Mutex::new(None),
+            person_fields: Mutex::new(Map::from_iter([
+                ("is_signed_up".to_owned(), json!(false)),
+                ("has_configured_ai".to_owned(), json!(false)),
+            ])),
             runtime,
             enabled,
+            error_reports_enabled,
         }
     }
 
-    fn enrich(&self, payload: &mut AnalyticsPayload) {
+    fn remember_person_fields(&self, fields: impl IntoIterator<Item = (String, Value)>) -> bool {
+        let mut person = self
+            .person_fields
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut changed = false;
+        for (key, value) in fields {
+            if !PERSON_FIELDS.contains(&key.as_str()) {
+                continue;
+            }
+            let value = catalogued(&key, value);
+            if person.get(&key) != Some(&value) {
+                person.insert(key, value);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn enrich_usage(&self, payload: &mut AnalyticsPayload) {
         let app_version = crate::platform::package::VERSION;
         let app_id = crate::platform::package::AppIds::current().app_user_model_id;
         let session_id = self
@@ -320,36 +336,101 @@ impl AnalyticsCore {
             .props
             .entry("arch".into())
             .or_insert(std::env::consts::ARCH.into());
-        payload.props.entry("$set".into()).or_insert_with(|| {
-            json!({
-                "app_version": app_version,
-                "app_shell": "gpui",
-                "platform": std::env::consts::OS,
-                "os_version": takeaway_host::os_version(),
-            })
-        });
+        payload
+            .props
+            .entry("platform".into())
+            .or_insert(std::env::consts::OS.into());
+        payload
+            .props
+            .entry("os_version".into())
+            .or_insert(takeaway_host::os_version().into());
+        let person = self
+            .person_fields
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        for (key, value) in person {
+            payload.props.entry(key).or_insert(value);
+        }
+    }
+
+    /// Error reports may be on while usage data is off, so an exception carries only build
+    /// identity and its approved fields, never the person fields usage events carry.
+    fn enrich_exception(&self, payload: &mut AnalyticsPayload) {
+        let app_version = crate::platform::package::VERSION;
+        let app_id = crate::platform::package::AppIds::current().app_user_model_id;
+        payload
+            .props
+            .entry("app_version".into())
+            .or_insert(app_version.into());
+        payload
+            .props
+            .entry("app_identifier".into())
+            .or_insert(app_id.into());
+        payload
+            .props
+            .entry("bundle_id".into())
+            .or_insert(app_id.into());
+        payload
+            .props
+            .entry("git_hash".into())
+            .or_insert(env!("TAKEAWAY_GIT_SHA").into());
+        payload
+            .props
+            .entry("os".into())
+            .or_insert(std::env::consts::OS.into());
+        payload
+            .props
+            .entry("os_version".into())
+            .or_insert(takeaway_host::os_version().into());
+        payload
+            .props
+            .entry("arch".into())
+            .or_insert(std::env::consts::ARCH.into());
     }
 
     fn track(&self, event: String, props: &[(&str, Value)]) -> bool {
-        if !(self.enabled)() {
-            return false;
-        }
         self.deliver(event, props)
     }
 
-    /// Sends without asking the usage-data consent: for a crash or report that has its own
-    /// (error reports on, or the person chose to send this one). The allow-list still applies.
+    fn is_exception_event(event: &str) -> bool {
+        matches!(event, "app_crash" | "operational_error" | "$exception")
+    }
+
+    /// Usage events need the usage-data consent and error events need the error-reports consent.
+    /// Checking here as well as by the caller means a path that forgets can't send.
     fn deliver(&self, event: String, props: &[(&str, Value)]) -> bool {
+        if Self::is_exception_event(&event) {
+            if !(self.error_reports_enabled)() {
+                return false;
+            }
+        } else if !(self.enabled)() {
+            return false;
+        }
+        self.dispatch(event, props)
+    }
+
+    /// The person chose to send this one crash from the crash prompt while error reports are off.
+    fn deliver_explicit(&self, event: String, props: &[(&str, Value)]) -> bool {
+        self.dispatch(event, props)
+    }
+
+    fn dispatch(&self, event: String, props: &[(&str, Value)]) -> bool {
         let Ok(permit) = self.permits.clone().try_acquire_owned() else {
             return false;
         };
         let guard = self.in_flight.acquire();
+        let exception = Self::is_exception_event(&event);
         let mut builder = AnalyticsPayload::builder(event);
         for (key, value) in props {
             builder = builder.with(*key, catalogued(key, value.clone()));
         }
         let mut payload = builder.build();
-        self.enrich(&mut payload);
+        if exception {
+            self.enrich_exception(&mut payload);
+        } else {
+            self.enrich_usage(&mut payload);
+        }
         let client = self.client.clone();
         let install_id = self.install_id.get();
         self.runtime.spawn(async move {
@@ -362,127 +443,24 @@ impl AnalyticsCore {
         true
     }
 
+    /// Keeps approved person fields for events to carry. No person profile is created or updated.
     fn set_properties(&self, set: Map<String, Value>, set_once: Map<String, Value>) -> bool {
-        if !(self.enabled)() {
-            return false;
-        }
-        if set.is_empty() && set_once.is_empty() {
-            return false;
-        }
-        let Ok(permit) = self.permits.clone().try_acquire_owned() else {
-            return false;
-        };
-        let guard = self.in_flight.acquire();
-        let mut builder = PropertiesPayload::builder();
-        for (key, value) in set {
-            let value = catalogued(&key, value);
-            builder = builder.set(key, value);
-        }
-        for (key, value) in set_once {
-            let value = catalogued(&key, value);
-            builder = builder.set_once(key, value);
-        }
-        let payload = builder.build();
-        let client = self.client.clone();
-        let install_id = self.install_id.get();
-        self.runtime.spawn(async move {
-            let _permit = permit;
-            let _guard = guard;
-            if let Err(error) = client.set_properties(install_id, payload).await {
-                tracing::debug!(%error, "analytics properties delivery failed");
-            }
-        });
-        true
+        self.remember_person_fields(set.into_iter().chain(set_once))
     }
 
-    /// The plan and a coarse trial step, as person properties on the install id. No account id,
-    /// email or date goes with them.
+    /// The plan and a coarse trial step, carried on every event. No account id, email or date
+    /// goes with them.
     fn set_plan(&self, plan: &str, trial_ends_at: Option<i64>) -> bool {
-        if !(self.enabled)() {
-            return false;
-        }
-        let next = Plan {
-            plan: plan.to_owned(),
-            trial: trial_bucket(trial_ends_at, chrono::Utc::now().timestamp()),
-        };
-        *self
-            .pending_plan
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(next.clone());
-        self.send_plan(next)
-    }
-
-    fn sync_plan(&self) -> bool {
-        let pending = self
-            .pending_plan
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        pending.is_some_and(|plan| self.send_plan(plan))
-    }
-
-    fn send_plan(&self, next: Plan) -> bool {
-        if !(self.enabled)() {
-            return false;
-        }
-        let mut last = self
-            .last_plan
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if last.as_ref() == Some(&next) {
-            return false;
-        }
-        let mut set = Map::new();
-        set.insert("is_signed_up".into(), json!(true));
-        set.insert("plan".into(), json!(next.plan));
-        set.insert("trial".into(), json!(next.trial));
-        if !self.set_properties(set, Map::new()) {
-            return false;
-        }
-        *last = Some(next);
-        true
+        let trial = trial_bucket(trial_ends_at, chrono::Utc::now().timestamp());
+        self.remember_person_fields([
+            ("is_signed_up".to_owned(), json!(true)),
+            ("plan".to_owned(), json!(plan)),
+            ("trial".to_owned(), json!(trial)),
+        ])
     }
 
     fn sync_settings_properties(&self, snapshot: &Snapshot) -> bool {
-        if !(self.enabled)() {
-            return false;
-        }
-        let map = settings_properties_map(snapshot);
-        *self
-            .pending_settings
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(map.clone());
-        self.send_settings_properties(map)
-    }
-
-    fn sync_settings_properties_if_pending(&self) -> bool {
-        let Some(map) = self
-            .pending_settings
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone()
-        else {
-            return false;
-        };
-        self.send_settings_properties(map)
-    }
-
-    fn send_settings_properties(&self, map: Map<String, Value>) -> bool {
-        if !(self.enabled)() {
-            return false;
-        }
-        let mut last = self
-            .last_settings
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if last.as_ref() == Some(&map) {
-            return false;
-        }
-        if !self.set_properties(map.clone(), Map::new()) {
-            return false;
-        }
-        *last = Some(map);
-        true
+        self.remember_person_fields(settings_properties_map(snapshot))
     }
 
     fn track_first_open_if_needed(&self) -> bool {
@@ -511,7 +489,7 @@ impl AnalyticsCore {
         let mut builder = AnalyticsPayload::builder("app_first_opened");
         builder = builder.with("first_open_marker", json!("local_install"));
         let mut payload = builder.build();
-        self.enrich(&mut payload);
+        self.enrich_usage(&mut payload);
         let client = self.client.clone();
         let recorded = self.first_open_recorded.clone();
         let claimed = self.first_open_claimed.clone();
@@ -539,14 +517,14 @@ impl AnalyticsCore {
 
     /// Signed out: a new install id, so the signed-out device starts a history of its own.
     fn clear_plan(&self) {
-        *self
-            .last_plan
+        let mut person = self
+            .person_fields
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
-        *self
-            .pending_plan
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
+            .unwrap_or_else(|poison| poison.into_inner());
+        person.remove("plan");
+        person.remove("trial");
+        person.insert("is_signed_up".into(), json!(false));
+        drop(person);
         self.install_id.reset();
     }
 
@@ -603,11 +581,18 @@ pub(super) fn track(event: impl Into<String>, props: &[(&str, Value)]) {
     }
 }
 
-/// Sends one event on its own consent, which the caller has already checked.
+/// Sends one event after `deliver` checks its own kind's consent.
 pub(super) fn send(event: impl Into<String>, props: &[(&str, Value)]) -> bool {
     ANALYTICS
         .get()
         .is_some_and(|holder| holder.core.deliver(event.into(), props))
+}
+
+/// Sends the one crash the person explicitly chose to send from the crash prompt.
+pub(super) fn send_explicit(event: impl Into<String>, props: &[(&str, Value)]) -> bool {
+    ANALYTICS
+        .get()
+        .is_some_and(|holder| holder.core.deliver_explicit(event.into(), props))
 }
 
 /// Whether this build has a PostHog client at all.
@@ -627,21 +612,9 @@ pub(super) fn set_plan(plan: &str, trial_ends_at: Option<i64>) {
     }
 }
 
-pub(super) fn sync_plan() {
-    if let Some(holder) = ANALYTICS.get() {
-        let _ = holder.core.sync_plan();
-    }
-}
-
 pub(super) fn sync_settings_properties(snapshot: &Snapshot) {
     if let Some(holder) = ANALYTICS.get() {
         let _ = holder.core.sync_settings_properties(snapshot);
-    }
-}
-
-pub(super) fn sync_settings_properties_if_pending() {
-    if let Some(holder) = ANALYTICS.get() {
-        let _ = holder.core.sync_settings_properties_if_pending();
     }
 }
 
@@ -722,30 +695,26 @@ mod tests {
             None,
             None,
             Box::new(move || toggle.load(Ordering::SeqCst)),
+            Box::new(|| false),
         );
         assert!(!core.track("app_opened".into(), &[]));
-        assert!(!core.set_plan("medium", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
-        assert!(core.last_plan.lock().unwrap().is_none());
+        assert!(core.set_plan("medium", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
         assert_eq!(core.permits.available_permits(), MAX_CONCURRENT_EVENTS);
         assert_eq!(rt.block_on(server.received_requests()).unwrap().len(), 0);
 
         enabled.store(true, Ordering::SeqCst);
-        assert!(
-            !core.sync_plan(),
-            "a plan set while off is not queued for later"
-        );
-        assert!(core.set_plan("medium", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
+        assert!(core.track("app_opened".into(), &[]));
         assert!(core.flush(Duration::from_secs(5)));
-        assert!(!core.sync_plan(), "the same plan is sent once");
-
         let requests = rt.block_on(server.received_requests()).unwrap();
         assert_eq!(requests.len(), 1);
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(body["event"], "$set");
-        assert_eq!(
-            body["properties"]["$set"],
-            json!({"is_signed_up": true, "plan": "medium", "trial": "4-7"})
-        );
+        assert_eq!(body["event"], "app_opened");
+        assert_eq!(body["properties"]["plan"], "medium");
+        assert_eq!(body["properties"]["trial"], "4-7");
+        assert_eq!(body["properties"]["is_signed_up"], true);
+        assert_eq!(body["properties"]["$process_person_profile"], false);
+        assert!(body["properties"].get("$set").is_none(), "{body}");
+        assert!(body["properties"].get("$set_once").is_none(), "{body}");
         let raw = String::from_utf8_lossy(&requests[0].body);
         assert!(
             raw.contains(&core.install_id.get()),
@@ -753,8 +722,9 @@ mod tests {
         );
 
         core.clear_plan();
-        assert!(!core.sync_plan());
-        assert!(core.last_plan.lock().unwrap().is_none());
+        let person = core.person_fields.lock().unwrap();
+        assert!(!person.contains_key("plan") && !person.contains_key("trial"));
+        assert_eq!(person["is_signed_up"], json!(false));
     }
 
     /// Usage goes out under a random install id, kept across launches, never the hardware
@@ -787,6 +757,7 @@ mod tests {
             None,
             Some(file.clone()),
             Box::new(|| true),
+            Box::new(|| false),
         );
         let signed_in = core.install_id.get();
         assert_eq!(signed_in, id);
@@ -854,6 +825,7 @@ mod tests {
             None,
             None,
             Box::new(super::super::telemetry_enabled),
+            Box::new(super::super::error_reports_on),
         );
         let dir = tempfile::tempdir().unwrap();
         futures::executor::block_on(async {
@@ -925,6 +897,7 @@ mod tests {
             None,
             None,
             Box::new(move || toggle.load(Ordering::SeqCst)),
+            Box::new(|| false),
         );
         for step in ["permissions", "login", "calendar"] {
             assert!(!core.track(
@@ -936,7 +909,7 @@ mod tests {
                 &[("step", json!(step)), ("platform", json!("macos"))]
             ));
         }
-        assert!(!core.set_plan("medium", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
+        core.set_plan("medium", Some(chrono::Utc::now().timestamp() + 5 * 86_400));
         let snapshot = crate::product::settings::decode(&[
             json!({
                 "id": "current_stt_provider",
@@ -952,11 +925,17 @@ mod tests {
             }),
         ])
         .unwrap();
-        assert!(!core.sync_settings_properties(&snapshot));
+        core.sync_settings_properties(&snapshot);
+        assert!(
+            rt.block_on(server.received_requests()).unwrap().is_empty(),
+            "nothing is sent while off"
+        );
 
         enabled.store(true, Ordering::SeqCst);
-        assert!(!core.sync_plan());
-        assert!(!core.sync_settings_properties_if_pending());
+        assert!(
+            rt.block_on(server.received_requests()).unwrap().is_empty(),
+            "opting in sends nothing by itself"
+        );
         assert!(core.track("app_started".into(), &[]));
         assert!(core.flush(Duration::from_secs(5)));
 
@@ -972,6 +951,7 @@ mod tests {
             let name = event["event"].as_str().unwrap_or_default();
             assert!(!name.starts_with("onboarding_step_"), "{event}");
             assert_ne!(name, "$set", "{event}");
+            assert!(event["properties"].get("$set").is_none(), "{event}");
         }
     }
 
@@ -991,7 +971,14 @@ mod tests {
         let client = AnalyticsClientBuilder::default()
             .with_posthog_endpoint("phc_test", server.uri())
             .build();
-        let core = AnalyticsCore::new(client, rt.handle().clone(), None, None, Box::new(|| false));
+        let core = AnalyticsCore::new(
+            client,
+            rt.handle().clone(),
+            None,
+            None,
+            Box::new(|| false),
+            Box::new(|| true),
+        );
         use super::super::errors::{crash_properties, operational_error_properties};
         // check-clean:allow-start made-up values planted to prove none is ever sent
         let secrets = [
@@ -1049,7 +1036,14 @@ mod tests {
         let client = AnalyticsClientBuilder::default()
             .with_posthog_endpoint("phc_test", server.uri())
             .build();
-        let core = AnalyticsCore::new(client, rt.handle().clone(), None, None, Box::new(|| false));
+        let core = AnalyticsCore::new(
+            client,
+            rt.handle().clone(),
+            None,
+            None,
+            Box::new(|| false),
+            Box::new(|| true),
+        );
         use super::super::errors::{crash_properties, operational_error_properties};
         core.deliver("app_crash".into(), &crash_properties("capture.rs:5980"));
         core.deliver(
@@ -1103,6 +1097,201 @@ mod tests {
     }
 
     #[test]
+    fn error_events_carry_no_person_fields_when_only_error_reports_are_on() {
+        let rt = runtime();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/i/v0/e/"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+        });
+        let client = AnalyticsClientBuilder::default()
+            .with_posthog_endpoint("phc_test", server.uri())
+            .build();
+        let core = AnalyticsCore::new(
+            client,
+            rt.handle().clone(),
+            None,
+            None,
+            Box::new(|| false),
+            Box::new(|| true),
+        );
+        let snapshot = crate::product::settings::decode(&[
+            json!({
+                "id": "spoken_languages",
+                "value_json": json!(["en", "fr"]).to_string(),
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_llm_provider",
+                "value_json": "\"anthropic\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_llm_model",
+                "value_json": "\"~anthropic/claude-sonnet-latest\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_stt_provider",
+                "value_json": "\"deepgram\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_stt_model",
+                "value_json": "\"nova-3-general\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+        ])
+        .unwrap();
+        assert!(core.sync_settings_properties(&snapshot));
+        assert!(core.set_plan("trial", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
+        assert!(core.set_properties(
+            Map::from_iter([("has_configured_ai".to_owned(), json!(true))]),
+            Map::new(),
+        ));
+        use super::super::errors::{crash_properties, operational_error_properties};
+        assert!(core.deliver("app_crash".into(), &crash_properties("capture.rs:5980")));
+        assert!(core.deliver(
+            "operational_error".into(),
+            &operational_error_properties("upload", Some("transcode"), Some("takeaway"), Some(502)),
+        ));
+        assert!(core.flush(Duration::from_secs(5)));
+        let bodies: Vec<Value> = rt
+            .block_on(server.received_requests())
+            .unwrap()
+            .iter()
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 2, "{bodies:#?}");
+        for body in &bodies {
+            assert_eq!(body["event"], "$exception", "{body}");
+            let properties = body["properties"].as_object().unwrap();
+            assert_eq!(properties["$process_person_profile"], json!(false));
+            assert_eq!(properties["$geoip_disable"], json!(true));
+            for forbidden in [
+                "plan",
+                "trial",
+                "spoken_languages",
+                "current_llm_provider",
+                "current_llm_model",
+                "current_stt_provider",
+                "current_stt_model",
+                "has_configured_ai",
+                "is_signed_up",
+                "platform",
+                "$session_id",
+                "surface",
+                "app_shell",
+                "analytics_schema_version",
+                "$set",
+                "$set_once",
+            ] {
+                assert!(
+                    !properties.contains_key(forbidden),
+                    "error event carried usage field {forbidden}: {body}"
+                );
+            }
+            for required in [
+                "app_version",
+                "os_version",
+                "arch",
+                "app_identifier",
+                "bundle_id",
+                "git_hash",
+            ] {
+                assert!(
+                    properties.contains_key(required),
+                    "error event missing {required}: {body}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deliver_checks_usage_and_error_consent_for_each_event_kind() {
+        let rt = runtime();
+        let usage_off_server = rt.block_on(MockServer::start());
+        let error_off_server = rt.block_on(MockServer::start());
+        rt.block_on(async {
+            for server in [&usage_off_server, &error_off_server] {
+                Mock::given(method("POST"))
+                    .and(path("/i/v0/e/"))
+                    .respond_with(ResponseTemplate::new(200))
+                    .mount(server)
+                    .await;
+            }
+        });
+        use super::super::errors::{crash_properties, operational_error_properties};
+
+        // Usage off, error reports on: only the exception goes.
+        let usage_off = AnalyticsCore::new(
+            AnalyticsClientBuilder::default()
+                .with_posthog_endpoint("phc_test", usage_off_server.uri())
+                .build(),
+            rt.handle().clone(),
+            None,
+            None,
+            Box::new(|| false),
+            Box::new(|| true),
+        );
+        assert!(
+            !usage_off.deliver("app_started".into(), &[]),
+            "deliver refuses usage while usage is off"
+        );
+        assert!(usage_off.deliver("app_crash".into(), &crash_properties("capture.rs:5980")));
+        assert!(usage_off.flush(Duration::from_secs(5)));
+        let bodies: Vec<Value> = rt
+            .block_on(usage_off_server.received_requests())
+            .unwrap()
+            .iter()
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 1, "{bodies:#?}");
+        assert_eq!(bodies[0]["event"], "$exception");
+
+        // Usage on, error reports off: only the usage event goes.
+        let error_off = AnalyticsCore::new(
+            AnalyticsClientBuilder::default()
+                .with_posthog_endpoint("phc_test", error_off_server.uri())
+                .build(),
+            rt.handle().clone(),
+            None,
+            None,
+            Box::new(|| true),
+            Box::new(|| false),
+        );
+        assert!(
+            !error_off.deliver("app_crash".into(), &crash_properties("capture.rs:5980")),
+            "deliver refuses a crash while error reports are off"
+        );
+        assert!(
+            !error_off.deliver(
+                "operational_error".into(),
+                &operational_error_properties("upload", Some("transcode"), None, Some(502)),
+            ),
+            "deliver refuses a failed step while error reports are off"
+        );
+        assert!(error_off.deliver("app_started".into(), &[]));
+        assert!(error_off.flush(Duration::from_secs(5)));
+        let bodies: Vec<Value> = rt
+            .block_on(error_off_server.received_requests())
+            .unwrap()
+            .iter()
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 1, "{bodies:#?}");
+        assert_eq!(bodies[0]["event"], "app_started");
+    }
+
+    #[test]
     fn first_open_and_set_properties_deliver_and_flush_cleanly() {
         let rt = runtime();
         let server = rt.block_on(MockServer::start());
@@ -1125,6 +1314,7 @@ mod tests {
             Some(marker.clone()),
             None,
             Box::new(|| true),
+            Box::new(|| false),
         );
 
         assert!(core.track_first_open_if_needed());
@@ -1149,6 +1339,7 @@ mod tests {
         .unwrap();
         assert!(core.sync_settings_properties(&snapshot));
         assert!(!core.sync_settings_properties(&snapshot));
+        assert!(core.track("note_created".into(), &[]));
         assert!(core.flush(Duration::from_secs(5)));
 
         let apple_snapshot = crate::product::settings::decode(&[
@@ -1167,19 +1358,36 @@ mod tests {
         ])
         .unwrap();
         assert!(core.sync_settings_properties(&apple_snapshot));
+        assert!(core.track("note_edited".into(), &[]));
         assert!(core.flush(Duration::from_secs(5)));
 
         let requests = rt.block_on(server.received_requests()).unwrap();
-        let event_names: Vec<String> = requests
+        let bodies: Vec<Value> = requests
             .iter()
-            .map(|req| {
-                let body: Value = serde_json::from_slice(&req.body).unwrap();
-                body["event"].as_str().unwrap_or_default().to_owned()
-            })
+            .map(|req| serde_json::from_slice(&req.body).unwrap())
             .collect();
-        assert_eq!(event_names, ["app_first_opened", "$set", "$set"]);
+        let event_names: Vec<&str> = bodies
+            .iter()
+            .map(|body| body["event"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            event_names,
+            ["app_first_opened", "note_created", "note_edited"]
+        );
+        for body in &bodies {
+            assert_eq!(
+                body["properties"]["$process_person_profile"], false,
+                "{body}"
+            );
+            assert!(body["properties"].get("$set").is_none(), "{body}");
+            assert!(body["properties"].get("$set_once").is_none(), "{body}");
+            assert_eq!(
+                body["properties"]["os_version"],
+                takeaway_host::os_version()
+            );
+        }
 
-        let first_open_body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let first_open_body = &bodies[0];
         assert_eq!(
             first_open_body["properties"]["first_open_marker"],
             "local_install"
@@ -1189,27 +1397,124 @@ mod tests {
             first_open_body["properties"]["bundle_id"],
             crate::platform::package::AppIds::current().app_user_model_id
         );
-        assert_eq!(
-            first_open_body["properties"]["$set"]["os_version"],
-            takeaway_host::os_version()
-        );
         assert!(first_open_body["properties"]["$session_id"].is_string());
 
-        let set_body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(bodies[1]["properties"]["current_stt_provider"], "takeaway");
         assert_eq!(
-            set_body["properties"]["$set"]["current_stt_provider"],
-            "takeaway"
-        );
-        assert_eq!(
-            set_body["properties"]["$set"]["current_llm_model"],
+            bodies[1]["properties"]["current_llm_model"],
             "~anthropic/claude-sonnet-latest"
         );
-
-        let apple_set_body: Value = serde_json::from_slice(&requests[2].body).unwrap();
         assert_eq!(
-            apple_set_body["properties"]["$set"]["current_llm_model"],
+            bodies[2]["properties"]["current_llm_model"],
             crate::product::provider_catalog::APPLE_FOUNDATION_MODEL
         );
+    }
+
+    #[test]
+    fn events_carry_approved_person_fields_without_person_profiles() {
+        let rt = runtime();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/i/v0/e/"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+        });
+        let client = AnalyticsClientBuilder::default()
+            .with_posthog_endpoint("phc_test", server.uri())
+            .build();
+        let core = AnalyticsCore::new(
+            client,
+            rt.handle().clone(),
+            None,
+            None,
+            Box::new(|| true),
+            Box::new(|| false),
+        );
+        let snapshot = crate::product::settings::decode(&[
+            json!({
+                "id": "spoken_languages",
+                "value_json": json!(["en", "fr"]).to_string(),
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_llm_provider",
+                "value_json": "\"anthropic\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_llm_model",
+                "value_json": "\"~anthropic/claude-sonnet-latest\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_stt_provider",
+                "value_json": "\"deepgram\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_stt_model",
+                "value_json": "\"nova-3-general\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+        ])
+        .unwrap();
+        assert!(core.sync_settings_properties(&snapshot));
+        assert!(core.set_plan("trial", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
+        assert!(core.set_properties(
+            Map::from_iter([
+                ("has_configured_ai".to_owned(), json!(true)),
+                // check-clean:allow-start made-up address planted to prove it never leaves
+                ("email".to_owned(), json!("person@example.com")),
+                // check-clean:allow-end
+                ("account_id".to_owned(), json!("acct-123")),
+            ]),
+            Map::from_iter([("channel".to_owned(), json!("stable"))]),
+        ));
+        assert!(core.track(
+            "note_created".into(),
+            &[
+                ("$set", json!({"plan": "pro"})),
+                // check-clean:allow-start made-up address planted to prove it never leaves
+                ("$set_once", json!({"email": "person@example.com"})),
+                // check-clean:allow-end
+                ("has_event_id", json!(true)),
+            ]
+        ));
+        assert!(core.flush(Duration::from_secs(5)));
+        let requests = rt.block_on(server.received_requests()).unwrap();
+        assert_eq!(requests.len(), 1);
+        let raw = String::from_utf8_lossy(&requests[0].body).into_owned();
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let properties = body["properties"].as_object().unwrap();
+        assert_eq!(body["event"], "note_created");
+        assert_eq!(properties["$process_person_profile"], json!(false));
+        assert!(!properties.contains_key("$set"), "{raw}");
+        assert!(!properties.contains_key("$set_once"), "{raw}");
+        assert!(!raw.contains("\"$set\""), "{raw}");
+        // check-clean:allow-start made-up address planted to prove it never leaves
+        assert!(!raw.contains("person@example.com"), "{raw}");
+        // check-clean:allow-end
+        assert!(!raw.contains("acct-123"), "{raw}");
+        assert_eq!(properties["plan"], "trial");
+        assert_eq!(properties["trial"], "4-7");
+        assert_eq!(properties["is_signed_up"], true);
+        assert_eq!(properties["has_configured_ai"], true);
+        assert_eq!(properties["spoken_languages"], json!(["en", "fr"]));
+        assert_eq!(properties["current_llm_provider"], "anthropic");
+        assert_eq!(
+            properties["current_llm_model"],
+            "~anthropic/claude-sonnet-latest"
+        );
+        assert_eq!(properties["current_stt_provider"], "deepgram");
+        assert_eq!(properties["current_stt_model"], "nova-3-general");
+        assert_eq!(properties["os_version"], takeaway_host::os_version());
     }
 
     #[test]
@@ -1241,6 +1546,7 @@ mod tests {
             Some(marker.clone()),
             None,
             Box::new(|| true),
+            Box::new(|| false),
         );
 
         assert!(core.track_first_open_if_needed());

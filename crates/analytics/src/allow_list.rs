@@ -5,23 +5,35 @@
 //! Changing this list changes what users share, so it is pinned by a test and reviewed with the
 //! owner's event list (notes: telemetry-event-list-2026-12-18.md).
 
-/// Properties every event carries: build facts and the rotating session id.
+/// Approved anonymous context the app carries on every event itself instead of on a PostHog
+/// person profile. No account id, email or account dates.
+pub const PERSON_FIELDS: &[&str] = &[
+    "app_version",
+    "app_shell",
+    "platform",
+    "os_version",
+    "current_llm_model",
+    "current_llm_provider",
+    "current_stt_model",
+    "current_stt_provider",
+    "spoken_languages",
+    "has_configured_ai",
+    "is_signed_up",
+    "plan",
+    "trial",
+];
+
+/// Properties every event carries: build facts, the rotating session id, and the approved
+/// anonymous person fields.
 pub(crate) const COMMON: &[&str] = &[
     "$session_id",
-    "$set",
-    "app_version",
     "surface",
-    "app_shell",
     "analytics_schema_version",
     "app_identifier",
     "bundle_id",
     "git_hash",
     "os",
     "arch",
-];
-
-/// Person properties, on the anonymous install id. No account id, email or account dates.
-pub(crate) const PERSON: &[&str] = &[
     "app_version",
     "app_shell",
     "platform",

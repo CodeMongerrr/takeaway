@@ -265,7 +265,7 @@ pub(super) fn take_pending_crash() -> Option<PendingCrash> {
 
 /// Sends the crash the person chose to send, even though error reports are off.
 pub(super) fn send_crash(crash: PendingCrash) {
-    super::analytics::send("app_crash", &crash_properties(&crash.0));
+    super::analytics::send_explicit("app_crash", &crash_properties(&crash.0));
 }
 
 pub(super) fn can_send() -> bool {

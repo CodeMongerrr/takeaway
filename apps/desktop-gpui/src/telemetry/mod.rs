@@ -20,10 +20,6 @@ static CHANNEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 pub fn set_telemetry_enabled(enabled: bool) {
     TELEMETRY_ENABLED.store(enabled, Ordering::SeqCst);
-    if enabled {
-        analytics::sync_plan();
-        analytics::sync_settings_properties_if_pending();
-    }
 }
 
 pub fn set_crash_reporting_enabled(enabled: bool) {
