@@ -372,10 +372,12 @@ jobs:
   # final signed and stapled disk image before uploading anything.
   dmg-size:
     needs: changes
+    # Early warning on pull requests only. Both publishers check the real DMG's size before any upload.
     if: >-
-      needs.changes.outputs.skip-app != 'true' ||
-      needs.changes.outputs.skip-crates != 'true' ||
-      needs.changes.outputs.capture-changed == 'true'
+      github.event_name == 'pull_request' &&
+      (needs.changes.outputs.skip-app != 'true' ||
+       needs.changes.outputs.skip-crates != 'true' ||
+       needs.changes.outputs.capture-changed == 'true')
     runs-on: macos-15
     timeout-minutes: 150
     env:
@@ -421,9 +423,10 @@ jobs:
           DOCS: ${{ needs.changes.outputs.docs-only == 'true' && 'success' || 'skipped' }}
           STANDARD: ${{ needs.changes.outputs.docs-only == 'true' && 'skipped' || 'success' }}
           DMG: >-
-            ${{ needs.changes.outputs.skip-app == 'true' &&
-                needs.changes.outputs.skip-crates == 'true' &&
-                needs.changes.outputs.capture-changed != 'true' && 'skipped' || 'success' }}
+            ${{ (github.event_name != 'pull_request' ||
+                 (needs.changes.outputs.skip-app == 'true' &&
+                  needs.changes.outputs.skip-crates == 'true' &&
+                  needs.changes.outputs.capture-changed != 'true')) && 'skipped' || 'success' }}
           CRATES: ${{ needs.changes.outputs.skip-crates == 'true' && 'skipped' || 'success' }}
           APP: ${{ needs.changes.outputs.skip-app == 'true' && 'skipped' || 'success' }}
         run: |
