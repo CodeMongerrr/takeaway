@@ -253,6 +253,33 @@ class DocsOnlyTests(unittest.TestCase):
                 self.assertFalse(self.docs_only(["README.md", path]))
 
 
+class ProductionTagTests(unittest.TestCase):
+    """Every published version is tagged on the commit it was built from, and only after a real publish."""
+
+    @staticmethod
+    def jobs():
+        yml = (Path(__file__).parent.parent / "workflows" / "deploy-production.yml").read_text()
+        body = yml.split("\njobs:\n", 1)[1]
+        parts = re.split(r"(?m)^  ([a-z-]+):\n", body)
+        return {name: text for name, text in zip(parts[1::2], parts[2::2])}
+
+    def test_the_tag_job_exists_and_follows_the_whole_release_chain(self):
+        jobs = self.jobs()
+        self.assertIn("tag", jobs)
+        self.assertIn("needs: verify-ci", jobs["api"])
+        self.assertIn("needs: api", jobs["mac"])
+        self.assertIn("needs: mac", jobs["tag"])
+        self.assertIn("version: ${{ steps.build.outputs.version }}", jobs["mac"])
+        self.assertIn("needs.mac.outputs.version", jobs["tag"])
+
+    def test_the_tag_job_has_no_condition_that_lets_it_run_after_a_failure(self):
+        tag = self.jobs()["tag"]
+        for word in ("always()", "failure()", "cancelled()", "if:"):
+            self.assertNotIn(word, tag)
+        self.assertIn("contents: write", tag)
+        self.assertIn('refs/tags/v$VERSION', tag)
+
+
 class CleanTests(unittest.TestCase):
     repo = Path("/repo")
 

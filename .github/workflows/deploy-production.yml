@@ -75,6 +75,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 150
     environment: production
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,7 +151,17 @@ jobs:
           path: apps/desktop-gpui/target/dsym/*.dSYM.zip
           if-no-files-found: error
           retention-days: 90
-      - name: Record the release for manual tagging
-        env:
-          VERSION: ${{ steps.build.outputs.version }}
-        run: echo "Published v$VERSION from $GITHUB_SHA. The release lead can tag this commit." >> "$GITHUB_STEP_SUMMARY"
+
+  # A tag per published version, on the commit it was built from. Runs only when the whole chain before it
+  # succeeded: verify-ci, the API deploy and the Mac publish.
+  tag:
+    needs: mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.mac.outputs.version }}
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" > /dev/null
