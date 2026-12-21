@@ -76,6 +76,14 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(job=job["name"], missing=True), self.assertRaises(SystemExit):
                 self.check([self.run_], self.jobs[:index] + self.jobs[index + 1:])
 
+    def test_the_api_check_is_required_because_deploys_no_longer_repeat_it(self):
+        # The deploy workflows skip their own API typecheck and test; this is what keeps a red API check from shipping.
+        self.assertIn("api-checks", require_ci.REQUIRED)
+        self.assertIn("takeaway-api", require_ci.REQUIRED)
+        jobs = [j for j in self.jobs if j["name"] != "api-checks"]
+        with self.assertRaises(SystemExit):
+            self.check([self.run_], jobs)
+
     def test_a_run_with_more_jobs_than_one_page_fails_closed(self):
         with self.assertRaises(SystemExit):
             self.check([self.run_], total=len(self.jobs) + 1)
