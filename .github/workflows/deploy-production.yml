@@ -67,25 +67,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-      - id: run
-        name: Find the build of this exact commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: echo "id=$(python3 -I .github/scripts/release_artifact.py find-run --workflow build-production.yml --sha "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: ./.github/actions/fetch-prebuilt
         with:
-          name: production-${{ github.sha }}
-          run-id: ${{ steps.run.outputs.id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/artifact
-      - name: Verify the attestation, the manifest and every file
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 -I .github/scripts/release_artifact.py verify-attestation "$RUNNER_TEMP/artifact/release.tar" --workflow build-production.yml --sha "$GITHUB_SHA"
-          echo "TAKEAWAY_PRODUCTION_CACHE=$RUNNER_TEMP/production-cache" >> "$GITHUB_ENV"
-          python3 -I .github/scripts/release_artifact.py unpack "$RUNNER_TEMP/artifact/release.tar" --sha "$GITHUB_SHA" --channel stable \
-            --cache "$RUNNER_TEMP/production-cache" --repo "$GITHUB_WORKSPACE"
+          workflow: build-production.yml
+          branch: main
+          channel: stable
+          artifact-prefix: production
+          cache-env: TAKEAWAY_PRODUCTION_CACHE
+          token: ${{ github.token }}
       - name: Check the version is still the next one
         env:
           PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
@@ -102,22 +91,10 @@ jobs:
           # Its output names the account; errors still reach the log.
           pnpm exec wrangler deploy -c wrangler.production.local.jsonc --var ZERO_RETENTION:1 > /dev/null
           rm -f wrangler.production.local.jsonc
-      - name: Import the Developer ID certificate
-        env:
-          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password="$(uuidgen)"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
-          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" \
-            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/developer-id.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+      - uses: ./.github/actions/import-signing-certificate
+        with:
+          p12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
       - name: Sign and notarise
         env:
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}

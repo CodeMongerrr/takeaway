@@ -1,0 +1,26 @@
+# The Developer ID certificate lives in a throwaway keychain for this run only. The caller removes the keychain
+# afterwards with `security delete-keychain "$RUNNER_TEMP/signing.keychain-db"` (an `if: always()` step).
+inputs:
+  p12:
+    required: true
+  password:
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        APPLE_CERTIFICATE_P12: ${{ inputs.p12 }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ inputs.password }}
+      run: |
+        keychain="$RUNNER_TEMP/signing.keychain-db"
+        password="$(uuidgen)"
+        security create-keychain -p "$password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$password" "$keychain"
+        printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+        security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" \
+          -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+        rm -f "$RUNNER_TEMP/developer-id.p12"
+        security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')

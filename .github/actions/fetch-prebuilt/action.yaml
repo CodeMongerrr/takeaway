@@ -1,0 +1,41 @@
+# Finds the build of exactly this commit, downloads it and refuses unless GitHub's attestation, the manifest and every
+# file digest agree. Never builds anything. Unpacks into the cache directory and the checkout, and exports the cache
+# path as the environment variable named by `cache-env` for the later publish steps.
+inputs:
+  workflow:
+    description: The build workflow file, for example build-staging.yml.
+    required: true
+  branch:
+    required: true
+  channel:
+    required: true
+  artifact-prefix:
+    description: The artifact is named <prefix>-<sha>.
+    required: true
+  cache-env:
+    description: Name of the environment variable that receives the unpacked cache directory.
+    required: true
+  token:
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: echo "id=$(python3 -I .github/scripts/release_artifact.py find-run --workflow '${{ inputs.workflow }}' --branch '${{ inputs.branch }}' --sha "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.artifact-prefix }}-${{ github.sha }}
+        run-id: ${{ steps.run.outputs.id }}
+        github-token: ${{ inputs.token }}
+        path: ${{ runner.temp }}/artifact
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        python3 -I .github/scripts/release_artifact.py verify-attestation "$RUNNER_TEMP/artifact/release.tar" --workflow '${{ inputs.workflow }}' --branch '${{ inputs.branch }}' --sha "$GITHUB_SHA"
+        echo "${{ inputs.cache-env }}=$RUNNER_TEMP/prebuilt-cache" >> "$GITHUB_ENV"
+        python3 -I .github/scripts/release_artifact.py unpack "$RUNNER_TEMP/artifact/release.tar" --sha "$GITHUB_SHA" --channel '${{ inputs.channel }}' \
+          --cache "$RUNNER_TEMP/prebuilt-cache" --repo "$GITHUB_WORKSPACE"

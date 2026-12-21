@@ -383,14 +383,16 @@ class BuildStepSecretsTests(unittest.TestCase):
                     self.assertNotIn(name, step)
 
 
-class PrebuiltWorkflowShapeTests(unittest.TestCase):
-    """The shape that makes the prebuilt production path safe, read from the workflow files themselves."""
-
+class WorkflowJobs:
     @staticmethod
     def jobs(name):
         text = (Path(__file__).parent.parent / "workflows" / name).read_text()
         parts = re.split(r"\n  ([a-z][a-z-]*):\n", "\n" + text.split("\njobs:\n", 1)[1])
         return dict(zip(parts[1::2], parts[2::2]))
+
+
+class PrebuiltWorkflowShapeTests(WorkflowJobs, unittest.TestCase):
+    """The shape that makes the prebuilt production path safe, read from the workflow files themselves."""
 
     def test_the_build_job_has_no_secret_no_protected_environment_and_no_attestation_permission(self):
         build = self.jobs("build-production.yml")["build"]
@@ -425,9 +427,8 @@ class PrebuiltWorkflowShapeTests(unittest.TestCase):
     def test_publish_verifies_everything_before_the_first_key_is_used_and_is_one_approval(self):
         publish = self.jobs("deploy-production.yml")["publish"]
         self.assertEqual(publish.count("environment: production"), 1)
-        order = ["Check that main has not moved", "Find the build of this exact commit", "download-artifact",
-                 "Verify the attestation, the manifest and every file", "Check the version is still the next one",
-                 "Deploy the production API", "Import the Developer ID certificate", "Sign and notarise", "Check the signatures, then upload"]
+        order = ["Check that main has not moved", "actions/fetch-prebuilt", "Check the version is still the next one",
+                 "Deploy the production API", "actions/import-signing-certificate", "Sign and notarise", "Check the signatures, then upload"]
         positions = [publish.index(step) for step in order]
         self.assertEqual(positions, sorted(positions))
         # The artifact is never built here: no cargo, no build stage.
@@ -441,7 +442,7 @@ class PrebuiltWorkflowShapeTests(unittest.TestCase):
             self.assertIn("TAKEAWAY_PRODUCTION_PREBUILT != 'on'", jobs[name])
 
 
-class PrebuiltStagingShapeTests(PrebuiltWorkflowShapeTests):
+class PrebuiltStagingShapeTests(WorkflowJobs, unittest.TestCase):
     """The same rules for staging."""
 
     def test_the_staging_build_has_no_secret_and_attests_in_its_own_job(self):
@@ -462,9 +463,8 @@ class PrebuiltStagingShapeTests(PrebuiltWorkflowShapeTests):
     def test_staging_publish_verifies_before_the_first_key_and_deploys_only_when_ready(self):
         jobs = self.jobs("deploy-staging.yml")
         publish = jobs["publish"]
-        order = ["Find the build of this exact commit", "download-artifact", "Verify the attestation, the manifest and every file",
-                 "Check the version is still above the live one", "Import the Developer ID certificate", "Sign and notarise",
-                 "Check and publish the staging Mac app"]
+        order = ["actions/fetch-prebuilt", "Check the version is still above the live one", "actions/import-signing-certificate",
+                 "Sign and notarise", "Check and publish the staging Mac app"]
         positions = [publish.index(step) for step in order]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn("publish-staging.sh build", publish)
