@@ -33,6 +33,8 @@ pub fn start(runtime: RuntimeHandle, cx: &mut App) {
         vec![],
     );
 
+    reset_stale_summary_status(&runtime);
+
     let uploads = Uploads::global(cx);
     cx.subscribe(&uploads, {
         let (runtime, running) = (runtime.clone(), running.clone());
@@ -50,12 +52,12 @@ pub fn start(runtime: RuntimeHandle, cx: &mut App) {
     cx.subscribe(&summaries, {
         let runtime = runtime.clone();
         move |_, event, _| match event {
-            SummaryEvent::AutoStarted(session) => summary_status(&runtime, session, "running"),
+            SummaryEvent::Started(session) => summary_status(&runtime, session, "running"),
             // However the summary was started: by itself or by the person pressing Generate.
             SummaryEvent::AutoFinished { session, status } => {
                 summary_status(&runtime, session, status)
             }
-            SummaryEvent::Completed { .. } => {}
+            SummaryEvent::AutoStarted(_) | SummaryEvent::Completed { .. } => {}
         }
     })
     .detach();
@@ -253,6 +255,16 @@ fn finish(
     {
         tracing::warn!(%error, "staged recording not removed");
     }
+}
+
+/// At startup nothing is writing a summary, so a finished transcript never says "running" (the
+/// app closed mid-summary), and rows from before `not_started` existed no longer say "pending".
+fn reset_stale_summary_status(runtime: &RuntimeHandle) {
+    write(
+        runtime,
+        "UPDATE local_recording_import_jobs SET summary_status = 'not_started', updated_at = unixepoch() WHERE processing_status = 'done' AND summary_status IN ('running', 'pending')",
+        vec![],
+    );
 }
 
 /// Moves a finished-transcript job's summary status on. `not_started` and `running` never
@@ -461,5 +473,51 @@ mod tests {
         summary_status(&runtime, &session, "not_started");
         summary_status(&runtime, &session, "running");
         assert_eq!(status().await[0]["summary_status"], "done");
+    }
+
+    #[tokio::test]
+    async fn startup_resets_a_stale_running_or_pending_summary_status() {
+        let directory =
+            std::env::temp_dir().join(format!("takeaway-import-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.join("db.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "INSERT INTO local_recording_import_jobs (id, meeting_id, file_path, processing_status, summary_status) VALUES
+                            ('a', 'ma', '', 'done', 'running'),
+                            ('b', 'mb', '', 'done', 'pending'),
+                            ('c', 'mc', '', 'done', 'done'),
+                            ('d', 'md', '', 'done', 'failed'),
+                            ('e', 'me', '', 'queued', 'pending')"
+                            .into(),
+                        vec![],
+                    )
+                    .await
+                    .map_err(|error| ServiceError::Failed(error.to_string().into()))
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        reset_stale_summary_status(&runtime);
+        let rows = rows(
+            &runtime,
+            "SELECT id, summary_status FROM local_recording_import_jobs ORDER BY id",
+        )
+        .await;
+        let status = |index: usize| rows[index]["summary_status"].as_str().unwrap().to_owned();
+        assert_eq!(status(0), "not_started");
+        assert_eq!(status(1), "not_started");
+        assert_eq!(status(2), "done");
+        assert_eq!(status(3), "failed");
+        // A job still waiting for its transcript has no summary to speak of yet.
+        assert_eq!(status(4), "pending");
     }
 }

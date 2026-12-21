@@ -121,20 +121,56 @@ fn safe_identifier(value: &str) -> Option<&str> {
     .then_some(value)
 }
 
-/// The text without terminal colour codes (`ESC [ ... letter`). The log is coloured for a
-/// terminal, and a code in the middle of a value would hide it from the rules below.
+/// The text without terminal control sequences. The log is coloured for a terminal, and a
+/// sequence in the middle of a value would hide it from the rules below. Handles CSI (`ESC [`
+/// or 0x9B, up to a final byte 0x40-0x7E), OSC (`ESC ]` or 0x9D, up to BEL or ST), the other
+/// string sequences (DCS, SOS, PM, APC, up to ST) and short `ESC` sequences. A sequence that
+/// never ends takes the rest of the line with it, so nothing after it can leak.
 fn strip_ansi(value: &str) -> String {
     let mut plain = String::with_capacity(value.len());
-    let mut chars = value.chars();
-    while let Some(character) = chars.next() {
-        if character == '\u{1b}' {
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
+    let mut chars = value.chars().peekable();
+    // Skips to the end of a string sequence: BEL (OSC only) or ST (`ESC \` or 0x9C).
+    fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, bel_ends: bool) {
+        while let Some(next) = chars.next() {
+            match next {
+                '\u{7}' if bel_ends => return,
+                '\u{9c}' => return,
+                '\u{1b}' if chars.peek() == Some(&'\\') => {
+                    chars.next();
+                    return;
                 }
+                _ => {}
             }
-        } else {
-            plain.push(character);
+        }
+    }
+    fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        for next in chars.by_ref() {
+            if ('\u{40}'..='\u{7e}').contains(&next) {
+                return;
+            }
+        }
+    }
+    while let Some(character) = chars.next() {
+        match character {
+            '\u{9b}' => skip_csi(&mut chars),
+            '\u{9d}' => skip_string(&mut chars, true),
+            '\u{1b}' => match chars.next() {
+                Some('[') => skip_csi(&mut chars),
+                Some(']') => skip_string(&mut chars, true),
+                Some('P' | 'X' | '^' | '_') => skip_string(&mut chars, false),
+                Some(next) if ('\u{20}'..='\u{2f}').contains(&next) => {
+                    // Intermediates, then one final byte.
+                    while chars
+                        .peek()
+                        .is_some_and(|c| ('\u{20}'..='\u{2f}').contains(c))
+                    {
+                        chars.next();
+                    }
+                    chars.next();
+                }
+                _ => {}
+            },
+            _ => plain.push(character),
         }
     }
     plain
@@ -574,6 +610,42 @@ mod tests {
         assert!(!out.contains("Acme") && !out.contains("Board"), "{out}");
         // Lines about something else keep their quoted words.
         assert!(cleaned("WARN audio \"device changed\"").contains("device changed"));
+    }
+
+    #[test]
+    fn every_kind_of_control_sequence_is_removed_and_hides_nothing_after_it() {
+        let token = fake(&["abc123", "DEF456", "ghi"]);
+        let rest = format!(
+            "access_token={token} open /Volumes/Work/Clients/acme/a.wav at https://api.example.com/v1/x?y=1"
+        );
+        let sequences = [
+            "\u{1b}[31m",
+            "\u{1b}[2~",
+            "\u{1b}[?25l",
+            "\u{1b}]0;window title\u{7}",
+            "\u{1b}]8;;https://host.example.com/v1?token=SECRETLINK\u{1b}\\",
+            "\u{1b}]8;;https://host.example.com/v1?token=SECRETLINK\u{7}",
+            "\u{1b}(B",
+            "\u{1b}=",
+            "\u{9b}31m",
+            "\u{9d}0;title\u{7}",
+            "\u{1b}Pq data\u{1b}\\",
+        ];
+        for sequence in sequences {
+            let out = cleaned(&format!("WARN {sequence}{rest}"));
+            assert!(
+                !out.contains('\u{1b}') && !out.contains('\u{9b}') && !out.contains('\u{9d}'),
+                "{sequence:?}: {out:?}"
+            );
+            assert!(out.contains("WARN"), "{sequence:?}: {out}");
+            for hidden in ["DEF456", "abc123", "SECRETLINK", "acme", "/v1/x"] {
+                assert!(!out.contains(hidden), "{sequence:?} left {hidden}: {out}");
+            }
+        }
+        // A sequence that never ends takes the rest of the line, so nothing after it leaks.
+        let out = cleaned(&format!("WARN \u{1b}]0;unfinished {rest}"));
+        assert!(!out.contains("DEF456"), "{out}");
+        assert_eq!(strip_ansi("plain text, no codes"), "plain text, no codes");
     }
 
     #[test]

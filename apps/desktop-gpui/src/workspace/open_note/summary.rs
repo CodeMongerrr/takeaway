@@ -480,6 +480,8 @@ impl gpui::Global for SummaryJobsGlobal {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SummaryEvent {
+    /// A summary job really started, however it was asked for. Sent once per job.
+    Started(SessionId),
     AutoStarted(SessionId),
     Completed {
         session: SessionId,
@@ -567,6 +569,7 @@ impl SummaryJobs {
         if self.jobs.get(&session).is_some_and(SummaryJob::running) {
             return;
         }
+        cx.emit(SummaryEvent::Started(session.clone()));
         let is_auto = matches!(trigger, SummaryTrigger::Auto { .. });
         let if_empty = matches!(trigger, SummaryTrigger::Auto { if_empty: true });
         let stream = Arc::new(Mutex::new((String::new(), String::new())));
@@ -2007,6 +2010,7 @@ mod tests {
         assert_eq!(
             events.lock().unwrap().as_slice(),
             [
+                SummaryEvent::Started(session.clone()),
                 SummaryEvent::AutoStarted(session.clone()),
                 SummaryEvent::AutoFinished {
                     session: session.clone(),

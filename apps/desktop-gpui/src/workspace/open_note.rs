@@ -524,7 +524,7 @@ impl NoteView {
             }),
             cx.observe(&summary_jobs, |_, _, cx| cx.notify()),
             cx.subscribe(&summary_jobs, |this, _, event, cx| match event {
-                summary::SummaryEvent::AutoFinished { .. } => {}
+                summary::SummaryEvent::AutoFinished { .. } | summary::SummaryEvent::Started(_) => {}
                 summary::SummaryEvent::AutoStarted(session) => {
                     if this.session_id() == Some(session) && this.view != Some(NoteTab::Transcript)
                     {
