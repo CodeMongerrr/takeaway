@@ -1172,3 +1172,32 @@ fn unicode_minus_with_markdown_punctuation_does_not_panic_or_corrupt_text() {
 
     assert_eq!(tiptap_json_to_md(&json).unwrap().trim_end(), text);
 }
+
+#[test]
+fn a_plain_bullet_beside_checkboxes_stays_a_bullet() {
+    let doc = crate::md_to_tiptap_json(
+        "- [ ] Riya will send the deck\n- [x] Mohan sent the budget\n- Next meeting is on Tuesday\n- Another plain note\n",
+    )
+    .unwrap();
+    let kinds: Vec<_> = doc["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["taskList", "bulletList"], "{doc}");
+    assert_eq!(doc["content"][0]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["content"][1]["content"].as_array().unwrap().len(), 2);
+    // An all-checkbox list is still one task list, and an all-plain one still a bullet list.
+    let tasks = crate::md_to_tiptap_json("- [ ] One\n- [ ] Two\n").unwrap();
+    assert_eq!(tasks["content"].as_array().unwrap().len(), 1);
+    let plain = crate::md_to_tiptap_json("- One\n- Two\n").unwrap();
+    assert_eq!(plain["content"][0]["type"], "bulletList");
+    // A numbered list that mixes them keeps its numbers across the split.
+    let numbered = crate::md_to_tiptap_json("1. One\n2. [ ] Two\n3. Three\n").unwrap();
+    assert_eq!(
+        numbered["content"].as_array().unwrap().len(),
+        3,
+        "{numbered}"
+    );
+}

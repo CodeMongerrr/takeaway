@@ -65,6 +65,8 @@ pub struct ProductPane {
     active: navigation::Page,
     account_ui: account_view::AccountUi,
     account_focus: account_view::AccountFocus,
+    /// Where keys land when nothing else on the page has focus, so Tab can start from here.
+    pane_focus: gpui::FocusHandle,
     profile: Option<(profile::ProfileKey, Entity<profile::ProfileCard>)>,
     onboarding: Option<Entity<OnboardingView>>,
     onboarding_root: Option<Entity<crate::i18n::LocalizedRoot<OnboardingView>>>,
@@ -145,6 +147,7 @@ impl ProductPane {
             active: navigation::page("app"),
             account_ui: Default::default(),
             account_focus: account_view::AccountFocus::new(cx),
+            pane_focus: cx.focus_handle(),
             profile: None,
             onboarding: None,
             onboarding_root: None,
@@ -159,6 +162,9 @@ impl ProductPane {
             _account_subscriptions: account_subscriptions,
         };
         this.open_route(route, window, cx);
+        if window.focused(cx).is_none() {
+            this.pane_focus.focus(window, cx);
+        }
         this
     }
 
@@ -738,6 +744,16 @@ impl Render for ProductPane {
             .bg(colors.background)
             .text_color(colors.foreground)
             .font_family(system_font(cx))
+            .track_focus(&self.pane_focus)
+            // A press on the page that nothing handles leaves focus nowhere; Tab then starts here.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if window.focused(cx).is_none() {
+                        this.pane_focus.focus(window, cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 if stroke.key == "tab"
@@ -745,10 +761,6 @@ impl Render for ProductPane {
                     && !stroke.modifiers.alt
                     && !stroke.modifiers.platform
                     && !stroke.modifiers.function
-                    && matches!(
-                        this.active.id,
-                        "account" | "billing" | "transcription" | "intelligence"
-                    )
                 {
                     if this.account_ui.confirm_sign_out {
                         let next = if this.account_focus.cancel_sign_out.is_focused(window) {

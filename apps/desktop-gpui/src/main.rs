@@ -82,6 +82,8 @@ fn main() -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
+                // No colour codes: the recent log that Report a problem shows is written here.
+                .with_ansi(false)
                 .with_writer(desktop_gpui::telemetry::redacting_stderr())
                 .with_filter(fmt_filter),
         )

@@ -393,12 +393,33 @@ impl AiServices {
         if (self.capture_active)(&base.session_id) {
             return Err(ServiceError::Busy);
         }
-        let body: Arc<str> = summary_document(&output.text)?.to_string().into();
-        self.runtime
-            .save_document(SaveDocument { base, body })?
-            .receive()
-            .await
+        save_summary(&self.runtime, base, &output.text).await
     }
+}
+
+/// Saves a generated summary as the note's document, then mirrors its tasks into the Action
+/// items page. The note is saved first and stays saved whatever the mirror does.
+pub(crate) async fn save_summary(
+    runtime: &RuntimeHandle,
+    base: DocumentSnapshot,
+    markdown: &str,
+) -> Result<DocumentSnapshot> {
+    let mut document = summary_document(markdown)?;
+    // A regenerated summary keeps the rows of follow-ups it writes again, with the person's own
+    // state: what they ticked stays ticked whatever the AI wrote this time.
+    if let Ok(before) = serde_json::from_str::<Value>(&base.body) {
+        crate::editor::tasks::carry_task_ids(&before, &mut document, true);
+    }
+    let body: Arc<str> = document.to_string().into();
+    let saved = runtime
+        .save_document(SaveDocument {
+            base,
+            body: body.clone(),
+        })?
+        .receive()
+        .await?;
+    crate::editor::tasks::mirror_after_save(runtime, &saved, &body).await;
+    Ok(saved)
 }
 
 /// A generated summary as the editor's document, with an empty paragraph before each heading

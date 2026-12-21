@@ -242,6 +242,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Every production release ships its notes. Stops before anything is built or deployed.
+      - name: Check the release notes exist
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ -n "$VERSION" ]] || { echo "Name the version, so its release notes can be checked."; exit 1; }
+          notes="apps/desktop-gpui/changelog/$VERSION.md"
+          [[ -f "$notes" ]] && grep -q '^- ' "$notes" \
+            || { echo "$notes is missing or has no entries. Write the release notes first."; exit 1; }
       - uses: ./.github/actions/pnpm_install
       # Typecheck and test already passed on this exact commit in the push CI that verify-ci checks.
       - name: Deploy the production API

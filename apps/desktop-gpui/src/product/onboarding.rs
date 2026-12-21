@@ -156,9 +156,43 @@ impl TrialPhase {
     }
 }
 
+/// How long the sign-in step waits before it moves on by itself, if it does: only on that step,
+/// and only when the signed-in account's plan is one that needs no click.
+pub fn continue_delay(current: Step, trial: Option<&TrialPhase>) -> Option<u64> {
+    (current == Step::Login)
+        .then_some(trial)
+        .flatten()
+        .and_then(TrialPhase::continue_after_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_sign_in_step_continues_by_itself_and_only_for_plans_that_need_no_click() {
+        use crate::product::account::NoTrial;
+        let started = TrialPhase::Started { days: Some(7) };
+        for (phase, delay) in [
+            (TrialPhase::AlreadyPaid, Some(1500)),
+            (started, Some(2500)),
+            (TrialPhase::NotEligible, Some(0)),
+            (TrialPhase::Small, None),
+            (TrialPhase::NoTrial(NoTrial::Used), None),
+            (TrialPhase::NoTrial(NoTrial::Disposable), None),
+            (TrialPhase::Checkout, None),
+        ] {
+            assert_eq!(
+                continue_delay(Step::Login, Some(&phase)),
+                delay,
+                "{phase:?}"
+            );
+            // Any other step stays where it is, whatever the plan.
+            assert_eq!(continue_delay(Step::Permissions, Some(&phase)), None);
+            assert_eq!(continue_delay(Step::Calendar, Some(&phase)), None);
+        }
+        assert_eq!(continue_delay(Step::Login, None), None);
+    }
 
     #[test]
     fn fresh_profiles_need_onboarding_until_it_is_finished() {

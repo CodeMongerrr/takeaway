@@ -42,9 +42,12 @@ build() (
     [[ $VERSION =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] \
       || { echo "APP_VERSION $VERSION must be MAJOR.MINOR.PATCH"; exit 1; }
     # The updater never moves down, so a build at or below the live one would reach nobody.
-    python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) <= v(sys.argv[2]))' "$VERSION" "$live" \
-      || { echo "APP_VERSION $VERSION is not above the live $live"; exit 1; }
-    ! published "$VERSION" || { echo "APP_VERSION $VERSION was published before; choose a higher one"; exit 1; }
+    # The updater never moves down, so a build below the live one would reach nobody. The same version is allowed when
+    # named on purpose, to replace a build that was never rolled out; installs already on it are not offered it, so
+    # people need the DMG.
+    python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) < v(sys.argv[2]))' "$VERSION" "$live" \
+      || { echo "APP_VERSION $VERSION is below the live $live"; exit 1; }
+    [[ "$VERSION" == "$live" ]] || ! published "$VERSION" || { echo "APP_VERSION $VERSION was published before; choose a higher one"; exit 1; }
   else
     VERSION=$(bump "$live")
     while published "$VERSION"; do VERSION=$(bump "$VERSION"); done
@@ -88,6 +91,10 @@ check-version() (
   [[ -z "${EXPECT_VERSION:-}" || "$EXPECT_VERSION" == "$VERSION" ]] || { echo "The prebuilt version is $VERSION, not the requested $EXPECT_VERSION"; exit 1; }
   [[ $VERSION =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] || { echo "The prebuilt version $VERSION is not MAJOR.MINOR.PATCH"; exit 1; }
   live=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+  # As in the build stage: the live version itself only when it was named on purpose (EXPECT_VERSION).
+  if [[ -n "${EXPECT_VERSION:-}" && "$VERSION" == "$live" ]]; then
+    return 0
+  fi
   python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) <= v(sys.argv[2]))' "$VERSION" "$live" \
     || { echo "The prebuilt version $VERSION is not above the live $live; build again"; exit 1; }
   ! published "$VERSION" || { echo "Version $VERSION was published before; build again"; exit 1; }

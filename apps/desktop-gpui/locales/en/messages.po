@@ -1148,6 +1148,9 @@ msgstr "Maximize"
 msgid "Median transcribed time across {0} conversations with timing."
 msgstr "Median transcribed time across {0} conversations with timing."
 
+msgid "Median transcribed time across {0} conversation with timing."
+msgstr "Median transcribed time across {0} conversation with timing."
+
 msgid "Medium"
 msgstr "Medium"
 
@@ -2159,6 +2162,9 @@ msgstr "Your badges"
 msgid "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
 msgstr "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
 
+msgid "Your busiest weekdays are tied at {peakCount} conversation each in the selected period."
+msgstr "Your busiest weekdays are tied at {peakCount} conversation each in the selected period."
+
 msgid "Your conversation patterns"
 msgstr "Your conversation patterns"
 
@@ -2335,6 +2341,9 @@ msgstr "{title} deleted"
 
 msgid "{total} conversations"
 msgstr "{total} conversations"
+
+msgid "{total} conversation"
+msgstr "{total} conversation"
 
 msgid "{value} / {target} active weeks"
 msgstr "{value} / {target} active weeks"
@@ -2651,8 +2660,8 @@ msgstr "No completed items yet"
 msgid "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
 msgstr "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
 
-msgid "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
-msgstr "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
+msgid "Follow-ups from all your meetings."
+msgstr "Follow-ups from all your meetings."
 
 msgid "All caught up"
 msgstr "All caught up"
@@ -2858,3 +2867,30 @@ msgstr "Tells us what failed and where in the code. Never your meetings."
 
 msgid "Tells us which features are used. Never your meetings."
 msgstr "Tells us which features are used. Never your meetings."
+
+msgid "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+msgstr "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+
+msgid "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
+msgstr "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
+
+msgid "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+msgstr "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+
+msgid "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list."
+msgstr "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list."
+
+msgid "The hours of recordings your plan can turn into text each month."
+msgstr "The hours of recordings your plan can turn into text each month."
+
+msgid "A command that lets you and your AI agents use Takeaway in Terminal."
+msgstr "A command that lets you and your AI agents use Takeaway in Terminal."
+
+msgid "Lets other AI apps read your meetings. Paste this into an app that isn't listed above."
+msgstr "Lets other AI apps read your meetings. Paste this into an app that isn't listed above."
+
+msgid "{amount} used"
+msgstr "{amount} used"
+
+msgid "More information"
+msgstr "More information"

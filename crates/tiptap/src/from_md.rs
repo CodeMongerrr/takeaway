@@ -2,9 +2,67 @@ use markdown::mdast;
 use serde_json::{Value, json};
 
 pub fn md_to_tiptap_json(md: &str) -> Result<Value, String> {
-    let mdast = markdown::to_mdast(md, &markdown::ParseOptions::gfm())
+    let mut mdast = markdown::to_mdast(md, &markdown::ParseOptions::gfm())
         .map_err(|e| format!("Failed to parse markdown: {}", e))?;
+    split_mixed_lists(&mut mdast);
     Ok(mdast_to_tiptap(&mdast))
+}
+
+/// A list that mixes checkboxes with plain items is a task list followed by a bullet list (or
+/// the other way round), not one task list: "- [ ] Send the deck" beside "- Next meeting is on
+/// Tuesday" must not make the second line a task. Runs of one kind stay together.
+fn split_mixed_lists(node: &mut mdast::Node) {
+    let Some(children) = node.children_mut() else {
+        return;
+    };
+    let mut rebuilt = Vec::with_capacity(children.len());
+    for mut child in std::mem::take(children) {
+        split_mixed_lists(&mut child);
+        match child {
+            mdast::Node::List(list) if is_mixed(&list) => {
+                rebuilt.extend(split_list(list).into_iter().map(mdast::Node::List));
+            }
+            other => rebuilt.push(other),
+        }
+    }
+    *children = rebuilt;
+}
+
+fn is_task(item: &mdast::Node) -> bool {
+    matches!(item, mdast::Node::ListItem(item) if item.checked.is_some())
+}
+
+fn is_mixed(list: &mdast::List) -> bool {
+    let mut kinds = list.children.iter().map(is_task);
+    kinds
+        .next()
+        .is_some_and(|first| kinds.any(|kind| kind != first))
+}
+
+fn split_list(list: mdast::List) -> Vec<mdast::List> {
+    let mut runs: Vec<Vec<mdast::Node>> = Vec::new();
+    let mut starts = Vec::new();
+    for (taken, item) in list.children.into_iter().enumerate() {
+        let new_run = match runs.last().and_then(|run| run.first()) {
+            Some(first) => is_task(first) != is_task(&item),
+            None => true,
+        };
+        if new_run {
+            starts.push(taken as u32);
+            runs.push(Vec::new());
+        }
+        runs.last_mut().expect("a run was started").push(item);
+    }
+    runs.into_iter()
+        .zip(starts)
+        .map(|(children, offset)| mdast::List {
+            children,
+            ordered: list.ordered,
+            start: list.start.map(|start| start.saturating_add(offset)),
+            spread: list.spread,
+            position: None,
+        })
+        .collect()
 }
 
 fn mdast_to_tiptap(node: &mdast::Node) -> Value {

@@ -348,6 +348,8 @@ class PrebuiltStagingVersionCheckTests(unittest.TestCase):
         self.assertNotEqual(self.check("1.0.2", "1.0.2", published=False), 0)  # not above the live one
         self.assertNotEqual(self.check("1.0.1", "1.0.2", published=False), 0)  # another release landed since the build
         self.assertNotEqual(self.check("1.0.3", "1.0.2", published=True), 0)   # a version already under releases/ (rolled back)
+        # The live version again, only when named on purpose (replaces a build that was never rolled out).
+        self.assertEqual(self.check("1.0.2", "1.0.2", published=True, expect="1.0.2"), 0)
         self.assertNotEqual(self.check("1.0.3", "1.0.2", published=False, expect="2.0.0"), 0)
         self.assertNotEqual(self.check("1.0", "1.0.2", published=False), 0)    # not semver
 

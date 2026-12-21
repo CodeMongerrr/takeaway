@@ -110,7 +110,43 @@ impl ModelFailure {
 pub fn untrusted_markdown_document(markdown: &str) -> Result<Value> {
     let mut document = takeaway_tiptap::md_to_tiptap_json(markdown).map_err(failure)?;
     drop_remote_images(&mut document);
+    give_task_ids(&mut document);
     Ok(document)
+}
+
+/// Markdown can't carry a task's identity, so a checkbox that came from Markdown has none. The
+/// Action items page mirrors only tasks that have one, so each gets the ids and the status the
+/// editor gives a task it creates itself. A task that already has an id keeps it.
+pub fn give_task_ids(node: &mut Value) {
+    if node["type"] == "taskItem" {
+        let checked = node["attrs"]["checked"].as_bool().unwrap_or(false);
+        if !node["attrs"].is_object() {
+            node["attrs"] = json!({});
+        }
+        let attrs = node["attrs"].as_object_mut().expect("attrs is an object");
+        let missing = |attrs: &serde_json::Map<String, Value>, key: &str| {
+            attrs
+                .get(key)
+                .and_then(Value::as_str)
+                .is_none_or(|id| id.trim().is_empty())
+        };
+        if missing(attrs, "taskId") {
+            attrs.insert("taskId".into(), json!(uuid::Uuid::new_v4().to_string()));
+        }
+        if missing(attrs, "taskItemId") {
+            attrs.insert("taskItemId".into(), json!(uuid::Uuid::new_v4().to_string()));
+        }
+        if !attrs.contains_key("status") {
+            attrs.insert(
+                "status".into(),
+                json!(if checked { "done" } else { "todo" }),
+            );
+        }
+        attrs.insert("checked".into(), json!(checked));
+    }
+    if let Some(children) = node.get_mut("content").and_then(Value::as_array_mut) {
+        children.iter_mut().for_each(give_task_ids);
+    }
 }
 
 fn drop_remote_images(node: &mut Value) {
@@ -467,6 +503,50 @@ mod untrusted_markdown_tests {
         for child in node["content"].as_array().into_iter().flatten() {
             images(child, found);
         }
+    }
+
+    #[test]
+    fn a_checkbox_from_markdown_gets_the_ids_and_status_the_editor_gives_one() {
+        let document =
+            untrusted_markdown_document("- [ ] Open\n- [x] Finished\n- Plain bullet\n").unwrap();
+        let mut tasks = Vec::new();
+        fn walk(node: &Value, tasks: &mut Vec<Value>) {
+            if node["type"] == "taskItem" {
+                tasks.push(node["attrs"].clone());
+            }
+            for child in node["content"].as_array().into_iter().flatten() {
+                walk(child, tasks);
+            }
+        }
+        walk(&document, &mut tasks);
+        assert_eq!(tasks.len(), 2, "only the checkboxes are tasks: {document}");
+        for attrs in &tasks {
+            assert!(attrs["taskId"].as_str().is_some_and(|id| !id.is_empty()));
+            assert!(
+                attrs["taskItemId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            );
+        }
+        assert_ne!(tasks[0]["taskId"], tasks[1]["taskId"]);
+        assert_eq!(
+            (tasks[0]["status"].as_str(), tasks[0]["checked"].as_bool()),
+            (Some("todo"), Some(false))
+        );
+        assert_eq!(
+            (tasks[1]["status"].as_str(), tasks[1]["checked"].as_bool()),
+            (Some("done"), Some(true))
+        );
+        // A task that already has its ids keeps them.
+        let mut kept = json!({"type": "taskItem", "attrs": {"taskId": "t", "taskItemId": "i", "checked": false}});
+        give_task_ids(&mut kept);
+        assert_eq!(
+            (
+                kept["attrs"]["taskId"].as_str(),
+                kept["attrs"]["taskItemId"].as_str()
+            ),
+            (Some("t"), Some("i"))
+        );
     }
 
     #[test]
