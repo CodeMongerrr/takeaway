@@ -1,14 +1,59 @@
+use std::fmt;
 use std::io::Cursor;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 
-use crate::{Error, Result, base64_to_utf8};
-
 const MINISIGN_COMMENT_PREFIX: &str = "untrusted comment:";
 
+#[derive(Debug)]
+pub enum Error {
+    InvalidPrivateKey(String),
+    Sign(minisign::PError),
+    Base64(base64::DecodeError),
+    Utf8(std::str::Utf8Error),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPrivateKey(reason) => write!(f, "invalid private key: {reason}"),
+            Self::Sign(error) => error.fmt(f),
+            Self::Base64(error) => error.fmt(f),
+            Self::Utf8(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<minisign::PError> for Error {
+    fn from(error: minisign::PError) -> Self {
+        Self::Sign(error)
+    }
+}
+
+impl From<base64::DecodeError> for Error {
+    fn from(error: base64::DecodeError) -> Self {
+        Self::Base64(error)
+    }
+}
+
+impl From<std::str::Utf8Error> for Error {
+    fn from(error: std::str::Utf8Error) -> Self {
+        Self::Utf8(error)
+    }
+}
+
+fn base64_to_utf8(value: &str) -> Result<String> {
+    let decoded = base64::engine::general_purpose::STANDARD.decode(value)?;
+    Ok(std::str::from_utf8(&decoded)?.to_string())
+}
+
 /// Signs raw artifact bytes with a minisign private key and returns the single-line
-/// base64-encoded minisign signature block expected by [`crate::verify_signature`].
+/// base64-encoded minisign signature block the updater verifies.
 ///
 /// Accepts either raw multiline minisign secret key text or a base64-encoded copy of
 /// that text (as stored in `UPDATER_SIGNING_PRIVATE_KEY`). Supports both unencrypted
@@ -97,12 +142,14 @@ fn unlock_secret_key(private_key: &str, password: Option<&str>) -> Result<minisi
 mod tests {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use minisign::KeyPair;
+    use minisign_verify::{PublicKey, Signature};
 
     use super::*;
-    use crate::verify_signature;
 
-    fn encoded_pubkey(pk: &minisign::PublicKey) -> String {
-        STANDARD.encode(pk.to_box().unwrap().to_string())
+    fn verify(data: &[u8], signature: &str, pk: &minisign::PublicKey) -> bool {
+        let public = PublicKey::decode(&pk.to_box().unwrap().to_string()).unwrap();
+        let signature = Signature::decode(&base64_to_utf8(signature).unwrap()).unwrap();
+        public.verify(data, &signature, true).is_ok()
     }
 
     #[test]
@@ -110,7 +157,6 @@ mod tests {
         let password = "correct-horse-battery-staple";
         let KeyPair { pk, sk } =
             KeyPair::generate_encrypted_keypair(Some(password.to_string())).unwrap();
-        let pubkey = encoded_pubkey(&pk);
         let raw_secret = sk.to_box(None).unwrap().to_string();
         let b64_secret = STANDARD.encode(&raw_secret);
         let artifact = b"takeaway-release-artifact-bytes";
@@ -118,11 +164,11 @@ mod tests {
         for secret in [&raw_secret, &b64_secret] {
             let signature = sign_artifact(artifact, secret, Some(password)).unwrap();
             assert!(!signature.contains('\n'));
-            verify_signature(artifact, &signature, &pubkey).unwrap();
+            assert!(verify(artifact, &signature, &pk));
 
             let mut tampered = artifact.to_vec();
             tampered[0] ^= 0xFF;
-            assert!(verify_signature(&tampered, &signature, &pubkey).is_err());
+            assert!(!verify(&tampered, &signature, &pk));
         }
 
         assert!(sign_artifact(artifact, &b64_secret, Some("wrong-password")).is_err());
@@ -134,7 +180,6 @@ mod tests {
         let artifact = b"updater-payload";
 
         let unencrypted = KeyPair::generate_unencrypted_keypair().unwrap();
-        let unencrypted_pub = encoded_pubkey(&unencrypted.pk);
         let raw_unencrypted = unencrypted.sk.to_box(None).unwrap().to_string();
         let b64_unencrypted = STANDARD.encode(&raw_unencrypted);
 
@@ -147,17 +192,16 @@ mod tests {
                 password,
             )
             .unwrap();
-            verify_signature(artifact, &signature, &unencrypted_pub).unwrap();
+            assert!(verify(artifact, &signature, &unencrypted.pk));
             let decoded_sig = base64_to_utf8(&signature).unwrap();
             assert!(decoded_sig.contains("\tfile:Takeaway.app.tar.gz\n"));
         }
 
         let empty_pw = KeyPair::generate_encrypted_keypair(Some(String::new())).unwrap();
-        let empty_pw_pub = encoded_pubkey(&empty_pw.pk);
         let b64_empty_pw = STANDARD.encode(empty_pw.sk.to_box(None).unwrap().to_string());
 
         let signature = sign_artifact(artifact, &b64_empty_pw, None).unwrap();
-        verify_signature(artifact, &signature, &empty_pw_pub).unwrap();
+        assert!(verify(artifact, &signature, &empty_pw.pk));
     }
 
     #[test]

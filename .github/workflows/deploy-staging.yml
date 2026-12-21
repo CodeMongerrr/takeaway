@@ -150,7 +150,7 @@ jobs:
       - name: Check the version is still the next one
         run: apps/desktop-gpui/packaging/publish-staging.sh check-version
       - name: Build the update signer from this commit
-        run: apps/desktop-gpui/packaging/publish-staging.sh tools
+        run: apps/desktop-gpui/packaging/publish-staging.sh signer
       - uses: ./.github/actions/import-signing-certificate
         with:
           p12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -228,7 +228,7 @@ jobs:
           cp -R "$RUNNER_TEMP/unpacked/macos" "$RUNNER_TEMP/unpacked/dmg" "$RUNNER_TEMP/unpacked/update" "$bundle/"
           cp "$RUNNER_TEMP/unpacked/version" "$TAKEAWAY_STAGING_CACHE/version"
       - name: Build the client's own verification tool
-        run: apps/desktop-gpui/packaging/publish-staging.sh tools
+        run: apps/desktop-gpui/packaging/publish-staging.sh verifier
       - name: Run the signed app's own check
         run: apps/desktop-gpui/packaging/publish-staging.sh verify-app
       - name: Check the signatures, Gatekeeper and the feed the way the app does

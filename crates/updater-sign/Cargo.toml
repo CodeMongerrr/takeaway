@@ -1,0 +1,17 @@
+[package]
+name = "updater-sign"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+# Only what signing needs, so the job that holds the update signing key compiles a handful of crates, not the
+# downloader's. updater-core depends on this and re-exports it.
+[dependencies]
+base64 = { workspace = true }
+minisign = "0.10"
+
+[dev-dependencies]
+minisign-verify = "0.2"
+serde_json = { workspace = true }
+tempfile = { workspace = true }

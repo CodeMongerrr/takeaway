@@ -122,7 +122,7 @@ To sign, drop `--no-sign` and set these.
 | --- | --- |
 | `APPLE_SIGNING_IDENTITY` | The identity `codesign` signs with. `-` signs ad hoc |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarize the app when all three are set |
-| `UPDATER_SIGNING_PRIVATE_KEY` | Signs the update archive, through `crates/updater-core`. Without it, `bundle` reads the login Keychain item `takeaway-updater-signing` whose account is the channel |
+| `UPDATER_SIGNING_PRIVATE_KEY` | Signs the update archive, through `crates/updater-sign`. Without it, `bundle` reads the login Keychain item `takeaway-updater-signing` whose account is the channel |
 
 Pass `--team-id` to `verify` to require that Developer ID team.
 

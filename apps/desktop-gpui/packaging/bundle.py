@@ -344,7 +344,7 @@ def patch_bundle_type_marker(binary_path: Path, bundle_kind: str) -> bool:
 
 
 def sign_updater_artifact(artifact_path: Path, version=None, env=None) -> Path:
-    """Creates `<artifact>.sig` using `UPDATER_SIGNER` or `updater-core`'s `sign-updater-artifact`.
+    """Creates `<artifact>.sig` using `UPDATER_SIGNER` or `updater-sign`'s `sign-updater-artifact`.
     The signature covers `version` too (passed as `UPDATER_RELEASE_VERSION`); the updater refuses
     an archive whose signature names a different version than its feed."""
     run_env = dict(os.environ if env is None else env)
@@ -366,7 +366,7 @@ def sign_updater_artifact(artifact_path: Path, version=None, env=None) -> Path:
                 "run",
                 "--locked",
                 "-p",
-                "updater-core",
+                "updater-sign",
                 "--bin",
                 "sign-updater-artifact",
                 "--",

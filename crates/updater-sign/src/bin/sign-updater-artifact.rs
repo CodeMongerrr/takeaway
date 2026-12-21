@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use updater_core::sign_artifact_with_filename;
+use updater_sign::sign_artifact_with_filename;
 
 const USAGE: &str = "\
 usage: sign-updater-artifact [options] <artifact-path>

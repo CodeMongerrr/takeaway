@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       # Build scripts run here, before the key is in the environment.
-      - run: cargo build --locked -p updater-core --bins
+      - run: cargo build --locked -p updater-sign -p updater-core --bins
       - name: Sign with the production key and verify with the stable public key
         env:
           UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.TAKEAWAY_PRODUCTION_UPDATER_KEY }}

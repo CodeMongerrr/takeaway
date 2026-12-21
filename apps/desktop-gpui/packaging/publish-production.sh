@@ -24,7 +24,7 @@ ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 APP="$ROOT/apps/desktop-gpui"
 CACHE="${TAKEAWAY_PRODUCTION_CACHE:-$HOME/Library/Caches/takeaway-production-ci}"
 BUNDLE="$APP/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
-# The update signer and verifier. A prebuilt release builds them in the signing job (stage `tools`); the old path uses the ones its build stage made.
+# The update signer and verifier. A prebuilt release builds them in the signing job (stage `signer`); the old path uses the ones its build stage made.
 TOOLS="${TAKEAWAY_PRODUCTION_TOOLS:-$CACHE/workspace}"
 SECRETS=(APPLE_ID APPLE_PASSWORD UPDATER_SIGNING_PRIVATE_KEY CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID)
 mkdir -p "$CACHE"
@@ -74,7 +74,7 @@ build() (
 
   echo "== CLI and update tools"
   (cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli \
-    && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p updater-core --bins)
+    && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p updater-sign -p updater-core --bins)
   # An official CLI ignores POSTHOG_HOST only if it was built with its channel.
   "$CACHE/workspace/release/takeaway" --version | grep -qF "($TAKEAWAY_CHANNEL)" \
     || { echo "The bundled CLI was built without TAKEAWAY_CHANNEL; refusing to package it." >&2; exit 1; }
@@ -88,9 +88,15 @@ build() (
   "$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-$VERSION.dSYM.zip"
 )
 
-# The update signer and verifier, built from this checkout in the signing job before any key is there. Nothing from the
-# build job's artifact is ever run next to a key.
-tools() (
+# The update signer, built from this checkout in the signing job before any key is there. It is its own small crate
+# (updater-sign: the minisign crates and nothing else), so very little foreign code is compiled next to the keys.
+signer() (
+  unset $SECRETS
+  (cd "$ROOT" && CARGO_TARGET_DIR="$TOOLS" cargo build --locked --release -p updater-sign --bins)
+)
+
+# The client's own verification tools (updater-core), built in the check job, which holds no credential.
+verifier() (
   unset $SECRETS
   (cd "$ROOT" && CARGO_TARGET_DIR="$TOOLS" cargo build --locked --release -p updater-core --bins)
 )
@@ -119,7 +125,7 @@ sign() (
   [[ -n "${APPLE_NOTARY_PROFILE:-}" ]] || : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}"
 
   echo "== Bundle"
-  # The signer is built before the key exists (build stage, or stage `tools`), so cargo compiles nothing while it is here.
+  # The signer is built before the key exists (build stage, or stage `signer`), so cargo compiles nothing while it is here.
   (cd "$APP" && UPDATER_SIGNER="${(q)TOOLS}/release/sign-updater-artifact" \
     python3 packaging/bundle.py bundle --channel stable --target aarch64-apple-darwin \
     --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" --team-id "$APPLE_TEAM_ID" \
@@ -192,7 +198,7 @@ upload() (
 )
 
 case ${1:-all} in
-  build | tools | check-version | sign | verify-app | check | publish | upload) $1 ;;
+  build | signer | verifier | check-version | sign | verify-app | check | publish | upload) $1 ;;
   all) build; sign; upload ;;
-  *) echo "Usage: publish-production.sh [build|tools|check-version|sign|verify-app|check|publish|upload]"; exit 2 ;;
+  *) echo "Usage: publish-production.sh [build|signer|verifier|check-version|sign|verify-app|check|publish|upload]"; exit 2 ;;
 esac

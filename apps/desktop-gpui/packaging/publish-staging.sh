@@ -21,7 +21,7 @@ APP="$ROOT/apps/desktop-gpui"
 # Kept between runs so each build only recompiles what changed.
 CACHE="${TAKEAWAY_STAGING_CACHE:-$HOME/Library/Caches/takeaway-staging-ci}"
 BUNDLE="$APP/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
-# The update signer and verifier: built in the signing job (stage `tools`) for a prebuilt release, else by the build stage.
+# The update signer and verifier: built in the signing job (stage `signer`) for a prebuilt release, else by the build stage.
 TOOLS="${TAKEAWAY_STAGING_TOOLS:-$CACHE/workspace}"
 SECRETS=(APPLE_ID APPLE_PASSWORD UPDATER_SIGNING_PRIVATE_KEY CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID)
 mkdir -p "$CACHE"
@@ -62,7 +62,7 @@ build() (
   # The update signer is built here with the CLI, as production does. Left to bundle.py it compiles in
   # debug (2m26 in run 50806153925) while the signing key is already in the environment.
   (cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli \
-    && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p updater-core --bins)
+    && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p updater-sign -p updater-core --bins)
   # An official CLI ignores POSTHOG_HOST only if it was built with its channel.
   "$CACHE/workspace/release/takeaway" --version | grep -qF "($TAKEAWAY_CHANNEL)" \
     || { echo "The bundled CLI was built without TAKEAWAY_CHANNEL; refusing to package it." >&2; exit 1; }
@@ -77,8 +77,15 @@ build() (
   "$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-Staging-$VERSION.dSYM.zip"
 )
 
-# The update signer and verifier, built from this checkout in the signing job before any key is there.
-tools() (
+# The update signer, built from this checkout in the signing job before any key is there. It is its own small crate
+# (updater-sign: the minisign crates and nothing else), so very little foreign code is compiled next to the keys.
+signer() (
+  unset $SECRETS
+  (cd "$ROOT" && CARGO_TARGET_DIR="$TOOLS" cargo build --locked --release -p updater-sign --bins)
+)
+
+# The client's own verification tools (updater-core), built in the check job, which holds no credential.
+verifier() (
   unset $SECRETS
   (cd "$ROOT" && CARGO_TARGET_DIR="$TOOLS" cargo build --locked --release -p updater-core --bins)
 )
@@ -180,7 +187,7 @@ upload() (
 )
 
 case ${1:-all} in
-  build | tools | check-version | sign | verify-app | check | publish | upload) $1 ;;
+  build | signer | verifier | check-version | sign | verify-app | check | publish | upload) $1 ;;
   all) build; sign; upload ;;
-  *) echo "Usage: publish-staging.sh [build|tools|check-version|sign|verify-app|check|publish|upload]"; exit 2 ;;
+  *) echo "Usage: publish-staging.sh [build|signer|verifier|check-version|sign|verify-app|check|publish|upload]"; exit 2 ;;
 esac

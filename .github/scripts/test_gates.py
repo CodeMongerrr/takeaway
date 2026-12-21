@@ -455,7 +455,7 @@ class PrebuiltWorkflowShapeTests(WorkflowJobs, unittest.TestCase):
         self.assertIn("import-signing-certificate", with_secrets[0])
         self.assertIn("publish-production.sh sign", with_secrets[1])
         # The signer comes from the tools stage, which runs before either of them, and the script refuses without it.
-        self.assertLess(sign.index("publish-production.sh tools"), sign.index("import-signing-certificate"))
+        self.assertLess(sign.index("publish-production.sh signer"), sign.index("import-signing-certificate"))
         self.assertIn("TAKEAWAY_PRODUCTION_TOOLS", sign)
         # No app is run on the machine that holds the keys.
         self.assertIn('TAKEAWAY_SKIP_APP_RUN: "1"', sign)
@@ -480,7 +480,7 @@ class PrebuiltWorkflowShapeTests(WorkflowJobs, unittest.TestCase):
         check = self.jobs("deploy-production.yml")["check"]
         self.assertIn("needs: sign", check)
         self.assertIn("artifact-ids: ${{ needs.sign.outputs.signed-id }}", check)
-        order = ["download-artifact", "publish-production.sh tools", "publish-production.sh verify-app", "publish-production.sh check"]
+        order = ["download-artifact", "publish-production.sh verifier", "publish-production.sh verify-app", "publish-production.sh check"]
         positions = [check.index(step) for step in order]
         self.assertEqual(positions, sorted(positions))
 
