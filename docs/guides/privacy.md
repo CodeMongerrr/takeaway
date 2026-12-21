@@ -43,7 +43,7 @@ That depends on how you transcribe and summarise. See [Models and keys](models.m
 - A problem report you send, through our servers on Cloudflare.
 - Error reports and usage data, only if you turn them on. They go to PostHog in the European Union.
 
-**Nothing is kept.** Your notes are written by an AI model we run through trusted cloud providers. Every request asks for zero data retention, so your words are never stored by the provider or used to train any AI.
+**The AI model keeps nothing.** Your notes are written by an AI model we run through trusted cloud providers. Every request asks for zero data retention, so your words are never stored by the provider or used to train any AI.
 
 A lock hides a meeting from Takeaway's chat, search, CLI, MCP server and the assistants you connect. It doesn't encrypt the meeting. The meeting stays in Takeaway's folder on this Mac, where other programs that can read your files can open it.
 
@@ -61,9 +61,9 @@ Neither one includes your meetings. We never get recordings, transcripts, notes,
 
 It uses a random number made when Takeaway is installed. That number isn't tied to your Mac's hardware or your account. Takeaway makes a new one when you sign out.
 
-**Error reports** say which step failed, an error number, or the place in Takeaway's code where it crashed. We never send the error's text. They carry the same version details and random number, and nothing about your plan or the providers you use.
+**Error reports** say which step failed, an error number, or the place in Takeaway's code where it crashed. We never send the error's text. They carry the same version details and random number, and can name the AI provider involved, but never your plan. If Takeaway quits unexpectedly, it asks before sending a report.
 
-PostHog stores both for us in the European Union. It sees your internet address when Takeaway connects. We've told it not to keep the address or look up your location. Events are kept for one year.
+PostHog stores both for us in the European Union. It sees your internet address when Takeaway connects. We've told it not to keep the address or look up your location. Events are kept for one year. What you already shared isn't linked to your account, so deleting your account doesn't remove it. It goes after one year.
 
 Takeaway also connects to a few services whatever you choose.
 
