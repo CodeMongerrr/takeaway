@@ -740,10 +740,7 @@ mod tests {
             refs: Vec::new(),
             context_session: None,
         };
-        assert_eq!(
-            message.text(),
-            "Answer  with  details [cite:unterminated"
-        );
+        assert_eq!(message.text(), "Answer  with  details [cite:unterminated");
     }
 
     fn stored_row(metadata: &str) -> Value {
@@ -778,7 +775,10 @@ mod tests {
             r#"{"chatScope":"general","createdAt":1,"contextSession":"s9","contextRefs":[{"kind":"session","sessionId":"s1","source":"manual"}]}"#,
         ))
         .unwrap();
-        assert_eq!(with.context_session.as_ref().map(|id| id.0.as_ref()), Some("s9"));
+        assert_eq!(
+            with.context_session.as_ref().map(|id| id.0.as_ref()),
+            Some("s9")
+        );
         assert_eq!(with.refs.len(), 1);
     }
 }
