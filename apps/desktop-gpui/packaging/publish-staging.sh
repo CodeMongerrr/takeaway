@@ -33,7 +33,10 @@ echo "Publishing staging $VERSION (live: $live)"
 export TAKEAWAY_CHANNEL=staging APP_VERSION=$VERSION
 
 echo "== CLI"
-(cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli)
+# The update signer is built here, with the CLI, as production does. Left to bundle.py it compiles in debug
+# (2m26 in run 50806153925) while the signing key is already in the environment.
+(cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli \
+  && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p updater-core --bins)
 # An official CLI ignores POSTHOG_HOST only if it was built with its channel.
 "$CACHE/workspace/release/takeaway" --version | grep -qF "($TAKEAWAY_CHANNEL)" \
   || { echo "The bundled CLI was built without TAKEAWAY_CHANNEL; refusing to package it." >&2; exit 1; }
@@ -49,7 +52,8 @@ echo "== App"
 
 echo "== Bundle"
 # Ad-hoc unless a Developer ID identity is given; APPLE_NOTARY_PROFILE turns on notarisation.
-(cd "$APP" && APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" python3 packaging/bundle.py bundle --channel staging \
+(cd "$APP" && APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" UPDATER_SIGNER="$CACHE/workspace/release/sign-updater-artifact" \
+  python3 packaging/bundle.py bundle --channel staging \
   --target aarch64-apple-darwin --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" \
   --meeting-helpers ../../target/meeting-helpers)
 

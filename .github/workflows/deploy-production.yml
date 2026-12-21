@@ -48,8 +48,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/pnpm_install
-      - run: pnpm -F @takeaway/api typecheck
-      - run: pnpm -F @takeaway/api test
+      # Typecheck and test already passed on this exact commit in the push CI that verify-ci checks.
       - name: Deploy the production API
         working-directory: apps/takeaway-api
         env:
