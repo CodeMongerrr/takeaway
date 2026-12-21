@@ -121,8 +121,39 @@ fn safe_identifier(value: &str) -> Option<&str> {
     .then_some(value)
 }
 
+/// What replaces a log line that holds terminal control codes.
+const CONTROL_LINE: &str = "[line with control codes left out]";
+
+/// Whether a line holds ESC or a C1 control (0x80-0x9F), the bytes terminal sequences start with.
+fn has_control_code(line: &str) -> bool {
+    line.chars()
+        .any(|character| character == '\u{1b}' || ('\u{80}'..='\u{9f}').contains(&character))
+}
+
+/// The text with every line that holds a control code replaced whole, so a sequence can never
+/// split or hide a value from the rules below. The log is written without colour (`with_ansi(false)`),
+/// so a control code is rare; failing closed beats parsing one. A multi-line message loses only
+/// the lines that hold one.
 fn redact_sensitive_text(value: &str, home_dir: Option<&str>) -> String {
-    let mut redacted = value.to_string();
+    if !has_control_code(value) {
+        return redact_plain(value.to_owned(), home_dir);
+    }
+    let kept: String = value
+        .split_inclusive('\n')
+        .map(|line| {
+            if !has_control_code(line) {
+                line.to_owned()
+            } else if line.ends_with('\n') {
+                format!("{CONTROL_LINE}\n")
+            } else {
+                CONTROL_LINE.to_owned()
+            }
+        })
+        .collect();
+    redact_plain(kept, home_dir)
+}
+
+fn redact_plain(mut redacted: String, home_dir: Option<&str>) -> String {
     if let Some(home) = home_dir {
         redacted = redacted.replace(home, "[HOME]");
     }
@@ -555,6 +586,75 @@ mod tests {
         assert!(!out.contains("Acme") && !out.contains("Board"), "{out}");
         // Lines about something else keep their quoted words.
         assert!(cleaned("WARN audio \"device changed\"").contains("device changed"));
+    }
+
+    #[test]
+    fn a_line_with_control_codes_is_replaced_whole_and_its_neighbours_stay() {
+        let _recent_log = recent_log_test_guard();
+        let token = fake(&["abc123", "DEF456", "ghi"]);
+        let secret = fake(&["sk-", "ant-api03-AbCdEf0123456789"]);
+        let after = format!(
+            "access_token={token} {secret} open /Volumes/Work/Clients/acme/a.wav at https://api.example.com/v1/x?token=SECRETQ"
+        );
+        for sequence in [
+            "\u{1b}",
+            "\u{1b}[31m",
+            "\u{1b}[2~",
+            "\u{1b}(B",
+            "\u{1b}]8;;https://host.example.com/v1?token=SECRETLINK\u{7}",
+            "\u{1b}]0;title\u{1b}\\",
+            "\u{9b}31m",
+            "\u{9d}0;title\u{7}",
+        ] {
+            let value = format!(
+                "WARN first line is fine\nWARN {sequence}{after}\nWARN last line is fine\n"
+            );
+            let out = cleaned(&value);
+            assert_eq!(
+                out,
+                format!("WARN first line is fine\n{CONTROL_LINE}\nWARN last line is fine\n"),
+                "{sequence:?}"
+            );
+        }
+        // Through the writer too: nothing of the line reaches the report.
+        let mut out = Vec::new();
+        {
+            let mut writer = RedactingWriter::with_home_dir(&mut out, Some("/Users/alice".into()));
+            writer
+                .write_all(format!("WARN \u{1b}[31m{after}\n").as_bytes())
+                .unwrap();
+        }
+        let written = String::from_utf8(out).unwrap();
+        assert_eq!(written, format!("{CONTROL_LINE}\n"));
+        assert_eq!(recent_log().last().map(String::as_str), Some(CONTROL_LINE));
+        // Lines without a control code are untouched by this step.
+        let plain = "WARN sync failed at \u{e9}t\u{e9} (non-ASCII text is fine), tabs\tand all";
+        assert_eq!(cleaned(plain), plain);
+    }
+
+    #[test]
+    fn the_log_layer_writes_no_colour_so_a_normal_log_line_is_kept() {
+        use tracing_subscriber::fmt::MakeWriter;
+        struct Recording;
+        impl<'a> MakeWriter<'a> for Recording {
+            type Writer = RedactingWriter<std::io::Sink>;
+            fn make_writer(&'a self) -> Self::Writer {
+                RedactingWriter::with_home_dir(std::io::sink(), None)
+            }
+        }
+        let _recent_log = recent_log_test_guard();
+        // The same layer settings as main.rs, with the recording writer.
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Recording)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!("a normal warning for the report");
+        });
+        // The log keeps earlier tests' lines; this one is the newest.
+        let kept = recent_log().last().cloned().unwrap_or_default();
+        assert!(kept.contains("a normal warning for the report"), "{kept:?}");
+        assert!(!kept.contains('\u{1b}') && kept != CONTROL_LINE, "{kept:?}");
     }
 
     #[test]

@@ -813,7 +813,8 @@ impl Composer {
         let thumbnail = self.thumbnails.get(attr("id")).cloned();
         let has_thumbnail = thumbnail.is_some();
         div()
-            .mt(px(-1.))
+            // The same height as the text line it sits in, so the row doesn't clip its border.
+            .h(px(20.))
             .flex()
             .items_center()
             .gap_1()
@@ -822,7 +823,6 @@ impl Composer {
                 |view| view.pl(px(4.)).pr_2(),
                 |view| view.px_2(),
             )
-            .py(px(2.))
             .rounded(radius::ROUND)
             .border_1()
             .border_color(colors.border)
