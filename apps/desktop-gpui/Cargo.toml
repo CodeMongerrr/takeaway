@@ -109,6 +109,13 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
+# The app crate alone builds in two codegen units. Measured 22 Dec 2026 on an M-series Mac, 3 jobs,
+# against one unit: the crate builds in 403 s instead of 696 s (-42%), the compressed update is
+# about 5.4 MB (+11.7%) bigger, and peak rustc memory is 5.8 GB instead of 4.9 GB, so the 7 GB
+# runner has less room. More than two units gain nothing. The owner chose this on 22 Dec.
+[profile.release.package.desktop-gpui]
+codegen-units = 2
+
 # PDF export, plugins, image decoding and prompt templates run rarely and never on a hot path:
 # optimise them for size.
 # `image` itself stays at full speed: frame signatures got 65% slower and JPEG encode 13% at "s".
