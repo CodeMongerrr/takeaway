@@ -219,7 +219,7 @@ class IdenticalTreeTests(unittest.TestCase):
         del self.runs[("main", self.MAIN)]
         self.refused()
 
-    def test_staging_deploys_never_use_the_identical_path(self):
+    def test_a_full_green_staging_run_is_accepted_without_any_comparison(self):
         def no_commit_lookup(path):
             raise AssertionError("staging must not compare trees")
 
@@ -228,6 +228,138 @@ class IdenticalTreeTests(unittest.TestCase):
             self.jobs[10] = {"changes"}
             with self.assertRaises(SystemExit):
                 require_ci.require_ci("staging", self.STAGING)
+
+
+class PullRequestTestedTests(unittest.TestCase):
+    """A staging push may ride on the pull request run that tested exactly the same merge, and fails closed otherwise."""
+
+    S, B, H, OLD = "s" * 40, "b" * 40, "h" * 40, "o" * 40
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        same = {"tree": [{"path": ".github", "sha": "G1"}, {"path": "tools", "sha": "TOOLS"}]}
+        self.trees = {"TS": same, "TB": same, "TOOLS": {"tree": [{"path": "repo-guard", "sha": "RG"}]}}
+        self.commits = {
+            self.S: {"commit": {"tree": {"sha": "TS"}}, "parents": [{"sha": self.B}, {"sha": self.H}]},
+            self.B: {"commit": {"tree": {"sha": "TB"}}, "parents": []},
+        }
+        self.pulls = [dict(number=7, merge_commit_sha=self.S, head={"sha": self.H, "repo": {"full_name": "o/r"}}, base={"ref": "staging"})]
+        pr_ref = {"number": 7, "head": {"sha": self.H}, "base": {"sha": self.B}}
+        self.pr_runs = [dict(id=30, event="pull_request", status="completed", conclusion="success", head_sha=self.H, created_at="2026-12-21T10:00:00Z",
+                             head_repository={"full_name": "o/r"}, pull_requests=[pr_ref])]
+        self.push = {
+            ("staging", self.B): dict(id=31, event="push", head_branch="staging", head_sha=self.B, status="completed", conclusion="success", head_repository={"full_name": "o/r"}),
+            ("staging", self.S): dict(id=32, event="push", head_branch="staging", head_sha=self.S, status="completed", conclusion="success", head_repository={"full_name": "o/r"}),
+        }
+        names = set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}
+        self.jobs = {30: set(names), 31: set(names), 32: set(require_ci.MAIN_WHEN_IDENTICAL)}
+        self.broken = False
+
+    def gh(self, path):
+        if self.broken:
+            raise subprocess.CalledProcessError(1, "gh")
+        if path.endswith("/pulls"):
+            return self.pulls
+        kind, name = path.split("/", 1)[0], path.rsplit("/", 1)[1]
+        return self.trees[name] if kind == "git" else self.commits[name]
+
+    def api(self, path):
+        if self.broken:
+            raise subprocess.CalledProcessError(1, "gh")
+        if "event=pull_request" in path:
+            return {"workflow_runs": self.pr_runs}
+        if path.startswith("workflows/ci.yml/runs"):
+            key = (re.search(r"branch=(\w+)", path).group(1), re.search(r"head_sha=(\w+)", path).group(1))
+            return {"workflow_runs": [self.push[key]] if key in self.push else []}
+        run_id = int(re.search(r"runs/(\d+)/jobs", path).group(1))
+        jobs = [dict(name=n, conclusion="success") for n in self.jobs[run_id]]
+        return {"jobs": jobs, "total_count": len(jobs)}
+
+    def check(self):
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            require_ci.require_pr_tested(self.S)
+
+    def refused(self):
+        with self.assertRaises(SystemExit):
+            self.check()
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            self.assertFalse(require_ci.same_as_pr(self.S))
+
+    def test_the_same_merge_with_green_runs_is_accepted(self):
+        self.check()
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            self.assertTrue(require_ci.same_as_pr(self.S))
+
+    def test_anything_but_a_two_parent_merge_of_this_pull_request_is_refused(self):
+        self.commits[self.S]["parents"] = [{"sha": self.H}]  # a squash or a fast-forward
+        self.refused()
+        self.setUp()
+        self.commits[self.S]["parents"] = [{"sha": self.B}, {"sha": self.H}, {"sha": self.OLD}]
+        self.refused()
+        self.setUp()
+        self.pulls = []
+        self.refused()
+        self.setUp()
+        for change in (dict(merge_commit_sha="x" * 40), dict(head={"sha": "z" * 40, "repo": {"full_name": "o/r"}}),
+                       dict(head={"sha": self.H, "repo": {"full_name": "fork/r"}}), dict(base={"ref": "main"})):
+            with self.subTest(change=change):
+                self.pulls = [{**self.pulls[0], **change}]
+                self.refused()
+
+    def test_a_run_of_another_base_or_head_or_state_is_refused(self):
+        run = self.pr_runs[0]
+        other_base = {"number": 7, "head": {"sha": self.H}, "base": {"sha": self.OLD}}
+        for change in (dict(pull_requests=[other_base]), dict(conclusion="failure"), dict(status="in_progress"),
+                       dict(event="push"), dict(head_repository={"full_name": "fork/r"}), dict(head_sha="z" * 40)):
+            with self.subTest(change=change):
+                self.pr_runs = [{**run, **change}]
+                self.refused()
+        self.pr_runs = []
+        self.refused()
+
+    def test_a_newer_red_run_beats_an_older_green_one(self):
+        self.pr_runs = [self.pr_runs[0], {**self.pr_runs[0], "id": 33, "conclusion": "failure", "created_at": "2026-12-21T11:00:00Z"}]
+        self.jobs[33] = set(self.jobs[30])
+        self.refused()
+
+    def test_every_check_must_be_green_on_the_pull_request_run_and_the_previous_tip(self):
+        for job in set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}:
+            with self.subTest(job=job, where="pull request"):
+                self.jobs[30] = (set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}) - {job}
+                self.refused()
+                self.setUp()
+            with self.subTest(job=job, where="previous tip"):
+                self.jobs[31] = (set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}) - {job}
+                self.refused()
+                self.setUp()
+        self.push[("staging", self.B)]["conclusion"] = "failure"
+        self.refused()
+
+    def test_changed_workflows_or_repo_guard_need_a_full_run(self):
+        self.trees["TS"] = {"tree": [{"path": ".github", "sha": "G2"}, {"path": "tools", "sha": "TOOLS"}]}
+        self.refused()
+
+    def test_an_api_error_is_refused(self):
+        self.broken = True
+        self.refused()
+
+    def test_stagings_own_scans_must_have_run_for_the_deploy_gate(self):
+        self.jobs[32] = require_ci.MAIN_WHEN_IDENTICAL - {"repo-guard"}
+        with self.assertRaises(SystemExit):
+            self.check()
+        self.jobs[32] = set(require_ci.MAIN_WHEN_IDENTICAL)
+        del self.push[("staging", self.S)]
+        with self.assertRaises(SystemExit):
+            self.check()
+
+    def test_the_deploy_gate_falls_back_to_it_only_when_the_full_run_is_missing(self):
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            require_ci.require_ci("staging", self.S)  # its own run only has the scans and the four checks, so the full run fails and this is used
+            self.pulls = []
+            with self.assertRaises(SystemExit):
+                require_ci.require_ci("staging", self.S)
 
 
 class BuildStepSecretsTests(unittest.TestCase):

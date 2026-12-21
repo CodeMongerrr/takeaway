@@ -20,6 +20,8 @@ REQUIRED = {
 # The gate and the checks run from the commit they judge, so the shortcut is refused whenever these paths changed
 # since the last production release (the code that could weaken a check is then checked by a full run on main).
 PROTECTED_PATHS = (".github", "tools/repo-guard")
+# The four required check names and the jobs that prove the scans ran; with the lanes skipped these are what must be green.
+AGGREGATORS = {"rust-crates", "mac-app", "mac-checks", "takeaway-api"}
 MAIN_WHEN_IDENTICAL = {"changes", "identical", "repo-guard", "rust-crates", "mac-app", "mac-checks", "takeaway-api"}
 
 
@@ -74,15 +76,57 @@ def path_sha(commit, path):
     return sha
 
 
+def protected_paths_equal(sha, other, what):
+    for path in PROTECTED_PATHS:
+        if path_sha(sha, path) != path_sha(other, path):
+            raise SystemExit(f"{path} changed since {what}; a full run is required")
+
+
 def protected_paths_unchanged(sha):
     """Refuse unless the workflows, gate scripts and repo guard are exactly as in the last successful production release."""
     runs = api("workflows/deploy-production.yml/runs?status=success&branch=main&per_page=1")["workflow_runs"]
     released = next(iter(runs), None)
     if not released or released["conclusion"] != "success" or released["head_branch"] != "main":
         raise SystemExit("No earlier production release to compare the workflows with")
-    for path in PROTECTED_PATHS:
-        if path_sha(sha, path) != path_sha(released["head_sha"], path):
-            raise SystemExit(f"{path} changed since the last production release; main needs its own full run")
+    protected_paths_equal(sha, released["head_sha"], "the last production release")
+
+
+def pr_tested_run(sha):
+    """The green pull request run that tested exactly what landed as staging commit `sha`, else SystemExit.
+
+    `sha` must be a merge of the previous staging tip B and the head H of a pull request from this repository, and
+    the PR's newest run must have tested H on top of that same B, with the four checks green. Same two parents,
+    same merge: same tree. B must itself be green, and the workflows and repo guard must not have changed."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    try:
+        parents = [p["sha"] for p in gh(f"commits/{sha}")["parents"]]
+        if len(parents) != 2:
+            raise SystemExit("Not a merge of a previous tip and a pull request head")
+        base, head = parents
+        protected_paths_equal(sha, base, "the previous staging tip")
+        pr = next((p for p in gh(f"commits/{sha}/pulls") if p.get("merge_commit_sha") == sha and p["head"]["sha"] == head
+                   and p["base"]["ref"] == "staging" and p["head"]["repo"]["full_name"] == repository), None)
+        if pr is None:
+            raise SystemExit("No pull request from this repository merged as this commit")
+        runs = api(f"workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=30")["workflow_runs"]
+        mine = [r for r in runs if r["head_repository"]["full_name"] == repository and r["head_sha"] == head
+                and any(x["number"] == pr["number"] for x in r["pull_requests"])]
+        run = max(mine, key=lambda r: r["created_at"], default=None)  # never fall back to an older green run
+        tested = next((x for x in (run or {}).get("pull_requests", []) if x["number"] == pr["number"]), None)
+        if not run or run["event"] != "pull_request" or run["status"] != "completed" or run["conclusion"] != "success" \
+                or tested["base"]["sha"] != base or tested["head"]["sha"] != head:
+            raise SystemExit("The pull request's latest run is not a green run of this head on this base")
+        needed = AGGREGATORS | {"changes", "repo-guard"}
+        if needed - successful_jobs(run):
+            raise SystemExit("The pull request run's checks were not all green")
+        previous = latest_push_run("staging", base)
+        if not completed_ok(previous, "staging", base) or previous["head_repository"]["full_name"] != repository or needed - successful_jobs(previous):
+            raise SystemExit("The previous staging tip has no green run of its own")
+        return run
+    except SystemExit:
+        raise
+    except Exception as error:
+        raise SystemExit(f"Could not compare with the pull request: {type(error).__name__}")
 
 
 def identical_staging_run(sha):
@@ -117,6 +161,14 @@ def require_identical(sha):
     print(f"Verified main at {sha} by identical tree, staging run {staging['id']} at {staging['head_sha']}")
 
 
+def require_pr_tested(sha):
+    run = pr_tested_run(sha)
+    own = latest_push_run("staging", sha)
+    if not completed_ok(own, "staging", sha) or MAIN_WHEN_IDENTICAL - successful_jobs(own):
+        raise SystemExit(f"Staging's own run for {sha} has not finished its scans and checks")
+    print(f"Verified staging at {sha} by the pull request run {run['id']} that tested the same merge")
+
+
 def require_ci(branch, sha):
     if branch not in ("staging", "main"):
         raise SystemExit("Deployments require staging or main")
@@ -124,14 +176,21 @@ def require_ci(branch, sha):
         run = full_run(branch, sha)
     except (SystemExit, Exception) as error:
         full = error if isinstance(error, SystemExit) else SystemExit(f"Could not read CI runs: {type(error).__name__}")
-        if branch != "main":
-            raise full
         try:
-            require_identical(sha)
-        except SystemExit as identical:
-            raise SystemExit(f"{full}\n{identical}")
+            (require_identical if branch == "main" else require_pr_tested)(sha)
+        except SystemExit as shortcut:
+            raise SystemExit(f"{full}\n{shortcut}")
         return
     print(f"Verified CI run {run['id']} for {branch} at {sha}")
+
+
+def same_as_pr(sha):
+    """For the CI run on staging: did a green pull request run test exactly this merge? False on any doubt."""
+    try:
+        pr_tested_run(sha)
+        return True
+    except BaseException:
+        return False
 
 
 def same_as_staging(sha):
@@ -145,8 +204,10 @@ def same_as_staging(sha):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["identical"]:
-        is_main_push = os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF") == "refs/heads/main"
-        same = is_main_push and same_as_staging(os.environ["GITHUB_SHA"])
+        push = os.environ.get("GITHUB_EVENT_NAME") == "push"
+        sha = os.environ["GITHUB_SHA"]
+        same = (push and os.environ.get("GITHUB_REF") == "refs/heads/main" and same_as_staging(sha)) or (
+            push and os.environ.get("GITHUB_REF") == "refs/heads/staging" and same_as_pr(sha))
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             out.write(f"same={'true' if same else 'false'}\n")
         print(f"same={same}")
