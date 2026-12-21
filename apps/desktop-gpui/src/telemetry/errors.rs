@@ -626,7 +626,7 @@ mod tests {
         }
         let written = String::from_utf8(out).unwrap();
         assert_eq!(written, format!("{CONTROL_LINE}\n"));
-        assert_eq!(recent_log().last(), Some(&format!("{CONTROL_LINE}\n")));
+        assert_eq!(recent_log().last().map(String::as_str), Some(CONTROL_LINE));
         // Lines without a control code are untouched by this step.
         let plain = "WARN sync failed at \u{e9}t\u{e9} (non-ASCII text is fine), tabs\tand all";
         assert_eq!(cleaned(plain), plain);
@@ -651,12 +651,10 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             tracing::warn!("a normal warning for the report");
         });
-        let kept = recent_log().join("");
+        // The log keeps earlier tests' lines; this one is the newest.
+        let kept = recent_log().last().cloned().unwrap_or_default();
         assert!(kept.contains("a normal warning for the report"), "{kept:?}");
-        assert!(
-            !kept.contains('\u{1b}') && !kept.contains(CONTROL_LINE),
-            "{kept:?}"
-        );
+        assert!(!kept.contains('\u{1b}') && kept != CONTROL_LINE, "{kept:?}");
     }
 
     #[test]
