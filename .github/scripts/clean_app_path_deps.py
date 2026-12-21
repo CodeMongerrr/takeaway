@@ -11,17 +11,29 @@ import sys
 from pathlib import Path
 
 
-def own_package_ids(metadata: dict, repo: Path) -> list[str]:
-    """Package ids, not names: two repo crates can share a name with a registry crate, and `-p name` is then ambiguous."""
-    return sorted(
-        package["id"]
-        for package in metadata["packages"]
-        if Path(package["manifest_path"]).resolve().is_relative_to(repo)
-    )
+def own_package_names(metadata: dict, repo: Path) -> list[str]:
+    """Names of the repo-owned packages. Cargo ignores a package id here and cleans by name, so a name shared with
+    a dependency would also clean that dependency; refuse instead (the caller skips the cache save)."""
+    own = {p["name"] for p in metadata["packages"] if Path(p["manifest_path"]).resolve().is_relative_to(repo)}
+    shared = sorted(own & {p["name"] for p in metadata["packages"] if not Path(p["manifest_path"]).resolve().is_relative_to(repo)})
+    if shared:
+        raise SystemExit("Repo crates share a name with a dependency: " + ", ".join(shared))
+    return sorted(own)
+
+
+def clean_command(manifest: Path, ids: list[str], dry_run: bool = False) -> list[str]:
+    """Cargo takes one package per -p, so the flag is repeated for each."""
+    command = ["cargo", "clean", "--manifest-path", str(manifest)]
+    if dry_run:
+        command.append("--dry-run")
+    for package in ids:
+        command += ["-p", package]
+    return command
 
 
 def main() -> int:
     manifest = Path(sys.argv[1]).resolve()
+    dry_run = "--dry-run" in sys.argv[2:]
     workspace = manifest.parent
     repo = next(
         (parent for parent in (workspace, *workspace.parents) if (parent / ".git").exists()),
@@ -44,15 +56,12 @@ def main() -> int:
             text=True,
         )
     )
-    own = own_package_ids(metadata, repo)
+    own = own_package_names(metadata, repo)
     if not own:
         print(f"No repo-owned packages in {workspace}")
         return 0
-    subprocess.run(
-        ["cargo", "clean", "--manifest-path", str(manifest), "-p", *own],
-        check=True,
-    )
-    print(f"Cleaned {len(own)} repo-owned packages from {workspace / 'target'}")
+    subprocess.run(clean_command(manifest, own, dry_run), check=True)
+    print(f"{'Would clean' if dry_run else 'Cleaned'} {len(own)} repo-owned packages from {workspace / 'target'}")
     return 0
 
 

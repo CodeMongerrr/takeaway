@@ -17,9 +17,9 @@ permissions:
   contents: read
 
 concurrency:
-  # An unrelated completion must not evict a queued release.
+  # An unrelated completion, or a dispatch from another branch, must not evict a queued release.
   group: >-
-    ${{ (github.event_name == 'workflow_dispatch' ||
+    ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') ||
         (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
          github.event.workflow_run.head_sha == github.sha)) && 'deploy-staging' || github.run_id }}
   cancel-in-progress: false

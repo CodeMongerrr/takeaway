@@ -204,6 +204,7 @@ jobs:
       # another build reads. The key drops the lockfile hash in restore-keys, so a lockfile
       # change starts from the previous cache and recompiles only what changed.
       - id: deps
+        continue-on-error: true # a failed restore only makes the job slower
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -211,7 +212,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/Library/Caches/ort.pyke.io
-          key: ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}-manifests-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'crates/*/Cargo.toml', 'apps/desktop-gpui/Cargo.toml') }}
+          key: ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}-manifests-${{ hashFiles('**/Cargo.toml', '**/.cargo/config.toml') }}
           restore-keys: |
             ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-
       - if: matrix.check == 'clippy'
@@ -225,13 +226,14 @@ jobs:
         if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
         continue-on-error: true
         run: |
+          skip() { echo "::warning::Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1"; echo "Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           rm -rf "$RUST_CACHE_TARGET/debug/incremental"
-          python3 -I "$GITHUB_WORKSPACE/.github/scripts/clean_app_path_deps.py" "$RUST_CACHE_MANIFEST"
-          # shortcut: an estimate. About 3 to 1 compression puts 5 GB of target near 1.7 GB saved, so one cache stays
-          # within the plan's budget. Replace it with the measured sizes from the first cold staging run.
+          python3 -I "$GITHUB_WORKSPACE/.github/scripts/clean_app_path_deps.py" "$RUST_CACHE_MANIFEST" || skip "cleaning our crates failed"
+          # shortcut: an estimate. About 3 to 1 compression puts 5 GB of target near 1.7 GB saved. Replace it
+          # with the measured size from the first cold staging run.
           kb=$(du -sk "$RUST_CACHE_TARGET" | cut -f1)
-          echo "target is $((kb / 1024)) MB"
-          test "$kb" -le $((5 * 1024 * 1024))
+          echo "target is $((kb / 1024)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ $kb -le $((5 * 1024 * 1024)) ]] || skip "target is over 5 GB"
       - name: Save dependencies
         if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -267,6 +269,27 @@ jobs:
         lockfile: [apps/desktop-gpui/Cargo.lock]
         workspaces: [apps/desktop-gpui]
     steps: *rust-steps
+
+  # After a staging push saved its caches, keep only the newest per job and check, so lockfile changes can't
+  # pile caches up and push the deploy caches out of the 10 GB pool. The only job with `actions: write`; it
+  # never runs for a pull request, and a failure here never fails the run (that would block the staging deploy).
+  prune-ci-caches:
+    needs: [crates-checks, app-checks]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/prune_ci_caches.py | tee -a "$GITHUB_STEP_SUMMARY"
 
   repo-guard:
     needs: changes
