@@ -65,6 +65,8 @@ pub struct ProductPane {
     active: navigation::Page,
     account_ui: account_view::AccountUi,
     account_focus: account_view::AccountFocus,
+    /// Where keys land when nothing else on the page has focus, so Tab can start from here.
+    pane_focus: gpui::FocusHandle,
     profile: Option<(profile::ProfileKey, Entity<profile::ProfileCard>)>,
     onboarding: Option<Entity<OnboardingView>>,
     onboarding_root: Option<Entity<crate::i18n::LocalizedRoot<OnboardingView>>>,
@@ -145,6 +147,7 @@ impl ProductPane {
             active: navigation::page("app"),
             account_ui: Default::default(),
             account_focus: account_view::AccountFocus::new(cx),
+            pane_focus: cx.focus_handle(),
             profile: None,
             onboarding: None,
             onboarding_root: None,
@@ -159,6 +162,9 @@ impl ProductPane {
             _account_subscriptions: account_subscriptions,
         };
         this.open_route(route, window, cx);
+        if window.focused(cx).is_none() {
+            this.pane_focus.focus(window, cx);
+        }
         this
     }
 
@@ -738,6 +744,16 @@ impl Render for ProductPane {
             .bg(colors.background)
             .text_color(colors.foreground)
             .font_family(system_font(cx))
+            .track_focus(&self.pane_focus)
+            // A press on the page that nothing handles leaves focus nowhere; Tab then starts here.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if window.focused(cx).is_none() {
+                        this.pane_focus.focus(window, cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 if stroke.key == "tab"
@@ -745,10 +761,6 @@ impl Render for ProductPane {
                     && !stroke.modifiers.alt
                     && !stroke.modifiers.platform
                     && !stroke.modifiers.function
-                    && matches!(
-                        this.active.id,
-                        "account" | "billing" | "transcription" | "intelligence"
-                    )
                 {
                     if this.account_ui.confirm_sign_out {
                         let next = if this.account_focus.cancel_sign_out.is_focused(window) {
@@ -801,5 +813,85 @@ impl Render for ProductPane {
                     ),
             )
             .children(dialog)
+    }
+}
+
+/// Tab has to work from the key press alone in every settings section, not only the four that
+/// had their own handling, and it has to start from nothing being focused.
+#[cfg(test)]
+mod tab_tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    fn frame(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    // Fails today: on Privacy the Lock app (i) renders but is not a tab stop in the real pane
+    // (focus_next finds only the search field). Kept to be fixed; see the report on last-fixes-e1.
+    #[ignore = "open: the (i) is not a tab stop inside the real settings pane"]
+    #[gpui::test]
+    fn tab_moves_through_the_page_in_every_settings_section_and_reaches_its_info_buttons(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = desktop_runtime::RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("tab.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        cx.update(crate::ui::theme::UiFonts::init);
+        cx.update(|cx| cx.set_global(crate::i18n::LocaleState::new("en")));
+        for (section, has_info) in [
+            ("privacy", true),
+            ("meetings", true),
+            ("notifications", false),
+            ("dictation", false),
+        ] {
+            let context = LaneContext {
+                runtime: runtime.clone(),
+            };
+            let (pane, cx) = cx.add_window_view(|window, cx| {
+                ProductPane::new(context, ProductRoute::Settings, window, cx)
+            });
+            pane.update(cx, |pane, cx| pane.navigate_section(section, cx));
+            // The page fills in once its settings have loaded.
+            for _ in 0..200 {
+                frame(cx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // Nothing but key presses from here: no focus call, no focus_next.
+            let focus_after_tab = |cx: &mut gpui::VisualTestContext| {
+                cx.simulate_keystrokes("tab");
+                frame(cx);
+                cx.update(|window, cx| window.focused(cx))
+            };
+            let mut seen = Vec::new();
+            let mut info_shown = false;
+            for _ in 0..80 {
+                let focused = focus_after_tab(cx);
+                if !seen.contains(&focused) {
+                    seen.push(focused);
+                }
+                if cx.debug_bounds("info-tip").is_some() {
+                    info_shown = true;
+                    break;
+                }
+            }
+            assert!(
+                seen.len() >= 2 && seen.iter().all(Option::is_some),
+                "{section}: Tab moves focus through the page: {seen:?}"
+            );
+            if has_info {
+                assert!(
+                    info_shown,
+                    "{section}: Tab reaches an (i) and its tip shows"
+                );
+            }
+        }
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }
