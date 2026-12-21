@@ -1060,13 +1060,24 @@ mod tests {
             ],
         );
         assert!(core.flush(Duration::from_secs(5)));
-        let bodies: Vec<Value> = rt
+        let mut bodies: Vec<Value> = rt
             .block_on(server.received_requests())
             .unwrap()
             .iter()
             .map(|request| serde_json::from_slice(&request.body).unwrap())
             .collect();
         assert_eq!(bodies.len(), 3, "{bodies:#?}");
+        // The three requests are sent at once and may arrive in any order: the crash first, then
+        // the failed step with a stage, then the one without.
+        bodies.sort_by_key(|body| {
+            (
+                body["properties"]["$exception_list"][0]["type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                body["properties"].get("stage").is_none(),
+            )
+        });
         for body in &bodies {
             assert_eq!(body["event"], "$exception", "{body}");
             assert!(body["properties"].get("message").is_none(), "{body}");
