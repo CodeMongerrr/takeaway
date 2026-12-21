@@ -2891,3 +2891,6 @@ msgstr "Lets other AI apps read your meetings. Paste this into an app that isn't
 
 msgid "{amount} used"
 msgstr "{amount} used"
+
+msgid "More information"
+msgstr "More information"

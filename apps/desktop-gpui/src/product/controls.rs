@@ -4,9 +4,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, KeyDownEvent,
-    MouseDownEvent, Pixels, SharedString, Stateful, Window, canvas, deferred, div, point,
-    prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, MouseDownEvent, Pixels, RenderOnce, SharedString, Stateful, Window, canvas,
+    deferred, div, point, prelude::*, px, svg,
 };
 
 use crate::ui::a11y::Accessible;
@@ -88,7 +88,11 @@ pub fn setting_row(
                         .child(title.clone()),
                 )
                 .when_some(detail, |view, detail| {
-                    view.child(info(format!("setting-info:{title}"), detail, colors))
+                    view.child(info_described(
+                        format!("setting-info:{title}"),
+                        detail,
+                        colors,
+                    ))
                 }),
         )
         .child(
@@ -101,20 +105,132 @@ pub fn setting_row(
         )
 }
 
-/// An (i) that shows `text` while the pointer rests on it.
-pub fn info(id: impl Into<ElementId>, text: SharedString, colors: &Theme) -> Stateful<Div> {
-    let tip = InfoTip {
+/// An (i) that shows `text` while the pointer rests on it, and while it has keyboard focus. It is
+/// a tab stop. A screen reader finds it as a button named with the whole text, so what sits
+/// behind it is not lost to anyone who cannot hover.
+pub fn info(id: impl Into<ElementId>, text: SharedString, colors: &Theme) -> Info {
+    Info {
+        id: id.into(),
         text,
+        described: false,
         colors: *colors,
-    };
-    div()
-        .id(id)
-        .flex_none()
-        .cursor_default()
-        .opacity(0.7)
-        .hover(|style| style.opacity(1.))
-        .child(icon("InfoIcon.svg", 14., colors.muted_foreground))
-        .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+    }
+}
+
+/// An (i) beside a title whose row already reads `text` aloud as its description: the (i) is
+/// still a tab stop with the same tip, but a screen reader only hears "More information" from it,
+/// so the text is not said twice.
+pub fn info_described(id: impl Into<ElementId>, text: SharedString, colors: &Theme) -> Info {
+    Info {
+        described: true,
+        ..info(id, text, colors)
+    }
+}
+
+/// What an (i) keeps between frames: its focus, and whether Escape has hidden its tip for as
+/// long as it keeps that focus.
+struct InfoState {
+    focus: FocusHandle,
+    hidden: bool,
+}
+
+#[derive(IntoElement)]
+pub struct Info {
+    id: ElementId,
+    text: SharedString,
+    described: bool,
+    colors: Theme,
+}
+
+impl RenderOnce for Info {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Info {
+            id,
+            text,
+            described,
+            colors,
+        } = self;
+        let state = window.use_keyed_state(id.clone(), cx, |_, cx| InfoState {
+            focus: cx.focus_handle().tab_stop(true),
+            hidden: false,
+        });
+        let (focus, hidden) = {
+            let state = state.read(cx);
+            (state.focus.clone(), state.hidden)
+        };
+        let focused = focus.is_focused(window);
+        // Escape holds only while focus stays: tabbing away and back shows the tip again.
+        if !focused && hidden {
+            state.update(cx, |state, _| state.hidden = false);
+        }
+        let tip_open = focused && !hidden;
+        // The ring is for the keyboard; a click that focuses the (i) just shows its tip.
+        let ring = focused && window.last_input_was_keyboard();
+        let tip = InfoTip {
+            text: text.clone(),
+            colors,
+        };
+        let name = if described {
+            SharedString::from(crate::i18n::t("More information", cx))
+        } else {
+            text
+        };
+        let on_key = {
+            let state = state.clone();
+            move |event: &KeyDownEvent, _: &mut Window, cx: &mut App| {
+                if event.keystroke.key == "escape" {
+                    state.update(cx, |state, cx| {
+                        if !state.hidden {
+                            state.hidden = true;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+            }
+        };
+        div()
+            .id(id)
+            .relative()
+            .flex_none()
+            .cursor_default()
+            .a11y_button(name)
+            .track_focus(&focus)
+            .on_key_down(on_key)
+            .opacity(if focused { 1. } else { 0.7 })
+            .hover(|style| style.opacity(1.))
+            .child(icon("InfoIcon.svg", 14., colors.muted_foreground))
+            // The focus ring is drawn over the icon's surroundings, so the (i) is the same size
+            // with or without it.
+            .when(ring, |view| {
+                view.child(
+                    div()
+                        .absolute()
+                        .inset(px(-3.))
+                        .rounded(radius::SM)
+                        .border_2()
+                        .border_color(colors.ring)
+                        .debug_selector(|| "info-ring".into()),
+                )
+            })
+            .when(tip_open, |view| {
+                view.child(
+                    div().absolute().top_full().left_0().child(
+                        deferred(
+                            gpui::anchored()
+                                .anchor(gpui::Anchor::TopLeft)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(div().pt(px(6.)).child(cx.new(|_| tip.clone()))),
+                        )
+                        .with_priority(1),
+                    ),
+                )
+            })
+            // While the tip is open from the keyboard, the pointer's own tip would be a second.
+            .when(!tip_open, |view| {
+                view.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            })
+    }
 }
 
 #[derive(Clone)]
@@ -138,6 +254,7 @@ impl Render for InfoTip {
             .line_height(px(16.))
             .text_color(self.colors.popover_foreground)
             .child(self.text.clone())
+            .debug_selector(|| "info-tip".into())
     }
 }
 
@@ -608,6 +725,128 @@ mod tests {
                 )
                 .child(div().h(px(20.)).track_focus(&self.field))
         }
+    }
+
+    /// Three (i)s in a row: two that name their text, one beside a row that reads it already.
+    struct Infos;
+
+    impl Render for Infos {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let colors = crate::ui::theme::theme(window);
+            div()
+                .size_full()
+                .p(px(40.))
+                .flex()
+                .items_start()
+                .gap(px(60.))
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "info-a".into())
+                        .child(info("info-a-id", "First tip".into(), &colors)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "info-b".into())
+                        .child(info("info-b-id", "Second tip".into(), &colors)),
+                )
+                .child(div().flex_none().child(info_described(
+                    "info-c-id",
+                    "Row text".into(),
+                    &colors,
+                )))
+        }
+    }
+
+    fn drawn(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    fn shown(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+        drawn(cx);
+        cx.debug_bounds(selector).is_some()
+    }
+
+    #[gpui::test]
+    fn an_info_is_a_tab_stop_that_shows_its_tip_on_focus_and_hides_it_on_escape(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::ui::theme::UiFonts::init);
+        cx.update(|cx| cx.set_global(crate::i18n::LocaleState::new("en")));
+        let (_, cx) = cx.add_window_view(|_, _| Infos);
+        drawn(cx);
+        assert!(!shown(cx, "info-tip"), "no tip before anything is focused");
+        let before = cx.debug_bounds("info-a").unwrap();
+
+        // Tab reaches the first (i). The keystroke makes the window's last input the keyboard's;
+        // a test app has no key bindings, so the move itself is the window's own.
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            if window.focused(cx).is_none() {
+                window.focus_next(cx);
+            }
+        });
+        assert!(shown(cx, "info-tip"), "the tip shows on focus");
+        assert!(shown(cx, "info-ring"), "the keyboard's focus ring is drawn");
+        // Nothing moves or resizes: the tip and the ring are overlays.
+        assert_eq!(cx.debug_bounds("info-a").unwrap(), before);
+
+        // Escape hides the tip while the (i) keeps focus.
+        cx.simulate_keystrokes("escape");
+        assert!(!shown(cx, "info-tip"), "Escape hides the tip");
+        assert!(
+            cx.update(|window, cx| window.focused(cx).is_some()),
+            "focus stays on the (i)"
+        );
+        // Moving on and back shows it again.
+        cx.update(|window, cx| window.focus_next(cx));
+        assert!(shown(cx, "info-tip"), "the next (i) shows its own tip");
+        cx.update(|window, cx| window.focus_prev(cx));
+        assert!(
+            shown(cx, "info-tip"),
+            "back on the first, its tip shows again"
+        );
+        assert_eq!(cx.debug_bounds("info-a").unwrap(), before);
+    }
+
+    #[gpui::test]
+    fn a_click_on_an_info_shows_its_tip_without_the_keyboard_ring(cx: &mut TestAppContext) {
+        cx.update(crate::ui::theme::UiFonts::init);
+        cx.update(|cx| cx.set_global(crate::i18n::LocaleState::new("en")));
+        let (_, cx) = cx.add_window_view(|_, _| Infos);
+        drawn(cx);
+        let bounds = cx.debug_bounds("info-a").unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        assert!(
+            shown(cx, "info-tip"),
+            "a click focuses it and shows the tip"
+        );
+        assert!(!shown(cx, "info-ring"), "a pointer's focus draws no ring");
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_hears_the_text_once(cx: &mut TestAppContext) {
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(500.), px(200.)),
+            |cx| {
+                crate::ui::theme::UiFonts::init(cx);
+                cx.set_global(crate::i18n::LocaleState::new("en"));
+            },
+            |_, _| Infos,
+        );
+        let tree = window.draw_tree();
+        // The (i) names itself with its whole text.
+        assert!(tree.try_find(gpui::Role::Button, "First tip").is_some());
+        assert!(tree.try_find(gpui::Role::Button, "Second tip").is_some());
+        // Beside a row that already reads its text, it only says what it is.
+        assert!(
+            tree.try_find(gpui::Role::Button, "More information")
+                .is_some()
+        );
+        assert!(tree.try_find(gpui::Role::Button, "Row text").is_none());
+        let _ = cx;
     }
 
     #[gpui::test]
