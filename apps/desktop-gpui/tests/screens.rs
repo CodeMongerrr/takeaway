@@ -351,6 +351,7 @@ fn main() {
     ai_features(&mut cx, window, &runtime, profile.path(), &out);
     zoom(&mut cx, window, &out);
     memo_templates_narrow(&mut cx, window, &runtime, &out);
+    settings_narrow(&mut cx, window, &out);
     capture_onboarding(&mut cx, window, &out);
 }
 
@@ -1541,6 +1542,30 @@ fn note_depth(
     // A note without a memo document: the empty editor with suggested templates.
     open(cx, window, Route::Session(SessionId("s-intro".into())));
     capture(cx, window, out, "memo-templates");
+}
+
+/// Billing and Developers in a window under 860 px, where the usage bar and the agent cards
+/// stack into one column.
+fn settings_narrow(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<ApplicationView>,
+    out: &std::path::Path,
+) {
+    let resize = |cx: &mut HeadlessAppContext, width: f32| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.resize(size(px(width), px(WINDOW.1)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+        settle(cx);
+    };
+    resize(cx, 700.);
+    open(cx, window, Route::Settings("billing".into()));
+    capture(cx, window, out, "narrow-settings-billing");
+    open(cx, window, Route::Settings("developers".into()));
+    capture(cx, window, out, "narrow-settings-developers");
+    // Reopens the sidebar the narrow window collapsed.
+    resize(cx, WINDOW.0);
 }
 
 /// The memo's templates in a narrow window: short titles still show in full, and a long one
