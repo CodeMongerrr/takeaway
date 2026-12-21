@@ -161,15 +161,16 @@ jobs:
         working-directory: apps/desktop-gpui
 
   # Each workspace needs Apple frameworks and a different Rust toolchain. Run lint
-  # beside tests on separate runners. Swatinem/rust-cache removes our crates and
-  # incremental state and keys on the lockfile, toolchain and environment. Deploy
-  # caches use separate staging-rust-v2 and production-rust keys.
+  # beside tests on separate runners. actions/cache keeps third-party dependencies only
+  # (our crates are cleaned before the save) and falls back to the previous lockfile's cache.
+  # Deploy caches use separate staging-rust-v2 and production-rust keys.
   crates-checks:
     name: crates-checks (${{ matrix.check }})
     needs: quick-crates
     runs-on: macos-15
     timeout-minutes: 90
     env:
+      SAVE_DEPS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
       RUST_CACHE_MANIFEST: ${{ github.workspace }}/Cargo.toml
       RUST_CACHE_TARGET: ${{ github.workspace }}/target
     strategy:
@@ -177,6 +178,7 @@ jobs:
       matrix:
         check: [test, clippy]
         toolchain: [rust-toolchain.toml]
+        lockfile: [Cargo.lock]
         workspaces: [.]
     steps: &rust-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -191,27 +193,40 @@ jobs:
           version=$(xcodebuild -version | awk '/^Xcode /{print $2; exit}')
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: xcodebuild -downloadComponent MetalToolchain
-      # PRs, merge groups and main pushes restore read-only. The action's post step
-      # only saves after a successful job; cache-on-failure stays false.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Every run restores; only a successful staging push saves, so PRs can't write a cache
+      # another build reads. The key drops the lockfile hash in restore-keys, so a lockfile
+      # change starts from the previous cache and recompiles only what changed.
+      - id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          prefix-key: ci-deps-v1
-          shared-key: ${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-devdebug0-testdebug0-incremental0-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}
-          workspaces: ${{ matrix.workspaces }}
-          cache-directories: ~/Library/Caches/ort.pyke.io
-          cache-bin: "false"
-          cache-on-failure: "false"
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+          path: |
+            ${{ env.RUST_CACHE_TARGET }}
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/Library/Caches/ort.pyke.io
+          key: ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}
+          restore-keys: |
+            ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-
       - if: matrix.check == 'clippy'
         run: cargo clippy --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace --all-targets --no-deps -- -D warnings
       - if: matrix.check == 'test'
         run: cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace
-      # rust-cache sees shared path crates outside the app workspace root as dependencies.
-      # Remove only those repo-owned crates before its post step saves the cache.
-      - name: Clean repo path dependencies before caching
-        if: github.event_name == 'push' && github.ref == 'refs/heads/staging' && matrix.workspaces == 'apps/desktop-gpui'
-        continue-on-error: true
-        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/clean_app_path_deps.py" "$RUST_CACHE_MANIFEST"
+      # Our own crates change every commit; keeping their build output only bloats the cache.
+      - name: Drop our crates before saving
+        if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
+        run: |
+          rm -rf "$RUST_CACHE_TARGET/debug/incremental"
+          python3 -I "$GITHUB_WORKSPACE/.github/scripts/clean_app_path_deps.py" "$RUST_CACHE_MANIFEST"
+      - name: Save dependencies
+        if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.RUST_CACHE_TARGET }}
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/Library/Caches/ort.pyke.io
+          key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Report cache sizes
         if: always()
         run: |
@@ -226,6 +241,7 @@ jobs:
       run:
         working-directory: apps/desktop-gpui
     env:
+      SAVE_DEPS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
       RUST_CACHE_MANIFEST: ${{ github.workspace }}/apps/desktop-gpui/Cargo.toml
       RUST_CACHE_TARGET: ${{ github.workspace }}/apps/desktop-gpui/target
     strategy:
@@ -233,6 +249,7 @@ jobs:
       matrix:
         check: [test, clippy]
         toolchain: [apps/desktop-gpui/rust-toolchain.toml]
+        lockfile: [apps/desktop-gpui/Cargo.lock]
         workspaces: [apps/desktop-gpui]
     steps: *rust-steps
 
