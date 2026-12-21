@@ -2853,3 +2853,8 @@ msgstr "Share error reports and usage data"
 msgid "Helps us fix bugs. Never your meetings. Change it any time in Settings."
 msgstr "Helps us fix bugs. Never your meetings. Change it any time in Settings."
 
+msgid "Tells us what failed and where in the code. Never your meetings."
+msgstr "Tells us what failed and where in the code. Never your meetings."
+
+msgid "Tells us which features are used. Never your meetings."
+msgstr "Tells us which features are used. Never your meetings."
