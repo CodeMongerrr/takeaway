@@ -121,118 +121,36 @@ fn safe_identifier(value: &str) -> Option<&str> {
     .then_some(value)
 }
 
-/// The text without terminal control sequences. The log is coloured for a terminal, and a
-/// sequence in the middle of a value would hide it from the rules below. Handles CSI (`ESC [`
-/// or 0x9B, up to a final byte 0x40-0x7E), OSC (`ESC ]` or 0x9D, up to BEL or ST), the other
-/// string sequences (DCS, SOS, PM, APC, up to ST) and short `ESC` sequences. A string sequence
-/// that never ends takes the rest of the line with it, so nothing after it can leak.
-///
-/// It never drops a character that might be the start of a secret: after a short `ESC` sequence
-/// the next character stays (a stray letter in a log line is harmless, a lost `s` of `sk-` is
-/// not), and a CSI with no parameters that goes straight to a letter keeps that letter. The one
-/// place this can still lose a character is a CSI whose parameters run directly into a secret,
-/// where the secret's first character is indistinguishable from the sequence's final byte.
-fn strip_ansi(value: &str) -> String {
-    use std::{iter::Peekable, str::Chars};
-    let mut plain = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    // Skips to the end of a string sequence: BEL (OSC only) or ST (`ESC \` or 0x9C).
-    fn skip_string(chars: &mut Peekable<Chars<'_>>, bel_ends: bool) {
-        while let Some(next) = chars.next() {
-            match next {
-                '\u{7}' if bel_ends => return,
-                '\u{9c}' => return,
-                '\u{1b}' if chars.peek() == Some(&'\\') => {
-                    chars.next();
-                    return;
-                }
-                _ => {}
-            }
-        }
-    }
-    fn skip_csi(chars: &mut Peekable<Chars<'_>>) {
-        // No parameters and straight to a letter: leave the letter, it may be text.
-        if chars.peek().is_some_and(char::is_ascii_alphabetic) {
-            return;
-        }
-        for next in chars.by_ref() {
-            if ('\u{40}'..='\u{7e}').contains(&next) {
-                return;
-            }
-        }
-    }
-    while let Some(character) = chars.next() {
-        match character {
-            '\u{9b}' => skip_csi(&mut chars),
-            '\u{9d}' => skip_string(&mut chars, true),
-            '\u{1b}' => match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    skip_csi(&mut chars);
-                }
-                Some(']') => {
-                    chars.next();
-                    skip_string(&mut chars, true);
-                }
-                Some('P' | 'X' | '^' | '_') => {
-                    chars.next();
-                    skip_string(&mut chars, false);
-                }
-                _ => {
-                    // A short sequence: the ESC and its intermediates go, and its final byte
-                    // when it is one that no secret starts with. Anything else stays.
-                    let mut intermediates = false;
-                    while chars
-                        .peek()
-                        .is_some_and(|next| ('\u{20}'..='\u{2f}').contains(next))
-                    {
-                        intermediates = true;
-                        chars.next();
-                    }
-                    let known = if intermediates {
-                        |c: char| {
-                            c.is_ascii_digit()
-                                || c.is_ascii_uppercase()
-                                || matches!(c, '<' | '=' | '>')
-                        }
-                    } else {
-                        |c: char| c.is_ascii_digit() || "=>DEHMNOZ".contains(c)
-                    };
-                    if chars.peek().copied().is_some_and(known) {
-                        chars.next();
-                    }
-                }
-            },
-            _ => plain.push(character),
-        }
-    }
-    plain
+/// What replaces a log line that holds terminal control codes.
+const CONTROL_LINE: &str = "[line with control codes left out]";
+
+/// Whether a line holds ESC or a C1 control (0x80-0x9F), the bytes terminal sequences start with.
+fn has_control_code(line: &str) -> bool {
+    line.chars()
+        .any(|character| character == '\u{1b}' || ('\u{80}'..='\u{9f}').contains(&character))
 }
 
-/// The log line with its control sequences read two ways, keeping the one that hides more: the
-/// grammar reading (sequences and their final bytes removed) and the plain one (only the control
-/// bytes turned into spaces). A byte that could end a sequence or start a secret is ambiguous;
-/// whichever reading is right is the one that finds the secret.
+/// The text with every line that holds a control code replaced whole, so a sequence can never
+/// split or hide a value from the rules below. The log is written without colour (`with_ansi(false)`),
+/// so a control code is rare; failing closed beats parsing one. A multi-line message loses only
+/// the lines that hold one.
 fn redact_sensitive_text(value: &str, home_dir: Option<&str>) -> String {
-    if !value.contains(['\u{1b}', '\u{9b}', '\u{9d}']) {
+    if !has_control_code(value) {
         return redact_plain(value.to_owned(), home_dir);
     }
-    let grammar = redact_plain(strip_ansi(value), home_dir);
-    let plain = redact_plain(
-        value.replace(['\u{1b}', '\u{9b}', '\u{9d}', '\u{9c}', '\u{7}'], " "),
-        home_dir,
-    );
-    let hidden = |text: &str| {
-        ["_REDACTED]", "[PATH]", "[HOME]"]
-            .iter()
-            .map(|marker| text.matches(marker).count())
-            .sum::<usize>()
-    };
-    if hidden(&plain) > hidden(&grammar) {
-        plain
-    } else {
-        grammar
-    }
+    let kept: String = value
+        .split_inclusive('\n')
+        .map(|line| {
+            if !has_control_code(line) {
+                line.to_owned()
+            } else if line.ends_with('\n') {
+                format!("{CONTROL_LINE}\n")
+            } else {
+                CONTROL_LINE.to_owned()
+            }
+        })
+        .collect();
+    redact_plain(kept, home_dir)
 }
 
 fn redact_plain(mut redacted: String, home_dir: Option<&str>) -> String {
@@ -671,107 +589,72 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_of_control_sequence_is_removed_and_hides_nothing_after_it() {
-        let token = fake(&["abc123", "DEF456", "ghi"]);
-        let rest = format!(
-            "access_token={token} open /Volumes/Work/Clients/acme/a.wav at https://api.example.com/v1/x?y=1"
-        );
-        let sequences = [
-            "\u{1b}[31m",
-            "\u{1b}[2~",
-            "\u{1b}[?25l",
-            "\u{1b}]0;window title\u{7}",
-            "\u{1b}]8;;https://host.example.com/v1?token=SECRETLINK\u{1b}\\",
-            "\u{1b}]8;;https://host.example.com/v1?token=SECRETLINK\u{7}",
-            "\u{1b}(B",
-            "\u{1b}=",
-            "\u{9b}31m",
-            "\u{9d}0;title\u{7}",
-            "\u{1b}Pq data\u{1b}\\",
-        ];
-        for sequence in sequences {
-            let out = cleaned(&format!("WARN {sequence}{rest}"));
-            assert!(
-                !out.contains('\u{1b}') && !out.contains('\u{9b}') && !out.contains('\u{9d}'),
-                "{sequence:?}: {out:?}"
-            );
-            assert!(out.contains("WARN"), "{sequence:?}: {out}");
-            for hidden in ["DEF456", "abc123", "SECRETLINK", "acme", "/v1/x"] {
-                assert!(!out.contains(hidden), "{sequence:?} left {hidden}: {out}");
-            }
-        }
-        // A sequence that never ends takes the rest of the line, so nothing after it leaks.
-        let out = cleaned(&format!("WARN \u{1b}]0;unfinished {rest}"));
-        assert!(!out.contains("DEF456"), "{out}");
-        assert_eq!(strip_ansi("plain text, no codes"), "plain text, no codes");
-    }
-
-    #[test]
-    fn a_sequence_never_eats_the_first_character_of_a_secret_after_it() {
-        let secrets = [
-            fake(&["sk-", "ant-api03-AbCdEf0123456789"]),
-            fake(&[
-                "eyJhbGciOiJIUzI1NiJ9",
-                ".",
-                "eyJzdWIiOiJ1c2VyLTEifQ",
-                ".",
-                "abcDEF123",
-            ]),
-        ];
-        for secret in &secrets {
-            for sequence in [
-                "\u{1b}",
-                "\u{1b}(",
-                "\u{1b}[",
-                "\u{9b}",
-                "\u{1b}7",
-                "\u{1b}D",
-                "\u{1b}(B",
-                "\u{1b}[0m",
-            ] {
-                let out = cleaned(&format!("WARN key {sequence}{secret} after"));
-                assert!(
-                    !out.contains(&secret[1..]) && !out.contains(&secret[3..]),
-                    "{sequence:?} left {secret}: {out}"
-                );
-            }
-        }
-        for prefix in ["\u{1b}", "\u{1b}(", "\u{1b}[", "\u{9b}", "\u{1b}D"] {
-            let out = cleaned(&format!(
-                "WARN sent Authorization: {prefix}Bearer abcdefgh12345678ijkl"
-            ));
-            assert!(!out.contains("abcdefgh12345678ijkl"), "{prefix:?}: {out}");
-        }
-    }
-
-    #[test]
-    fn colour_codes_never_reach_the_report_and_never_hide_a_value() {
+    fn a_line_with_control_codes_is_replaced_whole_and_its_neighbours_stay() {
         let _recent_log = recent_log_test_guard();
         let token = fake(&["abc123", "DEF456", "ghi"]);
-        let line = format!(
-            "\u{1b}[2m2026-12-21T14:24:47Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mdesktop_gpui\u{1b}[0m: sync failed access_token=\u{1b}[1m{}\u{1b}[0m{} open /Volumes/Work/Clients/acme/a.wav\n",
-            &token[..6],
-            &token[6..],
+        let secret = fake(&["sk-", "ant-api03-AbCdEf0123456789"]);
+        let after = format!(
+            "access_token={token} {secret} open /Volumes/Work/Clients/acme/a.wav at https://api.example.com/v1/x?token=SECRETQ"
         );
+        for sequence in [
+            "\u{1b}",
+            "\u{1b}[31m",
+            "\u{1b}[2~",
+            "\u{1b}(B",
+            "\u{1b}]8;;https://host.example.com/v1?token=SECRETLINK\u{7}",
+            "\u{1b}]0;title\u{1b}\\",
+            "\u{9b}31m",
+            "\u{9d}0;title\u{7}",
+        ] {
+            let value = format!(
+                "WARN first line is fine\nWARN {sequence}{after}\nWARN last line is fine\n"
+            );
+            let out = cleaned(&value);
+            assert_eq!(
+                out,
+                format!("WARN first line is fine\n{CONTROL_LINE}\nWARN last line is fine\n"),
+                "{sequence:?}"
+            );
+        }
+        // Through the writer too: nothing of the line reaches the report.
         let mut out = Vec::new();
         {
             let mut writer = RedactingWriter::with_home_dir(&mut out, Some("/Users/alice".into()));
-            writer.write_all(line.as_bytes()).unwrap();
+            writer
+                .write_all(format!("WARN \u{1b}[31m{after}\n").as_bytes())
+                .unwrap();
         }
         let written = String::from_utf8(out).unwrap();
-        assert!(!written.contains('\u{1b}'), "{written:?}");
+        assert_eq!(written, format!("{CONTROL_LINE}\n"));
+        assert_eq!(recent_log().last(), Some(&format!("{CONTROL_LINE}\n")));
+        // Lines without a control code are untouched by this step.
+        let plain = "WARN sync failed at \u{e9}t\u{e9} (non-ASCII text is fine), tabs\tand all";
+        assert_eq!(cleaned(plain), plain);
+    }
+
+    #[test]
+    fn the_log_layer_writes_no_colour_so_a_normal_log_line_is_kept() {
+        use tracing_subscriber::fmt::MakeWriter;
+        struct Recording;
+        impl<'a> MakeWriter<'a> for Recording {
+            type Writer = RedactingWriter<std::io::Sink>;
+            fn make_writer(&'a self) -> Self::Writer {
+                RedactingWriter::with_home_dir(std::io::sink(), None)
+            }
+        }
+        let _recent_log = recent_log_test_guard();
+        // The same layer settings as main.rs, with the recording writer.
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Recording)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!("a normal warning for the report");
+        });
+        let kept = recent_log().join("");
+        assert!(kept.contains("a normal warning for the report"), "{kept:?}");
         assert!(
-            written.contains("WARN") && written.contains("sync failed"),
-            "{written}"
-        );
-        assert!(
-            !written.contains(&token) && !written.contains("DEF456"),
-            "{written}"
-        );
-        assert!(!written.contains("acme"), "{written}");
-        let kept = recent_log().join("\n");
-        assert!(
-            !kept.contains('\u{1b}') && !kept.contains("DEF456"),
+            !kept.contains('\u{1b}') && !kept.contains(CONTROL_LINE),
             "{kept:?}"
         );
     }
