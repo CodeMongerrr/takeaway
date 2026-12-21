@@ -17,7 +17,7 @@ pub const VERSION: &str = match option_env!("APP_VERSION") {
 };
 
 /// The channel our publish scripts built this CLI for (staging or stable). None in a build from
-/// source, which is what lets it honour POSTHOG_HOST and SENTRY_DSN.
+/// source, which is what lets it honour POSTHOG_HOST.
 pub const CHANNEL: Option<&str> = match option_env!("TAKEAWAY_CHANNEL") {
     Some(channel) if !channel.is_empty() => Some(channel),
     _ => None,

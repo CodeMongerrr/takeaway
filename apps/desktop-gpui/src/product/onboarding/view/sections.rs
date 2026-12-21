@@ -636,7 +636,10 @@ impl OnboardingView {
             .child(
                 text(13., 18.)
                     .text_color(colors.muted_foreground)
-                    .child(i18n::t("Google sign-in also shares your calendar, read-only.", cx)),
+                    .child(i18n::t(
+                        "Google sign-in also shares your calendar, read-only.",
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1115,11 +1118,77 @@ impl OnboardingView {
 
     fn finish_section(&self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let open_takeaway = i18n::t_resolved("Open Takeaway", cx);
+        let consent_label = i18n::t_resolved("Share error reports and usage data", cx);
+        let consent_detail = i18n::t_resolved(
+            "Helps us fix bugs. Never your meetings. Change it any time in Settings.",
+            cx,
+        );
+        let checked = self.state.share_error_reports_and_usage;
+        let consent = crate::telemetry::can_share_usage().then(|| {
+            div()
+                .id("onboarding-consent")
+                .a11y_checkbox(consent_label.text, checked)
+                .aria_description(consent_detail.text)
+                .a11y_language(consent_label.locale)
+                .flex()
+                .items_start()
+                .gap_2()
+                .when(self.state.finishing, |row| row.opacity(0.5))
+                .when(!self.state.finishing, |row| {
+                    row.cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.state.share_error_reports_and_usage =
+                                !this.state.share_error_reports_and_usage;
+                            cx.notify();
+                        }))
+                })
+                .child(
+                    div()
+                        .mt(px(2.))
+                        .size(px(16.))
+                        .flex_none()
+                        .rounded(radius::SM)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .map(|control| {
+                            if checked {
+                                control.bg(colors.primary).child(icon(
+                                    "product/CheckIcon.svg",
+                                    12.,
+                                    colors.primary_foreground,
+                                ))
+                            } else {
+                                control
+                                    .border_1()
+                                    .border_color(colors.input)
+                                    .bg(colors.background)
+                            }
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            text(14., 20.)
+                                .font_weight(crate::ui::theme::MEDIUM)
+                                .child(consent_label.text),
+                        )
+                        .child(
+                            text(13., 18.)
+                                .text_color(colors.muted_foreground)
+                                .child(consent_detail.text),
+                        ),
+                )
+                .into_any_element()
+        });
         div()
             .flex()
             .flex_col()
             .items_start()
             .gap_3()
+            .when_some(consent, |column, consent| column.child(consent))
             .child(
                 primary_button("onboarding-finish", colors)
                     .a11y_button(open_takeaway.text)
@@ -1330,5 +1399,57 @@ mod tests {
             Some("This Mac or email already had a free trial")
         );
         assert_eq!(tier_screen(Some(&TrialPhase::AlreadyPaid)), None);
+    }
+    struct ConsentHost {
+        view: gpui::Entity<OnboardingView>,
+    }
+
+    impl Render for ConsentHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.view.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn keyless_build_shows_no_setup_consent_box(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = desktop_runtime::RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("onboarding-ui.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let nav_runtime = runtime.clone();
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(900.), px(620.)),
+            |cx| {
+                cx.set_global(crate::i18n::LocaleState::new("en"));
+                cx.set_global(crate::product::onboarding::OnboardingPreview {
+                    step: Some(Step::Final),
+                    state: crate::product::onboarding::State::default(),
+                });
+            },
+            move |window, cx| {
+                let view = cx.new(|cx| {
+                    OnboardingView::new(
+                        std::sync::Arc::new(crate::product::services::UnavailableServices),
+                        nav_runtime.clone(),
+                        false,
+                        window,
+                        cx,
+                    )
+                });
+                ConsentHost { view }
+            },
+        );
+        let tree = window.draw_tree();
+        assert!(
+            tree.try_find(gpui::Role::CheckBox, "Share error reports and usage data")
+                .is_none(),
+            "a build without a key shows no setup consent box"
+        );
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

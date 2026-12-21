@@ -7,6 +7,9 @@
 set -euo pipefail
 
 : "${TAKEAWAY_ISSUER_URL:?}" "${TAKEAWAY_API_URL:?}" "${STAGING_BUCKET:?}" "${STAGING_DOWNLOADS:?}"
+# The app's analytics key is a public project key that ships inside the app. Stopping here beats
+# shipping a build that silently sends no usage or error reports.
+[[ "${POSTHOG_API_KEY:-}" == phc_* ]] || { echo "POSTHOG_API_KEY is missing or not a phc_ project key. Add the POSTHOG_API_KEY secret to this environment." >&2; exit 1; }
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 APP="$ROOT/apps/desktop-gpui"
 # Kept between runs so each build only recompiles what changed.
@@ -31,7 +34,7 @@ export TAKEAWAY_CHANNEL=staging APP_VERSION=$VERSION
 
 echo "== CLI"
 (cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli)
-# An official CLI ignores POSTHOG_HOST and SENTRY_DSN only if it was built with its channel.
+# An official CLI ignores POSTHOG_HOST only if it was built with its channel.
 "$CACHE/workspace/release/takeaway" --version | grep -qF "($TAKEAWAY_CHANNEL)" \
   || { echo "The bundled CLI was built without TAKEAWAY_CHANNEL; refusing to package it." >&2; exit 1; }
 cp "$CACHE/workspace/release/takeaway" "$APP/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin"

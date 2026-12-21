@@ -1,5 +1,5 @@
 mod analytics;
-mod sentry;
+mod errors;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,10 +20,6 @@ static CHANNEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 pub fn set_telemetry_enabled(enabled: bool) {
     TELEMETRY_ENABLED.store(enabled, Ordering::SeqCst);
-    if enabled {
-        analytics::sync_plan();
-        analytics::sync_settings_properties_if_pending();
-    }
 }
 
 pub fn set_crash_reporting_enabled(enabled: bool) {
@@ -62,7 +58,7 @@ pub fn apply_consent(snapshot: &Snapshot) {
     set_crash_reporting_enabled(crash && !CRASH_REPORTING_REVOKED.load(Ordering::SeqCst));
 }
 
-/// Serializes tests that flip the process-wide consent flags or the global Sentry client, and
+/// Serializes tests that flip the process-wide consent flags or the global analytics client, and
 /// clears revocations an earlier test left behind.
 #[cfg(test)]
 fn consent_test_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -105,16 +101,16 @@ pub fn error_reports_on() -> bool {
     crash_reporting_enabled()
 }
 
-/// A crash kept while error reports were off. Taking it removes it, so the person is asked once.
-pub struct PendingCrash(::sentry::protocol::Event<'static>);
+pub use errors::PendingCrash;
 
+/// A crash kept while error reports were off. Taking it removes it, so the person is asked once.
 pub fn take_pending_crash() -> Option<PendingCrash> {
-    sentry::take_pending_crash().map(PendingCrash)
+    errors::take_pending_crash()
 }
 
-/// Sends that one crash, which was sanitized before it was kept.
+/// Sends that one crash: only its source file and line, which were kept on disk.
 pub fn send_crash(crash: PendingCrash) {
-    sentry::send_anyway(crash.0, None);
+    errors::send_crash(crash);
 }
 
 /// "Always send" on the crash prompt: turns error reports on, the way Settings → Privacy does.
@@ -138,7 +134,7 @@ pub async fn always_send_error_reports(runtime: &desktop_runtime::RuntimeHandle)
 
 /// Whether this build can send a report at all. Builds without a reporting address can't.
 pub fn can_send_reports() -> bool {
-    sentry::can_send()
+    errors::can_send()
 }
 
 /// Whether this build can send usage data at all. Builds without a PostHog key can't.
@@ -280,7 +276,7 @@ fn report_app() -> String {
 /// Send posts.
 pub fn problem_report_body(message: &str, include_logs: bool) -> ProblemReportBody {
     let logs = include_logs
-        .then(|| sentry::recent_log().join("\n"))
+        .then(|| errors::recent_log().join("\n"))
         .filter(|logs| !logs.is_empty());
     problem_report_from(message, logs, Some(report_app()))
 }
@@ -307,8 +303,16 @@ impl ProblemReportForm {
     }
 
     pub fn preview_logs(&mut self, message: &str) -> Option<String> {
-        let body = self.body(message);
-        self.show_logs.then(|| body.logs.unwrap_or_default())
+        if !self.show_logs {
+            return None;
+        }
+        // Looking never ticks the box: an unticked preview shows what would go out if it were.
+        let body = if self.include_logs {
+            self.body(message)
+        } else {
+            problem_report_body(message, true)
+        };
+        Some(body.logs.unwrap_or_default())
     }
 
     pub fn edited(&mut self) {
@@ -328,9 +332,6 @@ impl ProblemReportForm {
 
     pub fn toggle_logs_preview(&mut self) {
         self.show_logs = !self.show_logs;
-        if self.show_logs {
-            self.include_logs = true;
-        }
         self.edited();
     }
 
@@ -367,7 +368,7 @@ pub fn consent_from_settings(snapshot: &Snapshot) -> (bool, bool) {
 }
 
 /// Reads managed settings (fail-closed on any validation/read error) and existing local
-/// SQLite consent flags before `init_sentry` / `init_analytics`, without modifying or creating DB files.
+/// SQLite consent flags before `init_error_reports` / `init_analytics`, without modifying or creating DB files.
 pub fn load_startup_consent(database: &Path) -> (bool, bool) {
     let managed = match database
         .parent()
@@ -477,27 +478,17 @@ fn read_database_consent_rows(database: &Path) -> Option<Vec<Value>> {
 }
 
 /// `data_dir` holds a crash kept while error reports are off, until the next launch asks.
-pub fn init_sentry(
-    channel: Option<Channel>,
-    data_dir: Option<&Path>,
-) -> Option<::sentry::ClientInitGuard> {
+pub fn init_error_reports(channel: Option<Channel>, data_dir: Option<&Path>) {
     let _ = CHANNEL.set(channel.map_or("local", Channel::name));
-    sentry::init(channel, data_dir)
+    errors::init(channel, data_dir);
 }
 
 pub fn init_analytics(channel: Option<Channel>, root: &Path) {
     analytics::init(channel, root);
 }
 
-pub fn sentry_tracing_layer<S>() -> impl tracing_subscriber::Layer<S>
-where
-    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-{
-    sentry::tracing_layer()
-}
-
-pub fn redacting_stderr() -> sentry::RedactingStderr {
-    sentry::redacting_stderr()
+pub fn redacting_stderr() -> errors::RedactingStderr {
+    errors::redacting_stderr()
 }
 
 pub fn capture_operational_error(
@@ -507,7 +498,7 @@ pub fn capture_operational_error(
     provider: Option<&str>,
     status_code: Option<u16>,
 ) {
-    sentry::capture_operational_error(operation, stage, error, provider, status_code);
+    errors::capture_operational_error(operation, stage, error, provider, status_code);
 }
 
 pub fn track(event: impl Into<String>, props: &[(&str, Value)]) {
@@ -755,11 +746,23 @@ mod tests {
     }
 
     #[test]
+    fn previewing_logs_never_ticks_the_box() {
+        let _recent_log = errors::recent_log_test_guard();
+        errors::remember_log_line_for_test("WARN preview_does_not_tick_unique_line");
+        let mut form = ProblemReportForm::default();
+        form.toggle_logs_preview();
+        assert!(!form.include_logs, "previewing must leave the box unticked");
+        assert!(form.preview_logs("It broke").is_some());
+        let sent = form.begin_send("It broke").expect("send builds the body");
+        assert_eq!(sent.logs, None, "an unticked send carries no logs");
+    }
+
+    #[test]
     fn sent_report_matches_the_logs_previewed() {
-        let _recent_log = sentry::recent_log_test_guard();
+        let _recent_log = errors::recent_log_test_guard();
         let before = "WARN report_snapshot_before_preview_unique_line";
         let after = "WARN report_snapshot_after_preview_unique_line";
-        sentry::remember_log_line_for_test(before);
+        errors::remember_log_line_for_test(before);
         let mut form = ProblemReportForm::default();
         form.toggle_include_logs();
         form.toggle_logs_preview();
@@ -768,7 +771,7 @@ mod tests {
             .expect("the open preview shows logs");
         assert!(preview.contains(before), "{preview}");
 
-        sentry::remember_log_line_for_test(after);
+        errors::remember_log_line_for_test(after);
         assert_eq!(
             form.preview_logs("The app froze on Stop").as_deref(),
             Some(preview.as_str()),

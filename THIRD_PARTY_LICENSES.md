@@ -1367,24 +1367,6 @@ security-framework-sys 2.17.0 (MIT OR Apache-2.0)
     Copyright (c) 2015 Steven Fackler
 semver 1.0.28 (MIT OR Apache-2.0)
     Copyright the semver authors (David Tolnay), per its manifest
-sentry 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
-sentry-actix 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
-sentry-backtrace 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
-sentry-contexts 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
-sentry-core 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
-sentry-debug-images 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
-sentry-panic 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
-sentry-tracing 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
-sentry-types 0.42.0
-    Copyright (c) 2021 Functional Software, Inc. dba Sentry
 serde 1.0.228 (MIT OR Apache-2.0)
     Copyright the serde authors (Erick Tryzelaar, David Tolnay), per its manifest
 serde_bytes 0.11.19 (MIT OR Apache-2.0)

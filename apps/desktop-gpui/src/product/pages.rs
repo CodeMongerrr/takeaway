@@ -1775,6 +1775,57 @@ impl PreferencesView {
         .into_any_element()
     }
 
+    /// A consent switch with its explanation visible under the label.
+    fn consent_switch_row(
+        &self,
+        key: &'static str,
+        title: i18n::LocalizedText,
+        detail: i18n::LocalizedText,
+        colors: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let checked = self.flag(key);
+        div()
+            .id(SharedString::from(format!("setting:{key}")))
+            .a11y_group(gpui::Role::Group, title.text)
+            .aria_description(detail.text)
+            .a11y_language(title.locale)
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_height(px(20.))
+                            .font_weight(crate::ui::theme::MEDIUM)
+                            .child(title.text),
+                    )
+                    .child(controls::description(detail.text, colors)),
+            )
+            .child(
+                controls::switch(
+                    SharedString::from(format!("switch-{key}")),
+                    checked,
+                    self.writable(key),
+                    colors,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set(key, json!(!checked), cx);
+                    }),
+                )
+                .aria_label(title.text),
+            )
+            .into_any_element()
+    }
+
     /// The Privacy page.
     pub(super) fn privacy(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
@@ -1810,22 +1861,14 @@ impl PreferencesView {
                         )
                     })
                     .children(
-                        consent_rows(
-                            crate::telemetry::can_share_usage(),
-                            crate::telemetry::can_send_reports(),
-                        )
-                        .into_iter()
-                        .map(|(key, label)| {
-                            self.switch_row(
-                                key,
-                                i18n::t_resolved(label, cx),
-                                None,
-                                true,
-                                &colors,
-                                cx,
-                            )
-                        })
-                        .collect::<Vec<_>>(),
+                        consent_rows(crate::telemetry::can_share_usage())
+                            .into_iter()
+                            .map(|(key, title, detail)| {
+                                let title = i18n::t_resolved(title, cx);
+                                let detail = i18n::t_resolved(detail, cx);
+                                self.consent_switch_row(key, title, detail, &colors, cx)
+                            })
+                            .collect::<Vec<_>>(),
                     ),
             )
             .child(
@@ -2787,17 +2830,24 @@ impl PreferencesView {
     }
 }
 
-/// Privacy's consent switches as (setting, label). Each shows only when this build can act
-/// on it: usage data needs a PostHog key, error reports a reporting address.
-fn consent_rows(usage: bool, reports: bool) -> Vec<(&'static str, &'static str)> {
-    let mut rows = Vec::new();
-    if usage {
-        rows.push(("telemetry_consent", "Share usage data"));
+/// Privacy's consent switches as (setting, label, description), shown together only in builds
+/// that have a PostHog key.
+fn consent_rows(has_key: bool) -> Vec<(&'static str, &'static str, &'static str)> {
+    if !has_key {
+        return Vec::new();
     }
-    if reports {
-        rows.push(("crash_reporting_consent", "Share error reports"));
-    }
-    rows
+    vec![
+        (
+            "crash_reporting_consent",
+            "Share error reports",
+            "Tells us what failed and where in the code. Never your meetings.",
+        ),
+        (
+            "telemetry_consent",
+            "Share usage data",
+            "Tells us which features are used. Never your meetings.",
+        ),
+    ]
 }
 
 fn shortcut_chip(label: String, colors: &Theme) -> Div {
@@ -3008,22 +3058,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_keyless_build_shows_no_consent_switches() {
+    fn keyless_builds_hide_both_consent_switches_and_keyed_builds_explain_them() {
         // Tests build with no PostHog key and start no reporting client.
-        assert!(
-            consent_rows(
-                crate::telemetry::can_share_usage(),
-                crate::telemetry::can_send_reports(),
-            )
-            .is_empty()
-        );
+        assert!(consent_rows(crate::telemetry::can_share_usage()).is_empty());
+        assert!(consent_rows(false).is_empty());
         assert_eq!(
-            consent_rows(true, false),
-            [("telemetry_consent", "Share usage data")]
-        );
-        assert_eq!(
-            consent_rows(false, true),
-            [("crash_reporting_consent", "Share error reports")]
+            consent_rows(true),
+            [
+                (
+                    "crash_reporting_consent",
+                    "Share error reports",
+                    "Tells us what failed and where in the code. Never your meetings.",
+                ),
+                (
+                    "telemetry_consent",
+                    "Share usage data",
+                    "Tells us which features are used. Never your meetings.",
+                ),
+            ]
         );
     }
 
