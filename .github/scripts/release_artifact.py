@@ -14,7 +14,6 @@ import os
 import subprocess
 import sys
 import tarfile
-import time
 from pathlib import Path
 
 MANIFEST = "manifest.json"
@@ -139,22 +138,6 @@ def deployed(repository, workflow, sha, job, step):
     return False
 
 
-def wait_signed(repository, run_id, name, job, minutes, sleep=time.sleep):
-    """Block until the artifact `name` of this run exists, or fail when the job that makes it has failed, was cancelled or
-    skipped. Runs inside `publish` so that it and `sign` wait for one approval together."""
-    for _ in range(minutes * 3):
-        jobs = gh_json(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
-        made_by = next((j for j in jobs if j["name"] == job), None)
-        if made_by and made_by["conclusion"] in ("failure", "cancelled", "skipped", "timed_out"):
-            raise SystemExit(f"The {job} job {made_by['conclusion']}; nothing to publish")
-        artifacts = gh_json(f"repos/{repository}/actions/runs/{run_id}/artifacts?name={name}")["artifacts"]
-        if any(a["name"] == name and not a["expired"] for a in artifacts):
-            if made_by and made_by["conclusion"] == "success":
-                return
-        sleep(20)
-    raise SystemExit(f"No {name} after {minutes} minutes")
-
-
 def check_attestation(results, repository, workflow, sha, branch="main"):
     """`results` is the JSON of `gh attestation verify --format json`. Every field must say this workflow, branch and commit."""
     try:
@@ -189,9 +172,6 @@ def main(argv=None):
     p.add_argument("--cache", required=True), p.add_argument("--repo", required=True)
     p = sub.add_parser("find-run")
     p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True), p.add_argument("--branch", default="main")
-    p = sub.add_parser("wait-signed")
-    p.add_argument("--name", required=True), p.add_argument("--job", required=True), p.add_argument("--run", required=True)
-    p.add_argument("--minutes", type=int, default=60)
     p = sub.add_parser("deployed")
     p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True), p.add_argument("--job", required=True)
     p.add_argument("--step", required=True)
@@ -203,8 +183,6 @@ def main(argv=None):
         pack(a.out, a.sha, a.channel, a.version, a.cache, a.repo, a.product)
     elif a.command == "unpack":
         unpack(a.archive, a.sha, a.channel, a.cache, a.repo)
-    elif a.command == "wait-signed":
-        wait_signed(repository, a.run, a.name, a.job, a.minutes)
     elif a.command == "deployed":
         print("true" if deployed(repository, a.workflow, a.sha, a.job, a.step) else "false")
     elif a.command == "find-run":

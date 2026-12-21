@@ -133,8 +133,7 @@ verify-app() (
   : "${APPLE_TEAM_ID:?}"
   VERSION=$(<"$CACHE/version")
   (cd "$APP" && python3 packaging/bundle.py verify --channel stable --target aarch64-apple-darwin \
-    --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" --team-id "$APPLE_TEAM_ID" \
-    --meeting-helpers ../../target/meeting-helpers)
+    --version "$VERSION" --team-id "$APPLE_TEAM_ID" --meeting-helpers ../../target/meeting-helpers "$BUNDLE")
 )
 
 check() (
@@ -148,15 +147,12 @@ check() (
   xcrun stapler validate "$BUNDLE/macos/Takeaway.app"
   xcrun stapler validate "$DMG"
   spctl -a -vv -t install "$DMG"
-  # Signing succeeds even with the wrong key; stable installs would then reject every later update.
-  "$TOOLS/release/verify-updater-signature" \
-    "$BUNDLE/update/Takeaway.app.tar.gz" "$BUNDLE/macos/Takeaway.app.tar.gz.sig" \
-    "$APP/packaging/config/desktop.conf.stable-macos.json"
   # Newer builds update from the zstd archive, under the feed's darwin-aarch64-zst entry.
   python3 -c 'import json,sys; json.load(open(sys.argv[1]))["platforms"]["darwin-aarch64-zst"]' "$BUNDLE/update/latest.json" \
     || { echo "The feed has no darwin-aarch64-zst entry; install zstd and rebuild"; exit 1; }
-  "$TOOLS/release/verify-updater-signature" \
-    "$BUNDLE/update/Takeaway.app.tar.zst" "$BUNDLE/macos/Takeaway.app.tar.zst.sig" \
+  # The feed is checked the way the app's updater checks it (verify_release on every entry, with the feed's version):
+  # signing succeeds even with the wrong key, and installs would then reject every later update.
+  "$TOOLS/release/verify-update-feed" "$BUNDLE/update/latest.json" "$BUNDLE/update" \
     "$APP/packaging/config/desktop.conf.stable-macos.json"
 )
 
@@ -164,6 +160,7 @@ check() (
 publish() (
   unset APPLE_ID APPLE_PASSWORD UPDATER_SIGNING_PRIVATE_KEY
   : "${PRODUCTION_BUCKET:?}" "${PRODUCTION_DOWNLOADS:?}"
+  check-version  # repeated here: a retry may find another release of the same commit already live
   VERSION=$(<"$CACHE/version")
   DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
   put() { r2_put "$PRODUCTION_BUCKET" "$@"; }

@@ -44,8 +44,10 @@ def should_restart(run, jobs, newer_runs, repository):
         return False  # a newer push replaced this run (the workflow cancels superseded runs)
     if jobs["total_count"] > len(jobs["jobs"]):
         return False
-    # Only the current CI (it has a `changes` job) has aggregators; in the older one these names were real jobs.
-    derived = AGGREGATORS if any(job["name"] == "changes" for job in jobs["jobs"]) else set()
+    # Only the current CI has aggregators (its lanes are the matrix jobs, and after a failed-jobs-only restart `changes`
+    # need not be in the attempt); in the older CI these names were real Mac jobs.
+    current = any(job["name"] in ("changes", "identical") or job["name"].startswith(("crates-checks (", "app-checks (")) for job in jobs["jobs"])
+    derived = AGGREGATORS if current else set()
     failed = [job for job in jobs["jobs"] if job["conclusion"] not in ("success", "skipped")
               and not (job["name"] in derived and any(label.startswith("ubuntu") for label in job["labels"]))]
     return bool(failed) and all(never_started(job) for job in failed)

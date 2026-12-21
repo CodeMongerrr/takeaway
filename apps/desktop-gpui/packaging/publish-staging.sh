@@ -117,8 +117,7 @@ verify-app() (
   : "${APPLE_TEAM_ID:?}"
   VERSION=$(<"$CACHE/version")
   (cd "$APP" && python3 packaging/bundle.py verify --channel staging --target aarch64-apple-darwin \
-    --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" --team-id "$APPLE_TEAM_ID" \
-    --meeting-helpers ../../target/meeting-helpers)
+    --version "$VERSION" --team-id "$APPLE_TEAM_ID" --meeting-helpers ../../target/meeting-helpers "$BUNDLE")
 )
 
 # What the upload stage checks before anything leaves this machine, the same as production's.
@@ -132,16 +131,12 @@ check() (
   xcrun stapler validate "$BUNDLE/macos/Takeaway Staging.app"
   xcrun stapler validate "$DMG"
   spctl -a -vv -t install "$DMG"
-  # Signing succeeds even with the wrong key; installs would then reject every later update.
-  "$TOOLS/release/verify-updater-signature" \
-    "$BUNDLE/update/Takeaway-Staging.app.tar.gz" "$BUNDLE/macos/Takeaway Staging.app.tar.gz.sig" \
-    "$APP/packaging/config/desktop.conf.staging.json"
   # Newer builds update from the zstd archive; refuse before uploading anything if it or its feed
   # entry is missing (bundle.py skips it without the zstd tool).
   [[ -f "$BUNDLE/update/Takeaway-Staging.app.tar.zst" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))["platforms"]["darwin-aarch64-zst"]' "$BUNDLE/update/latest.json" \
     || { echo "The zstd update archive or its feed entry is missing; install zstd and rebuild"; exit 1; }
-  "$TOOLS/release/verify-updater-signature" \
-    "$BUNDLE/update/Takeaway-Staging.app.tar.zst" "$BUNDLE/macos/Takeaway Staging.app.tar.zst.sig" \
+  # The feed is checked the way the app's updater checks it (verify_release on every entry, with the feed's version).
+  "$TOOLS/release/verify-update-feed" "$BUNDLE/update/latest.json" "$BUNDLE/update" \
     "$APP/packaging/config/desktop.conf.staging.json"
 )
 
@@ -149,6 +144,7 @@ check() (
 publish() (
   unset APPLE_ID APPLE_PASSWORD UPDATER_SIGNING_PRIVATE_KEY
   : "${STAGING_BUCKET:?}" "${STAGING_DOWNLOADS:?}"
+  check-version  # repeated here: a retry may find another release of the same commit already live
   VERSION=$(<"$CACHE/version")
   DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
   ZST="$BUNDLE/update/Takeaway-Staging.app.tar.zst"
@@ -163,6 +159,8 @@ publish() (
   put "releases/$VERSION/Takeaway-Staging.app.tar.zst" "$ZST" application/zstd no-cache
   python3 "$APP/packaging/release_checks.py" archives "$BUNDLE/update" "$STAGING_DOWNLOADS" "$VERSION" Takeaway-Staging
   put Takeaway-Staging.dmg "$DMG" application/x-apple-diskimage no-cache
+  # The versioned feed is the marker `published` looks for, so a rolled-back version is never reused.
+  put "releases/$VERSION/latest.json" "$BUNDLE/update/latest.json" application/json no-cache
   put latest.json "$BUNDLE/update/latest.json" application/json no-store
   python3 "$APP/packaging/release_checks.py" feed "$BUNDLE/update" "$STAGING_DOWNLOADS"
   echo "Staging $VERSION is live"

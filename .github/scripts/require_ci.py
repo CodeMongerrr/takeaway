@@ -82,39 +82,41 @@ def protected_paths_equal(sha, other, what):
             raise SystemExit(f"{path} changed since {what}; a full run is required")
 
 
+def last_release_sha():
+    """The commit of the newest production run that really uploaded a release (not a rehearsal, not a run that stopped)."""
+    runs = api("workflows/deploy-production.yml/runs?status=success&branch=main&per_page=20")["workflow_runs"]
+    for run in runs:
+        jobs = api(f"runs/{run['id']}/jobs?per_page=100")
+        if jobs["total_count"] > len(jobs["jobs"]):
+            raise SystemExit("More jobs than one page")
+        uploaded = {("publish", "Upload the signed release"), ("mac", "Check the signatures, then upload")}
+        if run["head_branch"] == "main" and any((j["name"], x["name"]) in uploaded and x["conclusion"] == "success" for j in jobs["jobs"] for x in j["steps"]):
+            return run["head_sha"]
+    raise SystemExit("No earlier production release to compare the workflows with")
+
+
 def protected_paths_unchanged(sha):
-    """Refuse unless the workflows, gate scripts and repo guard are exactly as in the last successful production release."""
-    runs = api("workflows/deploy-production.yml/runs?status=success&branch=main&per_page=1")["workflow_runs"]
-    released = next(iter(runs), None)
-    if not released or released["conclusion"] != "success" or released["head_branch"] != "main":
-        raise SystemExit("No earlier production release to compare the workflows with")
-    protected_paths_equal(sha, released["head_sha"], "the last production release")
+    """Refuse unless the workflows, gate scripts and repo guard are exactly as in the last production release."""
+    protected_paths_equal(sha, last_release_sha(), "the last production release")
 
 
-def green_on_its_own(commit, depth):
-    """The previous staging tip: a green push run that ran every lane, or one that itself rode on a pull request run
-    (checked again the same way, a few steps back at most)."""
-    repository = os.environ["GITHUB_REPOSITORY"]
+def full_staging_run(commit):
+    """A push run on staging for `commit` that ran every lane to green: the previous tip, or a parent of a release."""
     run = latest_push_run("staging", commit)
-    if not completed_ok(run, "staging", commit) or run["head_repository"]["full_name"] != repository:
-        raise SystemExit("The previous staging tip has no green run of its own")
-    jobs = successful_jobs(run)
-    if (AGGREGATORS | {"changes", "repo-guard"}) - jobs:
-        raise SystemExit("The previous staging tip's checks were not all green")
-    if REQUIRED - jobs:  # its heavy lanes were skipped: it must itself have been exactly a tested pull request merge
-        if depth <= 0:
-            raise SystemExit("The chain of shortcut merges is too long")
-        pr_tested_run(commit, depth - 1)
+    if not completed_ok(run, "staging", commit) or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
+        raise SystemExit(f"{commit} has no green staging run of its own")
+    if REQUIRED - successful_jobs(run):
+        raise SystemExit(f"{commit}'s staging run did not run every lane to green")
     return run
 
 
-def pr_tested_run(sha, depth=3):
+def pr_tested_run(sha):
     """The green pull request run that tested exactly what landed as staging commit `sha`, else SystemExit.
 
     `sha` must be a merge of the previous staging tip B and the head H of a pull request from this repository, and
     the PR's newest run must have tested H on top of that same B with EVERY lane green (a lane skipped by a path filter
-    is not proof on this content). Same two parents, same merge: same tree. B must itself be green on its own or by the
-    same rule, and the workflows and repo guard must not have changed."""
+    is not proof on this content). Same two parents, same merge: same tree. B must have a full green run of its own,
+    and the workflows and repo guard must not have changed. No chains: anything else runs the full checks."""
     repository = os.environ["GITHUB_REPOSITORY"]
     try:
         parents = [p["sha"] for p in gh(f"commits/{sha}")["parents"]]
@@ -136,7 +138,7 @@ def pr_tested_run(sha, depth=3):
             raise SystemExit("The pull request's latest run is not a green run of this head on this base")
         if REQUIRED - successful_jobs(run):
             raise SystemExit("The pull request run did not run every lane to green")
-        green_on_its_own(base, depth)
+        full_staging_run(base)
         return run
     except SystemExit:
         raise
@@ -154,9 +156,9 @@ def identical_staging_run(sha):
             if gh(f"commits/{parent}")["commit"]["tree"]["sha"] != tree:
                 continue
             try:
-                return green_on_its_own(parent, 3)
+                return full_staging_run(parent)
             except SystemExit:
-                continue  # not green on its own: look at the other parent
+                continue  # no full green run on this parent: look at the other one
     except SystemExit:
         raise
     except Exception as error:  # an API error, a missing field: never an approval

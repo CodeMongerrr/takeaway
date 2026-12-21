@@ -186,3 +186,48 @@ fn cli_signs_with_an_rsign_encrypted_key_fixture() {
         String::from_utf8_lossy(&verify_output.stderr)
     );
 }
+
+#[test]
+fn feed_check_uses_the_clients_release_verification_on_every_entry() {
+    const FEED_BIN: &str = env!("CARGO_BIN_EXE_verify-update-feed");
+    let dir = tempfile::tempdir().unwrap();
+    let KeyPair { pk, sk } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let pubkey_b64 = STANDARD.encode(pk.to_box().unwrap().to_string());
+    let secret = sk.to_box(None).unwrap().to_string();
+    let config = dir.path().join("config.json");
+    fs::write(&config, serde_json::json!({ "updater": { "pubkey": pubkey_b64 } }).to_string()).unwrap();
+
+    let sign = |bytes: &[u8], name: &str, version: &str| {
+        updater_core::sign_artifact_with_filename(bytes, Some(name), Some(version), &secret, None).unwrap()
+    };
+    let write_feed = |gz_signature: &str, zst_signature: &str| {
+        let feed = dir.path().join("latest.json");
+        fs::write(
+            &feed,
+            serde_json::json!({
+                "version": "1.2.3",
+                "platforms": {
+                    "darwin-aarch64": { "url": "https://example.test/releases/1.2.3/T.app.tar.gz", "signature": gz_signature },
+                    "darwin-aarch64-zst": { "url": "https://example.test/releases/1.2.3/T.app.tar.zst", "signature": zst_signature },
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        feed
+    };
+    let run = |feed: &std::path::Path| Command::new(FEED_BIN).args([feed, dir.path(), config.as_path()]).output().unwrap();
+    fs::write(dir.path().join("T.app.tar.gz"), b"gz bytes").unwrap();
+    fs::write(dir.path().join("T.app.tar.zst"), b"zst bytes").unwrap();
+
+    let good = write_feed(&sign(b"gz bytes", "T.app.tar.gz", "1.2.3"), &sign(b"zst bytes", "T.app.tar.zst", "1.2.3"));
+    assert!(run(&good).status.success());
+
+    // Nonempty text that is not a signature, a signature of other bytes, and a signature for another version all fail.
+    let placeholder = write_feed("not a signature", &sign(b"zst bytes", "T.app.tar.zst", "1.2.3"));
+    assert!(!run(&placeholder).status.success());
+    let other_bytes = write_feed(&sign(b"gz bytes", "T.app.tar.gz", "1.2.3"), &sign(b"other bytes", "T.app.tar.zst", "1.2.3"));
+    assert!(!run(&other_bytes).status.success());
+    let old_version = write_feed(&sign(b"gz bytes", "T.app.tar.gz", "1.2.3"), &sign(b"zst bytes", "T.app.tar.zst", "1.2.2"));
+    assert!(!run(&old_version).status.success());
+}

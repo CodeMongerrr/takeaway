@@ -28,6 +28,13 @@ class CurrentShapeTests(unittest.TestCase):
     def test_lanes_that_never_got_a_runner_restart_the_run_despite_the_failed_aggregators(self):
         self.assertTrue(self.should())
 
+    def test_the_second_restart_still_works_when_changes_did_not_run_again(self):
+        # After a failed-jobs-only restart the successful jobs are not in the attempt, only the lanes and the wrappers.
+        self.jobs["jobs"] = [j for j in self.jobs["jobs"] if j["conclusion"] != "success"]
+        self.jobs["total_count"] = len(self.jobs["jobs"])
+        self.run["run_attempt"] = 2
+        self.assertTrue(self.should())
+
     def test_a_lane_that_ran_and_failed_stops_it_even_beside_unacquired_lanes(self):
         lane = next(j for j in self.jobs["jobs"] if j["name"] == "crates-checks (clippy)")
         lane.update(runner_id=9, runner_name="GitHub Actions 9", steps=[{"name": "Set up job", "conclusion": "success"}])

@@ -1,5 +1,9 @@
 name: Install pnpm dependencies
 description: Install pinned Node and workspace dependencies from the frozen lockfile.
+inputs:
+  ignore-scripts:
+    description: "true skips every dependency's install script (for jobs that later hold a credential)."
+    default: "false"
 runs:
   using: "composite"
   steps:
@@ -9,5 +13,5 @@ runs:
 
     # The organization allows only GitHub's own and its verified actions, so pnpm comes from
     # Node's corepack, at the version package.json pins.
-    - run: corepack enable && pnpm install --frozen-lockfile
+    - run: corepack enable && pnpm install --frozen-lockfile $([ "${{ inputs.ignore-scripts }}" = true ] && echo --ignore-scripts)
       shell: bash

@@ -178,36 +178,6 @@ class DeployedTests(unittest.TestCase):
             self.assertFalse(ra.deployed(REPO, "deploy-staging.yml", SHA, "publish", "Upload the signed release"))
 
 
-class WaitSignedTests(unittest.TestCase):
-    def wait(self, steps):
-        """`steps` is a list of (sign job conclusion, artifacts) the API returns on successive polls."""
-        answers = iter(steps)
-        state = {}
-
-        def gh(path):
-            if "artifacts" in path:
-                return {"artifacts": state["artifacts"]}
-            state["conclusion"], state["artifacts"] = next(answers)
-            return {"jobs": [{"name": "sign", "conclusion": state["conclusion"]}, {"name": "publish", "conclusion": None}]}
-        with patch.object(ra, "gh_json", side_effect=gh):
-            ra.wait_signed(REPO, 5, "signed-x", "sign", 2, sleep=lambda s: None)
-
-    def test_returns_only_when_sign_succeeded_and_the_artifact_exists(self):
-        art = [{"name": "signed-x", "expired": False}]
-        self.wait([(None, []), (None, []), ("success", art)])
-        with self.assertRaises(SystemExit):
-            self.wait([(None, art)] * 10)  # an artifact without a finished sign job is not enough, and time runs out
-
-    def test_a_failed_cancelled_or_skipped_sign_job_stops_the_wait(self):
-        for conclusion in ("failure", "cancelled", "skipped", "timed_out"):
-            with self.subTest(conclusion=conclusion), self.assertRaises(SystemExit):
-                self.wait([(conclusion, [{"name": "signed-x", "expired": False}])])
-
-    def test_an_expired_artifact_does_not_count(self):
-        with self.assertRaises(SystemExit):
-            self.wait([("success", [{"name": "signed-x", "expired": True}])] * 10)
-
-
 class RunAndAttestationTests(unittest.TestCase):
     def run_record(self, **change):
         run = dict(id=7, head_sha=SHA, head_branch="main", event="push", conclusion="success", head_repository={"full_name": REPO})

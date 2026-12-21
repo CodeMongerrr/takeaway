@@ -405,12 +405,46 @@ class UploadOrderTests(unittest.TestCase):
             publish = text[text.index("publish() ("):text.index("upload() (")]
             self.assertLess(publish.index(root_dmg), publish.index(versioned))
             self.assertLess(publish.index(versioned), publish.index("put latest.json"))
+        # The marker `published` looks for is something both publishers really write (staging once did not).
+        lib = (Path(__file__).parent / "publish-lib.sh").read_text()
+        self.assertIn('"$1/releases/$2/latest.json"', lib)
+        for script in ("publish-production.sh", "publish-staging.sh"):
+            text = (Path(__file__).parent / script).read_text()
+            self.assertIn('put "releases/$VERSION/latest.json"', text[text.index("publish() ("):text.index("upload() (")])
         # Neither publisher can run codesign or any macOS only tool from `publish`: that runs on Linux, after the checks.
         for script in ("publish-production.sh", "publish-staging.sh"):
             text = (Path(__file__).parent / script).read_text()
             publish = text[text.index("publish() ("):text.index("upload() (")]
             for tool in ("codesign", "stapler", "spctl", "xcrun"):
                 self.assertNotIn(tool, publish)
+
+
+class VerifyAppArgumentsTests(unittest.TestCase):
+    """The verify-app stage must pass arguments `bundle.py verify` really accepts (it once passed --binary, which only
+    `bundle` takes, and every release failed after signing)."""
+
+    def run_stage(self, script, channel):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packaging = root / "apps/desktop-gpui/packaging"
+            shutil.copytree(Path(__file__).parent, packaging, ignore=shutil.ignore_patterns("resources", "__pycache__", "*.dmg"))
+            cache = root / "cache"
+            cache.mkdir()
+            (cache / "version").write_text("9.9.9")
+            result = subprocess.run(
+                ["zsh", str(packaging / script), "verify-app"],
+                env={**os.environ, "APPLE_TEAM_ID": "T", "TAKEAWAY_PRODUCTION_CACHE": str(cache), "TAKEAWAY_STAGING_CACHE": str(cache)},
+                capture_output=True, text=True,
+            )
+            return result.stdout + result.stderr
+
+    def test_the_arguments_parse_for_both_channels(self):
+        for script in ("publish-production.sh", "publish-staging.sh"):
+            with self.subTest(script=script):
+                output = self.run_stage(script, None)
+                # It stops because there is no bundle in the empty tree, not because the command line was refused.
+                self.assertNotIn("unrecognized arguments", output)
+                self.assertNotIn("the following arguments are required", output)
 
 
 class VersionedFeedTests(unittest.TestCase):
