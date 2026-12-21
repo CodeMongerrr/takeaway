@@ -124,13 +124,20 @@ fn safe_identifier(value: &str) -> Option<&str> {
 /// The text without terminal control sequences. The log is coloured for a terminal, and a
 /// sequence in the middle of a value would hide it from the rules below. Handles CSI (`ESC [`
 /// or 0x9B, up to a final byte 0x40-0x7E), OSC (`ESC ]` or 0x9D, up to BEL or ST), the other
-/// string sequences (DCS, SOS, PM, APC, up to ST) and short `ESC` sequences. A sequence that
-/// never ends takes the rest of the line with it, so nothing after it can leak.
+/// string sequences (DCS, SOS, PM, APC, up to ST) and short `ESC` sequences. A string sequence
+/// that never ends takes the rest of the line with it, so nothing after it can leak.
+///
+/// It never drops a character that might be the start of a secret: after a short `ESC` sequence
+/// the next character stays (a stray letter in a log line is harmless, a lost `s` of `sk-` is
+/// not), and a CSI with no parameters that goes straight to a letter keeps that letter. The one
+/// place this can still lose a character is a CSI whose parameters run directly into a secret,
+/// where the secret's first character is indistinguishable from the sequence's final byte.
 fn strip_ansi(value: &str) -> String {
+    use std::{iter::Peekable, str::Chars};
     let mut plain = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
     // Skips to the end of a string sequence: BEL (OSC only) or ST (`ESC \` or 0x9C).
-    fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, bel_ends: bool) {
+    fn skip_string(chars: &mut Peekable<Chars<'_>>, bel_ends: bool) {
         while let Some(next) = chars.next() {
             match next {
                 '\u{7}' if bel_ends => return,
@@ -143,7 +150,11 @@ fn strip_ansi(value: &str) -> String {
             }
         }
     }
-    fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    fn skip_csi(chars: &mut Peekable<Chars<'_>>) {
+        // No parameters and straight to a letter: leave the letter, it may be text.
+        if chars.peek().is_some_and(char::is_ascii_alphabetic) {
+            return;
+        }
         for next in chars.by_ref() {
             if ('\u{40}'..='\u{7e}').contains(&next) {
                 return;
@@ -154,21 +165,43 @@ fn strip_ansi(value: &str) -> String {
         match character {
             '\u{9b}' => skip_csi(&mut chars),
             '\u{9d}' => skip_string(&mut chars, true),
-            '\u{1b}' => match chars.next() {
-                Some('[') => skip_csi(&mut chars),
-                Some(']') => skip_string(&mut chars, true),
-                Some('P' | 'X' | '^' | '_') => skip_string(&mut chars, false),
-                Some(next) if ('\u{20}'..='\u{2f}').contains(&next) => {
-                    // Intermediates, then one final byte.
+            '\u{1b}' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    skip_csi(&mut chars);
+                }
+                Some(']') => {
+                    chars.next();
+                    skip_string(&mut chars, true);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    chars.next();
+                    skip_string(&mut chars, false);
+                }
+                _ => {
+                    // A short sequence: the ESC and its intermediates go, and its final byte
+                    // when it is one that no secret starts with. Anything else stays.
+                    let mut intermediates = false;
                     while chars
                         .peek()
-                        .is_some_and(|c| ('\u{20}'..='\u{2f}').contains(c))
+                        .is_some_and(|next| ('\u{20}'..='\u{2f}').contains(next))
                     {
+                        intermediates = true;
                         chars.next();
                     }
-                    chars.next();
+                    let known = if intermediates {
+                        |c: char| {
+                            c.is_ascii_digit()
+                                || c.is_ascii_uppercase()
+                                || matches!(c, '<' | '=' | '>')
+                        }
+                    } else {
+                        |c: char| c.is_ascii_digit() || "=>DEHMNOZ".contains(c)
+                    };
+                    if chars.peek().copied().is_some_and(known) {
+                        chars.next();
+                    }
                 }
-                _ => {}
             },
             _ => plain.push(character),
         }
@@ -176,8 +209,33 @@ fn strip_ansi(value: &str) -> String {
     plain
 }
 
+/// The log line with its control sequences read two ways, keeping the one that hides more: the
+/// grammar reading (sequences and their final bytes removed) and the plain one (only the control
+/// bytes turned into spaces). A byte that could end a sequence or start a secret is ambiguous;
+/// whichever reading is right is the one that finds the secret.
 fn redact_sensitive_text(value: &str, home_dir: Option<&str>) -> String {
-    let mut redacted = strip_ansi(value);
+    if !value.contains(['\u{1b}', '\u{9b}', '\u{9d}']) {
+        return redact_plain(value.to_owned(), home_dir);
+    }
+    let grammar = redact_plain(strip_ansi(value), home_dir);
+    let plain = redact_plain(
+        value.replace(['\u{1b}', '\u{9b}', '\u{9d}', '\u{9c}', '\u{7}'], " "),
+        home_dir,
+    );
+    let hidden = |text: &str| {
+        ["_REDACTED]", "[PATH]", "[HOME]"]
+            .iter()
+            .map(|marker| text.matches(marker).count())
+            .sum::<usize>()
+    };
+    if hidden(&plain) > hidden(&grammar) {
+        plain
+    } else {
+        grammar
+    }
+}
+
+fn redact_plain(mut redacted: String, home_dir: Option<&str>) -> String {
     if let Some(home) = home_dir {
         redacted = redacted.replace(home, "[HOME]");
     }
@@ -646,6 +704,44 @@ mod tests {
         let out = cleaned(&format!("WARN \u{1b}]0;unfinished {rest}"));
         assert!(!out.contains("DEF456"), "{out}");
         assert_eq!(strip_ansi("plain text, no codes"), "plain text, no codes");
+    }
+
+    #[test]
+    fn a_sequence_never_eats_the_first_character_of_a_secret_after_it() {
+        let secrets = [
+            fake(&["sk-", "ant-api03-AbCdEf0123456789"]),
+            fake(&[
+                "eyJhbGciOiJIUzI1NiJ9",
+                ".",
+                "eyJzdWIiOiJ1c2VyLTEifQ",
+                ".",
+                "abcDEF123",
+            ]),
+        ];
+        for secret in &secrets {
+            for sequence in [
+                "\u{1b}",
+                "\u{1b}(",
+                "\u{1b}[",
+                "\u{9b}",
+                "\u{1b}7",
+                "\u{1b}D",
+                "\u{1b}(B",
+                "\u{1b}[0m",
+            ] {
+                let out = cleaned(&format!("WARN key {sequence}{secret} after"));
+                assert!(
+                    !out.contains(&secret[1..]) && !out.contains(&secret[3..]),
+                    "{sequence:?} left {secret}: {out}"
+                );
+            }
+        }
+        for prefix in ["\u{1b}", "\u{1b}(", "\u{1b}[", "\u{9b}", "\u{1b}D"] {
+            let out = cleaned(&format!(
+                "WARN sent Authorization: {prefix}Bearer abcdefgh12345678ijkl"
+            ));
+            assert!(!out.contains("abcdefgh12345678ijkl"), "{prefix:?}: {out}");
+        }
     }
 
     #[test]
