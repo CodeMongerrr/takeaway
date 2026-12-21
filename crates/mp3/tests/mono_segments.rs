@@ -60,7 +60,11 @@ fn paused_recording(path: &std::path::Path) -> TestResult {
     let mut writer = hound::WavWriter::create(path, spec)?;
     for frame in 0..16_000 * 10 {
         let paused = (32_000..128_000).contains(&frame);
-        writer.write_sample(if paused { 0.0 } else { ((frame as f32) * 0.3).sin() * 0.5 })?;
+        writer.write_sample(if paused {
+            0.0
+        } else {
+            ((frame as f32) * 0.3).sin() * 0.5
+        })?;
     }
     writer.finalize()?;
     Ok(())
@@ -88,11 +92,19 @@ fn leaves_out_paused_silence_and_reports_where_each_piece_starts() -> TestResult
 
     assert_eq!(kept.len(), 2, "one piece each side of the pause");
     assert!(kept[0].start_secs.abs() < 1e-6);
-    assert!((kept[1].start_secs - 8.0).abs() < 1e-3, "{}", kept[1].start_secs);
-    assert!(uploaded < 4.5, "six paused seconds were uploaded: {uploaded}s");
+    assert!(
+        (kept[1].start_secs - 8.0).abs() < 1e-3,
+        "{}",
+        kept[1].start_secs
+    );
+    assert!(
+        uploaded < 4.5,
+        "six paused seconds were uploaded: {uploaded}s"
+    );
 
     // Without trimming the pause is part of the upload.
-    let whole = mp3::encode_mono_segments_trimmed(&source, dir.path(), Duration::from_secs(600), None)?;
+    let whole =
+        mp3::encode_mono_segments_trimmed(&source, dir.path(), Duration::from_secs(600), None)?;
     assert_eq!(whole.len(), 1);
     Ok(())
 }

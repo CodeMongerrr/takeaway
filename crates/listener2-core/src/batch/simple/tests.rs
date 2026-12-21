@@ -1936,7 +1936,10 @@ async fn a_paused_recording_uploads_without_its_paused_minutes_and_keeps_its_clo
             takeaway_audio_utils::mono_frames(source, channels).count() as f64 / rate
         })
         .sum();
-    assert!(uploaded < 4.5, "paused seconds were uploaded: {uploaded}s of 10s");
+    assert!(
+        uploaded < 4.5,
+        "paused seconds were uploaded: {uploaded}s of 10s"
+    );
     let starts: Vec<f64> = output.response.results.channels[0].alternatives[0]
         .words
         .iter()
@@ -1944,6 +1947,9 @@ async fn a_paused_recording_uploads_without_its_paused_minutes_and_keeps_its_clo
         .collect();
     assert_eq!(starts.len(), 2);
     assert!((starts[0] - 0.5).abs() < 1e-3, "{starts:?}");
-    assert!((starts[1] - 8.5).abs() < 1e-3, "after the pause, on the recording's clock: {starts:?}");
+    assert!(
+        (starts[1] - 8.5).abs() < 1e-3,
+        "after the pause, on the recording's clock: {starts:?}"
+    );
     server.abort();
 }

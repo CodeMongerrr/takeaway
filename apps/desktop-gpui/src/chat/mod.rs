@@ -929,12 +929,9 @@ impl ChatView {
                 // The user row exists once the session starts streaming; its metadata keeps
                 // the mentions for later turns and reloads.
                 let reply = sent.await.map_err(failure)?;
-                if let Ok(metadata) = store::set_metadata(
-                    &runtime,
-                    user.id.clone(),
-                    &user.refs,
-                    metadata_context,
-                ) {
+                if let Ok(metadata) =
+                    store::set_metadata(&runtime, user.id.clone(), &user.refs, metadata_context)
+                {
                     let _ = metadata.receive().await;
                 }
                 reply

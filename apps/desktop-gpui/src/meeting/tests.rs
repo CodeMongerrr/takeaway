@@ -659,7 +659,9 @@ async fn the_two_markdown_rebuilding_chat_edits_are_refused_and_write_nothing() 
             session: Some(fixture.session.0.to_string()),
             ..Default::default()
         };
-        let reply = execute(tool, context, CancellationToken::new()).await.unwrap();
+        let reply = execute(tool, context, CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(reply["status"], "error", "{reply}");
         assert!(!approvals.is_pending(call));
         assert_eq!(title().await, "Meeting fixture");
