@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Remove repo-owned path dependencies from the app target before rust-cache runs.
+"""Remove every repo-owned package from the target dir before the CI dependency cache is saved.
 
-Swatinem/rust-cache treats crates outside the app workspace root as dependencies. Shared
-crates under crates/ are outside apps/desktop-gpui, so remove just those with cargo clean.
+Our crates change on every commit, so their build output would only grow the cache. Third-party
+dependencies stay.
 """
 
 import json
@@ -36,18 +36,17 @@ def main() -> int:
         {
             package["name"]
             for package in metadata["packages"]
-            if (path := Path(package["manifest_path"]).resolve()).is_relative_to(repo)
-            and not path.is_relative_to(workspace)
+            if Path(package["manifest_path"]).resolve().is_relative_to(repo)
         }
     )
     if not own:
-        print(f"No repo-owned path dependencies outside {workspace}")
+        print(f"No repo-owned packages in {workspace}")
         return 0
     subprocess.run(
         ["cargo", "clean", "--manifest-path", str(manifest), "-p", *own],
         check=True,
     )
-    print(f"Cleaned {len(own)} repo-owned path dependencies from {workspace / 'target'}")
+    print(f"Cleaned {len(own)} repo-owned packages from {workspace / 'target'}")
     return 0
 
 
