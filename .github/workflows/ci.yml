@@ -191,7 +191,7 @@ jobs:
   # Each workspace needs Apple frameworks and a different Rust toolchain. Run lint
   # beside tests on separate runners. actions/cache keeps third-party dependencies only
   # (our crates are cleaned before the save) and falls back to the previous lockfile's cache.
-  # Deploy caches use separate staging-rust-v2 and production-rust keys.
+  # The staging deploy cache uses its own staging-rust-v2 key; production restores no cache.
   crates-checks:
     name: crates-checks (${{ matrix.check }})
     needs: quick-crates
