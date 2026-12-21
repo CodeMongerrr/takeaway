@@ -21,6 +21,14 @@ Takeaway helps by posting a short note in the meeting chat when it starts record
 
 You can also set a keyboard shortcut that starts a recording from any app. Open **Settings**, go to **Meetings**, and set **Recording shortcut**.
 
+## Pause and resume a recording
+
+While a recording runs, press **Pause** beside **Stop** at the top of the note. The button changes to **Resume**. Press **Resume** to carry on in the same note.
+
+The recording bar also has a pause button. It shows a play icon while paused and resumes from there.
+
+Takeaway doesn't record while paused. The transcript says **Paused** and **Recording is paused. Resume when you're ready.** When you resume or stop, the note shows a line such as **Recording paused 12:00–12:03 PM** so you can see the gap. The times follow your 12-hour or 24-hour clock setting.
+
 ## Stop a recording
 
 Press **Stop** at the top of the note.
@@ -32,6 +40,12 @@ If Takeaway is unsure, it asks **Did your meeting end?** and says it will stop l
 - Press **Stop** to stop now.
 - Do nothing and it stops when the countdown ends.
 - If the call picks the microphone back up, Takeaway keeps recording.
+
+## Hooks
+
+Takeaway asks before it runs a capture hook from `settings.json` in your Takeaway folder. The prompt says **Run this hook?** and shows the command and when it will run.
+
+Choose **Don't allow**, **Allow once**, or **Always allow**. **Always allow** remembers that command for that trigger. Takeaway keeps that permission in its own data folder, not in your notes folder. App Store builds skip hooks.
 
 ## If your Mac sleeps
 
@@ -49,7 +63,7 @@ With Takeaway's own transcription, the note says **Waiting to transcribe. You're
 
 Takeaway records during the call and transcribes the recording as soon as you stop, with who said what. The note opens on **My notes** so you can type your own notes while you talk.
 
-With **Show the recording bar** turned on in **Settings** under **Meetings**, a small bar stays on screen so you can see Takeaway is recording and stop it in one click.
+With **Show the recording bar** turned on in **Settings** under **Meetings**, a small bar stays on screen so you can see Takeaway is recording and pause, resume or stop it in one click.
 
 With **Don't save** chosen for recordings, the audio is kept only until it is transcribed, then deleted.
 
