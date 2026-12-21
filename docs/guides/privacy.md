@@ -53,7 +53,7 @@ Takeaway needs a free account, even with an on-device model or your own key.
 
 ## Error reports and usage data
 
-You can choose to share error reports and usage data, so we can find bugs and see which features help. Both are off until you turn them on. You can do that at setup, and change each one any time in **Settings** under **Privacy**.
+You can choose to share error reports and usage data, so we can find bugs and see which features help. Both are off until you turn them on. You can do that by ticking the box at setup, and change each one any time with the switches **Share error reports** and **Share usage data** in **Settings** under **Privacy**.
 
 Neither one includes your meetings. We never get recordings, transcripts, notes, summaries, titles, chat messages, searches or dictated text. Neither one carries your name, your email or your account.
 
