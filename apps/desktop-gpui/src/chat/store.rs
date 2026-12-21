@@ -482,6 +482,11 @@ pub fn mention_context(
             MentionKind::Folder => {
                 const LIMIT: usize = 50;
                 let folder = reference.id.clone();
+                // A folder chat may not see (only locked notes behind it) tells it nothing.
+                let library = run(crate::workspace::chat_folders::CHAT_LIBRARY_SQL, vec![crate::meeting::access::param(), json!("[]")]).await.map_err(failure)?;
+                if !library.iter().any(|row| row["folder_path"].as_str() == Some(folder.as_str())) {
+                    return Ok(None);
+                }
                 let sessions = run("SELECT id, title, created_at FROM sessions WHERE deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?2))) AND (folder_path = ?1 OR substr(folder_path, 1, length(?1) + 1) = ?1 || '/') ORDER BY created_at DESC, id", vec![json!(folder), crate::meeting::access::param()]).await.map_err(failure)?;
                 let materials = run("SELECT id, filename FROM folder_attachments WHERE folder_path = ? AND deleted_at IS NULL ORDER BY filename, id LIMIT 100", vec![json!(folder)]).await.map_err(failure)?;
                 let instructions = run("SELECT instructions FROM folders WHERE path = ? AND deleted_at IS NULL", vec![json!(folder)]).await.map(|rows| rows.first().map(|row| text(row, "instructions")).unwrap_or_default()).unwrap_or_default();
