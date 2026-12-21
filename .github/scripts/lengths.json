@@ -151,7 +151,7 @@
   },
   "apps/desktop-gpui/src/editor/pane.rs": {
     "<file>": [
-      5597
+      5613
     ],
     "impl Render for EditorPane::render": [
       952
@@ -166,7 +166,7 @@
       211
     ],
     "impl EditorPane::create": [
-      311
+      314
     ]
   },
   "apps/desktop-gpui/src/editor/pane/conflict.rs": {
@@ -182,7 +182,7 @@
   },
   "apps/desktop-gpui/src/editor/pane_tests.rs": {
     "<file>": [
-      2472
+      2548
     ],
     "read_only_guards_paste_image_and_drop_files_and_vault_switch_ignores_stale_callbacks": [
       248
@@ -222,7 +222,7 @@
   },
   "apps/desktop-gpui/src/main.rs": {
     "main": [
-      233
+      235
     ]
   },
   "apps/desktop-gpui/src/meeting/browser.rs": {
@@ -349,7 +349,7 @@
   },
   "apps/desktop-gpui/src/meeting/upload.rs": {
     "<file>": [
-      3004
+      3034
     ]
   },
   "apps/desktop-gpui/src/platform/shortcuts.rs": {
@@ -384,7 +384,7 @@
   },
   "apps/desktop-gpui/src/product/insights.rs": {
     "patterns": [
-      214
+      226
     ]
   },
   "apps/desktop-gpui/src/product/local/data.rs": {
@@ -450,13 +450,13 @@
   },
   "apps/desktop-gpui/src/product/pages.rs": {
     "<file>": [
-      3127
+      3200
     ],
     "impl PreferencesView::dictation": [
       218
     ],
     "impl PreferencesView::report_a_problem": [
-      227
+      226
     ],
     "impl PreferencesView::excluded_apps": [
       218
@@ -515,7 +515,7 @@
   },
   "apps/desktop-gpui/src/workspace/action_items.rs": {
     "impl Render for ActionItemsView::render": [
-      307
+      269
     ],
     "impl ActionItemsView::detail": [
       253
@@ -524,6 +524,11 @@
   "apps/desktop-gpui/src/workspace/calendar.rs": {
     "<file>": [
       3901
+    ]
+  },
+  "apps/desktop-gpui/src/workspace/home.rs": {
+    "impl WorkspaceView::coming_up": [
+      202
     ]
   },
   "apps/desktop-gpui/src/workspace/invite.rs": {
@@ -546,7 +551,7 @@
   },
   "apps/desktop-gpui/src/workspace/open_note.rs": {
     "<file>": [
-      5090
+      5091
     ],
     "impl Render for NoteView::render": [
       294
@@ -570,10 +575,10 @@
   },
   "apps/desktop-gpui/src/workspace/open_note/summary.rs": {
     "<file>": [
-      2329
+      2333
     ],
     "tests::auto_summary_skips_when_user_saves_content_before_job_loads_base": [
-      363
+      364
     ],
     "impl NoteView::template_picker": [
       281
@@ -617,13 +622,13 @@
   },
   "apps/desktop-gpui/tests/screens.rs": {
     "<file>": [
-      3204
+      3281
     ],
     "chat_composer": [
       205
     ],
     "main": [
-      315
+      320
     ]
   },
   "apps/takeaway-api/test/api.test.ts": {
