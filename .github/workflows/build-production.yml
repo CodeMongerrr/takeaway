@@ -44,7 +44,15 @@ jobs:
       # production addresses and the PostHog project key that ships inside the app.
       - name: Sample peak memory (window measurement)
         run: |
-          nohup bash -c 'max=0; while true; do kb=$(ps -axo rss=,comm= | awk "/rustc|\\/ld|cc|clang/ {s+=\$1} END {print s+0}"); [ "$kb" -gt "$max" ] && { max=$kb; echo "$max" > /tmp/peak_rss_kb; }; sleep 2; done' >/dev/null 2>&1 &
+          cat > /tmp/sample.sh <<'SH'
+          max=0
+          while true; do
+            kb=$(ps -axo rss=,comm= | awk '$2 ~ /(rustc|\/ld|\/clang)$/ {s+=$1} END {print s+0}')
+            if [ "$kb" -gt "$max" ]; then max=$kb; echo "$max" > /tmp/peak_rss_kb; fi
+            sleep 2
+          done
+          SH
+          nohup bash /tmp/sample.sh >/dev/null 2>&1 &
       - id: build
         env:
           APP_VERSION: ${{ inputs.version }}
