@@ -144,6 +144,19 @@ mod tests {
     }
 
     #[test]
+    fn test_default_format_asks_for_checkboxes_only_when_a_person_has_something_to_do() {
+        let rendered = render_enhance_system(&EnhanceSystem {
+            language: Some("en".to_string()),
+            format_override: String::new(),
+        })
+        .unwrap();
+        assert!(rendered.contains("# Next Steps"));
+        assert!(rendered.contains("- [ ] Owner: what they will do (by when)"));
+        assert!(rendered.contains("only when a named person has something to do"));
+        assert!(rendered.contains("is an ordinary bullet"));
+    }
+
+    #[test]
     fn test_custom_format_supports_prose_and_mixed_sections() {
         let format = "Use # Executive Overview with a prose paragraph, then # Discussion with prose followed by bullets.";
         let rendered = render_enhance_system(&EnhanceSystem {

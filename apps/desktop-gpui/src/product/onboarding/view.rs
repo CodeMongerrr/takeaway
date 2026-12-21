@@ -7,8 +7,8 @@ use desktop_runtime::{CancellationToken, RuntimeHandle, ServiceError};
 use gpui::{Context, EventEmitter, Global, ScrollHandle, Subscription, Window};
 
 use super::{
-    Access, Permission, PermissionAction, Step, TrialPhase, next, permission_action,
-    permissions_complete, steps,
+    Access, Permission, PermissionAction, Step, TrialPhase, continue_delay, next,
+    permission_action, permissions_complete, steps,
 };
 use crate::{
     contracts::ProductEvent,
@@ -280,6 +280,8 @@ impl OnboardingView {
             Self::track_step_event("onboarding_step_viewed", step);
         }
         self.after_change(cx);
+        // An account that was already signed in when this step was reached still moves on.
+        self.schedule_continue(cx);
         // Bring the new section to the top once its content has laid out.
         let index = self
             .steps
@@ -460,8 +462,19 @@ impl OnboardingView {
         if self.account_id == id {
             return;
         }
+        let phase = id
+            .as_ref()
+            .map(|_| TrialPhase::of(&account, crate::product::account::now()));
+        self.apply_account(id, phase, cx);
+    }
+
+    fn apply_account(
+        &mut self,
+        id: Option<Arc<str>>,
+        phase: Option<TrialPhase>,
+        cx: &mut Context<Self>,
+    ) {
         self.trial_generation += 1;
-        let generation = self.trial_generation;
         self.account_id = id.clone();
         self.state.signed_in = id.is_some();
         self.state.outlook_offered = false;
@@ -469,12 +482,21 @@ impl OnboardingView {
         if self.state.signed_in {
             self.check_calendars(cx);
         }
-        let phase = id.map(|_| TrialPhase::of(&account, crate::product::account::now()));
-        self.state.trial = phase.clone();
+        self.state.trial = phase;
         cx.notify();
-        let Some(delay) = phase.and_then(|phase| phase.continue_after_ms()) else {
+        self.schedule_continue(cx);
+    }
+
+    /// Moves the sign-in step on once the plan has been on screen long enough, for plans that need
+    /// no click. Called when an account arrives and when the step is reached, so an account that
+    /// signed in earlier (from the Keychain, while permissions were still being asked for) is
+    /// treated the same as one that signs in on the step. A change of account or step cancels a
+    /// wait that is still pending, and only one wait can move the step on.
+    fn schedule_continue(&mut self, cx: &mut Context<Self>) {
+        let Some(delay) = continue_delay(self.current, self.state.trial.as_ref()) else {
             return;
         };
+        let generation = self.trial_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(delay))
@@ -1088,5 +1110,274 @@ mod consent_tests {
                 runtime.shutdown().await.unwrap();
             }
         });
+    }
+}
+
+/// The sign-in step moves on by itself for a plan that needs no click, however the account got
+/// there: signed in before the step was reached (from the Keychain, while permissions were still
+/// being asked for), or signed in on the step.
+#[cfg(test)]
+mod continue_tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::product::account::NoTrial;
+
+    fn open_view(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<OnboardingView>,
+        &mut gpui::VisualTestContext,
+        tempfile::TempDir,
+        RuntimeHandle,
+    ) {
+        open_view_with(
+            cx,
+            Arc::new(crate::product::services::UnavailableServices),
+            None,
+        )
+    }
+
+    /// A launch: fresh data, `services` answering the permission check, and the account the app
+    /// already holds when the setup is built (`None` for a signed-out app).
+    fn open_view_with(
+        cx: &mut gpui::TestAppContext,
+        services: Arc<dyn ProductServices>,
+        account: Option<crate::product::account::Account>,
+    ) -> (
+        gpui::Entity<OnboardingView>,
+        &mut gpui::VisualTestContext,
+        tempfile::TempDir,
+        RuntimeHandle,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("onboarding.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        cx.update(|cx| {
+            crate::ui::theme::UiFonts::init(cx);
+            cx.set_global(crate::i18n::LocaleState::new("en"));
+            cx.set_global(account.unwrap_or_default());
+        });
+        let nav_runtime = runtime.clone();
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            OnboardingView::new(services, nav_runtime, false, window, cx)
+        });
+        (view, cx, directory, runtime)
+    }
+
+    /// Every permission already granted, as for a person who set them up on an earlier launch.
+    struct GrantedPermissions;
+
+    impl ProductServices for GrantedPermissions {
+        fn load(
+            &self,
+            surface: Surface,
+            _: Request,
+        ) -> futures::future::BoxFuture<
+            'static,
+            desktop_runtime::Result<crate::product::services::Panel>,
+        > {
+            Box::pin(async move {
+                if surface != Surface::Permissions {
+                    return Err(ServiceError::Unsupported("not in this test".into()));
+                }
+                let rows: Vec<_> = ["microphone", "system_audio", "accessibility", "calendar"]
+                    .into_iter()
+                    .map(|id| crate::product::services::Row {
+                        id: id.into(),
+                        title: id.into(),
+                        detail: PERMISSION_ALLOWED.into(),
+                    })
+                    .collect();
+                Ok(crate::product::services::Panel {
+                    scope: Scope::default(),
+                    status: "".into(),
+                    rows: rows.into(),
+                    fields: Arc::from([]),
+                    operations: Arc::from([]),
+                    permissions_ready: true,
+                })
+            })
+        }
+
+        fn perform(
+            &self,
+            surface: Surface,
+            _: Request,
+            _: Mutation,
+        ) -> futures::future::BoxFuture<'static, desktop_runtime::Result<Outcome>> {
+            Box::pin(
+                async move { Err(ServiceError::Unsupported(surface.missing_service().into())) },
+            )
+        }
+    }
+
+    /// A signed-in account with a paid plan, as the platform reports it.
+    fn paid_account() -> crate::product::account::Account {
+        use crate::product::account::{Account, Claims, User};
+        Account {
+            user: Some(User {
+                id: "acct".into(),
+                email: None,
+                created_at: None,
+            }),
+            claims: Some(Claims {
+                plan: "medium".into(),
+                status: "active".into(),
+                remaining: [("transcription".to_owned(), 100.0)].into(),
+                ..Claims::default()
+            }),
+            stored_sign_in: true,
+        }
+    }
+
+    fn settle(cx: &mut gpui::VisualTestContext, wait: Duration) {
+        cx.executor().advance_clock(wait);
+        cx.run_until_parked();
+    }
+
+    fn current(view: &gpui::Entity<OnboardingView>, cx: &mut gpui::VisualTestContext) -> Step {
+        view.read_with(cx, |view, _| view.current)
+    }
+
+    fn sign_in(
+        view: &gpui::Entity<OnboardingView>,
+        cx: &mut gpui::VisualTestContext,
+        phase: TrialPhase,
+    ) {
+        view.update(cx, |view, cx| {
+            view.apply_account(Some("acct".into()), Some(phase), cx)
+        });
+    }
+
+    fn reach_login(view: &gpui::Entity<OnboardingView>, cx: &mut gpui::VisualTestContext) {
+        view.update(cx, |view, cx| view.go_to(Step::Login, cx));
+        assert_eq!(current(view, cx), Step::Login);
+    }
+
+    #[gpui::test]
+    fn signed_in_before_the_step_is_reached_still_moves_on(cx: &mut gpui::TestAppContext) {
+        for (phase, delay) in [
+            (TrialPhase::AlreadyPaid, 1500),
+            (TrialPhase::Started { days: Some(7) }, 2500),
+            (TrialPhase::NotEligible, 0),
+        ] {
+            let (view, cx, _directory, runtime) = open_view(cx);
+            // The account arrives while permissions are still being asked for, and the wait that
+            // starts then must not be what moves the step later.
+            assert_eq!(current(&view, cx), Step::Permissions);
+            sign_in(&view, cx, phase.clone());
+            settle(cx, Duration::from_secs(10));
+            assert_eq!(current(&view, cx), Step::Permissions, "{phase:?}");
+            reach_login(&view, cx);
+            if delay > 0 {
+                settle(cx, Duration::from_millis(delay - 1));
+                assert_eq!(current(&view, cx), Step::Login, "{phase:?} too early");
+            }
+            settle(cx, Duration::from_millis(2));
+            assert_eq!(current(&view, cx), Step::Calendar, "{phase:?}");
+            futures::executor::block_on(runtime.shutdown()).unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn plans_that_need_a_click_wait_for_it(cx: &mut gpui::TestAppContext) {
+        for phase in [
+            TrialPhase::Small,
+            TrialPhase::NoTrial(NoTrial::Used),
+            TrialPhase::NoTrial(NoTrial::Disposable),
+            TrialPhase::Checkout,
+        ] {
+            let (view, cx, _directory, runtime) = open_view(cx);
+            sign_in(&view, cx, phase.clone());
+            reach_login(&view, cx);
+            settle(cx, Duration::from_secs(30));
+            assert_eq!(current(&view, cx), Step::Login, "{phase:?}");
+            futures::executor::block_on(runtime.shutdown()).unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn signing_in_on_the_step_moves_on_exactly_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _directory, runtime) = open_view(cx);
+        reach_login(&view, cx);
+        settle(cx, Duration::from_secs(5));
+        assert_eq!(current(&view, cx), Step::Login, "signed out waits");
+        sign_in(&view, cx, TrialPhase::AlreadyPaid);
+        // Reaching the step again, or the same account arriving again, adds no second advance.
+        reach_login(&view, cx);
+        view.update(cx, |view, cx| view.schedule_continue(cx));
+        settle(cx, Duration::from_secs(10));
+        assert_eq!(current(&view, cx), Step::Calendar);
+        settle(cx, Duration::from_secs(30));
+        assert_eq!(current(&view, cx), Step::Calendar, "no second advance");
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_new_account_cancels_the_wait_of_the_old_one(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _directory, runtime) = open_view(cx);
+        reach_login(&view, cx);
+        sign_in(&view, cx, TrialPhase::Started { days: Some(7) });
+        settle(cx, Duration::from_millis(1000));
+        // The person signs out again before the wait ends: nothing moves on.
+        view.update(cx, |view, cx| view.apply_account(None, None, cx));
+        settle(cx, Duration::from_secs(10));
+        assert_eq!(current(&view, cx), Step::Login);
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    /// The owner's case: already signed in with a paid plan, setup starts again with empty data
+    /// (a fresh download), and every permission is already granted. The real launch path, with no
+    /// call into the steps, has to reach the end of the account step and leave it.
+    #[gpui::test]
+    fn an_already_signed_in_paid_account_gets_through_a_fresh_setup(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _directory, runtime) =
+            open_view_with(cx, Arc::new(GrantedPermissions), Some(paid_account()));
+        cx.run_until_parked();
+        assert_eq!(current(&view, cx), Step::Login, "permissions are granted");
+        settle(cx, Duration::from_millis(1600));
+        assert_eq!(current(&view, cx), Step::Calendar);
+        settle(cx, Duration::from_secs(30));
+        assert_eq!(current(&view, cx), Step::Calendar, "no second advance");
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    /// A paid customer signs in, reaches the calendar step and quits before finishing. Nothing
+    /// about the step is kept, so the next launch starts from the permissions again with the
+    /// account already there, and must get as far as the first time did.
+    #[gpui::test]
+    fn quitting_at_the_calendar_step_and_reopening_gets_through_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for launch in ["first launch", "after quitting at the calendar step"] {
+            let (view, cx, _directory, runtime) =
+                open_view_with(cx, Arc::new(GrantedPermissions), Some(paid_account()));
+            cx.run_until_parked();
+            settle(cx, Duration::from_millis(1600));
+            assert_eq!(current(&view, cx), Step::Calendar, "{launch}");
+            futures::executor::block_on(runtime.shutdown()).unwrap();
+        }
+    }
+
+    /// The other order on a launch: permissions are granted and the step is reached first, and
+    /// the account finishes loading while the account step is already showing.
+    #[gpui::test]
+    fn an_account_that_loads_after_the_step_is_reached_moves_on(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _directory, runtime) =
+            open_view_with(cx, Arc::new(GrantedPermissions), None);
+        cx.run_until_parked();
+        assert_eq!(current(&view, cx), Step::Login);
+        settle(cx, Duration::from_secs(5));
+        assert_eq!(current(&view, cx), Step::Login, "signed out waits");
+        cx.update(|_, cx| cx.set_global(paid_account()));
+        cx.run_until_parked();
+        settle(cx, Duration::from_millis(1600));
+        assert_eq!(current(&view, cx), Step::Calendar);
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

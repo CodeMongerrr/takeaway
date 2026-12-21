@@ -22,9 +22,11 @@ if [[ -n "${APP_VERSION:-}" ]]; then
   # The app parses its version as semver; anything else turns its updater off for good.
   [[ $VERSION =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] \
     || { echo "APP_VERSION $VERSION must be MAJOR.MINOR.PATCH"; exit 1; }
-  # The updater never moves down, so a build at or below the live one would reach nobody.
-  python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) <= v(sys.argv[2]))' "$VERSION" "$live" \
-    || { echo "APP_VERSION $VERSION is not above the live $live"; exit 1; }
+  # The updater never moves down, so a build below the live one would reach nobody. The same
+  # version is allowed when named on purpose, to replace a build that was never rolled out; installs
+  # already on it are not offered it, so people need the DMG.
+  python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) < v(sys.argv[2]))' "$VERSION" "$live" \
+    || { echo "APP_VERSION $VERSION is below the live $live"; exit 1; }
 else
   VERSION=$(python3 -c 'import sys; a,b,c=sys.argv[1].split("."); print(f"{a}.{b}.{int(c)+1}")' "$live")
 fi

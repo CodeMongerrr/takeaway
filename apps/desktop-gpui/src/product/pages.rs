@@ -1179,12 +1179,27 @@ impl PreferencesView {
                     .child({
                         let exclude_label = i18n::t_resolved("Exclude apps from detection", cx);
                         div()
-                            .id("exclude-apps-label")
-                            .a11y_text(exclude_label.text)
-                            .a11y_language(exclude_label.locale)
-                            .text_sm()
-                            .font_weight(crate::ui::theme::MEDIUM)
-                            .child(exclude_label.text)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("exclude-apps-label")
+                                    .a11y_text(exclude_label.text)
+                                    .a11y_language(exclude_label.locale)
+                                    .text_sm()
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .child(exclude_label.text),
+                            )
+                            .child(controls::info(
+                                "info-exclude-apps",
+                                i18n::t(
+                                    "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list.",
+                                    cx,
+                                )
+                                .into(),
+                                colors,
+                            ))
                     })
                     .child(self.excluded_apps(colors, window, cx)),
             )
@@ -1804,10 +1819,21 @@ impl PreferencesView {
                     .flex_col()
                     .child(
                         div()
-                            .text_sm()
-                            .line_height(px(20.))
-                            .font_weight(crate::ui::theme::MEDIUM)
-                            .child(title.text),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .line_height(px(20.))
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .child(title.text),
+                            )
+                            .child(controls::info(
+                                SharedString::from(format!("setting-info:{key}")),
+                                i18n::t(consent_info(key), cx).into(),
+                                colors,
+                            )),
                     )
                     .child(controls::description(detail.text, colors)),
             )
@@ -1841,9 +1867,13 @@ impl PreferencesView {
                         let checked = self.flag("lock_app") && available;
                         setting_row(
                             lock_label,
-                            (!available).then_some(
+                            Some(
                                 i18n::t(
-                                    "Device authentication is not available on this computer.",
+                                    if available {
+                                        "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+                                    } else {
+                                        "Device authentication is not available on this computer."
+                                    },
                                     cx,
                                 )
                                 .into(),
@@ -1905,7 +1935,6 @@ impl PreferencesView {
     fn report_a_problem(&mut self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let can_send = can_send_problem_report(cx);
         let section = div()
-            .pt_10()
             .flex()
             .flex_col()
             .gap_3()
@@ -2850,6 +2879,15 @@ fn consent_rows(has_key: bool) -> Vec<(&'static str, &'static str, &'static str)
     ]
 }
 
+/// What each consent switch sends, behind its (i).
+fn consent_info(key: &str) -> &'static str {
+    if key == "telemetry_consent" {
+        "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+    } else {
+        "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
+    }
+}
+
 fn shortcut_chip(label: String, colors: &Theme) -> Div {
     div()
         .px(px(6.))
@@ -2917,7 +2955,7 @@ fn paint_dark_half(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
     let text_width = width - 12. - text_left;
     let dark = Theme::dark();
     let mut shapes = vec![
-        (rect(0., 0., width, height), dark.background),
+        (rounded_top_right(width, height), dark.background),
         (rect(12., 30., sidebar, height - 42.), dark.secondary),
         (rect(text_left, 34., 40., 6.), dark.foreground),
     ];
@@ -2946,6 +2984,22 @@ fn paint_dark_half(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
             window.paint_path(path, color);
         }
     }
+}
+
+/// The whole preview with its top-right corner rounded to the card's inner radius, so the dark
+/// half doesn't paint over the card's border there (clipping to a rectangle isn't enough).
+fn rounded_top_right(width: f32, height: f32) -> Vec<(f32, f32)> {
+    let radius = f32::from(radius::LG) - 1.;
+    let mut points = vec![(0., 0.), (width - radius, 0.)];
+    for step in 1..=8 {
+        let angle = -std::f32::consts::FRAC_PI_2 * (1. - step as f32 / 8.);
+        points.push((
+            width - radius + radius * angle.cos(),
+            radius + radius * angle.sin(),
+        ));
+    }
+    points.extend([(width, height), (0., height)]);
+    points
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Vec<(f32, f32)> {
@@ -2986,6 +3040,9 @@ fn preview_canvas(colors: Theme) -> Div {
     div()
         .absolute()
         .inset_0()
+        // The card clips its corners only by radius, so the preview rounds its own top ones to
+        // sit inside the card's border.
+        .rounded_t(radius::LG - px(1.))
         .p_3()
         .flex()
         .flex_col()
@@ -3123,5 +3180,21 @@ mod tests {
             tildify_path_in("/Users/alice/takeaway", None),
             "/Users/alice/takeaway"
         );
+    }
+
+    #[test]
+    fn the_preview_corner_follows_the_cards_inner_radius() {
+        let radius = f32::from(radius::LG) - 1.;
+        let polygon = rounded_top_right(200., 112.);
+        // Every point of the arc is at the radius from its centre, never in the square corner.
+        let arc = &polygon[2..polygon.len() - 2];
+        for &(x, y) in arc {
+            let distance = (x - (200. - radius)).hypot(y - radius);
+            assert!(
+                (distance - radius).abs() < 0.01,
+                "({x}, {y}) is {distance} away"
+            );
+        }
+        assert!(!polygon.contains(&(200., 0.)));
     }
 }

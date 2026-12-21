@@ -44,14 +44,41 @@ fn status(attrs: &Value) -> &'static str {
     }
 }
 
-/// Leaves keep their text; inner nodes join children with spaces.
+/// Whether a node sits inside a line of text: its own words join its neighbours' with no space.
+fn inline_node(node: &Value) -> bool {
+    node["text"].is_string()
+        || matches!(
+            node["type"].as_str(),
+            Some("text" | "hardBreak" | "image" | "appLink")
+        )
+        || node["type"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("mention-"))
+}
+
+/// Leaves keep their text. The inline parts of a line join as they are written ("Call **Riya**."
+/// is "Call Riya."); blocks join with a space.
 fn node_text(node: &Value) -> String {
     if let Some(text) = node["text"].as_str() {
         return text.to_owned();
     }
+    if node["type"] == "hardBreak" {
+        return " ".to_owned();
+    }
     let joined = node["content"]
         .as_array()
-        .map(|children| children.iter().map(node_text).collect::<Vec<_>>().join(" "))
+        .map(|children| {
+            let separator = if children.iter().all(inline_node) {
+                ""
+            } else {
+                " "
+            };
+            children
+                .iter()
+                .map(node_text)
+                .collect::<Vec<_>>()
+                .join(separator)
+        })
         .unwrap_or_default();
     joined.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -86,6 +113,97 @@ pub fn extract(doc: &Value) -> Vec<Task> {
     let mut tasks = Vec::new();
     walk(doc, &mut HashSet::new(), &mut tasks);
     tasks
+}
+
+/// The text a task shows: its first paragraph, trimmed. Two tasks are the same task for an
+/// edit that rewrites the note when this is exactly equal.
+fn task_text(node: &Value) -> String {
+    node["content"]
+        .as_array()
+        .and_then(|content| content.iter().find(|child| child["type"] == "paragraph"))
+        .map(node_text)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// An assistant's edit rewrites the note from Markdown, which has no task ids. Each checkbox of
+/// `rewritten` takes the ids and the state of the task of `before` that has exactly the same text,
+/// the first one not taken yet, so the page keeps its row, its assignee and its due date. A
+/// checkbox that matches none is a new task and keeps the ids it was given. The assistant's own
+/// tick decides done or open, because the person pressed Apply on it; a task that was open and
+/// stays open keeps its own status, such as in progress. With `keep_state` (a regenerated
+/// summary, where nobody ticked anything) the person's own state stays whatever the AI wrote.
+pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
+    struct Old {
+        text: String,
+        task_id: String,
+        task_item_id: Option<String>,
+        status: &'static str,
+        taken: bool,
+    }
+    fn collect(node: &Value, found: &mut Vec<Old>) {
+        if node["type"] == "taskItem"
+            && let Some(task_id) = node["attrs"]["taskId"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+        {
+            found.push(Old {
+                text: task_text(node),
+                task_id: task_id.to_owned(),
+                task_item_id: node["attrs"]["taskItemId"]
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_owned),
+                status: status(&node["attrs"]),
+                taken: false,
+            });
+        }
+        for child in node["content"].as_array().into_iter().flatten() {
+            collect(child, found);
+        }
+    }
+    fn carry(node: &mut Value, old: &mut [Old], keep_state: bool) {
+        if node["type"] == "taskItem" {
+            let text = task_text(node);
+            if let Some(found) = old
+                .iter_mut()
+                .find(|candidate| !candidate.taken && candidate.text == text)
+            {
+                found.taken = true;
+                let checked = node["attrs"]["checked"].as_bool().unwrap_or(false);
+                let attrs = &mut node["attrs"];
+                attrs["taskId"] = json!(found.task_id);
+                if let Some(item_id) = &found.task_item_id {
+                    attrs["taskItemId"] = json!(item_id);
+                }
+                let was_done = found.status == "done";
+                if keep_state {
+                    attrs["status"] = json!(found.status);
+                    attrs["checked"] = json!(was_done);
+                } else {
+                    attrs["status"] = json!(if checked == was_done {
+                        found.status
+                    } else if checked {
+                        "done"
+                    } else {
+                        "todo"
+                    });
+                    attrs["checked"] = json!(checked);
+                }
+            }
+        }
+        if let Some(children) = node.get_mut("content").and_then(Value::as_array_mut) {
+            children
+                .iter_mut()
+                .for_each(|child| carry(child, old, keep_state));
+        }
+    }
+    let mut found = Vec::new();
+    collect(before, &mut found);
+    if !found.is_empty() {
+        carry(rewritten, &mut found, keep_state);
+    }
 }
 
 fn failure(error: impl std::fmt::Display) -> ServiceError {
@@ -441,6 +559,28 @@ pub async fn apply_inbox_edit(
 /// `action_items`: unchanged tasks write nothing;
 /// otherwise removed tasks are soft-deleted and every current task is upserted.
 pub fn sync(runtime: &RuntimeHandle, saved: &DocumentSnapshot, body: &str) -> Result<()> {
+    futures::executor::block_on(submit_sync(runtime, saved, body)?.receive())
+}
+
+/// [`sync`] for a caller that is already async.
+pub async fn sync_now(runtime: &RuntimeHandle, saved: &DocumentSnapshot, body: &str) -> Result<()> {
+    submit_sync(runtime, saved, body)?.receive().await
+}
+
+/// The mirror after a save that did not come from the editor (an AI summary, an applied
+/// assistant edit). The note is already saved and stays so: if the mirror fails it is logged,
+/// and the next save of the note from the editor writes the rows again.
+pub async fn mirror_after_save(runtime: &RuntimeHandle, saved: &DocumentSnapshot, body: &str) {
+    if let Err(error) = sync_now(runtime, saved, body).await {
+        tracing::warn!(%error, "note tasks were not saved");
+    }
+}
+
+fn submit_sync(
+    runtime: &RuntimeHandle,
+    saved: &DocumentSnapshot,
+    body: &str,
+) -> Result<desktop_runtime::Reply<()>> {
     let doc: Value = serde_json::from_str(body).map_err(failure)?;
     let tasks = extract(&doc);
     let document = saved.id.0.to_string();
@@ -449,11 +589,21 @@ pub fn sync(runtime: &RuntimeHandle, saved: &DocumentSnapshot, body: &str) -> Re
         let executor = &services.executor;
         let kind = executor
             .execute(
-                "SELECT kind FROM session_documents WHERE id = ? AND deleted_at IS NULL".into(),
+                "SELECT kind, body FROM session_documents WHERE id = ? AND deleted_at IS NULL"
+                    .into(),
                 vec![json!(document)],
             )
             .await
             .map_err(failure)?;
+        // A mirror that runs late, after the note was saved again (a tick on the page, an edit),
+        // has older tasks than the note: leave the rows to the newer save.
+        let stored: Option<Value> = kind
+            .first()
+            .and_then(|row| row["body"].as_str())
+            .and_then(|stored| serde_json::from_str(stored).ok());
+        if stored.as_ref() != Some(&doc) {
+            return Ok(());
+        }
         let (source_type, source_id) = match kind.first().and_then(|row| row["kind"].as_str()) {
             Some("note") => ("session_raw_note", session),
             Some("summary" | "template_output") => ("enhanced_note", document),
@@ -498,7 +648,7 @@ pub fn sync(runtime: &RuntimeHandle, saved: &DocumentSnapshot, body: &str) -> Re
         let session_id = if source_type == "session" { source_id.as_str() } else { "" };
         for task in &tasks {
             statements.push(statement(
-                "INSERT INTO action_items (id, session_id, source_type, source_id, source_order, assignee_human_id, status, text, body_json, due_at, created_by, updated_by, metadata_json, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, '', ?, ?, '{}', ?, ?, NULL) ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id, source_type = excluded.source_type, source_id = excluded.source_id, source_order = excluded.source_order, status = excluded.status, text = excluded.text, body_json = excluded.body_json, due_at = CASE WHEN action_items.deleted_at IS NULL THEN action_items.due_at ELSE excluded.due_at END, updated_by = excluded.updated_by, updated_at = excluded.updated_at, deleted_at = NULL".into(),
+                "INSERT INTO action_items (id, session_id, source_type, source_id, source_order, assignee_human_id, status, text, body_json, due_at, created_by, updated_by, metadata_json, created_at, updated_at, deleted_at, completed_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, '', ?, ?, '{}', ?, ?, NULL, ?) ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id, source_type = excluded.source_type, source_id = excluded.source_id, source_order = excluded.source_order, status = excluded.status, text = excluded.text, body_json = excluded.body_json, due_at = CASE WHEN action_items.deleted_at IS NULL THEN action_items.due_at ELSE excluded.due_at END, updated_by = excluded.updated_by, updated_at = excluded.updated_at, deleted_at = NULL, completed_at = CASE WHEN excluded.status = 'done' THEN COALESCE(action_items.completed_at, excluded.completed_at) ELSE NULL END".into(),
                 vec![
                     json!(task.id),
                     json!(session_id),
@@ -512,6 +662,8 @@ pub fn sync(runtime: &RuntimeHandle, saved: &DocumentSnapshot, body: &str) -> Re
                     json!(owner),
                     json!(now),
                     json!(now),
+                    // When it was done: kept while it stays done, cleared when it is open again.
+                    if task.status == "done" { json!(now) } else { Value::Null },
                 ],
             ));
         }
@@ -521,7 +673,7 @@ pub fn sync(runtime: &RuntimeHandle, saved: &DocumentSnapshot, body: &str) -> Re
             .map(|_| ())
             .map_err(failure)
     })?;
-    futures::executor::block_on(reply.receive())
+    Ok(reply)
 }
 
 #[cfg(test)]
@@ -539,6 +691,190 @@ mod tests {
             "type": "paragraph",
             "content": text.iter().map(|text| json!({"type": "text", "text": text})).collect::<Vec<_>>(),
         }]})
+    }
+
+    fn plain_task(id: &str, text: &str, status: &str, checked: bool) -> Value {
+        json!({"type": "taskItem",
+            "attrs": {"taskId": id, "taskItemId": format!("{id}-item"), "status": status, "checked": checked},
+            "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]})
+    }
+
+    fn list(tasks: Vec<Value>) -> Value {
+        json!({"type": "doc", "content": [{"type": "taskList", "content": tasks}]})
+    }
+
+    /// The ids a rewritten document's tasks ended with, by text.
+    fn ids(doc: &Value) -> Vec<(String, String, String)> {
+        let mut found = Vec::new();
+        fn walk(node: &Value, found: &mut Vec<(String, String, String)>) {
+            if node["type"] == "taskItem" {
+                found.push((
+                    task_text(node),
+                    node["attrs"]["taskId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    node["attrs"]["status"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                ));
+            }
+            for child in node["content"].as_array().into_iter().flatten() {
+                walk(child, found);
+            }
+        }
+        walk(doc, &mut found);
+        found
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_ids_of_tasks_whose_text_is_unchanged() {
+        let before = list(vec![
+            plain_task("a", "Send the deck", "todo", false),
+            plain_task("b", "Book the room", "in_progress", false),
+        ]);
+        let mut after = list(vec![
+            plain_task("new-a", "  Send the deck ", "todo", false),
+            plain_task("new-b", "Book the room", "todo", false),
+        ]);
+        carry_task_ids(&before, &mut after, false);
+        let found = ids(&after);
+        assert_eq!(found[0].1, "a");
+        assert_eq!(found[1].1, "b");
+        // Still open, so what it was stays: in progress is not turned back into to do.
+        assert_eq!(found[1].2, "in_progress");
+        assert_eq!(
+            after["content"][0]["content"][1]["attrs"]["taskItemId"],
+            "b-item"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_matches_equal_texts_in_order_and_by_text_not_position() {
+        let before = list(vec![
+            plain_task("a1", "Call", "todo", false),
+            plain_task("b", "Pay", "todo", false),
+            plain_task("a2", "Call", "todo", false),
+        ]);
+        // Reordered, with the two equal texts first and the middle task gone.
+        let mut after = list(vec![
+            plain_task("n1", "Call", "todo", false),
+            plain_task("n2", "Call", "todo", false),
+            plain_task("n3", "Call", "todo", false),
+            plain_task("n4", "Pay", "todo", false),
+        ]);
+        carry_task_ids(&before, &mut after, false);
+        let found = ids(&after);
+        assert_eq!(found[0].1, "a1");
+        assert_eq!(found[1].1, "a2");
+        // Only two "Call" tasks existed: the third is new and keeps the id it was given.
+        assert_eq!(found[2].1, "n3");
+        assert_eq!(found[3].1, "b");
+    }
+
+    #[test]
+    fn a_reworded_task_is_a_new_task_and_a_removed_one_is_left_out() {
+        let before = list(vec![
+            plain_task("a", "Send the deck", "todo", false),
+            plain_task("b", "Book the room", "todo", false),
+        ]);
+        let mut after = list(vec![plain_task("n", "Send the final deck", "todo", false)]);
+        carry_task_ids(&before, &mut after, false);
+        let found = ids(&after);
+        assert_eq!(
+            found,
+            [("Send the final deck".into(), "n".into(), "todo".into())]
+        );
+    }
+
+    #[test]
+    fn the_assistants_tick_decides_done_or_open() {
+        let before = list(vec![
+            plain_task("open", "One", "todo", false),
+            plain_task("done", "Two", "done", true),
+            plain_task("kept", "Three", "done", true),
+            plain_task("progress", "Four", "in_progress", false),
+        ]);
+        let mut after = list(vec![
+            plain_task("n1", "One", "done", true),
+            plain_task("n2", "Two", "todo", false),
+            plain_task("n3", "Three", "done", true),
+            plain_task("n4", "Four", "done", true),
+        ]);
+        carry_task_ids(&before, &mut after, false);
+        let found = ids(&after);
+        assert_eq!(found[0], ("One".into(), "open".into(), "done".into()));
+        assert_eq!(found[1], ("Two".into(), "done".into(), "todo".into()));
+        assert_eq!(found[2], ("Three".into(), "kept".into(), "done".into()));
+        assert_eq!(found[3], ("Four".into(), "progress".into(), "done".into()));
+        assert_eq!(after["content"][0]["content"][1]["attrs"]["checked"], false);
+    }
+
+    #[test]
+    fn a_task_reads_as_it_is_written_even_with_marks_inside() {
+        let marked = json!({"type": "taskItem", "attrs": {"taskId": "a"}, "content": [
+        {"type": "paragraph", "content": [
+            {"type": "text", "text": "Call "},
+            {"type": "text", "text": "Riya", "marks": [{"type": "bold"}]},
+            {"type": "text", "text": "."}
+        ]}]});
+        assert_eq!(task_text(&marked), "Call Riya.");
+        // So the same task written plainly is the same task for an edit.
+        let before = list(vec![marked.clone()]);
+        let mut after = list(vec![plain_task("n", "Call Riya.", "todo", false)]);
+        carry_task_ids(&before, &mut after, false);
+        assert_eq!(ids(&after)[0].1, "a");
+        // Blocks still join with a space.
+        let blocks = json!({"type": "doc", "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": "One"}]},
+            {"type": "paragraph", "content": [{"type": "text", "text": "Two"}]}]});
+        assert_eq!(node_text(&blocks), "One Two");
+    }
+
+    #[test]
+    fn a_regenerated_summary_keeps_the_persons_own_state() {
+        let before = list(vec![
+            plain_task("done", "One", "done", true),
+            plain_task("open", "Two", "todo", false),
+            plain_task("progress", "Three", "in_progress", false),
+        ]);
+        // The AI writes everything open, except it ticks the task that was open.
+        let mut after = list(vec![
+            plain_task("n1", "One", "todo", false),
+            plain_task("n2", "Two", "done", true),
+            plain_task("n3", "Three", "todo", false),
+            plain_task("n4", "Four", "todo", false),
+        ]);
+        carry_task_ids(&before, &mut after, true);
+        let found = ids(&after);
+        assert_eq!(found[0], ("One".into(), "done".into(), "done".into()));
+        assert_eq!(found[1], ("Two".into(), "open".into(), "todo".into()));
+        assert_eq!(
+            found[2],
+            ("Three".into(), "progress".into(), "in_progress".into())
+        );
+        assert_eq!(found[3].1, "n4", "a new follow-up keeps its own ids");
+        assert_eq!(after["content"][0]["content"][0]["attrs"]["checked"], true);
+        assert_eq!(after["content"][0]["content"][1]["attrs"]["checked"], false);
+    }
+
+    #[test]
+    fn hindi_and_other_scripts_match_by_their_exact_text() {
+        let before = list(vec![
+            plain_task("m", "मोहन बजट भेजेगा", "todo", false),
+            plain_task("r", "रिया को फ़ोन करना", "todo", false),
+        ]);
+        let mut after = list(vec![
+            plain_task("n1", "रिया को फ़ोन करना", "todo", false),
+            plain_task("n2", " मोहन बजट भेजेगा\u{a0}", "todo", false),
+            plain_task("n3", "मोहन बजट भेजेगा।", "todo", false),
+        ]);
+        carry_task_ids(&before, &mut after, false);
+        let found = ids(&after);
+        assert_eq!(found[0].1, "r");
+        assert_eq!(found[1].1, "m", "surrounding spaces do not matter");
+        assert_eq!(found[2].1, "n3", "a different ending is a different task");
     }
 
     #[test]

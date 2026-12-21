@@ -56,6 +56,15 @@ fn paragraph(text: &str) -> Value {
 }
 
 fn fixture(cx: &mut TestAppContext, content: Vec<Value>) -> (Fixture, &mut VisualTestContext) {
+    fixture_titled(cx, content, None)
+}
+
+/// With a title, the editor is the one the AI's summary opens in.
+fn fixture_titled<'a>(
+    cx: &'a mut TestAppContext,
+    content: Vec<Value>,
+    title: Option<&'static str>,
+) -> (Fixture, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     let directory = tempfile::tempdir().unwrap();
     let (runtime, ready) = RuntimeHandle::start(Profile {
@@ -77,7 +86,10 @@ fn fixture(cx: &mut TestAppContext, content: Vec<Value>) -> (Fixture, &mut Visua
             document,
             return_focus: cx.focus_handle(),
         };
-        let editor = cx.new(|cx| EditorPane::new(context, init, window, cx));
+        let editor = cx.new(|cx| match title {
+            Some(title) => EditorPane::titled(context, init, title.into(), window, cx),
+            None => EditorPane::new(context, init, window, cx),
+        });
         Harness { editor, passed }
     });
     let editor = harness.read_with(cx, |harness, _| harness.editor.clone());
@@ -688,6 +700,70 @@ fn spellcheck_context_menu_replaces_ignores_learns_and_skips_code(cx: &mut TestA
         editor.read_with(cx, |editor, _| editor.row_misspellings(para_id).is_empty())
     });
     assert_eq!(*stub.learned.read().unwrap(), ["wrogn"]);
+}
+
+#[gpui::test]
+fn spellcheck_skips_words_that_start_with_a_capital_letter(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(cx, vec![paragraph("Riya said speling to Riya and Wrogn")]);
+    let editor = fixture.editor.clone();
+    let stub = std::sync::Arc::new(StubSpellChecker::new(&["speling", "Riya", "Wrogn", "said"]));
+    editor.update(cx, |editor, cx| editor.set_spell_checker(stub, cx));
+    let para_id = editor.read_with(cx, |editor, _| {
+        editor
+            .model
+            .as_ref()
+            .unwrap()
+            .document
+            .root
+            .children
+            .get(0)
+            .unwrap()
+            .id
+    });
+    // "speling" and "said" are plain words the dictionary flagged: underlined. "Riya" and "Wrogn"
+    // start with a capital letter: never.
+    settle(cx, |cx| {
+        editor.read_with(cx, |editor, _| editor.row_misspellings(para_id).len() == 2)
+    });
+    let words = editor.read_with(cx, |editor, _| {
+        let layout = editor.layouts.get(&para_id).unwrap();
+        editor
+            .row_misspellings(para_id)
+            .into_iter()
+            .map(|range| layout.row.text[range].to_owned())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(words, ["said", "speling"]);
+}
+
+#[gpui::test]
+fn spellcheck_leaves_the_ai_written_summary_alone(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture_titled(
+        cx,
+        vec![paragraph("A plain speling mistake")],
+        Some("Weekly sync"),
+    );
+    let editor = fixture.editor.clone();
+    let stub = std::sync::Arc::new(StubSpellChecker::new(&["speling"]));
+    editor.update(cx, |editor, cx| editor.set_spell_checker(stub, cx));
+    let ids = editor.read_with(cx, |editor, _| {
+        let root = &editor.model.as_ref().unwrap().document.root;
+        (0..root.children.len())
+            .map(|index| root.children.get(index).unwrap().id)
+            .collect::<Vec<_>>()
+    });
+    for _ in 0..40 {
+        frame(cx);
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(editor.read_with(cx, |editor, _| editor.ai_written));
+    for id in ids {
+        assert!(
+            editor.read_with(cx, |editor, _| editor.row_misspellings(id).is_empty()),
+            "nothing in a summary is underlined"
+        );
+    }
 }
 
 struct TitleAndEditorHarness {
