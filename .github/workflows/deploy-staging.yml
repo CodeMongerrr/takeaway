@@ -62,6 +62,10 @@ jobs:
         run: |
           # A newer push may have arrived while this deployment was queued.
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/staging" --jq .object.sha)" = "$GITHUB_SHA"
+          # A rehearsal exists only on the prebuilt path; the old path would really deploy.
+          if [[ "${{ inputs.rehearsal }}" == "true" && "$PREBUILT" != on ]]; then
+            echo "A rehearsal needs TAKEAWAY_STAGING_PREBUILT on; the old path would really deploy." >&2; exit 1
+          fi
           if [[ "$PREBUILT" != on ]]; then
             python3 -I .github/scripts/require_ci.py
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -69,7 +73,7 @@ jobs:
           fi
           # The prebuilt path: ready only when the checks and the build of this exact commit are both green, and
           # this commit has not been deployed already. Anything else is "not yet", not a failure.
-          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-staging.yml/runs?status=success&head_sha=$GITHUB_SHA&per_page=1" --jq .total_count)" != 0 ]]; then
+          if [[ "$(python3 -I .github/scripts/release_artifact.py deployed --workflow deploy-staging.yml --sha "$GITHUB_SHA" --job publish --step "Upload the signed release")" == true ]]; then
             echo "Already deployed"; echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           if python3 -I .github/scripts/require_ci.py && python3 -I .github/scripts/release_artifact.py find-run --workflow build-staging.yml --branch staging --sha "$GITHUB_SHA"; then
@@ -103,23 +107,33 @@ jobs:
           # Its output names the account and the workers.dev host; errors still reach the log.
           pnpm exec wrangler deploy -c wrangler.staging.local.jsonc --var ZERO_RETENTION:1 > /dev/null
 
-  # The prebuilt path: a fresh machine that never ran build code verifies the build of this exact commit, then signs
-  # and publishes it. Used while TAKEAWAY_STAGING_PREBUILT is "on".
-  publish:
-    needs: [verify-ci, api]
+  # The prebuilt path. `sign` (a fresh Mac) holds the Apple and update-signing keys and nothing else: before any key
+  # exists it runs only this commit's own scripts (no package install) and tools it builds itself, never a program from the
+  # build job's artifact. `publish` (Linux) holds the Cloudflare credentials and nothing else. Used while
+  # TAKEAWAY_STAGING_PREBUILT is "on".
+  sign:
+    needs: verify-ci
     if: needs.verify-ci.outputs.ready == 'true' && vars.TAKEAWAY_STAGING_PREBUILT == 'on'
     runs-on: macos-15
     timeout-minutes: 60
     environment: staging
     permissions:
       actions: read
+      attestations: read
       contents: read
+    env:
+      STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
+      EXPECT_VERSION: ${{ inputs.version }}
     steps:
+      - run: echo "TAKEAWAY_STAGING_TOOLS=$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/pnpm_install
+      - name: Check that staging has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/staging" --jq .object.sha)" = "$GITHUB_SHA"
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
       - name: Check the zstd tool
         run: |
@@ -134,9 +148,9 @@ jobs:
           cache-env: TAKEAWAY_STAGING_CACHE
           token: ${{ github.token }}
       - name: Check the version is still above the live one
-        env:
-          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
         run: apps/desktop-gpui/packaging/publish-staging.sh check-version
+      - name: Build the update signer and verifier from this commit
+        run: apps/desktop-gpui/packaging/publish-staging.sh tools
       - uses: ./.github/actions/import-signing-certificate
         with:
           p12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -148,21 +162,37 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.TAKEAWAY_STAGING_UPDATER_KEY }}
+          TAKEAWAY_SKIP_APP_RUN: "1"
         run: apps/desktop-gpui/packaging/publish-staging.sh sign
       - name: Remove the signing keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
-      - name: "Check the signatures (rehearsal, nothing is uploaded)"
-        if: ${{ inputs.rehearsal }}
-        run: apps/desktop-gpui/packaging/publish-staging.sh check
-      - name: Check and publish the staging Mac app
-        if: ${{ !inputs.rehearsal }}
+      # No key from here on: the bundled app runs here, and the signatures are checked with the tools built above.
+      - name: Run the bundled app's own check
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          STAGING_BUCKET: ${{ vars.TAKEAWAY_STAGING_BUCKET }}
-          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
-        run: apps/desktop-gpui/packaging/publish-staging.sh upload
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: apps/desktop-gpui/packaging/publish-staging.sh verify-app
+      - name: Check the signatures, Gatekeeper and the feed
+        run: apps/desktop-gpui/packaging/publish-staging.sh check
+      - name: Check that staging has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/staging" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: Gather what publish needs
+        run: |
+          signed="$RUNNER_TEMP/signed"
+          bundle=apps/desktop-gpui/target/packaging.noindex/aarch64-apple-darwin/release/bundle
+          mkdir -p "$signed/dmg" "$signed/update"
+          cp "$bundle"/dmg/*.dmg "$signed/dmg/"
+          cp "$bundle"/update/* "$signed/update/"
+          cp "$TAKEAWAY_STAGING_CACHE/version" "$signed/version"
+          (cd "$signed" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-${{ github.sha }}
+          path: ${{ runner.temp }}/signed
+          if-no-files-found: error
+          retention-days: 7
       - name: Keep the crash symbols
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -170,6 +200,54 @@ jobs:
           path: apps/desktop-gpui/target/dsym/*.dSYM.zip
           if-no-files-found: error
           retention-days: 90
+
+  publish:
+    needs: [verify-ci, api]
+    if: needs.verify-ci.outputs.ready == 'true' && vars.TAKEAWAY_STAGING_PREBUILT == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: staging
+    permissions:
+      actions: read
+      contents: read
+    env:
+      STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
+    steps:
+      - run: echo "TAKEAWAY_STAGING_CACHE=$RUNNER_TEMP/staging-cache" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The publisher scripts are zsh.
+      - run: command -v zsh || sudo apt-get install -y zsh
+      # Installed before any credential is in an environment; the credentials are given to single steps below.
+      - uses: ./.github/actions/pnpm_install
+      - name: Wait for the signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/release_artifact.py wait-signed --name "signed-$GITHUB_SHA" --job sign --run "$GITHUB_RUN_ID" --minutes 60
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-${{ github.sha }}
+          path: ${{ runner.temp }}/signed
+      - name: Put the signed release where the publisher expects it
+        run: |
+          (cd "$RUNNER_TEMP/signed" && sha256sum -c SHA256SUMS)
+          bundle=apps/desktop-gpui/target/packaging.noindex/aarch64-apple-darwin/release/bundle
+          mkdir -p "$bundle" "$TAKEAWAY_STAGING_CACHE"
+          cp -R "$RUNNER_TEMP/signed/dmg" "$RUNNER_TEMP/signed/update" "$bundle/"
+          cp "$RUNNER_TEMP/signed/version" "$TAKEAWAY_STAGING_CACHE/version"
+      - name: Check that staging has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/staging" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: Upload the signed release
+        if: ${{ !inputs.rehearsal }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_BUCKET: ${{ vars.TAKEAWAY_STAGING_BUCKET }}
+        run: apps/desktop-gpui/packaging/publish-staging.sh publish
 
   # The old path, kept as the fallback: build, sign and publish in one run. Used while TAKEAWAY_STAGING_PREBUILT is not "on".
   mac:
@@ -215,7 +293,7 @@ jobs:
           APP_VERSION: ${{ inputs.version }}
           TAKEAWAY_ISSUER_URL: ${{ secrets.TAKEAWAY_STAGING_ISSUER_URL }}
           TAKEAWAY_API_URL: ${{ secrets.TAKEAWAY_STAGING_API_URL }}
-          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+          POSTHOG_API_KEY: ${{ vars.TAKEAWAY_POSTHOG_API_KEY || secrets.POSTHOG_API_KEY }}
           STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
         run: apps/desktop-gpui/packaging/publish-staging.sh build
       # The Developer ID certificate lives in a throwaway keychain for this run only, imported after the

@@ -25,8 +25,7 @@ class PackFixture(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.cache, self.repo, self.out = root / "cache", root / "repo", root / "release.tar"
-        for rel in ("version", "app/release/desktop-gpui", "workspace/release/takeaway", "workspace/release/sign-updater-artifact",
-                    "workspace/release/verify-updater-signature"):
+        for rel in ("version", "app/release/desktop-gpui", "workspace/release/takeaway"):
             self.put(self.cache / rel, rel.encode(), rel != "version")
         self.put(self.repo / "apps/desktop-gpui/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin", b"cli", True)
         self.put(self.repo / "target/meeting-helpers/helper", b"swift", True)
@@ -63,7 +62,7 @@ class PackTests(PackFixture):
     def test_round_trip_keeps_content_and_executable_bits(self):
         dest = self.unpack()
         self.assertEqual((dest / "cache/app/release/desktop-gpui").read_bytes(), b"app/release/desktop-gpui")
-        self.assertTrue(os.access(dest / "cache/workspace/release/sign-updater-artifact", os.X_OK))
+        self.assertTrue(os.access(dest / "cache/workspace/release/takeaway", os.X_OK))
         self.assertTrue(os.access(dest / "repo/target/meeting-helpers/helper", os.X_OK))
         self.assertFalse(os.access(dest / "repo/target/meeting-helpers/data.json", os.X_OK))
         self.assertEqual((dest / "cache/version").read_text(), "version")
@@ -160,6 +159,55 @@ class StagingChannelTests(PackFixture):
                 ra.find_run(REPO, "build-staging.yml", SHA, "main")
 
 
+class DeployedTests(unittest.TestCase):
+    def test_only_a_run_that_really_uploaded_counts(self):
+        runs = {"workflow_runs": [{"id": 1}, {"id": 2}, {"id": 3}]}
+
+        def publish(upload):
+            return {"jobs": [dict(name="verify-ci", conclusion="success", steps=[]),
+                             dict(name="publish", conclusion="success", steps=[dict(name="Upload the signed release", conclusion=upload)])], "total_count": 2}
+        jobs = {1: {"jobs": [dict(name="verify-ci", conclusion="success", steps=[]), dict(name="publish", conclusion="skipped", steps=[])], "total_count": 2},
+                2: publish("skipped"),  # a rehearsal: the job succeeded, the upload step was skipped
+                3: publish("success")}
+
+        def answer(path):
+            return runs if "workflows/" in path else jobs[int(path.split("/runs/")[1].split("/")[0])]
+        with patch.object(ra, "gh_json", side_effect=answer):
+            self.assertTrue(ra.deployed(REPO, "deploy-staging.yml", SHA, "publish", "Upload the signed release"))
+            runs["workflow_runs"] = runs["workflow_runs"][:2]
+            self.assertFalse(ra.deployed(REPO, "deploy-staging.yml", SHA, "publish", "Upload the signed release"))
+
+
+class WaitSignedTests(unittest.TestCase):
+    def wait(self, steps):
+        """`steps` is a list of (sign job conclusion, artifacts) the API returns on successive polls."""
+        answers = iter(steps)
+        state = {}
+
+        def gh(path):
+            if "artifacts" in path:
+                return {"artifacts": state["artifacts"]}
+            state["conclusion"], state["artifacts"] = next(answers)
+            return {"jobs": [{"name": "sign", "conclusion": state["conclusion"]}, {"name": "publish", "conclusion": None}]}
+        with patch.object(ra, "gh_json", side_effect=gh):
+            ra.wait_signed(REPO, 5, "signed-x", "sign", 2, sleep=lambda s: None)
+
+    def test_returns_only_when_sign_succeeded_and_the_artifact_exists(self):
+        art = [{"name": "signed-x", "expired": False}]
+        self.wait([(None, []), (None, []), ("success", art)])
+        with self.assertRaises(SystemExit):
+            self.wait([(None, art)] * 10)  # an artifact without a finished sign job is not enough, and time runs out
+
+    def test_a_failed_cancelled_or_skipped_sign_job_stops_the_wait(self):
+        for conclusion in ("failure", "cancelled", "skipped", "timed_out"):
+            with self.subTest(conclusion=conclusion), self.assertRaises(SystemExit):
+                self.wait([(conclusion, [{"name": "signed-x", "expired": False}])])
+
+    def test_an_expired_artifact_does_not_count(self):
+        with self.assertRaises(SystemExit):
+            self.wait([("success", [{"name": "signed-x", "expired": True}])] * 10)
+
+
 class RunAndAttestationTests(unittest.TestCase):
     def run_record(self, **change):
         run = dict(id=7, head_sha=SHA, head_branch="main", event="push", conclusion="success", head_repository={"full_name": REPO})
@@ -168,6 +216,8 @@ class RunAndAttestationTests(unittest.TestCase):
     def test_finds_only_a_successful_push_run_on_main_for_this_commit_and_repository(self):
         with patch.object(ra, "gh_json", return_value=self.run_record()):
             self.assertEqual(ra.find_run(REPO, WORKFLOW, SHA), 7)
+        with patch.object(ra, "gh_json", return_value=self.run_record(event="workflow_dispatch")):
+            self.assertEqual(ra.find_run(REPO, WORKFLOW, SHA), 7)  # a manual build of a chosen version
         for change in (dict(head_sha="b" * 40), dict(head_branch="feature"), dict(event="pull_request"), dict(conclusion="failure"),
                        dict(head_repository={"full_name": "fork/r"})):
             with self.subTest(change=change), patch.object(ra, "gh_json", return_value=self.run_record(**change)), self.assertRaises(SystemExit):

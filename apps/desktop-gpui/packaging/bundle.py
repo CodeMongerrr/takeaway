@@ -1549,9 +1549,9 @@ def check_binary(binary, expected, args, checks, extra_env=None):
             False, f"{binary.name} can't report its package (--print-package)"
         )
         return
-    # The app runs every third-party crate it links, so its env drops the release secrets.
-    # shortcut: on macOS it can still read the env bundle.py started with (`ps eww`); run this
-    # check from a step without secrets if the dependency tree stops being trusted.
+    # The app runs every third-party crate it links, so its env drops the release secrets. On macOS it could still read
+    # the parent's (`ps eww`), so a release job with keys sets TAKEAWAY_SKIP_APP_RUN=1 and runs `bundle.py verify` afterwards.
+    if os.environ.get("TAKEAWAY_SKIP_APP_RUN") == "1": return
     env = {
         key: value
         for key, value in os.environ.items()

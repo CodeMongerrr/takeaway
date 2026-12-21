@@ -11,6 +11,9 @@ import subprocess
 from datetime import datetime
 
 MAX_RESTARTS = 2
+# In today's CI these only fail because a lane they wait for was cancelled: they ran on a Linux runner and their check
+# found the lane's result wrong. They are ignored when every other unsuccessful job never had a runner.
+AGGREGATORS = {"rust-crates", "mac-app", "mac-checks", "takeaway-api"}
 # GitHub gives up on an unacquired job after 15 minutes; a job cancelled sooner was cancelled by someone or by a newer push.
 MIN_WAIT_SECONDS = 14 * 60
 
@@ -41,7 +44,10 @@ def should_restart(run, jobs, newer_runs, repository):
         return False  # a newer push replaced this run (the workflow cancels superseded runs)
     if jobs["total_count"] > len(jobs["jobs"]):
         return False
-    failed = [job for job in jobs["jobs"] if job["conclusion"] not in ("success", "skipped")]
+    # Only the current CI (it has a `changes` job) has aggregators; in the older one these names were real jobs.
+    derived = AGGREGATORS if any(job["name"] == "changes" for job in jobs["jobs"]) else set()
+    failed = [job for job in jobs["jobs"] if job["conclusion"] not in ("success", "skipped")
+              and not (job["name"] in derived and any(label.startswith("ubuntu") for label in job["labels"]))]
     return bool(failed) and all(never_started(job) for job in failed)
 
 

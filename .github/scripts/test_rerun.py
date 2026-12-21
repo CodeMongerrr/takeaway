@@ -11,6 +11,37 @@ JOBS = json.loads((Path(__file__).parent / "fixtures/run-50857271232-attempt1-jo
 REPO = "The-Convenience-Store/takeaway"
 
 
+CURRENT = json.loads((Path(__file__).parent / "fixtures/current-shape-unacquired-synthetic.json").read_text())
+
+
+class CurrentShapeTests(unittest.TestCase):
+    """Today's CI has aggregator jobs that fail on a Linux runner when a Mac lane they wait for is cancelled."""
+
+    def setUp(self):
+        self.run = dict(id=1, status="completed", conclusion="failure", run_attempt=1, event="pull_request",
+                        head_repository={"full_name": REPO}, created_at="2026-12-21T17:23:50Z")
+        self.jobs = copy.deepcopy(CURRENT)
+
+    def should(self):
+        return rerun.should_restart(self.run, self.jobs, [self.run], REPO)
+
+    def test_lanes_that_never_got_a_runner_restart_the_run_despite_the_failed_aggregators(self):
+        self.assertTrue(self.should())
+
+    def test_a_lane_that_ran_and_failed_stops_it_even_beside_unacquired_lanes(self):
+        lane = next(j for j in self.jobs["jobs"] if j["name"] == "crates-checks (clippy)")
+        lane.update(runner_id=9, runner_name="GitHub Actions 9", steps=[{"name": "Set up job", "conclusion": "success"}])
+        self.assertFalse(self.should())
+
+    def test_only_aggregators_failing_is_a_real_mismatch_and_is_left_alone(self):
+        for job in self.jobs["jobs"]:
+            if job["name"].startswith(("crates-checks", "app-checks")):
+                job["conclusion"] = "success"
+                job["steps"] = [{"name": "x", "conclusion": "success"}]
+                job["runner_id"] = 3
+        self.assertFalse(self.should())
+
+
 class RestartTests(unittest.TestCase):
     def setUp(self):
         self.run = dict(id=50857271232, status="completed", conclusion="cancelled", run_attempt=1, event="pull_request",

@@ -254,14 +254,14 @@ class PullRequestTestedTests(unittest.TestCase):
             ("staging", self.S): dict(id=32, event="push", head_branch="staging", head_sha=self.S, status="completed", conclusion="success", head_repository={"full_name": "o/r"}),
         }
         names = set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}
-        self.jobs = {30: set(names), 31: set(names), 32: set(require_ci.MAIN_WHEN_IDENTICAL)}
+        self.jobs = {30: set(require_ci.REQUIRED), 31: set(require_ci.REQUIRED), 32: set(require_ci.MAIN_WHEN_IDENTICAL)}
         self.broken = False
 
     def gh(self, path):
         if self.broken:
             raise subprocess.CalledProcessError(1, "gh")
         if path.endswith("/pulls"):
-            return self.pulls
+            return self.pulls(path.split("/")[1]) if callable(self.pulls) else self.pulls
         kind, name = path.split("/", 1)[0], path.rsplit("/", 1)[1]
         return self.trees[name] if kind == "git" else self.commits[name]
 
@@ -324,18 +324,48 @@ class PullRequestTestedTests(unittest.TestCase):
         self.jobs[33] = set(self.jobs[30])
         self.refused()
 
-    def test_every_check_must_be_green_on_the_pull_request_run_and_the_previous_tip(self):
-        for job in set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}:
-            with self.subTest(job=job, where="pull request"):
-                self.jobs[30] = (set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}) - {job}
+    def test_every_lane_must_have_run_to_green_on_the_pull_request_run(self):
+        # A lane skipped by a path filter leaves the four wrappers green, and is no proof on this content.
+        for job in require_ci.REQUIRED:
+            with self.subTest(job=job):
+                self.jobs[30] = set(require_ci.REQUIRED) - {job}
                 self.refused()
                 self.setUp()
-            with self.subTest(job=job, where="previous tip"):
-                self.jobs[31] = (set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}) - {job}
+
+    def test_the_previous_tip_must_be_green_on_its_own(self):
+        wrappers = set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}
+        for job in wrappers:
+            with self.subTest(job=job):
+                self.jobs[31] = wrappers - {job}
                 self.refused()
                 self.setUp()
         self.push[("staging", self.B)]["conclusion"] = "failure"
         self.refused()
+        self.setUp()
+        # Wrappers green but heavy lanes skipped, and B was not itself a tested pull request merge: not proof.
+        self.jobs[31] = set(wrappers)
+        self.refused()
+
+    def test_the_previous_tip_may_itself_have_ridden_on_a_pull_request_run(self):
+        # B is a merge of B0 and H0 whose own pull request run (jobs 40, all lanes) tested it, and B0 is green.
+        B0, H0 = "c" * 40, "d" * 40
+        self.commits[self.B] = {"commit": {"tree": {"sha": "TB"}}, "parents": [{"sha": B0}, {"sha": H0}]}
+        self.commits[B0] = {"commit": {"tree": {"sha": "TB"}}, "parents": []}
+        pr_b = dict(number=6, merge_commit_sha=self.B, head={"sha": H0, "ref": "older", "repo": {"full_name": "o/r"}}, base={"ref": "staging"})
+        self.pulls = lambda sha: [pr_b] if sha == self.B else [dict(number=7, merge_commit_sha=self.S, head={"sha": self.H, "ref": "feature", "repo": {"full_name": "o/r"}}, base={"ref": "staging"})]
+        wrappers = set(require_ci.AGGREGATORS) | {"changes", "repo-guard"}
+        self.jobs[31] = set(wrappers)  # B's own push run skipped its heavy lanes
+        self.jobs[40] = set(require_ci.REQUIRED)
+        self.jobs[41] = set(require_ci.REQUIRED)
+        self.push[("staging", B0)] = dict(id=41, event="push", head_branch="staging", head_sha=B0, status="completed", conclusion="success", head_repository={"full_name": "o/r"})
+        self.pr_runs.append(dict(id=40, event="pull_request", status="completed", conclusion="success", head_sha=H0, created_at="2026-12-20T10:00:00Z",
+                                 head_repository={"full_name": "o/r"}, head_branch="older", display_title=f"pr-base:{B0}", pull_requests=[]))
+        original_api = self.api
+        self.api = lambda path: ({"workflow_runs": [self.pr_runs[1]]} if "head_sha=" + H0 in path and "event=pull_request" in path else original_api(path))
+        self.check()  # accepted through the chain
+        self.jobs[40] = set(require_ci.REQUIRED) - {"app-checks (test)"}
+        with self.assertRaises(SystemExit):
+            self.check()
 
     def test_changed_workflows_or_repo_guard_need_a_full_run(self):
         self.trees["TS"] = {"tree": [{"path": ".github", "sha": "G2"}, {"path": "tools", "sha": "TOOLS"}]}
@@ -417,29 +447,60 @@ class PrebuiltWorkflowShapeTests(WorkflowJobs, unittest.TestCase):
         self.assertNotIn("pull_request", header)
         self.assertIn("branches: [main]", header)
 
-    def test_only_the_publish_job_and_the_old_mac_job_can_read_the_signing_keys(self):
+    def test_signing_keys_only_in_sign_and_the_old_mac_job_and_cloud_credentials_only_in_publish_and_the_old_jobs(self):
         for name, body in self.jobs("deploy-production.yml").items():
-            if name not in ("publish", "mac"):
-                with self.subTest(job=name):
+            if name not in ("sign", "mac"):
+                with self.subTest(keys=name):
                     for secret in ("APPLE_", "UPDATER_KEY", "UPDATER_SIGNING"):
                         self.assertNotIn(secret, body)
+        self.assertNotIn("CLOUDFLARE", self.jobs("deploy-production.yml")["sign"])
+        self.assertNotIn("R2_TOKEN", self.jobs("deploy-production.yml")["sign"])
 
-    def test_publish_verifies_everything_before_the_first_key_is_used_and_is_one_approval(self):
-        publish = self.jobs("deploy-production.yml")["publish"]
-        self.assertEqual(publish.count("environment: production"), 1)
+    def test_sign_installs_nothing_and_runs_nothing_from_the_artifact_next_to_a_key(self):
+        sign = self.jobs("deploy-production.yml")["sign"]
+        self.assertNotIn("pnpm", sign)
+        self.assertNotIn("npm ", sign)
+        # The steps that name a secret are the certificate import and the signing step, nothing else.
+        steps = re.split(r"\n      - ", sign)
+        with_secrets = [step for step in steps if "secrets." in step]
+        self.assertEqual(len(with_secrets), 2, with_secrets)
+        self.assertIn("import-signing-certificate", with_secrets[0])
+        self.assertIn("publish-production.sh sign", with_secrets[1])
+        # The signer comes from the tools stage, which runs before either of them, and the script refuses without it.
+        self.assertLess(sign.index("publish-production.sh tools"), sign.index("import-signing-certificate"))
+        self.assertIn("TAKEAWAY_PRODUCTION_TOOLS", sign)
+        script = (Path(__file__).parent.parent.parent / "apps/desktop-gpui/packaging/publish-production.sh").read_text()
+        self.assertIn('UPDATER_SIGNER="${(q)TOOLS}/release/sign-updater-artifact"', script)
+        self.assertNotIn("$CACHE/workspace/release/sign", script)
+
+    def test_sign_verifies_before_the_first_key_and_the_app_runs_after_the_keys_are_gone(self):
+        sign = self.jobs("deploy-production.yml")["sign"]
         order = ["Check that main has not moved", "actions/fetch-prebuilt", "Check the version is still the next one",
-                 "Deploy the production API", "actions/import-signing-certificate", "Sign and notarise", "Check the signatures, then upload"]
+                 "Build the update signer and verifier from this commit", "actions/import-signing-certificate", "Sign and notarise",
+                 "Remove the signing keychain", "Run the bundled app's own check", "Check the signatures, Gatekeeper and the feed"]
+        positions = [sign.index(step) for step in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("publish-production.sh build", sign)
+        self.assertNotIn("cargo", sign)
+
+    def test_publish_installs_first_then_waits_and_gives_each_credential_to_one_step(self):
+        publish = self.jobs("deploy-production.yml")["publish"]
+        order = ["actions/pnpm_install", "Wait for the signed release", "download-artifact", "Check that main has not moved",
+                 "Deploy the production API", "Upload the signed release"]
         positions = [publish.index(step) for step in order]
         self.assertEqual(positions, sorted(positions))
-        # The artifact is never built here: no cargo, no build stage.
-        self.assertNotIn("publish-production.sh build", publish)
-        self.assertNotIn("cargo", publish)
+        self.assertLess(publish.index("actions/pnpm_install"), publish.index("secrets."))
+        self.assertNotIn("APPLE_", publish)
 
-    def test_the_old_path_is_the_fallback_and_never_runs_beside_the_new_one(self):
+    def test_sign_and_publish_wait_for_the_same_approval_and_the_old_path_is_only_the_fallback(self):
         jobs = self.jobs("deploy-production.yml")
-        self.assertIn("TAKEAWAY_PRODUCTION_PREBUILT == 'on'", jobs["publish"])
+        for name in ("sign", "publish"):
+            self.assertIn("needs: verify-ci", jobs[name])
+            self.assertEqual(jobs[name].count("environment: production"), 1)
+            self.assertIn("TAKEAWAY_PRODUCTION_PREBUILT == 'on'", jobs[name])
         for name in ("api", "mac"):
             self.assertIn("TAKEAWAY_PRODUCTION_PREBUILT != 'on'", jobs[name])
+        self.assertIn("rehearsal needs", jobs["verify-ci"])  # a rehearsal never runs the old path
 
 
 class PrebuiltStagingShapeTests(WorkflowJobs, unittest.TestCase):
@@ -460,21 +521,30 @@ class PrebuiltStagingShapeTests(WorkflowJobs, unittest.TestCase):
         self.assertNotIn("pull_request", header)
         self.assertIn("branches: [staging]", header)
 
-    def test_staging_publish_verifies_before_the_first_key_and_deploys_only_when_ready(self):
+    def test_staging_sign_runs_nothing_from_the_artifact_next_to_a_key_and_publish_waits_for_it(self):
         jobs = self.jobs("deploy-staging.yml")
-        publish = jobs["publish"]
-        order = ["actions/fetch-prebuilt", "Check the version is still above the live one", "actions/import-signing-certificate",
-                 "Sign and notarise", "Check and publish the staging Mac app"]
-        positions = [publish.index(step) for step in order]
+        sign, publish = jobs["sign"], jobs["publish"]
+        self.assertNotIn("pnpm", sign)
+        steps = re.split(r"\n      - ", sign)
+        with_secrets = [step for step in steps if "secrets." in step]
+        self.assertEqual(len(with_secrets), 2, with_secrets)
+        self.assertIn("publish-staging.sh sign", with_secrets[1])
+        order = ["Check that staging has not moved", "actions/fetch-prebuilt", "Check the version is still above the live one",
+                 "Build the update signer and verifier from this commit", "actions/import-signing-certificate", "Sign and notarise",
+                 "Remove the signing keychain", "Run the bundled app's own check", "Check the signatures, Gatekeeper and the feed"]
+        positions = [sign.index(step) for step in order]
         self.assertEqual(positions, sorted(positions))
-        self.assertNotIn("publish-staging.sh build", publish)
-        self.assertNotIn("cargo", publish)
-        for name in ("api", "publish", "mac"):
+        self.assertNotIn("CLOUDFLARE", sign)
+        self.assertNotIn("APPLE_", publish)
+        self.assertLess(publish.index("actions/pnpm_install"), publish.index("secrets."))
+        script = (Path(__file__).parent.parent.parent / "apps/desktop-gpui/packaging/publish-staging.sh").read_text()
+        self.assertIn('UPDATER_SIGNER="${(q)TOOLS}/release/sign-updater-artifact"', script)
+        for name in ("api", "sign", "publish"):
             self.assertIn("needs.verify-ci.outputs.ready == 'true'", jobs[name])
         self.assertIn("TAKEAWAY_STAGING_PREBUILT != 'on'", jobs["mac"])
-        self.assertIn("TAKEAWAY_STAGING_PREBUILT == 'on'", publish)
+        self.assertIn("rehearsal needs", jobs["verify-ci"])
         for name, body in jobs.items():
-            if name not in ("publish", "mac"):
+            if name not in ("sign", "mac"):
                 for secret in ("APPLE_", "UPDATER_KEY", "UPDATER_SIGNING"):
                     self.assertNotIn(secret, body)
 

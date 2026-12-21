@@ -284,7 +284,7 @@ class OversizedDmgStopsPublishingTests(unittest.TestCase):
 class PrebuiltVersionCheckTests(unittest.TestCase):
     """publish-production.sh check-version: a prebuilt app is only signed while its version is still the next one."""
 
-    def check(self, version, live, published):
+    def check(self, version, live, published, expect=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             packaging = root / "apps/desktop-gpui/packaging"
@@ -303,7 +303,7 @@ class PrebuiltVersionCheckTests(unittest.TestCase):
             return subprocess.run(
                 ["zsh", str(packaging / "publish-production.sh"), "check-version"],
                 env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "TAKEAWAY_PRODUCTION_CACHE": str(cache),
-                     "PRODUCTION_DOWNLOADS": "https://example.invalid"},
+                     "PRODUCTION_DOWNLOADS": "https://example.invalid", **({"EXPECT_VERSION": expect} if expect else {})},
                 capture_output=True, text=True,
             ).returncode
 
@@ -312,13 +312,15 @@ class PrebuiltVersionCheckTests(unittest.TestCase):
         self.assertNotEqual(self.check("1.0.2", "1.0.2", published=False), 0)  # not above the live one
         self.assertNotEqual(self.check("1.0.1", "1.0.2", published=False), 0)  # another release landed since the build
         self.assertNotEqual(self.check("1.0.3", "1.0.2", published=True), 0)   # published before and rolled back
+        self.assertEqual(self.check("1.0.3", "1.0.2", published=False, expect="1.0.3"), 0)
+        self.assertNotEqual(self.check("1.0.3", "1.0.2", published=False, expect="2.0.0"), 0)  # the dispatch asked for another version
         self.assertNotEqual(self.check("1.0", "1.0.2", published=False), 0)    # not semver
 
 
 class PrebuiltStagingVersionCheckTests(unittest.TestCase):
     """publish-staging.sh check-version: a prebuilt app is only signed while its version is still the next one."""
 
-    def check(self, version, live, published):
+    def check(self, version, live, published, expect=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             packaging = root / "apps/desktop-gpui/packaging"
@@ -337,7 +339,7 @@ class PrebuiltStagingVersionCheckTests(unittest.TestCase):
             return subprocess.run(
                 ["zsh", str(packaging / "publish-staging.sh"), "check-version"],
                 env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "TAKEAWAY_STAGING_CACHE": str(cache),
-                     "STAGING_DOWNLOADS": "https://example.invalid"},
+                     "STAGING_DOWNLOADS": "https://example.invalid", **({"EXPECT_VERSION": expect} if expect else {})},
                 capture_output=True, text=True,
             ).returncode
 
@@ -345,7 +347,70 @@ class PrebuiltStagingVersionCheckTests(unittest.TestCase):
         self.assertEqual(self.check("1.0.3", "1.0.2", published=False), 0)
         self.assertNotEqual(self.check("1.0.2", "1.0.2", published=False), 0)  # not above the live one
         self.assertNotEqual(self.check("1.0.1", "1.0.2", published=False), 0)  # another release landed since the build
+        self.assertNotEqual(self.check("1.0.3", "1.0.2", published=True), 0)   # a version already under releases/ (rolled back)
+        self.assertNotEqual(self.check("1.0.3", "1.0.2", published=False, expect="2.0.0"), 0)
         self.assertNotEqual(self.check("1.0", "1.0.2", published=False), 0)    # not semver
+
+
+class PrebuiltSigningGuardTests(unittest.TestCase):
+    """A prebuilt release must never sign with a signer that came from the build job's artifact."""
+
+    def sign(self, script, tools_env, with_tools):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packaging = root / "apps/desktop-gpui/packaging"
+            packaging.mkdir(parents=True)
+            for name in (script, "publish-lib.sh"):
+                shutil.copy(Path(__file__).parent / name, packaging / name)
+            cache = root / "cache"
+            cache.mkdir()
+            (cache / "version").write_text("9.9.9")
+            env = {**os.environ, "TAKEAWAY_SKIP_APP_RUN": "1", "APPLE_SIGNING_IDENTITY": "x", "APPLE_TEAM_ID": "T", "APPLE_ID": "a",
+                   "APPLE_PASSWORD": "p", "UPDATER_SIGNING_PRIVATE_KEY": "k",
+                   "TAKEAWAY_PRODUCTION_CACHE": str(cache), "TAKEAWAY_STAGING_CACHE": str(cache)}
+            if with_tools:
+                env[tools_env] = str(root / "tools")
+            return subprocess.run(["zsh", str(packaging / script), "sign"], env=env, capture_output=True, text=True)
+
+    def test_sign_without_a_tools_directory_refuses_before_anything_runs(self):
+        for script, var in (("publish-production.sh", "TAKEAWAY_PRODUCTION_TOOLS"), ("publish-staging.sh", "TAKEAWAY_STAGING_TOOLS")):
+            with self.subTest(script=script):
+                result = self.sign(script, var, with_tools=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(var, result.stdout + result.stderr)
+                self.assertNotIn("== Bundle", result.stdout)
+        # With the directory named it gets past the guard (and then fails, as there is no bundler in the temp tree).
+        self.assertNotIn("must name the directory", self.sign("publish-production.sh", "TAKEAWAY_PRODUCTION_TOOLS", True).stdout)
+
+
+class AppRunSkipTests(unittest.TestCase):
+    def test_a_release_job_with_keys_leaves_the_app_run_to_a_step_without_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "app"
+            binary.write_bytes(b"--print-package")
+            checks = bundle.Checks()
+            with mock.patch.dict(os.environ, {"TAKEAWAY_SKIP_APP_RUN": "1"}), mock.patch("subprocess.run") as run:
+                bundle.check_binary(binary, {}, SimpleNamespace(), checks)
+            run.assert_not_called()
+            self.assertFalse(checks.failures)
+            with mock.patch.dict(os.environ, {"TAKEAWAY_SKIP_APP_RUN": ""}), mock.patch("subprocess.run", side_effect=OSError("ran")) as run:
+                bundle.check_binary(binary, {}, SimpleNamespace(), bundle.Checks())
+            run.assert_called_once()  # without the flag the app is run, as before
+
+
+class UploadOrderTests(unittest.TestCase):
+    def test_the_root_installer_goes_up_before_the_versioned_feed_and_the_root_feed_last(self):
+        for script, root_dmg, versioned in (("publish-production.sh", "put Takeaway.dmg", 'put "releases/$VERSION/latest.json"'),):
+            text = (Path(__file__).parent / script).read_text()
+            publish = text[text.index("publish() ("):text.index("upload() (")]
+            self.assertLess(publish.index(root_dmg), publish.index(versioned))
+            self.assertLess(publish.index(versioned), publish.index("put latest.json"))
+        # Neither publisher can run codesign or any macOS only tool from `publish`: that runs on Linux, after the checks.
+        for script in ("publish-production.sh", "publish-staging.sh"):
+            text = (Path(__file__).parent / script).read_text()
+            publish = text[text.index("publish() ("):text.index("upload() (")]
+            for tool in ("codesign", "stapler", "spctl", "xcrun"):
+                self.assertNotIn(tool, publish)
 
 
 class VersionedFeedTests(unittest.TestCase):

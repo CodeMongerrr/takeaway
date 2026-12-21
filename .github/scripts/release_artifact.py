@@ -14,14 +14,16 @@ import os
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 MANIFEST = "manifest.json"
 # The channel decides the product name the dSYM archive carries, so a manifest cannot choose its own.
 PRODUCTS = {"stable": "Takeaway", "staging": "Takeaway-Staging"}
+# The update signer and verifier are NOT here: the signing job builds them itself from its own checkout, so no program
+# from the build job ever runs next to a key.
 EXECUTABLE = {
     "cache/app/release/desktop-gpui", "cache/workspace/release/takeaway",
-    "cache/workspace/release/sign-updater-artifact", "cache/workspace/release/verify-updater-signature",
     "repo/apps/desktop-gpui/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin",
 }
 FIXED = EXECUTABLE | {"cache/version"}
@@ -115,13 +117,42 @@ def gh_json(*args):
 
 
 def find_run(repository, workflow, sha, branch="main"):
-    """The newest successful push run of `workflow` on `branch` for exactly `sha`, in this repository. Never builds one."""
-    runs = gh_json(f"repos/{repository}/actions/workflows/{workflow}/runs?event=push&branch={branch}&head_sha={sha}&status=success&per_page=1")["workflow_runs"]
+    """The newest successful run of `workflow` (a push, or a manual run with a chosen version) on `branch` for exactly `sha`, in this repository. Never builds one."""
+    runs = gh_json(f"repos/{repository}/actions/workflows/{workflow}/runs?branch={branch}&head_sha={sha}&status=success&per_page=1")["workflow_runs"]
     run = next(iter(runs), None)
-    if not run or (run["head_sha"], run["head_branch"], run["event"], run["conclusion"]) != (sha, branch, "push", "success") \
-            or run["head_repository"]["full_name"] != repository:
+    if not run or (run["head_sha"], run["head_branch"], run["conclusion"]) != (sha, branch, "success") \
+            or run["event"] not in ("push", "workflow_dispatch") or run["head_repository"]["full_name"] != repository:
         raise SystemExit(f"No successful {workflow} run on {branch} for {sha}")
     return run["id"]
+
+
+def deployed(repository, workflow, sha, job, step):
+    """True when an earlier run of `workflow` for `sha` ran step `step` of job `job` to success. A run whose jobs were all
+    skipped (nothing was ready yet) does not count, and neither does a rehearsal, whose upload step is skipped."""
+    runs = gh_json(f"repos/{repository}/actions/workflows/{workflow}/runs?head_sha={sha}&status=success&per_page=20")["workflow_runs"]
+    for run in runs:
+        jobs = gh_json(f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")
+        if jobs["total_count"] > len(jobs["jobs"]):
+            raise SystemExit("More jobs than one page")
+        if any(j["name"] == job and any(x["name"] == step and x["conclusion"] == "success" for x in j["steps"]) for j in jobs["jobs"]):
+            return True
+    return False
+
+
+def wait_signed(repository, run_id, name, job, minutes, sleep=time.sleep):
+    """Block until the artifact `name` of this run exists, or fail when the job that makes it has failed, was cancelled or
+    skipped. Runs inside `publish` so that it and `sign` wait for one approval together."""
+    for _ in range(minutes * 3):
+        jobs = gh_json(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
+        made_by = next((j for j in jobs if j["name"] == job), None)
+        if made_by and made_by["conclusion"] in ("failure", "cancelled", "skipped", "timed_out"):
+            raise SystemExit(f"The {job} job {made_by['conclusion']}; nothing to publish")
+        artifacts = gh_json(f"repos/{repository}/actions/runs/{run_id}/artifacts?name={name}")["artifacts"]
+        if any(a["name"] == name and not a["expired"] for a in artifacts):
+            if made_by and made_by["conclusion"] == "success":
+                return
+        sleep(20)
+    raise SystemExit(f"No {name} after {minutes} minutes")
 
 
 def check_attestation(results, repository, workflow, sha, branch="main"):
@@ -158,6 +189,12 @@ def main(argv=None):
     p.add_argument("--cache", required=True), p.add_argument("--repo", required=True)
     p = sub.add_parser("find-run")
     p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True), p.add_argument("--branch", default="main")
+    p = sub.add_parser("wait-signed")
+    p.add_argument("--name", required=True), p.add_argument("--job", required=True), p.add_argument("--run", required=True)
+    p.add_argument("--minutes", type=int, default=60)
+    p = sub.add_parser("deployed")
+    p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True), p.add_argument("--job", required=True)
+    p.add_argument("--step", required=True)
     p = sub.add_parser("verify-attestation")
     p.add_argument("archive"), p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True), p.add_argument("--branch", default="main")
     a = cli.parse_args(argv)
@@ -166,6 +203,10 @@ def main(argv=None):
         pack(a.out, a.sha, a.channel, a.version, a.cache, a.repo, a.product)
     elif a.command == "unpack":
         unpack(a.archive, a.sha, a.channel, a.cache, a.repo)
+    elif a.command == "wait-signed":
+        wait_signed(repository, a.run, a.name, a.job, a.minutes)
+    elif a.command == "deployed":
+        print("true" if deployed(repository, a.workflow, a.sha, a.job, a.step) else "false")
     elif a.command == "find-run":
         print(find_run(repository, a.workflow, a.sha, a.branch))
     else:

@@ -91,12 +91,30 @@ def protected_paths_unchanged(sha):
     protected_paths_equal(sha, released["head_sha"], "the last production release")
 
 
-def pr_tested_run(sha):
+def green_on_its_own(commit, depth):
+    """The previous staging tip: a green push run that ran every lane, or one that itself rode on a pull request run
+    (checked again the same way, a few steps back at most)."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    run = latest_push_run("staging", commit)
+    if not completed_ok(run, "staging", commit) or run["head_repository"]["full_name"] != repository:
+        raise SystemExit("The previous staging tip has no green run of its own")
+    jobs = successful_jobs(run)
+    if (AGGREGATORS | {"changes", "repo-guard"}) - jobs:
+        raise SystemExit("The previous staging tip's checks were not all green")
+    if REQUIRED - jobs:  # its heavy lanes were skipped: it must itself have been exactly a tested pull request merge
+        if depth <= 0:
+            raise SystemExit("The chain of shortcut merges is too long")
+        pr_tested_run(commit, depth - 1)
+    return run
+
+
+def pr_tested_run(sha, depth=3):
     """The green pull request run that tested exactly what landed as staging commit `sha`, else SystemExit.
 
     `sha` must be a merge of the previous staging tip B and the head H of a pull request from this repository, and
-    the PR's newest run must have tested H on top of that same B, with the four checks green. Same two parents,
-    same merge: same tree. B must itself be green, and the workflows and repo guard must not have changed."""
+    the PR's newest run must have tested H on top of that same B with EVERY lane green (a lane skipped by a path filter
+    is not proof on this content). Same two parents, same merge: same tree. B must itself be green on its own or by the
+    same rule, and the workflows and repo guard must not have changed."""
     repository = os.environ["GITHUB_REPOSITORY"]
     try:
         parents = [p["sha"] for p in gh(f"commits/{sha}")["parents"]]
@@ -116,12 +134,9 @@ def pr_tested_run(sha):
         run = max(mine, key=lambda r: r["created_at"], default=None)  # never fall back to an older green run
         if not run or run["status"] != "completed" or run["conclusion"] != "success" or run["display_title"] != f"pr-base:{base}":
             raise SystemExit("The pull request's latest run is not a green run of this head on this base")
-        needed = AGGREGATORS | {"changes", "repo-guard"}
-        if needed - successful_jobs(run):
-            raise SystemExit("The pull request run's checks were not all green")
-        previous = latest_push_run("staging", base)
-        if not completed_ok(previous, "staging", base) or previous["head_repository"]["full_name"] != repository or needed - successful_jobs(previous):
-            raise SystemExit("The previous staging tip has no green run of its own")
+        if REQUIRED - successful_jobs(run):
+            raise SystemExit("The pull request run did not run every lane to green")
+        green_on_its_own(base, depth)
         return run
     except SystemExit:
         raise
@@ -138,13 +153,10 @@ def identical_staging_run(sha):
         for parent in (p["sha"] for p in commit["parents"]):
             if gh(f"commits/{parent}")["commit"]["tree"]["sha"] != tree:
                 continue
-            run = latest_push_run("staging", parent)
-            if (
-                completed_ok(run, "staging", parent)
-                and run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
-                and not REQUIRED - successful_jobs(run)
-            ):
-                return run
+            try:
+                return green_on_its_own(parent, 3)
+            except SystemExit:
+                continue  # not green on its own: look at the other parent
     except SystemExit:
         raise
     except Exception as error:  # an API error, a missing field: never an approval

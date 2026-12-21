@@ -24,6 +24,8 @@ ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 APP="$ROOT/apps/desktop-gpui"
 CACHE="${TAKEAWAY_PRODUCTION_CACHE:-$HOME/Library/Caches/takeaway-production-ci}"
 BUNDLE="$APP/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
+# The update signer and verifier. A prebuilt release builds them in the signing job (stage `tools`); the old path uses the ones its build stage made.
+TOOLS="${TAKEAWAY_PRODUCTION_TOOLS:-$CACHE/workspace}"
 SECRETS=(APPLE_ID APPLE_PASSWORD UPDATER_SIGNING_PRIVATE_KEY CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID)
 mkdir -p "$CACHE"
 
@@ -40,24 +42,14 @@ feed_version() {
   esac
 }
 source "${0:A:h}/publish-lib.sh"
-# A rolled-back release keeps its copy under releases/, and apps already on it never take a fix
-# that reuses its number. Only 200 and 404 answer that; anything else stops the script.
-published() {
-  local code
-  code=$(curl -sSI -o /dev/null -w '%{http_code}' "$PRODUCTION_DOWNLOADS/releases/$1/latest.json") || true
-  case $code in
-    200) return 0 ;;
-    404) return 1 ;;
-    *) echo "Couldn't check $PRODUCTION_DOWNLOADS/releases/$1 (HTTP ${code:-none}). Stopping." >&2; exit 1 ;;
-  esac
-}
+published() { published_at "$PRODUCTION_DOWNLOADS" "$1"; }
 
 build() (
   unset $SECRETS
   : "${TAKEAWAY_ISSUER_URL:?}" "${TAKEAWAY_API_URL:?}" "${PRODUCTION_DOWNLOADS:?}"
   # The app's analytics key is a public project key that ships inside the app. Stopping here beats
   # shipping a build that silently sends no usage or error reports.
-  [[ "${POSTHOG_API_KEY:-}" == phc_* ]] || { echo "POSTHOG_API_KEY is missing or not a phc_ project key. Add the POSTHOG_API_KEY secret to this environment." >&2; exit 1; }
+  [[ "${POSTHOG_API_KEY:-}" == phc_* ]] || { echo "POSTHOG_API_KEY is missing or not a phc_ project key. Set the repository variable TAKEAWAY_POSTHOG_API_KEY (the public phc_ project key; the old path also accepts the POSTHOG_API_KEY secret)." >&2; exit 1; }
   live=$(feed_version)
   if [[ -n "${APP_VERSION:-}" ]]; then
     VERSION=$APP_VERSION
@@ -96,12 +88,20 @@ build() (
   "$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-$VERSION.dSYM.zip"
 )
 
+# The update signer and verifier, built from this checkout in the signing job before any key is there. Nothing from the
+# build job's artifact is ever run next to a key.
+tools() (
+  unset $SECRETS
+  (cd "$ROOT" && CARGO_TARGET_DIR="$TOOLS" cargo build --locked --release -p updater-core --bins)
+)
+
 # For a build made earlier by build-production.yml and signed here: the version compiled into it must still be the next
 # one. Another release may have landed since, and the updater never moves down.
 check-version() (
   unset $SECRETS
   : "${PRODUCTION_DOWNLOADS:?}"
   VERSION=$(<"$CACHE/version")
+  [[ -z "${EXPECT_VERSION:-}" || "$EXPECT_VERSION" == "$VERSION" ]] || { echo "The prebuilt version is $VERSION, not the requested $EXPECT_VERSION"; exit 1; }
   [[ $VERSION =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] || { echo "The prebuilt version $VERSION is not MAJOR.MINOR.PATCH"; exit 1; }
   live=$(feed_version)
   [[ -z "$live" ]] || python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) <= v(sys.argv[2]))' "$VERSION" "$live" \
@@ -111,15 +111,28 @@ check-version() (
 
 sign() (
   unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+  # A prebuilt release must sign with tools built in this job, never ones that came out of the build job's artifact.
+  [[ "${TAKEAWAY_SKIP_APP_RUN:-}" != 1 || -n "${TAKEAWAY_PRODUCTION_TOOLS:-}" ]] || { echo "TAKEAWAY_PRODUCTION_TOOLS must name the directory of the tools built here"; exit 1; }
   VERSION=$(<"$CACHE/version")
   : "${APPLE_SIGNING_IDENTITY:?}" "${APPLE_TEAM_ID:?}" "${UPDATER_SIGNING_PRIVATE_KEY:?the stable update signing key}"
   # bundle.py would skip notarisation without these, and Gatekeeper then blocks every download.
   [[ -n "${APPLE_NOTARY_PROFILE:-}" ]] || : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}"
 
   echo "== Bundle"
-  # The signer built in the build stage, so cargo compiles nothing while the key is here.
-  (cd "$APP" && UPDATER_SIGNER="${(q)CACHE}/workspace/release/sign-updater-artifact" \
+  # The signer is built before the key exists (build stage, or stage `tools`), so cargo compiles nothing while it is here.
+  (cd "$APP" && UPDATER_SIGNER="${(q)TOOLS}/release/sign-updater-artifact" \
     python3 packaging/bundle.py bundle --channel stable --target aarch64-apple-darwin \
+    --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" --team-id "$APPLE_TEAM_ID" \
+    --meeting-helpers ../../target/meeting-helpers)
+)
+
+# The bundled app runs here, so this stage has no secret. With TAKEAWAY_SKIP_APP_RUN=1 on the sign step, bundle.py leaves
+# that run to this stage.
+verify-app() (
+  unset $SECRETS
+  : "${APPLE_TEAM_ID:?}"
+  VERSION=$(<"$CACHE/version")
+  (cd "$APP" && python3 packaging/bundle.py verify --channel stable --target aarch64-apple-darwin \
     --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" --team-id "$APPLE_TEAM_ID" \
     --meeting-helpers ../../target/meeting-helpers)
 )
@@ -136,21 +149,21 @@ check() (
   xcrun stapler validate "$DMG"
   spctl -a -vv -t install "$DMG"
   # Signing succeeds even with the wrong key; stable installs would then reject every later update.
-  "$CACHE/workspace/release/verify-updater-signature" \
+  "$TOOLS/release/verify-updater-signature" \
     "$BUNDLE/update/Takeaway.app.tar.gz" "$BUNDLE/macos/Takeaway.app.tar.gz.sig" \
     "$APP/packaging/config/desktop.conf.stable-macos.json"
   # Newer builds update from the zstd archive, under the feed's darwin-aarch64-zst entry.
   python3 -c 'import json,sys; json.load(open(sys.argv[1]))["platforms"]["darwin-aarch64-zst"]' "$BUNDLE/update/latest.json" \
     || { echo "The feed has no darwin-aarch64-zst entry; install zstd and rebuild"; exit 1; }
-  "$CACHE/workspace/release/verify-updater-signature" \
+  "$TOOLS/release/verify-updater-signature" \
     "$BUNDLE/update/Takeaway.app.tar.zst" "$BUNDLE/macos/Takeaway.app.tar.zst.sig" \
     "$APP/packaging/config/desktop.conf.stable-macos.json"
 )
 
-upload() (
+# Only uploads, from files the signing job already checked. No codesign, so it runs on Linux.
+publish() (
   unset APPLE_ID APPLE_PASSWORD UPDATER_SIGNING_PRIVATE_KEY
   : "${PRODUCTION_BUCKET:?}" "${PRODUCTION_DOWNLOADS:?}"
-  check
   VERSION=$(<"$CACHE/version")
   DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
   put() { r2_put "$PRODUCTION_BUCKET" "$@"; }
@@ -165,16 +178,24 @@ upload() (
   put "releases/$VERSION/Takeaway.app.tar.gz" "$BUNDLE/update/Takeaway.app.tar.gz" application/gzip no-cache
   put "releases/$VERSION/Takeaway.app.tar.zst" "$BUNDLE/update/Takeaway.app.tar.zst" application/zstd no-cache
   python3 "$APP/packaging/release_checks.py" archives "$BUNDLE/update" "$PRODUCTION_DOWNLOADS" "$VERSION" Takeaway
-  put "releases/$VERSION/latest.json" "$BUNDLE/update/latest.json" application/json no-cache
+  # The root installer before the versioned feed, so the one write that can leave "published" without "live" is the
+  # root feed that follows it.
   put Takeaway.dmg "$DMG" application/x-apple-diskimage no-cache
+  put "releases/$VERSION/latest.json" "$BUNDLE/update/latest.json" application/json no-cache
   put latest.json "$BUNDLE/update/latest.json" application/json no-store
 
   python3 "$APP/packaging/release_checks.py" feed "$BUNDLE/update" "$PRODUCTION_DOWNLOADS"
   echo "Production $VERSION is live"
 )
 
+
+upload() (
+  check
+  publish
+)
+
 case ${1:-all} in
-  build | check-version | sign | check | upload) $1 ;;
+  build | tools | check-version | sign | verify-app | check | publish | upload) $1 ;;
   all) build; sign; upload ;;
-  *) echo "Usage: publish-production.sh [build|check-version|sign|check|upload]"; exit 2 ;;
+  *) echo "Usage: publish-production.sh [build|tools|check-version|sign|verify-app|check|publish|upload]"; exit 2 ;;
 esac

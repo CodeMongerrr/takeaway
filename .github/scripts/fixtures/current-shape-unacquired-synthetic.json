@@ -1,0 +1,532 @@
+{
+  "_note": "SYNTHETIC: the current CI job shape, built from the real jobs of run 50857271232 attempt 1 (a cancelled never-started Mac job and a successful Linux job). Not a recorded run.",
+  "total_count": 14,
+  "jobs": [
+    {
+      "id": 71974838,
+      "name": "changes",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 924435944,
+      "name": "identical",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 685180579,
+      "name": "quick-crates",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 289981303,
+      "name": "quick-app",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 480908089,
+      "name": "api-checks",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 493658214,
+      "name": "repo-guard",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 224563925,
+      "name": "crates-checks (test)",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "runner_id": 0,
+      "runner_name": "",
+      "started_at": "2026-12-21T17:23:51Z",
+      "completed_at": "2026-12-21T17:38:52Z",
+      "labels": [
+        "macos-15"
+      ],
+      "steps": []
+    },
+    {
+      "id": 440308778,
+      "name": "crates-checks (clippy)",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "runner_id": 0,
+      "runner_name": "",
+      "started_at": "2026-12-21T17:23:51Z",
+      "completed_at": "2026-12-21T17:38:52Z",
+      "labels": [
+        "macos-15"
+      ],
+      "steps": []
+    },
+    {
+      "id": 972677032,
+      "name": "app-checks (test)",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "runner_id": 0,
+      "runner_name": "",
+      "started_at": "2026-12-21T17:23:51Z",
+      "completed_at": "2026-12-21T17:38:52Z",
+      "labels": [
+        "macos-15"
+      ],
+      "steps": []
+    },
+    {
+      "id": 454454771,
+      "name": "app-checks (clippy)",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "runner_id": 0,
+      "runner_name": "",
+      "started_at": "2026-12-21T17:23:51Z",
+      "completed_at": "2026-12-21T17:38:52Z",
+      "labels": [
+        "macos-15"
+      ],
+      "steps": []
+    },
+    {
+      "id": 840738796,
+      "name": "rust-crates",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 668722087,
+      "name": "mac-app",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 457224528,
+      "name": "mac-checks",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 623868795,
+      "name": "takeaway-api",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 1000000310,
+      "runner_name": "GitHub Actions 1000000310",
+      "started_at": "2026-12-21T17:23:59Z",
+      "completed_at": "2026-12-21T17:26:21Z",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api typecheck",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm -F @takeaway/api test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run ./.github/actions/pnpm_install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ]
+}
