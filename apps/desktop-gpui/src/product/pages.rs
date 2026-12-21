@@ -1198,7 +1198,7 @@ impl PreferencesView {
                                     cx,
                                 )
                                 .into(),
-                                &colors,
+                                colors,
                             ))
                     })
                     .child(self.excluded_apps(colors, window, cx)),

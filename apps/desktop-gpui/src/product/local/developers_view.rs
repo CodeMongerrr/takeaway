@@ -799,7 +799,7 @@ impl DevelopersView {
             .child(div().flex().flex_col().gap_4().child(cli).child(mcp))
     }
 
-    fn agents_section(&mut self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+    fn agents_section(&mut self, colors: &Theme, wide: bool, cx: &mut Context<Self>) -> Div {
         let dark = colors.background.l < 0.5;
         let busy = self.connecting.is_some();
         div()
@@ -815,7 +815,7 @@ impl DevelopersView {
                 ),
                 colors,
             ))
-            .child(div().grid().grid_cols(2).gap_3().children(self.agents.iter().map(|status| {
+            .child(div().grid().grid_cols(if wide { 2 } else { 1 }).gap_3().children(self.agents.iter().map(|status| {
                 let agent = status.agent;
                 let connecting = self.connecting == Some(agent);
                 let ready = status.connected && status.installed;
@@ -858,6 +858,7 @@ impl DevelopersView {
                         button.on_click(cx.listener(move |this, _, _, cx| this.connect(agent, cx)))
                     }),
                 )
+                .min_w_0()
                 .px_3()
                 .py_2()
                 .rounded(radius::LG)
@@ -1163,7 +1164,12 @@ impl Render for DevelopersView {
                             .on_click(|_, _, cx| cx.open_url(crate::platform::package::DOCS_URL)),
                     ),
             )
-            .child(self.agents_section(&colors, cx))
+            .child(self.agents_section(
+                &colors,
+                // Two columns while they fit beside the sidebar, one in a narrow window.
+                window.viewport_size().width >= px(860.),
+                cx,
+            ))
             .child(self.cli_section(&colors, cx))
             .child(self.webhooks_section(&colors, cx))
     }

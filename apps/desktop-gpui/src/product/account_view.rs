@@ -230,6 +230,20 @@ fn amount(key: &str, value: f64) -> String {
     }
 }
 
+/// The limit a usage bar can show: only when the hours left fit inside it.
+fn bar_limit(limit: Option<f64>, left: f64) -> Option<f64> {
+    limit.filter(|limit| *limit > 0. && left <= *limit)
+}
+
+/// Time used for the usage line. Nothing used reads "0 h", not "0 min".
+fn used_amount(key: &str, used: f64) -> String {
+    if used <= 0. && key.ends_with("_seconds") {
+        "0 h".to_owned()
+    } else {
+        amount(key, used)
+    }
+}
+
 /// The row title for an allowance key the account reports.
 fn usage_label(key: &str, cx: &gpui::App) -> String {
     if key == "transcribe_seconds" {
@@ -1364,17 +1378,15 @@ impl ProductPane {
         }
         let count = shown.len();
         let rows = shown.into_iter().enumerate().map(|(index, (key, left))| {
-            let limit = claims.limits.get(key).copied().filter(|limit| *limit > 0.);
+            // More left than the limit (a top-up or a rollover) reads as plain hours left.
+            let limit = bar_limit(claims.limits.get(key).copied(), *left);
             // Time used, so the bar starts empty and fills as the person records.
             let used = limit.map(|limit| (limit - left).clamp(0., limit));
-            let used_text = used.map(|used| {
-                if used <= 0. {
-                    "0 h".to_owned()
-                } else {
-                    amount(key, used)
-                }
-            });
+            let used_text = used.map(|used| used_amount(key, used));
             let left_text = amount(key, *left);
+            let bar_description = used_text.as_ref().zip(limit).map(|(used, limit)| {
+                format!("{used} used of {}, {left_text} left", amount(key, limit))
+            });
             let filled = used.is_some_and(|used| used > 0.);
             let fraction = used
                 .zip(limit)
@@ -1388,11 +1400,14 @@ impl ProductPane {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_end()
                         .justify_between()
-                        .gap_4()
+                        .gap_x_4()
+                        .gap_y_1()
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
@@ -1462,6 +1477,12 @@ impl ProductPane {
                 .when_some(fraction, |view, fraction| {
                     view.child(
                         div()
+                            .id(SharedString::from(format!("usage-bar:{key}")))
+                            .role(gpui::Role::ProgressIndicator)
+                            .aria_label(usage_label(key, cx))
+                            .when_some(bar_description.clone(), |bar, description| {
+                                bar.aria_value(description)
+                            })
                             .mt_3()
                             .h(px(8.))
                             .w_full()
@@ -1531,6 +1552,23 @@ fn delete_account(url: &str, cx: &mut gpui::App) {
 
 #[cfg(test)]
 mod tests {
+    use super::{bar_limit, used_amount};
+    use crate::product::account;
+
+    #[test]
+    fn usage_reads_as_time_used_and_never_says_zero_used_for_more_than_the_limit() {
+        let key = account::TRANSCRIPTION;
+        assert_eq!(used_amount(key, 0.), "0 h");
+        assert_eq!(used_amount(key, 21_600.), "6 h");
+        assert_eq!(used_amount(key, 54_000.), "15 h");
+        // A full allowance, a spent one and an unknown limit.
+        assert_eq!(bar_limit(Some(54_000.), 54_000.), Some(54_000.));
+        assert_eq!(bar_limit(Some(54_000.), 0.), Some(54_000.));
+        assert_eq!(bar_limit(None, 100.), None);
+        // More left than the limit shows plain hours left with no bar.
+        assert_eq!(bar_limit(Some(54_000.), 90_000.), None);
+    }
+
     use super::amount;
 
     #[gpui::test]
