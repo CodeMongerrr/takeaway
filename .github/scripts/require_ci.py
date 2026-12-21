@@ -17,6 +17,9 @@ REQUIRED = {
 }
 # What main's own run must show when its heavy lanes were skipped because staging already proved the same tree:
 # the history and secret scan really ran, and the four named checks passed.
+# The gate and the checks run from the commit they judge, so the shortcut is refused whenever these paths changed
+# since the last production release (the code that could weaken a check is then checked by a full run on main).
+PROTECTED_PATHS = (".github", "tools/repo-guard")
 MAIN_WHEN_IDENTICAL = {"changes", "identical", "repo-guard", "rust-crates", "mac-app", "mac-checks", "takeaway-api"}
 
 
@@ -58,9 +61,34 @@ def full_run(branch, sha):
     return run
 
 
+def path_sha(commit, path):
+    """The git object id of `path` in a commit (None if absent), read one directory level at a time."""
+    sha = gh(f"commits/{commit}")["commit"]["tree"]["sha"]
+    for name in path.split("/"):
+        tree = gh(f"git/trees/{sha}")
+        if tree.get("truncated"):
+            raise SystemExit("A directory listing was truncated")
+        sha = next((e["sha"] for e in tree["tree"] if e["path"] == name), None)
+        if sha is None:
+            return None
+    return sha
+
+
+def protected_paths_unchanged(sha):
+    """Refuse unless the workflows, gate scripts and repo guard are exactly as in the last successful production release."""
+    runs = api("workflows/deploy-production.yml/runs?status=success&branch=main&per_page=1")["workflow_runs"]
+    released = next(iter(runs), None)
+    if not released or released["conclusion"] != "success" or released["head_branch"] != "main":
+        raise SystemExit("No earlier production release to compare the workflows with")
+    for path in PROTECTED_PATHS:
+        if path_sha(sha, path) != path_sha(released["head_sha"], path):
+            raise SystemExit(f"{path} changed since the last production release; main needs its own full run")
+
+
 def identical_staging_run(sha):
     """The full green staging push run of a parent of `sha` whose tree equals sha's, else SystemExit. Any error is a refusal."""
     try:
+        protected_paths_unchanged(sha)
         commit = gh(f"commits/{sha}")
         tree = commit["commit"]["tree"]["sha"]
         for parent in (p["sha"] for p in commit["parents"]):

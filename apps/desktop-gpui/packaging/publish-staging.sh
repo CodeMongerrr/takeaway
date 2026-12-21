@@ -5,9 +5,9 @@
 #
 #   build   compiles everything. Needs TAKEAWAY_ISSUER_URL, TAKEAWAY_API_URL, POSTHOG_API_KEY and
 #           STAGING_DOWNLOADS.
-#   sign    signs, notarises and signs the update. Needs UPDATER_SIGNING_PRIVATE_KEY and the Apple
-#           values (APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID); on a Mac with an
-#           identity and key in the keychain they can be left out.
+#   sign    signs, notarises and signs the update. Needs UPDATER_SIGNING_PRIVATE_KEY, APPLE_SIGNING_IDENTITY,
+#           APPLE_TEAM_ID and APPLE_ID with APPLE_PASSWORD (or APPLE_NOTARY_PROFILE); it refuses without
+#           them, so an ad-hoc, unnotarised app can never be published.
 #   upload  checks the size and the feed, then uploads. Needs STAGING_BUCKET, STAGING_DOWNLOADS and
 #           Cloudflare credentials.
 #
@@ -72,26 +72,41 @@ build() (
 sign() (
   unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
   VERSION=$(<"$CACHE/version")
+  # As in production: without these bundle.py would fall back to an ad-hoc signature and skip notarisation
+  # (it only requires it for stable), and the upload would publish an app Gatekeeper blocks.
+  : "${APPLE_SIGNING_IDENTITY:?}" "${APPLE_TEAM_ID:?}" "${UPDATER_SIGNING_PRIVATE_KEY:?the staging update signing key}"
+  [[ -n "${APPLE_NOTARY_PROFILE:-}" ]] || : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}"
 
   echo "== Bundle"
-  # Ad-hoc unless a Developer ID identity is given; APPLE_NOTARY_PROFILE turns on notarisation.
   # The signer built in the build stage, so cargo compiles nothing while the key is here.
-  (cd "$APP" && APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" UPDATER_SIGNER="${(q)CACHE}/workspace/release/sign-updater-artifact" \
+  (cd "$APP" && UPDATER_SIGNER="${(q)CACHE}/workspace/release/sign-updater-artifact" \
     python3 packaging/bundle.py bundle --channel staging \
-    --target aarch64-apple-darwin --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" \
+    --target aarch64-apple-darwin --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" --team-id "$APPLE_TEAM_ID" \
     --meeting-helpers ../../target/meeting-helpers)
 )
 
-# What the upload stage checks before anything leaves this machine.
+# What the upload stage checks before anything leaves this machine, the same as production's.
 check() (
   unset $SECRETS
   VERSION=$(<"$CACHE/version")
   DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
   python3 "$APP/packaging/release_checks.py" size "$DMG"
+  # Gatekeeper must accept both downloads offline: signed, notarised, and the ticket stapled.
+  codesign --verify --deep --strict "$BUNDLE/macos/Takeaway Staging.app"
+  xcrun stapler validate "$BUNDLE/macos/Takeaway Staging.app"
+  xcrun stapler validate "$DMG"
+  spctl -a -vv -t install "$DMG"
+  # Signing succeeds even with the wrong key; installs would then reject every later update.
+  "$CACHE/workspace/release/verify-updater-signature" \
+    "$BUNDLE/update/Takeaway-Staging.app.tar.gz" "$BUNDLE/macos/Takeaway Staging.app.tar.gz.sig" \
+    "$APP/packaging/config/desktop.conf.staging.json"
   # Newer builds update from the zstd archive; refuse before uploading anything if it or its feed
   # entry is missing (bundle.py skips it without the zstd tool).
   [[ -f "$BUNDLE/update/Takeaway-Staging.app.tar.zst" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))["platforms"]["darwin-aarch64-zst"]' "$BUNDLE/update/latest.json" \
     || { echo "The zstd update archive or its feed entry is missing; install zstd and rebuild"; exit 1; }
+  "$CACHE/workspace/release/verify-updater-signature" \
+    "$BUNDLE/update/Takeaway-Staging.app.tar.zst" "$BUNDLE/macos/Takeaway Staging.app.tar.zst.sig" \
+    "$APP/packaging/config/desktop.conf.staging.json"
 )
 
 upload() (
