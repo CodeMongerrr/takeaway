@@ -114,9 +114,14 @@ def main():
     errors = set(growth(current, caps))
     if args.base and args.base.strip("0"):
         # A reduction on a previous PR is permanent, even without baseline edits.
-        base = git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}").decode().strip()
+        try:
+            base = git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}").decode().strip()
+        except subprocess.CalledProcessError:
+            # A force-push leaves the old tip unreachable. The recorded limits still apply.
+            print(f"Base {args.base} is not in this clone; checked against the recorded limits only")
+            base = None
         previous = {}
-        for path in current:
+        for path in current if base else ():
             if git("ls-tree", base, "--", ":(literal)" + path):
                 previous[path] = measure(Path(path), git("show", f"{base}:{path}"))
         errors.update(growth(current, previous))

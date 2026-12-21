@@ -29,6 +29,9 @@ def require_ci(branch, sha):
     ):
         raise SystemExit(f"Full push CI has not passed for {branch} at {sha}")
     result = api(f"runs/{run['id']}/jobs?filter=latest&per_page=100")
+    # Fail closed if the run ever has more jobs than one page shows.
+    if result["total_count"] > len(result["jobs"]):
+        raise SystemExit(f"CI run {run['id']} has {result['total_count']} jobs; only {len(result['jobs'])} were read")
     passed = {job["name"] for job in result["jobs"] if job["conclusion"] == "success"}
     if missing := REQUIRED - passed:
         raise SystemExit("Missing successful CI jobs: " + ", ".join(sorted(missing)))
