@@ -185,6 +185,23 @@ jobs:
           cargo clippy --config .github/ci-rust.toml --locked --all-targets --no-deps "${packages[@]}" -- -D warnings
           cargo test --config .github/ci-rust.toml --locked --lib "${packages[@]}"
 
+  # The crates with no macOS code and no Swift (the list is checked by test_portable_crates.py). Linux
+  # has no queue, so these start at once and finish while the Mac lanes are still compiling.
+  crates-portable:
+    needs: quick-crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev libasound2-dev libdbus-1-dev libpulse-dev libglib2.0-dev libgtk-3-dev libpipewire-0.3-dev clang cmake protobuf-compiler libclang-dev
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: |
+          packages=$(python3 -I .github/scripts/portable_crates.py package)
+          cargo test --config .github/ci-rust.toml --locked $packages
+          cargo clippy --config .github/ci-rust.toml --locked --all-targets --no-deps $packages -- -D warnings
+
   quick-app:
     needs: [changes, identical]
     if: needs.changes.outputs.skip-app != 'true' && needs.identical.outputs.same != 'true'
@@ -245,10 +262,15 @@ jobs:
           key: ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}-manifests-${{ hashFiles('**/Cargo.toml', '**/.cargo/config.toml') }}
           restore-keys: |
             ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-
+      # The crates in .github/ci-portable-crates.txt run in crates-portable on Linux. The app workspace has none.
       - if: matrix.check == 'clippy'
-        run: cargo clippy --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace --all-targets --no-deps -- -D warnings
+        run: |
+          ex=$([ "${{ github.job }}" = crates-checks ] && python3 -I "$GITHUB_WORKSPACE/.github/scripts/portable_crates.py" exclude || true)
+          cargo clippy --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace $ex --all-targets --no-deps -- -D warnings
       - if: matrix.check == 'test'
-        run: cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace
+        run: |
+          ex=$([ "${{ github.job }}" = crates-checks ] && python3 -I "$GITHUB_WORKSPACE/.github/scripts/portable_crates.py" exclude || true)
+          cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace $ex
       # The Swift helper's tests and the packaging tests run here, in app-checks (clippy), so they take no Mac slot of their own.
       # test_bundle includes a Darwin-only native binary check.
       - name: Swift helper and packaging tests
@@ -435,6 +457,7 @@ jobs:
       - repo-guard
       - dmg-size
       - quick-crates
+      - crates-portable
       - crates-checks
       - quick-app
       - app-checks
@@ -461,6 +484,7 @@ jobs:
           test "${{ needs.repo-guard.result }}" = "$GUARD"
           test "${{ needs.dmg-size.result }}" = "$DMG"
           test "${{ needs.quick-crates.result }}" = "$CRATES"
+          test "${{ needs.crates-portable.result }}" = "$CRATES"
           test "${{ needs.crates-checks.result }}" = "$CRATES"
           test "${{ needs.quick-app.result }}" = "$APP"
           test "${{ needs.app-checks.result }}" = "$APP"
