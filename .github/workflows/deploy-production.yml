@@ -32,7 +32,10 @@ jobs:
           sparse-checkout: .github/scripts
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I .github/scripts/require_ci.py
+        run: |
+          # A re-run or a late dispatch of an older commit must not publish it as the newest version.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/require_ci.py
 
   api:
     needs: verify-ci

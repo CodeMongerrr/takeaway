@@ -57,17 +57,24 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Check the whole merge diff, including deletions. Even Markdown in
-          # .github stays on the normal path. An empty diff never opts in.
+          # Check the whole merge diff, including deletions. Markdown in .github and
+          # Markdown the code reads stay on the normal path. An empty diff never opts in.
           paths="$RUNNER_TEMP/pr-paths"
           git diff --name-only -z --no-renames --ignore-submodules=none "$BASE_SHA" HEAD -- > "$paths"
           if [[ -s "$paths" ]]; then
             docs_only=true
             while IFS= read -r -d '' path; do
-              if [[ $path == .github/* || ( $path != *.md && $path != docs/* ) ]]; then
-                docs_only=false
-                break
-              fi
+              # An allowlist: only Markdown that no crate, app or test reads. Everything else,
+              # such as skills/, docs/reference/ and the app's changelog, is compiled or
+              # asserted on by Rust and takes the normal path (and the pathspecs below).
+              case $path in
+                .github/*) docs_only=false ;;
+                docs/guides/*|docs/api.md|docs/ci-plan.md|apps/takeaway-api/README.md) ;;
+                */*) docs_only=false ;;
+                *.md) ;;
+                *) docs_only=false ;;
+              esac
+              [[ $docs_only == true ]] || break
             done < "$paths"
             if [[ $docs_only == true ]]; then
               echo "docs-only=true" >> "$GITHUB_OUTPUT"
@@ -204,7 +211,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/Library/Caches/ort.pyke.io
-          key: ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}
+          key: ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}-manifests-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'crates/*/Cargo.toml', 'apps/desktop-gpui/Cargo.toml') }}
           restore-keys: |
             ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-
       - if: matrix.check == 'clippy'
@@ -212,13 +219,21 @@ jobs:
       - if: matrix.check == 'test'
         run: cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace
       # Our own crates change every commit; keeping their build output only bloats the cache.
+      # A failed cleanup or an oversized target only skips the save. It never fails the check.
       - name: Drop our crates before saving
+        id: clean
         if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
+        continue-on-error: true
         run: |
           rm -rf "$RUST_CACHE_TARGET/debug/incremental"
           python3 -I "$GITHUB_WORKSPACE/.github/scripts/clean_app_path_deps.py" "$RUST_CACHE_MANIFEST"
+          # shortcut: an estimate. About 3 to 1 compression puts 5 GB of target near 1.7 GB saved, so one cache stays
+          # within the plan's budget. Replace it with the measured sizes from the first cold staging run.
+          kb=$(du -sk "$RUST_CACHE_TARGET" | cut -f1)
+          echo "target is $((kb / 1024)) MB"
+          test "$kb" -le $((5 * 1024 * 1024))
       - name: Save dependencies
-        if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
+        if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

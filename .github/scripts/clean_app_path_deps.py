@@ -11,6 +11,15 @@ import sys
 from pathlib import Path
 
 
+def own_package_ids(metadata: dict, repo: Path) -> list[str]:
+    """Package ids, not names: two repo crates can share a name with a registry crate, and `-p name` is then ambiguous."""
+    return sorted(
+        package["id"]
+        for package in metadata["packages"]
+        if Path(package["manifest_path"]).resolve().is_relative_to(repo)
+    )
+
+
 def main() -> int:
     manifest = Path(sys.argv[1]).resolve()
     workspace = manifest.parent
@@ -26,19 +35,16 @@ def main() -> int:
                 "--locked",
                 "--format-version",
                 "1",
+                # Only this runner's platform: the others' crates are never built, so never downloaded here.
+                "--filter-platform",
+                "aarch64-apple-darwin",
                 "--manifest-path",
                 str(manifest),
             ],
             text=True,
         )
     )
-    own = sorted(
-        {
-            package["name"]
-            for package in metadata["packages"]
-            if Path(package["manifest_path"]).resolve().is_relative_to(repo)
-        }
-    )
+    own = own_package_ids(metadata, repo)
     if not own:
         print(f"No repo-owned packages in {workspace}")
         return 0
