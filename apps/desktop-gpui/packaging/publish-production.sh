@@ -38,7 +38,7 @@ feed_version() {
     *) echo "Couldn't read $PRODUCTION_DOWNLOADS/latest.json (HTTP ${code:-none}). Stopping." >&2; return 1 ;;
   esac
 }
-bump() { python3 -c 'import sys; a,b,c=sys.argv[1].split("."); print(f"{a}.{b}.{int(c)+1}")' "$1"; }
+source "${0:A:h}/publish-lib.sh"
 # A rolled-back release keeps its copy under releases/, and apps already on it never take a fix
 # that reuses its number. Only 200 and 404 answer that; anything else stops the script.
 published() {
@@ -139,10 +139,7 @@ upload() (
   check
   VERSION=$(<"$CACHE/version")
   DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
-  put() {
-    (cd "$ROOT/apps/takeaway-api" && pnpm exec wrangler r2 object put "$PRODUCTION_BUCKET/$1" \
-      --file "$2" --content-type "$3" --cache-control "$4" --remote)
-  }
+  put() { r2_put "$PRODUCTION_BUCKET" "$@"; }
 
   echo "== Upload"
   # The release under its version first. The feed points at that archive, which never changes,

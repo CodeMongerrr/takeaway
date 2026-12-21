@@ -193,6 +193,27 @@ class IdenticalTreeTests(unittest.TestCase):
                 require_ci.require_ci("staging", self.STAGING)
 
 
+class BuildStepSecretsTests(unittest.TestCase):
+    """Cargo, Swift and Node run in the build step, so it may see only the public app values."""
+
+    ALLOWED = {"POSTHOG_API_KEY", "TAKEAWAY_STAGING_ISSUER_URL", "TAKEAWAY_STAGING_API_URL"}
+
+    def build_step(self, workflow, script):
+        text = (Path(__file__).parent.parent / "workflows" / workflow).read_text()
+        end = text.index(f"run: apps/desktop-gpui/packaging/{script} build")
+        start = text.rindex("\n      - ", 0, end)
+        return text[start:end]
+
+    def test_the_build_steps_get_no_signing_or_cloud_secret(self):
+        for workflow, script in (("deploy-staging.yml", "publish-staging.sh"), ("deploy-production.yml", "publish-production.sh")):
+            step = self.build_step(workflow, script)
+            used = set(re.findall(r"secrets\.(\w+)", step))
+            with self.subTest(workflow=workflow):
+                self.assertLessEqual(used, self.ALLOWED, used)
+                for name in ("APPLE_", "UPDATER_SIGNING", "CLOUDFLARE", "keychain"):
+                    self.assertNotIn(name, step)
+
+
 class DocsOnlyTests(unittest.TestCase):
     """Runs the workflow's own classifier, so a path list that skips Rust checks is tested as written."""
 
