@@ -815,56 +815,69 @@ impl DevelopersView {
                 ),
                 colors,
             ))
-            .child(div().grid().grid_cols(if wide { 2 } else { 1 }).gap_3().children(self.agents.iter().map(|status| {
-                let agent = status.agent;
-                let connecting = self.connecting == Some(agent);
-                let ready = status.connected && status.installed;
-                let detail = if !status.detected {
-                    i18n::t_shared("Not found on this Mac", cx)
-                } else if ready {
-                    i18n::t_shared("Connected", cx)
-                } else {
-                    i18n::t_shared("Not connected", cx)
-                };
-                let enabled = status.detected && !busy;
-                let action = i18n::t_resolved(if ready { "Reconnect" } else { "Connect" }, cx);
-                row(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(agent_icon(agent, dark, colors))
-                        .child(
-                            div()
-                                .child(label(agent.display_name()))
-                                .child(small(colors).child(detail)),
-                        ),
-                    button(
-                        SharedString::from(format!("connect-{agent:?}")),
-                        Variant::Outline,
-                        enabled,
-                        colors,
-                    )
-                    .a11y_button(format!("{} {}", action.text, agent.display_name()))
-                    .a11y_language(action.locale)
-                    .map(|button| {
-                        if connecting {
-                            button.child(spinner("agent-connecting", 14., colors.foreground))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(if wide { 2 } else { 1 })
+                    .gap_3()
+                    .children(self.agents.iter().map(|status| {
+                        let agent = status.agent;
+                        let connecting = self.connecting == Some(agent);
+                        let ready = status.connected && status.installed;
+                        let detail = if !status.detected {
+                            i18n::t_shared("Not found on this Mac", cx)
+                        } else if ready {
+                            i18n::t_shared("Connected", cx)
                         } else {
-                            button.child(action.text)
-                        }
-                    })
-                    .when(enabled, |button| {
-                        button.on_click(cx.listener(move |this, _, _, cx| this.connect(agent, cx)))
-                    }),
-                )
-                .min_w_0()
-                .px_3()
-                .py_2()
-                .rounded(radius::LG)
-                .border_1()
-                .border_color(colors.border)
-            })))
+                            i18n::t_shared("Not connected", cx)
+                        };
+                        let enabled = status.detected && !busy;
+                        let action =
+                            i18n::t_resolved(if ready { "Reconnect" } else { "Connect" }, cx);
+                        row(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(agent_icon(agent, dark, colors))
+                                .child(
+                                    div()
+                                        .child(label(agent.display_name()))
+                                        .child(small(colors).child(detail)),
+                                ),
+                            button(
+                                SharedString::from(format!("connect-{agent:?}")),
+                                Variant::Outline,
+                                enabled,
+                                colors,
+                            )
+                            .a11y_button(format!("{} {}", action.text, agent.display_name()))
+                            .a11y_language(action.locale)
+                            .map(|button| {
+                                if connecting {
+                                    button.child(spinner(
+                                        "agent-connecting",
+                                        14.,
+                                        colors.foreground,
+                                    ))
+                                } else {
+                                    button.child(action.text)
+                                }
+                            })
+                            .when(enabled, |button| {
+                                button.on_click(
+                                    cx.listener(move |this, _, _, cx| this.connect(agent, cx)),
+                                )
+                            }),
+                        )
+                        .min_w_0()
+                        .px_3()
+                        .py_2()
+                        .rounded(radius::LG)
+                        .border_1()
+                        .border_color(colors.border)
+                    })),
+            )
     }
 
     fn created(
