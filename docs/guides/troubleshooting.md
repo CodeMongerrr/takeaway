@@ -16,11 +16,13 @@ Takeaway records your voice and everyone else on the call. It needs **Microphone
 
 ## No transcript appears
 
-Takeaway needs a transcription provider before it can write a transcript. When none is set, the transcript shows **Transcription failed** and says **Transcription isn't set up yet. Choose a service in Settings.**
+Takeaway needs a transcription provider before it can write a transcript. When none is set, the transcript shows **Couldn't transcribe this meeting** and says **Transcription isn't set up yet. Choose a service in Settings.**
 
 1. Press **Open transcription settings**, or open **Settings** and choose **Transcription**.
 2. Under **Configure providers**, set up a provider. Some providers ask for an **API key**.
-3. Come back to the note and press **Re-transcribe**.
+3. Come back to the note and press **Retry**.
+
+Takeaway tries a failed transcription again by itself while the app is open. If it stops trying, the transcript shows **Couldn't transcribe this meeting**, says why, and shows **Retry**. Press **Retry** to try again. Your own notes stay as they are.
 
 If you see **You've used everything your plan includes. Choose a plan to keep going.**, your hosted hours for the month are used up. Press **Choose a plan** to move up a plan, or wait for next month's hours. If hosted is busy for everyone you may see **Hosted is busy today. Your notes still work on this Mac. We'll be back tomorrow.** That is a pause on our side, not a limit on your hours. Press **Use on-device** to keep going on this Mac, or try again tomorrow. See [When your trial or hours run out](account.md#when-your-trial-or-hours-run-out).
 
@@ -28,7 +30,7 @@ If the **Clean notes** tab shows **Turn on AI notes**, the transcript works but 
 
 The transcript area of a note tells you what to do next.
 
-- **Transcription failed**. Press **Re-transcribe**.
+- **Couldn't transcribe this meeting**. Press **Retry**. If it says the provider isn't set up, press **Open transcription settings**.
 - **Audio available**. Press **Re-transcribe** or **Upload transcript**.
 - **No transcript available**. Press **Upload audio** or **Upload transcript**.
 
@@ -58,11 +60,12 @@ If you see **The update download failed**, press **Retry** on that message.
 
 ## Report a problem
 
-1. Open the **Help** menu and choose **Report a problem**. The **Privacy** page of Settings opens.
-2. Under **Report a problem**, describe what went wrong.
-3. Press **Email support**.
+1. Open the **Help** menu and choose **Report a problem**. **Settings** opens on **Privacy**, with the form under **Report a problem**.
+2. Describe what went wrong if you like. A message is optional.
+3. Tick **Include recent logs** if you want to send them. Select **Preview logs** to read them first. Logs stay off unless you tick the box.
+4. Select **Send report**.
 
-An email to us opens in your mail app with your words and your Takeaway and macOS versions. Send it from there. See [Privacy](privacy.md) for what leaves your Mac.
+A report is linked to your account so we can reply. We delete it after 30 days and when you delete your account. If you're not signed in or can't send it, **Email support** opens a message with your words. See [Privacy](privacy.md) for what leaves your Mac.
 
 ## Get help
 

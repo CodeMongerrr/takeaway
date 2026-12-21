@@ -27,6 +27,8 @@ Takeaway needs a free account, even if you use your own provider key or a model 
 1. Click **Continue with email** or **Continue with Google**. Your browser opens.
 2. Sign in, then press Allow in the browser to come back to Takeaway.
 
+If the browser doesn't open, select **Open sign-in** on the **Browser didn't open?** line. It opens the same sign-in page again.
+
 A new account comes with a 14-day free trial. It starts when you sign in and needs no card. It covers 30 hours with a work or school email and 5 with a personal one. See [Account and plans](account.md).
 
 With a personal email, the next screen offers more. Click **Add work or school email** to verify a work or school address in your browser and grow your trial to 30 hours, or **Keep going**. You can add one later in **Settings**, under **Account**.
