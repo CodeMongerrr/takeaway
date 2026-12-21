@@ -159,7 +159,10 @@ where
             return Err(ServiceError::Cancelled);
         }
         // Read again: a note relocked while the question was open must not move.
-        let open = crate::meeting::access::param().as_str().unwrap_or("[]").to_owned();
+        let open = crate::meeting::access::param()
+            .as_str()
+            .unwrap_or("[]")
+            .to_owned();
         let (meeting_id, destination) = (id.clone(), path.clone());
         let outcome = runtime
             .submit(move |services| async move {

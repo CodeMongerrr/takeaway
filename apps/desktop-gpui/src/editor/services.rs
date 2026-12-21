@@ -141,11 +141,17 @@ mod tests {
                 .receive()
                 .await
                 .unwrap();
-            let labels = |found: Vec<MentionCandidate>| found.into_iter().map(|item| item.label).collect::<Vec<_>>();
-            let found = mentions(runtime.clone(), "orchid".into(), CancellationToken::new()).await.unwrap();
+            let labels = |found: Vec<MentionCandidate>| {
+                found.into_iter().map(|item| item.label).collect::<Vec<_>>()
+            };
+            let found = mentions(runtime.clone(), "orchid".into(), CancellationToken::new())
+                .await
+                .unwrap();
             assert_eq!(labels(found), ["Orchid plan"]);
             crate::meeting::access::open("editor-secret");
-            let found = mentions(runtime.clone(), "orchid".into(), CancellationToken::new()).await.unwrap();
+            let found = mentions(runtime.clone(), "orchid".into(), CancellationToken::new())
+                .await
+                .unwrap();
             crate::meeting::access::close("editor-secret");
             assert_eq!(labels(found), ["Orchid layoffs", "Orchid plan"]);
             runtime.shutdown().await.unwrap();

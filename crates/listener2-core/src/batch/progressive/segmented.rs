@@ -373,9 +373,14 @@ mod tests {
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let upload = split_batch_upload(source.to_str().unwrap(), Duration::from_secs(1), None, "openai")
-            .await
-            .unwrap();
+        let upload = split_batch_upload(
+            source.to_str().unwrap(),
+            Duration::from_secs(1),
+            None,
+            "openai",
+        )
+        .await
+        .unwrap();
         assert_eq!(upload.paths().len(), 3);
 
         let mut stream = open_segmented_stream(

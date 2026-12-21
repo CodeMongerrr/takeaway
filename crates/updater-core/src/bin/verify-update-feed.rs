@@ -38,12 +38,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("Feed has no platforms")?;
 
     for (name, entry) in platforms {
-        let url = entry.get("url").and_then(serde_json::Value::as_str).ok_or("Entry has no url")?;
+        let url = entry
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("Entry has no url")?;
         let signature = entry
             .get("signature")
             .and_then(serde_json::Value::as_str)
             .ok_or("Entry has no signature")?;
-        let file = url.rsplit('/').next().filter(|file| !file.is_empty()).ok_or("Entry url has no file name")?;
+        let file = url
+            .rsplit('/')
+            .next()
+            .filter(|file| !file.is_empty())
+            .ok_or("Entry url has no file name")?;
         let archive = fs::read(Path::new(&directory).join(file))?;
         verify_release(&archive, signature.trim(), pubkey, &version)
             .map_err(|error| format!("{name}: {error}"))?;

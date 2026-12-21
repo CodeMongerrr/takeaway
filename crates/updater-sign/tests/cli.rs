@@ -24,16 +24,34 @@ struct Verified {
 /// Verifies like the updater: the config's base64 public key, the base64 signature file, the artifact bytes.
 fn verify(artifact: &Path, signature: &Path, config: &Path) -> Verified {
     let result = (|| -> Result<(), String> {
-        let config: serde_json::Value = serde_json::from_slice(&fs::read(config).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let pubkey = config.pointer("/updater/pubkey").and_then(serde_json::Value::as_str).ok_or("no pubkey")?;
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(config).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let pubkey = config
+            .pointer("/updater/pubkey")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("no pubkey")?;
         let text = |value: &str| -> Result<String, String> {
-            String::from_utf8(STANDARD.decode(value.trim()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+            String::from_utf8(STANDARD.decode(value.trim()).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())
         };
         let public = PublicKey::decode(&text(pubkey)?).map_err(|e| e.to_string())?;
-        let signature = Signature::decode(&text(&fs::read_to_string(signature).map_err(|e| e.to_string())?)?).map_err(|e| e.to_string())?;
-        public.verify(&fs::read(artifact).map_err(|e| e.to_string())?, &signature, true).map_err(|e| e.to_string())
+        let signature = Signature::decode(&text(
+            &fs::read_to_string(signature).map_err(|e| e.to_string())?,
+        )?)
+        .map_err(|e| e.to_string())?;
+        public
+            .verify(
+                &fs::read(artifact).map_err(|e| e.to_string())?,
+                &signature,
+                true,
+            )
+            .map_err(|e| e.to_string())
     })();
-    Verified { status: Status(result.is_ok()), stderr: result.err().unwrap_or_default().into_bytes() }
+    Verified {
+        status: Status(result.is_ok()),
+        stderr: result.err().unwrap_or_default().into_bytes(),
+    }
 }
 
 #[test]
@@ -200,4 +218,3 @@ fn cli_signs_with_an_rsign_encrypted_key_fixture() {
         String::from_utf8_lossy(&verify_output.stderr)
     );
 }
-
