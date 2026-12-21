@@ -86,7 +86,6 @@ def report():
         "quick-crates",
         "repo-guard",
         "api-checks",
-        "mac-native",
         "dmg-size",
         "app-checks (clippy)",
         "app-checks (test)",

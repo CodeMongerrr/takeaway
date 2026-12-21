@@ -3,7 +3,8 @@ name: Deploy staging
 
 on:
   workflow_run:
-    workflows: [CI]
+    # With the prebuilt path on, whichever of the two finishes last deploys; the other finds the first one missing and stops.
+    workflows: [CI, Build staging]
     types: [completed]
     branches: [staging]
   workflow_dispatch:
@@ -38,6 +39,8 @@ jobs:
         github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.gate.outputs.ready }}
     permissions:
       actions: read
       contents: read
@@ -47,15 +50,32 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - env:
+      - id: gate
+        env:
           GH_TOKEN: ${{ github.token }}
+          PREBUILT: ${{ vars.TAKEAWAY_STAGING_PREBUILT }}
         run: |
           # A newer push may have arrived while this deployment was queued.
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/staging" --jq .object.sha)" = "$GITHUB_SHA"
-          python3 -I .github/scripts/require_ci.py
+          if [[ "$PREBUILT" != on ]]; then
+            python3 -I .github/scripts/require_ci.py
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The prebuilt path: ready only when the checks and the build of this exact commit are both green, and
+          # this commit has not been deployed already. Anything else is "not yet", not a failure.
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-staging.yml/runs?status=success&head_sha=$GITHUB_SHA&per_page=1" --jq .total_count)" != 0 ]]; then
+            echo "Already deployed"; echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if python3 -I .github/scripts/require_ci.py && python3 -I .github/scripts/release_artifact.py find-run --workflow build-staging.yml --branch staging --sha "$GITHUB_SHA"; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Not ready yet: the checks or the build of this commit are not both green"; echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
 
   api:
     needs: verify-ci
+    if: needs.verify-ci.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: staging
@@ -77,8 +97,97 @@ jobs:
           # Its output names the account and the workers.dev host; errors still reach the log.
           pnpm exec wrangler deploy -c wrangler.staging.local.jsonc --var ZERO_RETENTION:1 > /dev/null
 
+  # The prebuilt path: a fresh machine that never ran build code verifies the build of this exact commit, then signs
+  # and publishes it. Used while TAKEAWAY_STAGING_PREBUILT is "on".
+  publish:
+    needs: [verify-ci, api]
+    if: needs.verify-ci.outputs.ready == 'true' && vars.TAKEAWAY_STAGING_PREBUILT == 'on'
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: staging
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/pnpm_install
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - name: Check the zstd tool
+        run: |
+          command -v zstd || brew install zstd
+          zstd --version
+      - id: run
+        name: Find the build of this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "id=$(python3 -I .github/scripts/release_artifact.py find-run --workflow build-staging.yml --branch staging --sha "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staging-${{ github.sha }}
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/artifact
+      - name: Verify the attestation, the manifest and every file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I .github/scripts/release_artifact.py verify-attestation "$RUNNER_TEMP/artifact/release.tar" --workflow build-staging.yml --branch staging --sha "$GITHUB_SHA"
+          echo "TAKEAWAY_STAGING_CACHE=$RUNNER_TEMP/staging-cache" >> "$GITHUB_ENV"
+          python3 -I .github/scripts/release_artifact.py unpack "$RUNNER_TEMP/artifact/release.tar" --sha "$GITHUB_SHA" --channel staging \
+            --cache "$RUNNER_TEMP/staging-cache" --repo "$GITHUB_WORKSPACE"
+      - name: Check the version is still above the live one
+        env:
+          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
+        run: apps/desktop-gpui/packaging/publish-staging.sh check-version
+      - name: Import the Developer ID certificate
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+      - name: Sign and notarise
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.TAKEAWAY_STAGING_UPDATER_KEY }}
+        run: apps/desktop-gpui/packaging/publish-staging.sh sign
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      - name: Check and publish the staging Mac app
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_BUCKET: ${{ vars.TAKEAWAY_STAGING_BUCKET }}
+          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
+        run: apps/desktop-gpui/packaging/publish-staging.sh upload
+      - name: Keep the crash symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsym-staging-${{ github.run_number }}
+          path: apps/desktop-gpui/target/dsym/*.dSYM.zip
+          if-no-files-found: error
+          retention-days: 90
+
+  # The old path, kept as the fallback: build, sign and publish in one run. Used while TAKEAWAY_STAGING_PREBUILT is not "on".
   mac:
-    needs: api
+    needs: [verify-ci, api]
+    if: needs.verify-ci.outputs.ready == 'true' && vars.TAKEAWAY_STAGING_PREBUILT != 'on'
     runs-on: macos-15
     timeout-minutes: 150
     environment: staging

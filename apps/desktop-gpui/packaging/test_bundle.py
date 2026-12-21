@@ -315,6 +315,39 @@ class PrebuiltVersionCheckTests(unittest.TestCase):
         self.assertNotEqual(self.check("1.0", "1.0.2", published=False), 0)    # not semver
 
 
+class PrebuiltStagingVersionCheckTests(unittest.TestCase):
+    """publish-staging.sh check-version: a prebuilt app is only signed while its version is still the next one."""
+
+    def check(self, version, live, published):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packaging = root / "apps/desktop-gpui/packaging"
+            packaging.mkdir(parents=True)
+            for name in ("publish-staging.sh", "publish-lib.sh"):
+                shutil.copy(Path(__file__).parent / name, packaging / name)
+            cache, stubs = root / "cache", root / "stubs"
+            cache.mkdir(), stubs.mkdir()
+            (cache / "version").write_text(version)
+            # curl answers the feed (HEAD requests ask about releases/<version>).
+            (stubs / "curl").write_text(
+                "#!/bin/sh\ncase \"$*\" in\n"
+                f"  *-sSI*) echo {200 if published else 404} ;;\n"
+                f"  *) printf '%s' '{{\"version\": \"{live}\"}}' ;;\nesac\n")
+            (stubs / "curl").chmod(0o755)
+            return subprocess.run(
+                ["zsh", str(packaging / "publish-staging.sh"), "check-version"],
+                env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "TAKEAWAY_STAGING_CACHE": str(cache),
+                     "STAGING_DOWNLOADS": "https://example.invalid"},
+                capture_output=True, text=True,
+            ).returncode
+
+    def test_only_the_next_unpublished_version_passes(self):
+        self.assertEqual(self.check("1.0.3", "1.0.2", published=False), 0)
+        self.assertNotEqual(self.check("1.0.2", "1.0.2", published=False), 0)  # not above the live one
+        self.assertNotEqual(self.check("1.0.1", "1.0.2", published=False), 0)  # another release landed since the build
+        self.assertNotEqual(self.check("1.0", "1.0.2", published=False), 0)    # not semver
+
+
 class VersionedFeedTests(unittest.TestCase):
     def test_stable_and_staging_builds_write_a_versioned_feed(self):
         # bundle_macos is too heavy to run here, so this pins the one expression that decides the feed layout.

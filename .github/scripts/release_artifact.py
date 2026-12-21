@@ -17,6 +17,8 @@ import tarfile
 from pathlib import Path
 
 MANIFEST = "manifest.json"
+# The channel decides the product name the dSYM archive carries, so a manifest cannot choose its own.
+PRODUCTS = {"stable": "Takeaway", "staging": "Takeaway-Staging"}
 EXECUTABLE = {
     "cache/app/release/desktop-gpui", "cache/workspace/release/takeaway",
     "cache/workspace/release/sign-updater-artifact", "cache/workspace/release/verify-updater-signature",
@@ -27,10 +29,10 @@ FIXED = EXECUTABLE | {"cache/version"}
 PREFIXES = ("repo/target/meeting-helpers/",)
 
 
-def allowed(path, version):
+def allowed(path, version, product):
     return (
         path in FIXED or path.startswith(PREFIXES)
-        or path == f"repo/apps/desktop-gpui/target/dsym/Takeaway-{version}.dSYM.zip"
+        or path == f"repo/apps/desktop-gpui/target/dsym/{product}-{version}.dSYM.zip"
     )
 
 
@@ -50,19 +52,19 @@ def root_of(name, cache, repo):
     return ({"cache": Path(cache), "repo": Path(repo)}[head], rest)
 
 
-def pack(out, sha, channel, version, cache, repo):
+def pack(out, sha, channel, version, cache, repo, product="Takeaway"):
     files = {}
     for source, prefix in ((Path(cache), "cache"), (Path(repo), "repo")):
         paths = [source / p[len(prefix) + 1:] for p in FIXED if p.startswith(prefix + "/")]
-        paths += [source / "apps/desktop-gpui/target/dsym" / f"Takeaway-{version}.dSYM.zip"] if prefix == "repo" else []
+        paths += [source / "apps/desktop-gpui/target/dsym" / f"{product}-{version}.dSYM.zip"] if prefix == "repo" else []
         if prefix == "repo":
             paths += [p for p in (source / "target/meeting-helpers").rglob("*") if p.is_file()]
         for path in paths:
             name = f"{prefix}/{path.relative_to(source).as_posix()}"
-            if not allowed(name, version) or not path.is_file() or path.is_symlink():
+            if not allowed(name, version, product) or not path.is_file() or path.is_symlink():
                 raise SystemExit(f"Not a plain expected file: {name}")
             files[name] = [sha256(path), name in EXECUTABLE or bool(path.stat().st_mode & 0o111)]
-    manifest = json.dumps({"sha": sha, "channel": channel, "version": version, "files": files}, indent=1, sort_keys=True).encode()
+    manifest = json.dumps({"sha": sha, "channel": channel, "version": version, "product": product, "files": files}, indent=1, sort_keys=True).encode()
     with tarfile.open(out, "w") as tar:
         info = tarfile.TarInfo(MANIFEST)
         info.size = len(manifest)
@@ -86,14 +88,16 @@ def unpack(archive, sha, channel, cache, repo):
         manifest = json.loads(tar.extractfile(manifest_member).read())
         if manifest.get("sha") != sha or manifest.get("channel") != channel:
             raise SystemExit("The artifact is for another commit or channel")
-        version, files = manifest["version"], manifest["files"]
+        version, files, product = manifest["version"], manifest["files"], manifest["product"]
+        if product != PRODUCTS[channel]:
+            raise SystemExit("The artifact names another product")
         names = [m.name for m in members if m.name != MANIFEST]
         if len(names) != len(set(names)) or set(names) != set(files):
             raise SystemExit("The files in the artifact are not the files in its manifest")
         for member in members:
             if member.name == MANIFEST:
                 continue
-            if not member.isreg() or not allowed(member.name, version) or ".." in Path(member.name).parts or member.name.startswith("/"):
+            if not member.isreg() or not allowed(member.name, version, product) or ".." in Path(member.name).parts or member.name.startswith("/"):
                 raise SystemExit(f"Unexpected member {member.name!r}")
             data = tar.extractfile(member).read()
             if sha256(data) != files[member.name][0]:
@@ -110,35 +114,35 @@ def gh_json(*args):
     return json.loads(subprocess.check_output(["gh", "api", *args]))
 
 
-def find_run(repository, workflow, sha):
-    """The newest successful push run of `workflow` on main for exactly `sha`, in this repository. Never builds one."""
-    runs = gh_json(f"repos/{repository}/actions/workflows/{workflow}/runs?event=push&branch=main&head_sha={sha}&status=success&per_page=1")["workflow_runs"]
+def find_run(repository, workflow, sha, branch="main"):
+    """The newest successful push run of `workflow` on `branch` for exactly `sha`, in this repository. Never builds one."""
+    runs = gh_json(f"repos/{repository}/actions/workflows/{workflow}/runs?event=push&branch={branch}&head_sha={sha}&status=success&per_page=1")["workflow_runs"]
     run = next(iter(runs), None)
-    if not run or (run["head_sha"], run["head_branch"], run["event"], run["conclusion"]) != (sha, "main", "push", "success") \
+    if not run or (run["head_sha"], run["head_branch"], run["event"], run["conclusion"]) != (sha, branch, "push", "success") \
             or run["head_repository"]["full_name"] != repository:
-        raise SystemExit(f"No successful {workflow} run on main for {sha}")
+        raise SystemExit(f"No successful {workflow} run on {branch} for {sha}")
     return run["id"]
 
 
-def check_attestation(results, repository, workflow, sha):
+def check_attestation(results, repository, workflow, sha, branch="main"):
     """`results` is the JSON of `gh attestation verify --format json`. Every field must say this workflow, branch and commit."""
     try:
         certs = [r["verificationResult"]["signature"]["certificate"] for r in results]
         ok = bool(certs) and all(
-            c["sourceRepositoryDigest"] == sha and c["sourceRepositoryRef"] == "refs/heads/main"
-            and c["buildSignerURI"] == f"https://github.com/{repository}/.github/workflows/{workflow}@refs/heads/main"
+            c["sourceRepositoryDigest"] == sha and c["sourceRepositoryRef"] == f"refs/heads/{branch}"
+            and c["buildSignerURI"] == f"https://github.com/{repository}/.github/workflows/{workflow}@refs/heads/{branch}"
             and c["sourceRepositoryURI"] == f"https://github.com/{repository}" for c in certs
         )
     except (KeyError, TypeError):
         ok = False
     if not ok:
-        raise SystemExit("The attestation does not say this workflow built this commit on main")
+        raise SystemExit(f"The attestation does not say this workflow built this commit on {branch}")
 
 
-def verify_attestation(archive, repository, workflow, sha):
+def verify_attestation(archive, repository, workflow, sha, branch="main"):
     out = subprocess.check_output(["gh", "attestation", "verify", archive, "--repo", repository,
                                    "--signer-workflow", f"{repository}/.github/workflows/{workflow}", "--format", "json"])
-    check_attestation(json.loads(out), repository, workflow, sha)
+    check_attestation(json.loads(out), repository, workflow, sha, branch)
     print("Attestation verified")
 
 
@@ -148,23 +152,24 @@ def main(argv=None):
     p = sub.add_parser("pack")
     p.add_argument("out"), p.add_argument("--sha", required=True), p.add_argument("--channel", required=True)
     p.add_argument("--version", required=True), p.add_argument("--cache", required=True), p.add_argument("--repo", required=True)
+    p.add_argument("--product", default="Takeaway")
     p = sub.add_parser("unpack")
     p.add_argument("archive"), p.add_argument("--sha", required=True), p.add_argument("--channel", required=True)
     p.add_argument("--cache", required=True), p.add_argument("--repo", required=True)
     p = sub.add_parser("find-run")
-    p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True)
+    p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True), p.add_argument("--branch", default="main")
     p = sub.add_parser("verify-attestation")
-    p.add_argument("archive"), p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True)
+    p.add_argument("archive"), p.add_argument("--workflow", required=True), p.add_argument("--sha", required=True), p.add_argument("--branch", default="main")
     a = cli.parse_args(argv)
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     if a.command == "pack":
-        pack(a.out, a.sha, a.channel, a.version, a.cache, a.repo)
+        pack(a.out, a.sha, a.channel, a.version, a.cache, a.repo, a.product)
     elif a.command == "unpack":
         unpack(a.archive, a.sha, a.channel, a.cache, a.repo)
     elif a.command == "find-run":
-        print(find_run(repository, a.workflow, a.sha))
+        print(find_run(repository, a.workflow, a.sha, a.branch))
     else:
-        verify_attestation(a.archive, repository, a.workflow, a.sha)
+        verify_attestation(a.archive, repository, a.workflow, a.sha, a.branch)
 
 
 if __name__ == "__main__":

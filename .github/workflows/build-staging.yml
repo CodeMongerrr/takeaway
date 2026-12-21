@@ -1,0 +1,87 @@
+# Builds the staging app at the same moment CI checks the same commit, so the 45 minute build overlaps the 42 minute
+# checks instead of following them. Nothing here is signed or published and nothing here can read a key: the job names
+# only `staging-build`, which holds public values. deploy-staging signs and publishes it after the checks of this exact
+# commit are green, from a fresh machine that verifies GitHub's attestation first. Off until TAKEAWAY_STAGING_PREBUILT is "on".
+name: Build staging
+
+on:
+  push:
+    branches: [staging]
+
+permissions: {}
+
+concurrency:
+  # A newer push replaces an older, unfinished build: only the tip of staging is ever deployed.
+  group: build-staging
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: vars.TAKEAWAY_STAGING_PREBUILT == 'on' && github.ref == 'refs/heads/staging'
+    runs-on: macos-15
+    timeout-minutes: 150
+    environment: staging-build
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pnpm_install
+      # Compiled third-party crates between runs, written only by pushes to staging. Keyed on the lockfiles.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/Library/Caches/takeaway-staging-ci
+            ~/Library/Caches/ort.pyke.io
+          key: staging-rust-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
+          restore-keys: staging-rust-v2-${{ runner.os }}-
+      # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
+      # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: xcodebuild -downloadComponent MetalToolchain
+      - name: Check the zstd tool
+        run: |
+          command -v zstd || brew install zstd
+          zstd --version
+      # Cargo build scripts, Swift and Node run here, so this job has no secret at all. The values are public: they
+      # ship inside the staging app.
+      - id: build
+        env:
+          TAKEAWAY_ISSUER_URL: ${{ vars.TAKEAWAY_STAGING_ISSUER_URL }}
+          TAKEAWAY_API_URL: ${{ vars.TAKEAWAY_STAGING_API_URL }}
+          POSTHOG_API_KEY: ${{ vars.TAKEAWAY_POSTHOG_API_KEY }}
+          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
+        run: apps/desktop-gpui/packaging/publish-staging.sh build
+      - name: Pack the build
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          python3 -I .github/scripts/release_artifact.py pack "$RUNNER_TEMP/release.tar" --sha "$GITHUB_SHA" --channel staging \
+            --version "$VERSION" --product Takeaway-Staging --cache "$HOME/Library/Caches/takeaway-staging-ci" --repo "$GITHUB_WORKSPACE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-${{ github.sha }}
+          path: ${{ runner.temp }}/release.tar
+          if-no-files-found: error
+          retention-days: 14
+
+  # Its own job and its own machine: the attestation permission is never in a job that compiles code.
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staging-${{ github.sha }}
+          path: ${{ runner.temp }}/artifact
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/artifact/release.tar

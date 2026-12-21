@@ -69,6 +69,17 @@ build() (
   "$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-Staging-$VERSION.dSYM.zip"
 )
 
+# For a build made earlier by build-staging.yml and signed here: its version must still be above the live one.
+check-version() (
+  unset $SECRETS
+  : "${STAGING_DOWNLOADS:?}"
+  VERSION=$(<"$CACHE/version")
+  [[ $VERSION =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] || { echo "The prebuilt version $VERSION is not MAJOR.MINOR.PATCH"; exit 1; }
+  live=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+  python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) <= v(sys.argv[2]))' "$VERSION" "$live" \
+    || { echo "The prebuilt version $VERSION is not above the live $live; build again"; exit 1; }
+)
+
 sign() (
   unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
   VERSION=$(<"$CACHE/version")
@@ -133,7 +144,7 @@ upload() (
 )
 
 case ${1:-all} in
-  build | sign | upload) $1 ;;
+  build | check-version | sign | check | upload) $1 ;;
   all) build; sign; upload ;;
-  *) echo "Usage: publish-staging.sh [build|sign|upload]"; exit 2 ;;
+  *) echo "Usage: publish-staging.sh [build|check-version|sign|check|upload]"; exit 2 ;;
 esac

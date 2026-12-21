@@ -309,6 +309,44 @@ class PrebuiltWorkflowShapeTests(unittest.TestCase):
             self.assertIn("TAKEAWAY_PRODUCTION_PREBUILT != 'on'", jobs[name])
 
 
+class PrebuiltStagingShapeTests(PrebuiltWorkflowShapeTests):
+    """The same rules for staging."""
+
+    def test_the_staging_build_has_no_secret_and_attests_in_its_own_job(self):
+        jobs = self.jobs("build-staging.yml")
+        self.assertNotIn("secrets.", jobs["build"])
+        self.assertIn("environment: staging-build", jobs["build"])
+        for forbidden in ("id-token", "attestations", "keychain", "APPLE_", "UPDATER_SIGNING", "CLOUDFLARE"):
+            self.assertNotIn(forbidden, jobs["build"])
+        self.assertIn("id-token: write", jobs["attest"])
+        for forbidden in ("cargo", "pnpm", "publish-staging.sh"):
+            self.assertNotIn(forbidden, jobs["attest"])
+
+    def test_the_staging_build_runs_only_for_pushes_to_staging(self):
+        header = (Path(__file__).parent.parent / "workflows" / "build-staging.yml").read_text().split("\npermissions:", 1)[0]
+        self.assertNotIn("pull_request", header)
+        self.assertIn("branches: [staging]", header)
+
+    def test_staging_publish_verifies_before_the_first_key_and_deploys_only_when_ready(self):
+        jobs = self.jobs("deploy-staging.yml")
+        publish = jobs["publish"]
+        order = ["Find the build of this exact commit", "download-artifact", "Verify the attestation, the manifest and every file",
+                 "Check the version is still above the live one", "Import the Developer ID certificate", "Sign and notarise",
+                 "Check and publish the staging Mac app"]
+        positions = [publish.index(step) for step in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("publish-staging.sh build", publish)
+        self.assertNotIn("cargo", publish)
+        for name in ("api", "publish", "mac"):
+            self.assertIn("needs.verify-ci.outputs.ready == 'true'", jobs[name])
+        self.assertIn("TAKEAWAY_STAGING_PREBUILT != 'on'", jobs["mac"])
+        self.assertIn("TAKEAWAY_STAGING_PREBUILT == 'on'", publish)
+        for name, body in jobs.items():
+            if name not in ("publish", "mac"):
+                for secret in ("APPLE_", "UPDATER_KEY", "UPDATER_SIGNING"):
+                    self.assertNotIn(secret, body)
+
+
 class DocsOnlyTests(unittest.TestCase):
     """Runs the workflow's own classifier, so a path list that skips Rust checks is tested as written."""
 

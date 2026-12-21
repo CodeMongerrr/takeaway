@@ -11,7 +11,7 @@ import sys
 
 # Include the underlying jobs so a green rollup with skipped native work is insufficient.
 REQUIRED = {
-    "changes", "api-checks", "repo-guard", "mac-native",
+    "changes", "api-checks", "repo-guard",
     "quick-crates", "quick-app", "rust-crates", "mac-app", "mac-checks", "takeaway-api",
     "crates-checks (test)", "crates-checks (clippy)", "app-checks (test)", "app-checks (clippy)",
 }

@@ -105,8 +105,10 @@ jobs:
             fi
           fi
 
-          # The bundled Swift helper can change the DMG without touching Rust.
+          # The bundled Swift helper can change the DMG without touching Rust, and its tests run inside app-checks.
+          capture_changed=false
           if ! git diff --quiet --no-renames "$BASE_SHA" HEAD -- tools/meeting-capture; then
+            capture_changed=true
             echo "capture-changed=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -142,7 +144,7 @@ jobs:
               root_only+=(":(exclude)crates/$crate/src")
             fi
           done
-          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- . "${unrelated[@]}" "${root_only[@]}"; then
+          if [[ $capture_changed == false ]] && git diff --quiet --no-renames "$BASE_SHA" HEAD -- . "${unrelated[@]}" "${root_only[@]}"; then
             echo "skip-app=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -240,6 +242,13 @@ jobs:
         run: cargo clippy --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace --all-targets --no-deps -- -D warnings
       - if: matrix.check == 'test'
         run: cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace
+      # The Swift helper's tests and the packaging tests run here, in app-checks (clippy), so they take no Mac slot of their own.
+      # test_bundle includes a Darwin-only native binary check.
+      - name: Swift helper and packaging tests
+        if: github.job == 'app-checks' && matrix.check == 'clippy'
+        run: |
+          swift test --package-path ../../tools/meeting-capture
+          cd packaging && python3 -m unittest test_bundle
       # Our own crates change every commit; keeping their build output only bloats the cache.
       # A failed cleanup or an oversized target only skips the save. It never fails the check.
       - name: Drop our crates before saving
@@ -375,20 +384,6 @@ jobs:
           git diff --no-renames --unified=0 "$BASE_SHA" HEAD -- |
             "$dir/gitleaks" stdin --redact --ignore-gitleaks-allow
 
-  # test_bundle includes a Darwin-only native binary check.
-  mac-native:
-    needs: [changes, identical]
-    if: needs.changes.outputs.docs-only != 'true' && needs.identical.outputs.same != 'true'
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: swift test --package-path tools/meeting-capture
-      - run: python3 -m unittest test_bundle
-        working-directory: apps/desktop-gpui/packaging
-
   # Measure a real bundle without signing credentials. Publishers recheck the
   # final signed and stapled disk image before uploading anything.
   dmg-size:
@@ -431,7 +426,6 @@ jobs:
       - docs-only
       - api-checks
       - repo-guard
-      - mac-native
       - dmg-size
       - quick-crates
       - crates-checks
@@ -458,7 +452,6 @@ jobs:
           test "${{ needs.docs-only.result }}" = "$DOCS"
           test "${{ needs.api-checks.result }}" = "$HEAVY"
           test "${{ needs.repo-guard.result }}" = "$GUARD"
-          test "${{ needs.mac-native.result }}" = "$HEAVY"
           test "${{ needs.dmg-size.result }}" = "$DMG"
           test "${{ needs.quick-crates.result }}" = "$CRATES"
           test "${{ needs.crates-checks.result }}" = "$CRATES"

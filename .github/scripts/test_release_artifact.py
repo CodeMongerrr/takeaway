@@ -19,7 +19,7 @@ def cert(**change):
     return [{"verificationResult": {"signature": {"certificate": {**base, **change}}}}]
 
 
-class PackTests(unittest.TestCase):
+class PackFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -57,6 +57,9 @@ class PackTests(unittest.TestCase):
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
 
+
+
+class PackTests(PackFixture):
     def test_round_trip_keeps_content_and_executable_bits(self):
         dest = self.unpack()
         self.assertEqual((dest / "cache/app/release/desktop-gpui").read_bytes(), b"app/release/desktop-gpui")
@@ -114,6 +117,47 @@ class PackTests(unittest.TestCase):
         (self.repo / "target/meeting-helpers/link").symlink_to("/etc/passwd")
         with self.assertRaises(SystemExit):
             ra.pack(str(self.out), SHA, "stable", "1.2.3", self.cache, self.repo)
+
+
+class StagingChannelTests(PackFixture):
+    """The same artifact for staging: its own product name, branch and workflow."""
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / "apps/desktop-gpui/target/dsym/Takeaway-1.2.3.dSYM.zip").rename(self.repo / "apps/desktop-gpui/target/dsym/Takeaway-Staging-1.2.3.dSYM.zip")
+        ra.pack(str(self.out), SHA, "staging", "1.2.3", self.cache, self.repo, "Takeaway-Staging")
+
+    def unpack(self, **change):
+        args = dict(sha=SHA, channel="staging")
+        args.update(change)
+        dest = Path(self.tmp.name) / "dest"
+        ra.unpack(str(self.out), args["sha"], args["channel"], dest / "cache", dest / "repo")
+        return dest
+
+    def test_round_trip_and_the_channel_is_checked(self):
+        self.assertTrue((self.unpack() / "repo/apps/desktop-gpui/target/dsym/Takeaway-Staging-1.2.3.dSYM.zip").is_file())
+        with self.assertRaises(SystemExit):
+            self.unpack(channel="stable")
+
+    def test_a_manifest_cannot_pick_another_product(self):
+        def swap(m):
+            manifest = json.loads(m["manifest.json"])
+            manifest["product"] = "Takeaway"
+            m["manifest.json"] = json.dumps(manifest).encode()
+        self.rewrite(swap)
+        with self.assertRaises(SystemExit):
+            self.unpack()
+
+    def test_staging_attestation_and_run_are_pinned_to_the_staging_branch(self):
+        ra.check_attestation(cert(sourceRepositoryRef="refs/heads/staging", buildSignerURI=f"https://github.com/{REPO}/.github/workflows/build-staging.yml@refs/heads/staging"),
+                             REPO, "build-staging.yml", SHA, "staging")
+        with self.assertRaises(SystemExit):
+            ra.check_attestation(cert(), REPO, "build-staging.yml", SHA, "staging")  # a main attestation does not pass
+        run = {"workflow_runs": [dict(id=3, head_sha=SHA, head_branch="staging", event="push", conclusion="success", head_repository={"full_name": REPO})]}
+        with patch.object(ra, "gh_json", return_value=run):
+            self.assertEqual(ra.find_run(REPO, "build-staging.yml", SHA, "staging"), 3)
+            with self.assertRaises(SystemExit):
+                ra.find_run(REPO, "build-staging.yml", SHA, "main")
 
 
 class RunAndAttestationTests(unittest.TestCase):
