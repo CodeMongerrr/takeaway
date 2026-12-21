@@ -236,6 +236,49 @@ class ReleaseGateTests(unittest.TestCase):
                     verify()
 
 
+class OversizedDmgStopsPublishingTests(unittest.TestCase):
+    """An oversized DMG must stop both publishers before anything is uploaded (the CI push run no longer builds one)."""
+
+    def test_production_upload_stops_on_an_oversized_dmg_before_any_upload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packaging = root / "apps/desktop-gpui/packaging"
+            packaging.mkdir(parents=True)
+            for name in ("publish-production.sh", "release_checks.py"):
+                shutil.copy(Path(__file__).parent / name, packaging / name)
+            cache = root / "cache"
+            bundle = root / "apps/desktop-gpui/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
+            (bundle / "dmg").mkdir(parents=True)
+            (bundle / "update").mkdir()
+            cache.mkdir()
+            (cache / "version").write_text("9.9.9")
+            (bundle / "update/latest.json").write_text("{}")
+            with (bundle / "dmg/Takeaway_9.9.9_aarch64.dmg").open("wb") as f:
+                f.truncate(release_checks.MAX_DMG_BYTES + 1)
+            # Anything that would upload or sign is a stub that records its call.
+            stubs = root / "stubs"
+            stubs.mkdir()
+            log = root / "calls.log"
+            for tool in ("pnpm", "codesign", "xcrun", "spctl", "curl"):
+                (stubs / tool).write_text(f'#!/bin/sh\necho "{tool} $@" >> "{log}"\n')
+                (stubs / tool).chmod(0o755)
+            result = subprocess.run(
+                ["zsh", str(packaging / "publish-production.sh"), "upload"],
+                env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "TAKEAWAY_PRODUCTION_CACHE": str(cache),
+                     "PRODUCTION_BUCKET": "bucket", "PRODUCTION_DOWNLOADS": "https://example.invalid"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("oversized", result.stdout + result.stderr)
+            self.assertFalse(log.exists(), "nothing may be signed-checked or uploaded: " + (log.read_text() if log.exists() else ""))
+
+    def test_staging_checks_the_size_before_the_first_upload(self):
+        script = (Path(__file__).parent / "publish-staging.sh").read_text()
+        size = script.index('release_checks.py" size')
+        for upload in ("upload-models.sh", 'put "releases/', "put Takeaway-Staging.dmg", "put latest.json"):
+            self.assertLess(size, script.index(upload), upload)
+
+
 class VersionedFeedTests(unittest.TestCase):
     def test_stable_and_staging_builds_write_a_versioned_feed(self):
         # bundle_macos is too heavy to run here, so this pins the one expression that decides the feed layout.
