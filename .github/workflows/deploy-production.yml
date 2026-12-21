@@ -14,7 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-production
+  # A dispatch from another branch only skips (verify-ci); it must not replace a queued release.
+  group: ${{ github.ref == 'refs/heads/main' && 'deploy-production' || github.run_id }}
   cancel-in-progress: false
 
 jobs:

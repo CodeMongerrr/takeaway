@@ -1,3 +1,4 @@
+import inspect
 import base64
 import json
 import os
@@ -233,6 +234,15 @@ class ReleaseGateTests(unittest.TestCase):
                 feed.write_text(feed.read_text().replace("releases/1.2.3/", ""))
                 with self.assertRaises(ValueError):
                     verify()
+
+
+class VersionedFeedTests(unittest.TestCase):
+    def test_stable_and_staging_builds_write_a_versioned_feed(self):
+        # bundle_macos is too heavy to run here, so this pins the one expression that decides the feed layout.
+        # If a channel stopped writing a versioned feed, both publishers' archive check would fail only at release time.
+        source = inspect.getsource(bundle.bundle_macos)
+        self.assertIn('versioned=args.channel in ("stable", "staging")', source)
+        self.assertIn("write_macos_update_feed(", source)
 
 
 class ConfigAndGeneratorTests(unittest.TestCase):

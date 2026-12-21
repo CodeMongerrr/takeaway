@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import clean_app_path_deps
 import lengths
+import prune_ci_caches
 import require_ci
 
 
@@ -104,13 +105,27 @@ class DocsOnlyTests(unittest.TestCase):
 
 
 class CleanTests(unittest.TestCase):
-    def test_own_packages_are_named_by_id_so_a_shared_name_is_not_ambiguous(self):
-        repo = Path("/repo")
-        meta = {"packages": [
-            {"name": "data", "id": "path+file:///repo/crates/data#0.1.0", "manifest_path": "/repo/crates/data/Cargo.toml"},
-            {"name": "data", "id": "registry+https://github.com/rust-lang/crates.io-index#data@2.0.0", "manifest_path": "/home/.cargo/registry/data/Cargo.toml"},
-        ]}
-        self.assertEqual(clean_app_path_deps.own_package_ids(meta, repo), ["path+file:///repo/crates/data#0.1.0"])
+    repo = Path("/repo")
+
+    def package(self, name, where):
+        return {"name": name, "manifest_path": f"{where}/{name}/Cargo.toml"}
+
+    def test_names_only_the_repo_owned_packages(self):
+        meta = {"packages": [self.package("data", "/repo/crates"), self.package("serde", "/home/.cargo/registry")]}
+        self.assertEqual(clean_app_path_deps.own_package_names(meta, self.repo), ["data"])
+
+    def test_a_name_shared_with_a_dependency_is_refused(self):
+        meta = {"packages": [self.package("data", "/repo/crates"), self.package("data", "/home/.cargo/registry")]}
+        with self.assertRaises(SystemExit):
+            clean_app_path_deps.own_package_names(meta, self.repo)
+
+    def test_every_package_gets_its_own_p_flag_and_a_dry_run_is_passed_on(self):
+        manifest = Path("/repo/Cargo.toml")
+        self.assertEqual(
+            clean_app_path_deps.clean_command(manifest, ["a", "b"]),
+            ["cargo", "clean", "--manifest-path", "/repo/Cargo.toml", "-p", "a", "-p", "b"],
+        )
+        self.assertIn("--dry-run", clean_app_path_deps.clean_command(manifest, ["a"], dry_run=True))
 
 
 class BaseTests(unittest.TestCase):
@@ -121,3 +136,33 @@ class BaseTests(unittest.TestCase):
                 patch.object(lengths, "git", side_effect=error), \
                 patch.object(lengths.BASELINE.__class__, "read_text", return_value="{}"):
             lengths.main()
+
+
+class PruneTests(unittest.TestCase):
+    def cache(self, key, day, ref="refs/heads/staging", id_=None):
+        return {"id": id_ or hash((key, day)) % 10**6, "key": key, "created_at": f"2026-12-{day:02d}T00:00:00Z", "ref": ref}
+
+    def test_keeps_the_newest_per_job_and_check_and_never_matches_deploy_caches(self):
+        caches = [
+            self.cache("ci-deps-v2-app-checks-test-xcode-26.2-lock-a", 1),
+            self.cache("ci-deps-v2-app-checks-test-xcode-26.2-lock-b", 3),
+            self.cache("ci-deps-v2-app-checks-clippy-xcode-26.2-lock-a", 2),
+            self.cache("ci-deps-v2-crates-checks-test-xcode-26.2-lock-a", 1),
+            self.cache("ci-deps-v2-crates-checks-test-xcode-26.2-lock-b", 2),
+            self.cache("staging-rust-v2-macOS-abc", 1),
+            self.cache("production-rust-abc", 1),
+            self.cache("ci-deps-v2-app-checks-lint-xcode-26.2-lock-a", 1),
+            self.cache("ci-deps-v2-app-checks-test-xcode-26.2-lock-c", 9, ref="refs/pull/7/merge"),
+        ]
+        delete, keep = prune_ci_caches.stale(caches)
+        self.assertEqual(sorted(c["key"] for c in delete), [
+            "ci-deps-v2-app-checks-test-xcode-26.2-lock-a",
+            "ci-deps-v2-crates-checks-test-xcode-26.2-lock-a",
+        ])
+        self.assertEqual(len(keep), 3)
+        self.assertFalse(any(c["key"].startswith(("staging-rust", "production-rust")) for c in delete))
+
+    def test_reads_every_page_of_the_listing(self):
+        pages = '{"actions_caches":[{"id":1}]}\n{"actions_caches":[{"id":2}]}\n'
+        with patch.object(prune_ci_caches, "api", return_value=pages):
+            self.assertEqual([c["id"] for c in prune_ci_caches.listed("o/r")], [1, 2])
