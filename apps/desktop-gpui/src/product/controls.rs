@@ -178,12 +178,44 @@ impl RenderOnce for Info {
         let on_key = {
             let state = state.clone();
             move |event: &KeyDownEvent, _: &mut Window, cx: &mut App| {
-                if event.keystroke.key == "escape" {
+                let key = event.keystroke.key.as_str();
+                // Escape hides the tip; Return or Space brings it back.
+                let hide = match key {
+                    "escape" => true,
+                    "enter" | "space" => false,
+                    _ => return,
+                };
+                state.update(cx, |state, cx| {
+                    if state.hidden != hide {
+                        state.hidden = hide;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                });
+            }
+        };
+        // A press on the (i) shows its tip again after Escape; a press anywhere else closes it,
+        // since a click on empty page does not move focus away.
+        let on_press = {
+            let state = state.clone();
+            move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                state.update(cx, |state, cx| {
+                    if state.hidden {
+                        state.hidden = false;
+                        cx.notify();
+                    }
+                });
+            }
+        };
+        let on_press_out = {
+            let state = state.clone();
+            let focus = focus.clone();
+            move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                if focus.is_focused(window) {
                     state.update(cx, |state, cx| {
                         if !state.hidden {
                             state.hidden = true;
                             cx.notify();
-                            cx.stop_propagation();
                         }
                     });
                 }
@@ -197,6 +229,8 @@ impl RenderOnce for Info {
             .a11y_button(name)
             .track_focus(&focus)
             .on_key_down(on_key)
+            .on_mouse_down(gpui::MouseButton::Left, on_press)
+            .on_mouse_down_out(on_press_out)
             .opacity(if focused { 1. } else { 0.7 })
             .hover(|style| style.opacity(1.))
             .child(icon("InfoIcon.svg", 14., colors.muted_foreground))
@@ -824,6 +858,41 @@ mod tests {
             "a click focuses it and shows the tip"
         );
         assert!(!shown(cx, "info-ring"), "a pointer's focus draws no ring");
+    }
+
+    #[gpui::test]
+    fn a_tip_closes_on_a_press_elsewhere_and_comes_back_on_a_press_or_return(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::ui::theme::UiFonts::init);
+        cx.update(|cx| cx.set_global(crate::i18n::LocaleState::new("en")));
+        let (_, cx) = cx.add_window_view(|_, _| Infos);
+        drawn(cx);
+        let info = cx.debug_bounds("info-a").unwrap().center();
+        let elsewhere = point(px(300.), px(180.));
+        // A click opens it; a click on empty page closes it (focus does not move on its own).
+        cx.simulate_click(info, Modifiers::none());
+        assert!(shown(cx, "info-tip"), "a click shows the tip");
+        cx.simulate_click(elsewhere, Modifiers::none());
+        assert!(!shown(cx, "info-tip"), "a press elsewhere closes it");
+        // The same (i) opens it again.
+        cx.simulate_click(info, Modifiers::none());
+        assert!(
+            shown(cx, "info-tip"),
+            "a press on the same (i) shows it again"
+        );
+        // After Escape, a press on it shows it again.
+        cx.simulate_keystrokes("escape");
+        assert!(!shown(cx, "info-tip"), "Escape hides the tip");
+        cx.simulate_click(info, Modifiers::none());
+        assert!(shown(cx, "info-tip"), "a press after Escape shows it");
+        // After Escape, Return shows it again, and so does Space.
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes("escape");
+            assert!(!shown(cx, "info-tip"), "Escape hides the tip");
+            cx.simulate_keystrokes(key);
+            assert!(shown(cx, "info-tip"), "{key} shows the tip again");
+        }
     }
 
     #[gpui::test]

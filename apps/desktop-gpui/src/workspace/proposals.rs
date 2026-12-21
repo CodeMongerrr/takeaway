@@ -239,7 +239,7 @@ async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
     let mut document = crate::meeting::model::untrusted_markdown_document(&proposal.proposed)?;
     // Its checkboxes are the note's own tasks again, so the page keeps their rows.
     if let Ok(before) = serde_json::from_str::<Value>(&base.body) {
-        crate::editor::tasks::carry_task_ids(&before, &mut document);
+        crate::editor::tasks::carry_task_ids(&before, &mut document, false);
     }
     let body: Arc<str> = document.to_string().into();
     let saved = runtime
@@ -846,6 +846,141 @@ mod tests {
         );
         let error = apply(&runtime, "due".into()).await.unwrap_err().to_string();
         assert!(error.contains("Nothing was changed"), "{error}");
+        runtime.shutdown().await.unwrap();
+    }
+
+    async fn completed_at(runtime: &RuntimeHandle, id: &str) -> Value {
+        rows(
+            runtime,
+            "SELECT completed_at FROM action_items WHERE id = ?".into(),
+            vec![json!(id)],
+        )
+        .await
+        .unwrap()[0]["completed_at"]
+            .clone()
+    }
+
+    /// The AI's save returns, the person ticks an item, and only then does the earlier mirror run.
+    #[tokio::test]
+    async fn a_late_mirror_does_not_overwrite_what_a_newer_save_wrote() {
+        use crate::editor::tasks::{InboxEdit, apply_inbox_edit, sync_now};
+        let (runtime, _directory) = start("late-mirror").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('d', 's', 'summary', 'Summary', '{"type":"doc","content":[{"type":"paragraph"}]}', '2026-11-01T00:00:00.000Z')"#).await;
+        let base = summary_base(&runtime, "s", "d").await;
+        let first = crate::meeting::ai::save_summary(&runtime, base, FOLLOW_UPS)
+            .await
+            .unwrap();
+        let riya = page(&runtime, "[]").await[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        apply_inbox_edit(&runtime, riya.clone(), InboxEdit::Done(true))
+            .await
+            .unwrap();
+        // The earlier mirror, run late with the body of the first save.
+        sync_now(&runtime, &first, &first.body).await.unwrap();
+        let after = page(&runtime, "[]").await;
+        assert_eq!(
+            after.iter().find(|row| row["id"] == riya.as_str()).unwrap()["status"],
+            "done"
+        );
+        runtime.shutdown().await.unwrap();
+    }
+
+    /// Regenerating a summary keeps the rows of follow-ups it writes again, and the person's ticks.
+    #[tokio::test]
+    async fn a_regenerated_summary_keeps_its_follow_up_rows_and_ticks() {
+        use crate::editor::tasks::{InboxEdit, apply_inbox_edit};
+        let (runtime, _directory) = start("regenerate").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('d', 's', 'summary', 'Summary', '{"type":"doc","content":[{"type":"paragraph"}]}', '2026-11-01T00:00:00.000Z')"#).await;
+        let base = summary_base(&runtime, "s", "d").await;
+        crate::meeting::ai::save_summary(&runtime, base, FOLLOW_UPS)
+            .await
+            .unwrap();
+        let items = page(&runtime, "[]").await;
+        let riya = items[0]["id"].as_str().unwrap().to_owned();
+        apply_inbox_edit(
+            &runtime,
+            riya.clone(),
+            InboxEdit::Assignee("person-1".into()),
+        )
+        .await
+        .unwrap();
+        apply_inbox_edit(&runtime, riya.clone(), InboxEdit::Done(true))
+            .await
+            .unwrap();
+        // Generated again: the AI writes the same follow-up unticked, and one more.
+        let base = summary_base(&runtime, "s", "d").await;
+        let again =
+            "# Next Steps\n\n- [ ] Riya will send the deck by Friday\n- [ ] Priya books the room\n";
+        crate::meeting::ai::save_summary(&runtime, base, again)
+            .await
+            .unwrap();
+        let after = page(&runtime, "[]").await;
+        let texts: Vec<_> = after
+            .iter()
+            .map(|row| row["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            ["Priya books the room", "Riya will send the deck by Friday"]
+        );
+        let kept = after
+            .iter()
+            .find(|row| row["id"] == riya.as_str())
+            .expect("the same row");
+        assert_eq!(kept["status"], "done", "a ticked item stays ticked");
+        assert_eq!(kept["assignee_human_id"], "person-1");
+        runtime.shutdown().await.unwrap();
+    }
+
+    /// When the assistant's tick marks an item done or open, the row's date follows.
+    #[tokio::test]
+    async fn the_done_date_follows_the_assistants_tick() {
+        let (runtime, _directory) = start("completed").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('d', 's', 'summary', 'Summary', '{"type":"doc","content":[{"type":"paragraph"}]}', '2026-11-01T00:00:00.000Z')"#).await;
+        let base = summary_base(&runtime, "s", "d").await;
+        crate::meeting::ai::save_summary(&runtime, base, FOLLOW_UPS)
+            .await
+            .unwrap();
+        let riya = page(&runtime, "[]").await[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(completed_at(&runtime, &riya).await.is_null());
+        for (round, ticked) in [("done", "x"), ("open", " ")] {
+            persist_chat(
+                &runtime,
+                NewProposal {
+                    id: round.into(),
+                    session_id: "s".into(),
+                    kind: SUMMARY,
+                    target_id: "d".into(),
+                    current: String::new(),
+                    proposed: format!("# Next Steps\n\n- [{ticked}] Riya will send the deck by Friday\n- [ ] मोहन बजट भेजेगा\n"),
+                },
+            )
+            .await
+            .unwrap();
+            apply(&runtime, round.into()).await.unwrap();
+            let date = completed_at(&runtime, &riya).await;
+            assert_eq!(date.is_string(), ticked == "x", "{round}: {date}");
+        }
         runtime.shutdown().await.unwrap();
     }
 }

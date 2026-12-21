@@ -404,7 +404,13 @@ pub(crate) async fn save_summary(
     base: DocumentSnapshot,
     markdown: &str,
 ) -> Result<DocumentSnapshot> {
-    let body: Arc<str> = summary_document(markdown)?.to_string().into();
+    let mut document = summary_document(markdown)?;
+    // A regenerated summary keeps the rows of follow-ups it writes again, with the person's own
+    // state: what they ticked stays ticked whatever the AI wrote this time.
+    if let Ok(before) = serde_json::from_str::<Value>(&base.body) {
+        crate::editor::tasks::carry_task_ids(&before, &mut document, true);
+    }
+    let body: Arc<str> = document.to_string().into();
     let saved = runtime
         .save_document(SaveDocument {
             base,

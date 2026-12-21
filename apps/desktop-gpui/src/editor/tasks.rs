@@ -44,14 +44,41 @@ fn status(attrs: &Value) -> &'static str {
     }
 }
 
-/// Leaves keep their text; inner nodes join children with spaces.
+/// Whether a node sits inside a line of text: its own words join its neighbours' with no space.
+fn inline_node(node: &Value) -> bool {
+    node["text"].is_string()
+        || matches!(
+            node["type"].as_str(),
+            Some("text" | "hardBreak" | "image" | "appLink")
+        )
+        || node["type"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("mention-"))
+}
+
+/// Leaves keep their text. The inline parts of a line join as they are written ("Call **Riya**."
+/// is "Call Riya."); blocks join with a space.
 fn node_text(node: &Value) -> String {
     if let Some(text) = node["text"].as_str() {
         return text.to_owned();
     }
+    if node["type"] == "hardBreak" {
+        return " ".to_owned();
+    }
     let joined = node["content"]
         .as_array()
-        .map(|children| children.iter().map(node_text).collect::<Vec<_>>().join(" "))
+        .map(|children| {
+            let separator = if children.iter().all(inline_node) {
+                ""
+            } else {
+                " "
+            };
+            children
+                .iter()
+                .map(node_text)
+                .collect::<Vec<_>>()
+                .join(separator)
+        })
         .unwrap_or_default();
     joined.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -105,8 +132,9 @@ fn task_text(node: &Value) -> String {
 /// the first one not taken yet, so the page keeps its row, its assignee and its due date. A
 /// checkbox that matches none is a new task and keeps the ids it was given. The assistant's own
 /// tick decides done or open, because the person pressed Apply on it; a task that was open and
-/// stays open keeps its own status, such as in progress.
-pub fn carry_task_ids(before: &Value, rewritten: &mut Value) {
+/// stays open keeps its own status, such as in progress. With `keep_state` (a regenerated
+/// summary, where nobody ticked anything) the person's own state stays whatever the AI wrote.
+pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
     struct Old {
         text: String,
         task_id: String,
@@ -135,7 +163,7 @@ pub fn carry_task_ids(before: &Value, rewritten: &mut Value) {
             collect(child, found);
         }
     }
-    fn carry(node: &mut Value, old: &mut [Old]) {
+    fn carry(node: &mut Value, old: &mut [Old], keep_state: bool) {
         if node["type"] == "taskItem" {
             let text = task_text(node);
             if let Some(found) = old
@@ -150,24 +178,31 @@ pub fn carry_task_ids(before: &Value, rewritten: &mut Value) {
                     attrs["taskItemId"] = json!(item_id);
                 }
                 let was_done = found.status == "done";
-                attrs["status"] = json!(if checked == was_done {
-                    found.status
-                } else if checked {
-                    "done"
+                if keep_state {
+                    attrs["status"] = json!(found.status);
+                    attrs["checked"] = json!(was_done);
                 } else {
-                    "todo"
-                });
-                attrs["checked"] = json!(checked);
+                    attrs["status"] = json!(if checked == was_done {
+                        found.status
+                    } else if checked {
+                        "done"
+                    } else {
+                        "todo"
+                    });
+                    attrs["checked"] = json!(checked);
+                }
             }
         }
         if let Some(children) = node.get_mut("content").and_then(Value::as_array_mut) {
-            children.iter_mut().for_each(|child| carry(child, old));
+            children
+                .iter_mut()
+                .for_each(|child| carry(child, old, keep_state));
         }
     }
     let mut found = Vec::new();
     collect(before, &mut found);
     if !found.is_empty() {
-        carry(rewritten, &mut found);
+        carry(rewritten, &mut found, keep_state);
     }
 }
 
@@ -554,11 +589,21 @@ fn submit_sync(
         let executor = &services.executor;
         let kind = executor
             .execute(
-                "SELECT kind FROM session_documents WHERE id = ? AND deleted_at IS NULL".into(),
+                "SELECT kind, body FROM session_documents WHERE id = ? AND deleted_at IS NULL"
+                    .into(),
                 vec![json!(document)],
             )
             .await
             .map_err(failure)?;
+        // A mirror that runs late, after the note was saved again (a tick on the page, an edit),
+        // has older tasks than the note: leave the rows to the newer save.
+        let stored: Option<Value> = kind
+            .first()
+            .and_then(|row| row["body"].as_str())
+            .and_then(|stored| serde_json::from_str(stored).ok());
+        if stored.as_ref() != Some(&doc) {
+            return Ok(());
+        }
         let (source_type, source_id) = match kind.first().and_then(|row| row["kind"].as_str()) {
             Some("note") => ("session_raw_note", session),
             Some("summary" | "template_output") => ("enhanced_note", document),
@@ -603,7 +648,7 @@ fn submit_sync(
         let session_id = if source_type == "session" { source_id.as_str() } else { "" };
         for task in &tasks {
             statements.push(statement(
-                "INSERT INTO action_items (id, session_id, source_type, source_id, source_order, assignee_human_id, status, text, body_json, due_at, created_by, updated_by, metadata_json, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, '', ?, ?, '{}', ?, ?, NULL) ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id, source_type = excluded.source_type, source_id = excluded.source_id, source_order = excluded.source_order, status = excluded.status, text = excluded.text, body_json = excluded.body_json, due_at = CASE WHEN action_items.deleted_at IS NULL THEN action_items.due_at ELSE excluded.due_at END, updated_by = excluded.updated_by, updated_at = excluded.updated_at, deleted_at = NULL".into(),
+                "INSERT INTO action_items (id, session_id, source_type, source_id, source_order, assignee_human_id, status, text, body_json, due_at, created_by, updated_by, metadata_json, created_at, updated_at, deleted_at, completed_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, '', ?, ?, '{}', ?, ?, NULL, ?) ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id, source_type = excluded.source_type, source_id = excluded.source_id, source_order = excluded.source_order, status = excluded.status, text = excluded.text, body_json = excluded.body_json, due_at = CASE WHEN action_items.deleted_at IS NULL THEN action_items.due_at ELSE excluded.due_at END, updated_by = excluded.updated_by, updated_at = excluded.updated_at, deleted_at = NULL, completed_at = CASE WHEN excluded.status = 'done' THEN COALESCE(action_items.completed_at, excluded.completed_at) ELSE NULL END".into(),
                 vec![
                     json!(task.id),
                     json!(session_id),
@@ -617,6 +662,8 @@ fn submit_sync(
                     json!(owner),
                     json!(now),
                     json!(now),
+                    // When it was done: kept while it stays done, cleared when it is open again.
+                    if task.status == "done" { json!(now) } else { Value::Null },
                 ],
             ));
         }
@@ -691,7 +738,7 @@ mod tests {
             plain_task("new-a", "  Send the deck ", "todo", false),
             plain_task("new-b", "Book the room", "todo", false),
         ]);
-        carry_task_ids(&before, &mut after);
+        carry_task_ids(&before, &mut after, false);
         let found = ids(&after);
         assert_eq!(found[0].1, "a");
         assert_eq!(found[1].1, "b");
@@ -717,7 +764,7 @@ mod tests {
             plain_task("n3", "Call", "todo", false),
             plain_task("n4", "Pay", "todo", false),
         ]);
-        carry_task_ids(&before, &mut after);
+        carry_task_ids(&before, &mut after, false);
         let found = ids(&after);
         assert_eq!(found[0].1, "a1");
         assert_eq!(found[1].1, "a2");
@@ -733,7 +780,7 @@ mod tests {
             plain_task("b", "Book the room", "todo", false),
         ]);
         let mut after = list(vec![plain_task("n", "Send the final deck", "todo", false)]);
-        carry_task_ids(&before, &mut after);
+        carry_task_ids(&before, &mut after, false);
         let found = ids(&after);
         assert_eq!(
             found,
@@ -755,12 +802,60 @@ mod tests {
             plain_task("n3", "Three", "done", true),
             plain_task("n4", "Four", "done", true),
         ]);
-        carry_task_ids(&before, &mut after);
+        carry_task_ids(&before, &mut after, false);
         let found = ids(&after);
         assert_eq!(found[0], ("One".into(), "open".into(), "done".into()));
         assert_eq!(found[1], ("Two".into(), "done".into(), "todo".into()));
         assert_eq!(found[2], ("Three".into(), "kept".into(), "done".into()));
         assert_eq!(found[3], ("Four".into(), "progress".into(), "done".into()));
+        assert_eq!(after["content"][0]["content"][1]["attrs"]["checked"], false);
+    }
+
+    #[test]
+    fn a_task_reads_as_it_is_written_even_with_marks_inside() {
+        let marked = json!({"type": "taskItem", "attrs": {"taskId": "a"}, "content": [
+        {"type": "paragraph", "content": [
+            {"type": "text", "text": "Call "},
+            {"type": "text", "text": "Riya", "marks": [{"type": "bold"}]},
+            {"type": "text", "text": "."}
+        ]}]});
+        assert_eq!(task_text(&marked), "Call Riya.");
+        // So the same task written plainly is the same task for an edit.
+        let before = list(vec![marked.clone()]);
+        let mut after = list(vec![plain_task("n", "Call Riya.", "todo", false)]);
+        carry_task_ids(&before, &mut after, false);
+        assert_eq!(ids(&after)[0].1, "a");
+        // Blocks still join with a space.
+        let blocks = json!({"type": "doc", "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": "One"}]},
+            {"type": "paragraph", "content": [{"type": "text", "text": "Two"}]}]});
+        assert_eq!(node_text(&blocks), "One Two");
+    }
+
+    #[test]
+    fn a_regenerated_summary_keeps_the_persons_own_state() {
+        let before = list(vec![
+            plain_task("done", "One", "done", true),
+            plain_task("open", "Two", "todo", false),
+            plain_task("progress", "Three", "in_progress", false),
+        ]);
+        // The AI writes everything open, except it ticks the task that was open.
+        let mut after = list(vec![
+            plain_task("n1", "One", "todo", false),
+            plain_task("n2", "Two", "done", true),
+            plain_task("n3", "Three", "todo", false),
+            plain_task("n4", "Four", "todo", false),
+        ]);
+        carry_task_ids(&before, &mut after, true);
+        let found = ids(&after);
+        assert_eq!(found[0], ("One".into(), "done".into(), "done".into()));
+        assert_eq!(found[1], ("Two".into(), "open".into(), "todo".into()));
+        assert_eq!(
+            found[2],
+            ("Three".into(), "progress".into(), "in_progress".into())
+        );
+        assert_eq!(found[3].1, "n4", "a new follow-up keeps its own ids");
+        assert_eq!(after["content"][0]["content"][0]["attrs"]["checked"], true);
         assert_eq!(after["content"][0]["content"][1]["attrs"]["checked"], false);
     }
 
@@ -775,7 +870,7 @@ mod tests {
             plain_task("n2", " मोहन बजट भेजेगा\u{a0}", "todo", false),
             plain_task("n3", "मोहन बजट भेजेगा।", "todo", false),
         ]);
-        carry_task_ids(&before, &mut after);
+        carry_task_ids(&before, &mut after, false);
         let found = ids(&after);
         assert_eq!(found[0].1, "r");
         assert_eq!(found[1].1, "m", "surrounding spaces do not matter");
