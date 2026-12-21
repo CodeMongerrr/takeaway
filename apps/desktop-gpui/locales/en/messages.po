@@ -1148,6 +1148,9 @@ msgstr "Maximize"
 msgid "Median transcribed time across {0} conversations with timing."
 msgstr "Median transcribed time across {0} conversations with timing."
 
+msgid "Median transcribed time across {0} conversation with timing."
+msgstr "Median transcribed time across {0} conversation with timing."
+
 msgid "Medium"
 msgstr "Medium"
 
@@ -2159,6 +2162,9 @@ msgstr "Your badges"
 msgid "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
 msgstr "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
 
+msgid "Your busiest weekdays are tied at {peakCount} conversation each in the selected period."
+msgstr "Your busiest weekdays are tied at {peakCount} conversation each in the selected period."
+
 msgid "Your conversation patterns"
 msgstr "Your conversation patterns"
 
@@ -2335,6 +2341,9 @@ msgstr "{title} deleted"
 
 msgid "{total} conversations"
 msgstr "{total} conversations"
+
+msgid "{total} conversation"
+msgstr "{total} conversation"
 
 msgid "{value} / {target} active weeks"
 msgstr "{value} / {target} active weeks"

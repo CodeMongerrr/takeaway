@@ -486,7 +486,7 @@ pub enum SummaryEvent {
         document: DocumentId,
         title: String,
     },
-    /// How an automatic summary ended: `done`, `failed`, `skipped_no_model` or
+    /// How a summary ended, however it started: `done`, `failed`, `skipped_no_model` or
     /// `skipped_too_short`, the statuses recording imports report.
     AutoFinished {
         session: SessionId,
@@ -676,17 +676,17 @@ impl SummaryJobs {
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |this, cx| {
-                if is_auto {
-                    let status = match &result {
-                        Ok(SummaryOutcome::Completed { .. }) => "done",
-                        Ok(SummaryOutcome::Skipped) => "skipped_no_model",
-                        Err(_) => "failed",
-                    };
-                    cx.emit(SummaryEvent::AutoFinished {
-                        session: session.clone(),
-                        status,
-                    });
-                }
+                // Every summary reports how it ended, started by itself or by the person, so a
+                // recording import never waits on one that already finished.
+                let status = match &result {
+                    Ok(SummaryOutcome::Completed { .. }) => "done",
+                    Ok(SummaryOutcome::Skipped) => "skipped_no_model",
+                    Err(_) => "failed",
+                };
+                cx.emit(SummaryEvent::AutoFinished {
+                    session: session.clone(),
+                    status,
+                });
                 match result {
                     Ok(SummaryOutcome::Completed { document, title }) => {
                         this.jobs.remove(&session);
