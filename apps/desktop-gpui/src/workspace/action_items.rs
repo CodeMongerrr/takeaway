@@ -707,7 +707,8 @@ impl ActionItemsView {
             Filter::Done => done_count,
             Filter::All => self.items.len(),
         };
-        let show_filters = self.load_error.is_empty() && !(self.loading && self.items.is_empty());
+        // With no items at all the counts would all read 0, so the filters stay out of sight.
+        let show_filters = self.load_error.is_empty() && !self.items.is_empty();
         let filter_button = |filter: Filter, index: usize, cx: &mut Context<Self>| {
             let label = crate::i18n::t_resolved(filter.label(), cx);
             let selected = self.filter == filter;
