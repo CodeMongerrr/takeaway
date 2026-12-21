@@ -1861,6 +1861,15 @@ pub fn audio_drop_target(
         .when(over, |view| view.child(drop_overlay(colors)))
 }
 
+/// Whether a 2px dot centered at (x, y) sits inside a `width` by `height` frame whose corners
+/// have the large-card radius (less the 1px border).
+fn inside_rounded_corners(x: f32, y: f32, width: f32, height: f32) -> bool {
+    let radius = f32::from(radius::XL) - 1.;
+    let nearest_x = x.clamp(radius, (width - radius).max(radius));
+    let nearest_y = y.clamp(radius, (height - radius).max(radius));
+    (x - nearest_x).hypot(y - nearest_y) <= radius - 1.5
+}
+
 /// The overlay's dashed frame over an 18px dot grid, and its centered card.
 fn drop_overlay(colors: Theme) -> impl IntoElement {
     let formats = AUDIO_EXTENSIONS.map(str::to_uppercase);
@@ -1895,6 +1904,12 @@ fn drop_overlay(colors: Theme) -> impl IntoElement {
                     while y < height {
                         let mut x = offset(width) + step / 2.;
                         while x < width {
+                            // The frame clips to a rectangle, not to its rounded corners, so a
+                            // dot inside a corner's square but outside its arc is left out.
+                            if !inside_rounded_corners(x, y, width, height) {
+                                x += step;
+                                continue;
+                            }
                             window.paint_quad(radius::pill_fill(
                                 Bounds::new(
                                     bounds.origin + point(px(x - 1.), px(y - 1.)),
@@ -3005,5 +3020,15 @@ mod tests {
                 assert_eq!(uploads.claim_summary(&other), None);
             });
         });
+    }
+
+    #[test]
+    fn drop_zone_dots_stay_inside_the_rounded_corners() {
+        // Dead centre and along an edge are in; a dot in the corner's square but off its arc is out.
+        assert!(inside_rounded_corners(200., 100., 400., 300.));
+        assert!(inside_rounded_corners(200., 5., 400., 300.));
+        assert!(!inside_rounded_corners(1., 1., 400., 300.));
+        assert!(!inside_rounded_corners(399., 299., 400., 300.));
+        assert!(inside_rounded_corners(12., 12., 400., 300.));
     }
 }
