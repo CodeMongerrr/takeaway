@@ -57,7 +57,7 @@ pub fn telemetry_enabled() -> bool {
         .unwrap_or(false)
 }
 
-const DEFAULT_HOST: &str = "https://us.i.posthog.com";
+const DEFAULT_HOST: &str = "https://eu.i.posthog.com";
 
 /// Built by our publish scripts, which set TAKEAWAY_CHANNEL (staging or production) before
 /// building the CLI that ships inside the app. A build from source has no channel.
@@ -168,8 +168,9 @@ mod tests {
         let (key, host) = env();
         assert_eq!(
             endpoint(true, Some("phc_built_in"), key, host),
-            Some(("phc_built_in".into(), DEFAULT_HOST.into()))
+            Some(("phc_built_in".into(), "https://eu.i.posthog.com".into()))
         );
+        assert_eq!(DEFAULT_HOST, "https://eu.i.posthog.com");
         let (key, host) = env();
         assert_eq!(
             endpoint(true, None, key, host),

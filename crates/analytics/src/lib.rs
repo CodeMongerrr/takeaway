@@ -8,6 +8,9 @@ pub use allow_list::EVENTS;
 
 pub use error::*;
 
+/// PostHog's European ingestion host. Both the Mac app and the CLI send here.
+pub const EU_POSTHOG_HOST: &str = "https://eu.i.posthog.com";
+
 use posthog_rs::{ClientOptions, Event};
 
 fn is_valid_session_id(value: &str) -> bool {
@@ -418,7 +421,7 @@ impl AnalyticsClientBuilder {
 
     pub fn with_posthog(mut self, key: impl Into<String>) -> Self {
         self.posthog_key = Some(key.into());
-        self.posthog_endpoint = None;
+        self.posthog_endpoint = Some(EU_POSTHOG_HOST.to_owned());
         self
     }
 
@@ -788,6 +791,16 @@ mod tests {
         properties.insert("report".to_owned(), serde_json::json!("It broke"));
         assert!(allowed_properties("problem_report", &properties).is_empty());
         assert!(allowed_properties("app_crash", &properties).is_empty());
+    }
+
+    #[test]
+    fn the_default_posthog_host_is_the_eu_cloud() {
+        assert_eq!(EU_POSTHOG_HOST, "https://eu.i.posthog.com");
+        let client = AnalyticsClientBuilder::default()
+            .with_posthog("phc_test")
+            .build();
+        let lazy = client.posthog.expect("a client with the key");
+        assert_eq!(lazy.endpoint.as_deref(), Some(EU_POSTHOG_HOST));
     }
 
     #[test]
