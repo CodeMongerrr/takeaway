@@ -53,9 +53,9 @@ The Takeaway app you download needs a free Takeaway account, even if you only us
 Takeaway is also a provider under **Model being used** on both pages. Your 14-day free trial or a plan covers Takeaway's transcription and AI. In **Intelligence**, Auto picks the model for you, or you can choose one from the list. See [Account and plans](account.md). With this provider, your audio and transcripts go to our servers and to the speech and AI providers we use.
 
 1. Open **Settings** and choose **Account**.
-2. Select **Get started**. Your browser opens.
+2. Select **Sign in**. Your browser opens.
 3. Sign in, then press Allow to come back to Takeaway.
 
-If the browser doesn't open, select **Open sign-in** on the **Browser didn't open?** line. It opens the same sign-in page again.
+If the browser doesn't open, select **Reopen sign-in page** under **Finish sign-in**. It opens the same sign-in page again.
 
 After **Sign out**, Takeaway shows the sign-in screen until you sign in again. See [Privacy](privacy.md).

@@ -28,10 +28,10 @@ You choose how long recordings stay. Open **Settings**, then **Meetings**, and s
 
 1. Open the **Help** menu and choose **Report a problem**. **Settings** opens on **Privacy**.
 2. Tell us what happened. A message is optional.
-3. Tick **Include recent logs** if you want to send them. Choose **Preview logs** to read them first. Logs stay off unless you tick the box.
+3. Tick **Include recent logs** if you want to send them. Choose **Preview logs** to read them first. That ticks the box for you, so untick it if you change your mind. Logs stay off until you tick the box or open the preview.
 4. Press **Send report**.
 
-A report holds your message, your Takeaway and macOS versions, and the last 100 warnings and errors if you ticked the box. Names or file names can still show up, so read them first. A report is linked to your account so we can reply. We delete it after 30 days, and when you delete your account. If you can't send it, **Email support** opens a message with your words.
+A report holds your message, your Takeaway and macOS versions, and the last 100 warnings and errors if you ticked the box. Names or file names can still show up, so read them first. A report is linked to your account so we can reply. We delete it after 30 days, and when you delete your account. If you can't send it, **Email support** opens a message with your words and versions. It never includes logs.
 
 ## What leaves your Mac
 
