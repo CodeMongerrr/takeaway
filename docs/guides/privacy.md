@@ -57,7 +57,7 @@ You can choose to share error reports and usage data, so we can find bugs and se
 
 Neither one includes your meetings. We never get recordings, transcripts, notes, summaries, titles, chat messages, searches or dictated text. Neither one carries your name, your email or your account.
 
-**Usage data** says what happened in the app, not what was in it. For example, a recording started or a note was exported. It can include how long something took, how many items there were, your plan, your transcription languages and which AI providers you use. It also carries the Takeaway version, your macOS version and your chip type.
+**Usage data** says what happened in the app, not what was in it. For example, a recording started or a note was exported. It can include how long something took, how many items there were, your plan or trial, which settings are on, your transcription languages and which AI providers and models you use. It also carries the Takeaway version, your macOS version and your chip type.
 
 It uses a random number made when Takeaway is installed. That number isn't tied to your Mac's hardware or your account. Takeaway makes a new one when you sign out.
 
