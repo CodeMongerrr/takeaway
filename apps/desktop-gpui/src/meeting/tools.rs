@@ -121,6 +121,15 @@ pub fn executor(runtime: RuntimeHandle, approvals: Approvals) -> ToolExecutor {
     })
 }
 
+/// The two edits that rebuild a note through markdown stay refused until they edit the document
+/// itself: tables, attachments and task ids are lost, and a move leaves attachments behind.
+fn switched_off(tool: &MeetingTool) -> bool {
+    matches!(
+        tool,
+        MeetingTool::ApplySessionCorrection { .. } | MeetingTool::MoveMeetingContents { .. }
+    )
+}
+
 async fn execute(
     runtime: &RuntimeHandle,
     approvals: &Approvals,
@@ -130,6 +139,12 @@ async fn execute(
 ) -> Result<Value> {
     if cancellation.is_cancelled() {
         return Err(ServiceError::Cancelled);
+    }
+    if switched_off(&tool) {
+        return Ok(json!({
+            "status": "error",
+            "message": "This action is switched off for now. Nothing was changed.",
+        }));
     }
     match tool {
         MeetingTool::EditMemo {

@@ -41,7 +41,7 @@ async fn chat_paths(runtime: &RuntimeHandle) -> Result<Vec<String>> {
 
 /// The folder library as chat sees it: a folder holding only locked notes not revealed this
 /// session (`?1`) is left out, so the model never learns it exists, unless chat created it (`?2`).
-const CHAT_LIBRARY_SQL: &str = "WITH hidden AS (SELECT folder_path FROM sessions
+pub(crate) const CHAT_LIBRARY_SQL: &str = "WITH hidden AS (SELECT folder_path FROM sessions
         WHERE deleted_at IS NULL AND folder_path != '' AND locked != 0 AND id NOT IN (SELECT value FROM json_each(?1))),
     shown AS (SELECT folder_path FROM sessions
         WHERE deleted_at IS NULL AND folder_path != '' AND (locked = 0 OR id IN (SELECT value FROM json_each(?1)))
@@ -158,7 +158,9 @@ where
         if cancellation.is_cancelled() {
             return Err(ServiceError::Cancelled);
         }
-        let (meeting_id, destination, open) = (id.clone(), path.clone(), open.clone());
+        // Read again: a note relocked while the question was open must not move.
+        let open = crate::meeting::access::param().as_str().unwrap_or("[]").to_owned();
+        let (meeting_id, destination) = (id.clone(), path.clone());
         let outcome = runtime
             .submit(move |services| async move {
                 let rows = services
@@ -450,6 +452,73 @@ mod tests {
         assert!(!moved.to_string().contains("Private"), "{moved}");
         assert_eq!(folder_of(ids[0].clone()).await, "Projects");
         assert_eq!(folder_of(ids[1].clone()).await, "");
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_note_relocked_while_the_question_is_open_is_not_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: dir.path().join("relock.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let note = runtime
+            .create_note("Vault note".into())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let id = note.summary.id.0.to_string();
+        let locked = id.clone();
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "UPDATE sessions SET locked = 1 WHERE id = ?".into(),
+                        vec![json!(locked)],
+                    )
+                    .await
+                    .map_err(failure)
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        create(&runtime, "Projects".into()).await.unwrap();
+        crate::meeting::access::open(&id);
+        let relock = id.clone();
+        let moved = move_meetings(
+            &runtime,
+            vec![id.clone()],
+            "Projects".into(),
+            CancellationToken::new(),
+            move |_, _| {
+                crate::meeting::access::close(&relock);
+                async { Ok(true) }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved["moved"], 0, "{moved}");
+        assert_eq!(moved["failed"], 1, "{moved}");
+        let rows = runtime
+            .read(CancellationToken::new(), move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "SELECT folder_path FROM sessions WHERE id = ?".into(),
+                        vec![json!(id)],
+                    )
+                    .await
+                    .map_err(failure)
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        assert_eq!(rows[0]["folder_path"], "");
         runtime.shutdown().await.unwrap();
     }
 

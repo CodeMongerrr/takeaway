@@ -157,7 +157,7 @@ impl Tries {
                     if !offline(error) && !matches!(error, desktop_runtime::ServiceError::Busy) =>
                 {
                     let failing = self.0.entry(report.session.clone()).or_default();
-                    failing.error = error.to_string().into();
+                    failing.error = crate::meeting::upload::message(error).into();
                     // Only the re-run limit: any other refusal never starts a billed run.
                     failing.paid_only =
                         error.transcription_kind() == Some(TranscriptionErrorKind::RerunLimit);
@@ -252,17 +252,32 @@ struct Retry(mpsc::UnboundedSender<()>);
 
 impl Global for Retry {}
 
+/// A fresh retry kick channel for tests that press a visible Retry through the UI.
+#[cfg(test)]
+pub(crate) fn kick_channel_for_test(cx: &mut App) -> mpsc::UnboundedReceiver<()> {
+    let (sender, receiver) = mpsc::unbounded();
+    cx.set_global(Retry(sender));
+    receiver
+}
+
 /// The error a note stopped on after running out of tries, or None while it still retries.
-// The transcript pane's existing failed screen shows it; its Retranscribe brings the note back.
+// The transcript pane's failed screen shows it; its Retry revives the note.
 pub(crate) fn gave_up(session: &SessionId, cx: &App) -> Option<Arc<str>> {
     cx.try_global::<Waiting>()
         .and_then(|waiting| waiting.gave_up_on(session))
 }
 
+/// Whether the note stopped at the paid re-run limit, so Retry must ask for the paid run instead
+/// of starting a free retry.
+pub(crate) fn is_paid_only(session: &SessionId, cx: &App) -> bool {
+    cx.try_global::<Waiting>()
+        .is_some_and(|waiting| waiting.paid_only.contains(session))
+}
+
 /// The person asked to transcribe a note that ran out of tries: clear its error at once and try
 /// every waiting note again. A plain retry: segments that already came back are reused, never
 /// sent or billed again (Retranscribe is for a note that already has its transcript).
-// Retranscribe calls this through `retry_if_gave_up`; a visible Retry waits on its mockup (O41).
+// Retranscribe calls this through `retry_if_gave_up`; the failed screen's Retry calls it directly.
 pub fn retry_now(session: &SessionId, cx: &mut App) {
     if let Some(mut waiting) = cx.try_global::<Waiting>().cloned()
         && waiting.retry(session)
@@ -668,6 +683,27 @@ mod tests {
         assert_eq!(
             tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
             Some("This recording can't be transcribed again for free. Retranscribe runs it again.")
+        );
+    }
+
+    #[test]
+    fn a_gave_up_key_problem_is_worded_for_people() {
+        let mut tries = Tries::default();
+        let now = std::time::Instant::now();
+        for _ in 0..MAX_TRIES {
+            tries.record(
+                &[report(
+                    "s",
+                    Err(ServiceError::Failed(
+                        "Deepgram rejected the API key (401).".into(),
+                    )),
+                )],
+                now,
+            );
+        }
+        assert_eq!(
+            tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
+            Some("Deepgram didn't accept your API key.")
         );
     }
 

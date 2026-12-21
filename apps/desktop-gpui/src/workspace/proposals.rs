@@ -59,6 +59,9 @@ pub struct NewProposal {
     pub proposed: String,
 }
 
+/// A proposal on a locked note stays hidden until the note is revealed (`?` is the open list).
+const READABLE: &str = "session_id IN (SELECT id FROM sessions WHERE locked = 0 OR id IN (SELECT value FROM json_each(?)))";
+
 const COLUMNS: &str = "SELECT id, session_id, kind, target_id, base_updated_at, current_markdown, proposed_markdown, status, source FROM session_proposals";
 
 async fn rows(runtime: &RuntimeHandle, sql: String, params: Vec<Value>) -> Result<Vec<Value>> {
@@ -77,8 +80,8 @@ async fn rows(runtime: &RuntimeHandle, sql: String, params: Vec<Value>) -> Resul
 pub async fn load(runtime: &RuntimeHandle, id: Arc<str>) -> Result<Option<Proposal>> {
     Ok(rows(
         runtime,
-        format!("{COLUMNS} WHERE id = ? LIMIT 1"),
-        vec![json!(id)],
+        format!("{COLUMNS} WHERE id = ? AND {READABLE} LIMIT 1"),
+        vec![json!(id), crate::meeting::access::param()],
     )
     .await?
     .first()
@@ -90,9 +93,9 @@ pub async fn pending(runtime: &RuntimeHandle, session: Arc<str>) -> Result<Vec<P
     Ok(rows(
         runtime,
         format!(
-            "{COLUMNS} WHERE session_id = ? AND status = 'pending' ORDER BY created_at DESC, id DESC"
+            "{COLUMNS} WHERE session_id = ? AND status = 'pending' AND {READABLE} ORDER BY created_at DESC, id DESC"
         ),
-        vec![json!(session)],
+        vec![json!(session), crate::meeting::access::param()],
     )
     .await?
     .iter()
@@ -226,6 +229,12 @@ async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
         }
         None => return Err(failure("Summary not found")),
     };
+    // Markdown can't carry tables, attachments or task ids: rebuilding from it would drop them.
+    if let Some(lost) = lossy_for_markdown(&base.body) {
+        return Err(failure(format!(
+            "This note has {lost}, which the assistant can't edit without losing it. Nothing was changed."
+        )));
+    }
     // An assistant wrote it: no remote image the editor would fetch (O25).
     let body: Arc<str> = crate::meeting::model::untrusted_markdown_document(&proposal.proposed)?
         .to_string()
@@ -239,6 +248,41 @@ async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
             error => error,
         })?;
     Ok(())
+}
+
+/// What in the stored document a rebuild from Markdown would lose, if anything. Only the nodes
+/// and marks Markdown round-trips are allowed. A body that isn't ProseMirror JSON is left alone.
+fn lossy_for_markdown(body: &str) -> Option<&'static str> {
+    fn walk(node: &Value) -> Option<&'static str> {
+        let attr = |name: &str| {
+            node["attrs"][name]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
+        };
+        match node["type"].as_str()? {
+            "doc" | "paragraph" | "heading" | "text" | "hardBreak" | "bulletList"
+            | "orderedList" | "listItem" | "blockquote" | "codeBlock" | "horizontalRule"
+            | "taskList" => {}
+            "taskItem" if attr("taskId") => return Some("a task with its own id"),
+            "taskItem" => {}
+            "image" if attr("attachmentId") => return Some("an attached image"),
+            "image" => {}
+            "table" => return Some("a table"),
+            "fileAttachment" => return Some("an attached file"),
+            _ => return Some("content of a kind Markdown can't hold"),
+        }
+        let marks = node["marks"].as_array().into_iter().flatten();
+        for mark in marks {
+            if !matches!(
+                mark["type"].as_str(),
+                Some("bold" | "italic" | "strike" | "code" | "link")
+            ) {
+                return Some("formatting Markdown can't hold");
+            }
+        }
+        node["content"].as_array()?.iter().find_map(walk)
+    }
+    walk(&serde_json::from_str::<Value>(body).ok()?)
 }
 
 fn stale() -> ServiceError {
@@ -323,6 +367,57 @@ mod tests {
             left.iter().map(|p| p.id.as_ref()).collect::<Vec<_>>(),
             ["p2"]
         );
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_note_markdown_cannot_hold_is_refused_untouched_and_a_plain_one_still_applies() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("lossy.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        let table = r#"{"type":"doc","content":[{"type":"table","content":[]}]}"#;
+        let task = r#"{"type":"doc","content":[{"type":"taskList","content":[{"type":"taskItem","attrs":{"taskId":"t-1","checked":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Send"}]}]}]}]}"#;
+        let plain = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Old","marks":[{"type":"bold"}]}]}]}"#;
+        for (id, body) in [("table", table), ("task", task), ("plain", plain)] {
+            let insert = format!(
+                "INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('{id}', 's', 'summary', 'S', '{body}', '2026-11-01T00:00:00.000Z')"
+            );
+            sql(&runtime, Box::leak(insert.into_boxed_str())).await;
+            persist_chat(
+                &runtime,
+                NewProposal {
+                    id: id.into(),
+                    session_id: "s".into(),
+                    kind: SUMMARY,
+                    target_id: id.into(),
+                    current: "Old".into(),
+                    proposed: "New".into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        for (id, body) in [("table", table), ("task", task)] {
+            let error = apply(&runtime, id.into()).await.unwrap_err().to_string();
+            assert!(error.contains("Nothing was changed"), "{error}");
+            let stored = rows(
+                &runtime,
+                format!("SELECT body FROM session_documents WHERE id = '{id}'"),
+                vec![],
+            )
+            .await
+            .unwrap();
+            assert_eq!(stored[0]["body"].as_str().unwrap(), body);
+        }
+        apply(&runtime, "plain".into()).await.unwrap();
         runtime.shutdown().await.unwrap();
     }
 

@@ -83,7 +83,7 @@ jobs:
         run: |
           command -v zstd || brew install zstd
           zstd --version
-      # Cargo build scripts, Swift and Node run here, so this step gets no secret and no keychain.
+      # Cargo build scripts, Swift and Node run here, so this step gets no signing secret and no keychain. POSTHOG_API_KEY is the exception: a public project key that ships inside the app.
       # shortcut: a build script can still leave files that later steps run; move signing to its
       # own job on a fresh runner if the dependency tree stops being trusted.
       - id: build
@@ -92,6 +92,7 @@ jobs:
           TAKEAWAY_ISSUER_URL: ${{ vars.TAKEAWAY_PRODUCTION_ISSUER_URL }}
           TAKEAWAY_API_URL: ${{ vars.TAKEAWAY_PRODUCTION_API_URL }}
           PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
         run: apps/desktop-gpui/packaging/publish-production.sh build
       - name: Import the Developer ID certificate
         env:

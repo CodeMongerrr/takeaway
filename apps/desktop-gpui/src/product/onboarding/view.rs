@@ -17,6 +17,7 @@ use crate::{
         services::{
             Action, Mutation, Operation, Outcome, ProductServices, Request, Scope, Surface,
         },
+        settings,
     },
     workspace::calendar_sidebar::{self, CalendarRow},
 };
@@ -27,6 +28,14 @@ const SCROLL_DELAY: Duration = Duration::from_millis(70);
 
 /// Everything the sections render. Live onboarding fills it from the product services; a
 /// [`OnboardingPreview`] supplies it directly.
+/// Restarts at once. Nothing can be unsaved during onboarding, and a restart that waits on the
+/// quit drain shuts the runtime down before macOS cancels the quit, which leaves the app open
+/// with services that no longer answer.
+fn restart_now(cx: &mut gpui::App) {
+    crate::platform::terminate::drained();
+    cx.restart();
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub microphone: Access,
@@ -53,6 +62,8 @@ pub struct State {
     pub system_audio_restart: bool,
     pub finishing: bool,
     pub finish_failed: bool,
+    /// Share both error reports and usage data. Off until the person ticks the setup box.
+    pub share_error_reports_and_usage: bool,
 }
 
 /// Seeded onboarding for headless captures and tests. While this global is set, onboarding
@@ -82,6 +93,8 @@ pub struct OnboardingView {
     restart_offered: bool,
     /// The (i) fine print under the open step's reason is showing.
     show_detail: bool,
+    /// The (i) beside the Google calendar line on the sign-in step is open.
+    show_signin_info: bool,
     troubleshooting_actions: bool,
     /// Set by "Connect Apple Calendar": the calendars found next are turned on and the step
     /// moves on, so connecting is one click. Settings → Calendar changes the choice later.
@@ -120,6 +133,7 @@ impl OnboardingView {
             requested: HashSet::new(),
             restart_offered: false,
             show_detail: false,
+            show_signin_info: false,
             troubleshooting_actions: false,
             calendar_auto: false,
             scroll: ScrollHandle::new(),
@@ -162,7 +176,7 @@ impl OnboardingView {
                             );
                             cx.spawn(async move |_, cx| {
                                 if answer.await == Ok(0) {
-                                    cx.update(|cx| cx.restart());
+                                    cx.update(restart_now);
                                 }
                             })
                             .detach();
@@ -728,9 +742,12 @@ impl OnboardingView {
         }
         self.state.finishing = true;
         self.state.finish_failed = false;
+        let runtime = self.runtime.clone();
+        let share = self.state.share_error_reports_and_usage;
+        let can_share = crate::telemetry::can_share_usage();
         let job = self.perform(Surface::Onboarding, Action::CompleteOnboarding, None, &[]);
         cx.spawn(async move |this, cx| {
-            let result = job.await;
+            let result = complete_onboarding(&runtime, share, can_share, job).await;
             let _ = this.update(cx, |this, cx| {
                 this.state.finishing = false;
                 match result {
@@ -747,6 +764,43 @@ impl OnboardingView {
         .detach();
         cx.notify();
     }
+}
+
+/// Saves the ticked setup box's choice without ever blocking the final step.
+async fn complete_onboarding(
+    runtime: &RuntimeHandle,
+    share: bool,
+    can_share: bool,
+    job: impl std::future::Future<Output = Result<Outcome, ServiceError>>,
+) -> Result<Outcome, ServiceError> {
+    if share
+        && can_share
+        && let Err(error) = save_consent_choice(runtime).await
+    {
+        tracing::warn!(%error, "could not save consent choice");
+    }
+    job.await
+}
+
+/// Stores the ticked setup box's choice in both non-managed consent settings.
+async fn save_consent_choice(runtime: &RuntimeHandle) -> Result<(), ServiceError> {
+    let watch = settings::watch(runtime)?.receive().await?;
+    let rows = watch.snapshots.borrow().rows.clone();
+    let _ = watch.unsubscribe().await;
+    let snapshot = settings::decode(&rows)?;
+    for key in ["telemetry_consent", "crash_reporting_consent"] {
+        let base = snapshot
+            .get(key)
+            .cloned()
+            .ok_or_else(|| ServiceError::Failed("Missing consent setting".into()))?;
+        if base.source == "Managed" {
+            continue;
+        }
+        settings::save(runtime, key.to_owned(), base, serde_json::Value::Bool(true))?
+            .receive()
+            .await?;
+    }
+    Ok(())
 }
 
 fn mutation(action: Action, target: Option<&str>, fields: &[(&str, &str)]) -> Mutation {
@@ -805,5 +859,234 @@ mod meeting_calendar_tests {
             "Holidays in India",
             "me@example.com"
         )));
+    }
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use super::*;
+    use crate::product::{
+        services::{Mutation, Outcome, Panel, ProductServices, Request, Scope, Surface},
+        settings,
+    };
+    use desktop_runtime::{Profile, SessionId};
+    use futures::executor::block_on;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    async fn saved_consents(runtime: &RuntimeHandle) -> settings::Snapshot {
+        let watch = settings::watch(runtime).unwrap().receive().await.unwrap();
+        let rows = watch.snapshots.borrow().rows.clone();
+        let _ = watch.unsubscribe().await;
+        settings::decode(&rows).unwrap()
+    }
+
+    struct FinishServices {
+        completed: Arc<AtomicBool>,
+    }
+
+    impl ProductServices for FinishServices {
+        fn load(
+            &self,
+            _: Surface,
+            _: Request,
+        ) -> futures::future::BoxFuture<'static, desktop_runtime::Result<Panel>> {
+            Box::pin(async {
+                Ok(Panel {
+                    scope: Scope::default(),
+                    status: "".into(),
+                    rows: Arc::from([]),
+                    fields: Arc::from([]),
+                    operations: Arc::from([]),
+                    permissions_ready: true,
+                })
+            })
+        }
+
+        fn perform(
+            &self,
+            surface: Surface,
+            _: Request,
+            mutation: Mutation,
+        ) -> futures::future::BoxFuture<'static, desktop_runtime::Result<Outcome>> {
+            let completed = self.completed.clone();
+            Box::pin(async move {
+                if surface == Surface::Onboarding
+                    && mutation.operation.action == Action::CompleteOnboarding
+                {
+                    completed.store(true, Ordering::SeqCst);
+                    Ok(Outcome::OpenSession(SessionId("opened".into())))
+                } else {
+                    Ok(Outcome::Refresh)
+                }
+            })
+        }
+    }
+
+    fn live_onboarding(
+        cx: &mut TestAppContext,
+        runtime: RuntimeHandle,
+        completed: Arc<AtomicBool>,
+    ) -> (gpui::Entity<OnboardingView>, &mut VisualTestContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            crate::ui::theme::UiFonts::init(cx);
+            cx.set_global(crate::i18n::LocaleState::new("en"));
+        });
+        cx.add_window_view(move |window, cx| {
+            OnboardingView::new(
+                Arc::new(FinishServices { completed }),
+                runtime,
+                false,
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn finish_and_wait(
+        view: &gpui::Entity<OnboardingView>,
+        completed: &AtomicBool,
+        share: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            view.current = Step::Final;
+            view.state.share_error_reports_and_usage = share;
+            view.finish(cx);
+        });
+        let start = std::time::Instant::now();
+        while !completed.load(Ordering::SeqCst) {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "finish did not open Takeaway"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn ticked_consent_saves_both_settings_and_skips_managed_ones() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(
+                directory.path().join("managed_settings.json"),
+                br#"{"schema_version":1,"settings":{"crash_reporting_consent":false}}"#,
+            )
+            .unwrap();
+            let (runtime, ready) = RuntimeHandle::start(Profile {
+                database: directory.path().join("consents.sqlite"),
+            })
+            .unwrap();
+            ready.receive().await.unwrap();
+            save_consent_choice(&runtime).await.unwrap();
+            let saved = saved_consents(&runtime).await;
+            assert_eq!(saved["telemetry_consent"].value, serde_json::json!(true));
+            assert_eq!(saved["telemetry_consent"].source, "Device");
+            assert_eq!(
+                saved["crash_reporting_consent"].value,
+                serde_json::json!(false)
+            );
+            assert_eq!(saved["crash_reporting_consent"].source, "Managed");
+            runtime.shutdown().await.unwrap();
+        });
+    }
+
+    #[gpui::test]
+    fn unticked_setup_consent_writes_nothing_and_opens_takeaway(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("unticked.sqlite"),
+        })
+        .unwrap();
+        block_on(ready.receive()).unwrap();
+        let completed = Arc::new(AtomicBool::new(false));
+        let (view, cx) = live_onboarding(cx, runtime.clone(), completed.clone());
+        finish_and_wait(&view, &completed, false, cx);
+        let snapshot = block_on(saved_consents(&runtime));
+        assert_eq!(snapshot["telemetry_consent"].source, "Default");
+        assert_eq!(snapshot["crash_reporting_consent"].source, "Default");
+        assert!(
+            !view.read_with(cx, |view, _| view.state.finish_failed),
+            "unticked setup still opened Takeaway"
+        );
+        block_on(runtime.shutdown()).unwrap();
+    }
+
+    fn opened() -> Outcome {
+        Outcome::OpenSession(SessionId("opened".into()))
+    }
+
+    #[test]
+    fn managed_consent_is_skipped_and_save_still_opens_takeaway() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(
+                directory.path().join("managed_settings.json"),
+                br#"{"schema_version":1,"settings":{"crash_reporting_consent":false}}"#,
+            )
+            .unwrap();
+            let (runtime, ready) = RuntimeHandle::start(Profile {
+                database: directory.path().join("managed.sqlite"),
+            })
+            .unwrap();
+            ready.receive().await.unwrap();
+            let result = complete_onboarding(&runtime, true, true, async { Ok(opened()) }).await;
+            assert!(matches!(result, Ok(Outcome::OpenSession(_))));
+            let snapshot = saved_consents(&runtime).await;
+            assert_eq!(snapshot["telemetry_consent"].value, serde_json::json!(true));
+            assert_eq!(snapshot["telemetry_consent"].source, "Device");
+            assert_eq!(
+                snapshot["crash_reporting_consent"].source, "Managed",
+                "the managed consent is not overwritten"
+            );
+            runtime.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn failed_consent_save_still_opens_takeaway() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let (runtime, ready) = RuntimeHandle::start(Profile {
+                database: directory.path().join("failed-save.sqlite"),
+            })
+            .unwrap();
+            ready.receive().await.unwrap();
+            runtime.shutdown().await.unwrap();
+            let result = complete_onboarding(&runtime, true, true, async { Ok(opened()) }).await;
+            assert!(
+                matches!(result, Ok(Outcome::OpenSession(_))),
+                "a failed consent save does not block Takeaway"
+            );
+        });
+    }
+
+    #[test]
+    fn unticked_or_keyless_setup_consent_writes_nothing() {
+        block_on(async {
+            for (share, can_share) in [(false, true), (true, false)] {
+                let directory = tempfile::tempdir().unwrap();
+                let (runtime, ready) = RuntimeHandle::start(Profile {
+                    database: directory.path().join("no-write.sqlite"),
+                })
+                .unwrap();
+                ready.receive().await.unwrap();
+                let result =
+                    complete_onboarding(&runtime, share, can_share, async { Ok(opened()) }).await;
+                assert!(matches!(result, Ok(Outcome::OpenSession(_))));
+                let snapshot = saved_consents(&runtime).await;
+                assert_eq!(snapshot["telemetry_consent"].source, "Default");
+                assert_eq!(snapshot["crash_reporting_consent"].source, "Default");
+                runtime.shutdown().await.unwrap();
+            }
+        });
     }
 }

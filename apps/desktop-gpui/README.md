@@ -38,7 +38,6 @@ Read when the app is built.
 | `TAKEAWAY_GIT_SHA` | The commit the app reports. Without it `build.rs` asks `git` |
 | `TAKEAWAY_ISSUER_URL`, `TAKEAWAY_API_URL` | The account service and Takeaway's API. Both are needed for hosted sign-in |
 | `TAKEAWAY_AUDIENCE` | The audience the app asks tokens for. Set it to the `AUDIENCE` of the API you run |
-| `SENTRY_DSN` | Where crash reports go. Without it the app sends none |
 | `POSTHOG_API_KEY` | Where usage data goes. Without it the app sends none |
 
 Read when the app runs.
@@ -49,7 +48,6 @@ Read when the app runs.
 | `TAKEAWAY_NATIVE_RESOURCES` | One folder to read icons, notification icons and the bundled CLI from |
 | `TAKEAWAY_MEETING_CAPTURE_HELPER` | The path of a `takeaway-meeting-capture` executable to record with |
 | `TAKEAWAY_NATIVE_UPDATE_URL` | An update feed address to check, for release rehearsals. Updates must still carry the build's signature |
-| `TAKEAWAY_DISABLE_SENTRY` | Turns crash reporting off when set |
 
 Usage data and crash reports are off until the person turns them on in the app.
 

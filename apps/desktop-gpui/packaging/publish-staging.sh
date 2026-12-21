@@ -1,11 +1,15 @@
 #!/bin/zsh
-# Builds Takeaway Staging from this checkout and publishes it, one version above the live one.
+# Builds Takeaway Staging from this checkout and publishes it, one version above the live one,
+# or at APP_VERSION when that is set.
 # Run by the deploy-staging workflow. Needs TAKEAWAY_ISSUER_URL, TAKEAWAY_API_URL,
 # STAGING_BUCKET, STAGING_DOWNLOADS, Cloudflare credentials and UPDATER_SIGNING_PRIVATE_KEY in
 # the environment; on a Mac that holds the key in its keychain, the last can be left out.
 set -euo pipefail
 
 : "${TAKEAWAY_ISSUER_URL:?}" "${TAKEAWAY_API_URL:?}" "${STAGING_BUCKET:?}" "${STAGING_DOWNLOADS:?}"
+# The app's analytics key is a public project key that ships inside the app. Stopping here beats
+# shipping a build that silently sends no usage or error reports.
+[[ "${POSTHOG_API_KEY:-}" == phc_* ]] || { echo "POSTHOG_API_KEY is missing or not a phc_ project key. Add the POSTHOG_API_KEY secret to this environment." >&2; exit 1; }
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 APP="$ROOT/apps/desktop-gpui"
 # Kept between runs so each build only recompiles what changed.
@@ -13,14 +17,24 @@ CACHE="${TAKEAWAY_STAGING_CACHE:-$HOME/Library/Caches/takeaway-staging-ci}"
 mkdir -p "$CACHE"
 
 live=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-VERSION=$(python3 -c 'import sys; a,b,c=sys.argv[1].split("."); print(f"{a}.{b}.{int(c)+1}")' "$live")
+if [[ -n "${APP_VERSION:-}" ]]; then
+  VERSION=$APP_VERSION
+  # The app parses its version as semver; anything else turns its updater off for good.
+  [[ $VERSION =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] \
+    || { echo "APP_VERSION $VERSION must be MAJOR.MINOR.PATCH"; exit 1; }
+  # The updater never moves down, so a build at or below the live one would reach nobody.
+  python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) <= v(sys.argv[2]))' "$VERSION" "$live" \
+    || { echo "APP_VERSION $VERSION is not above the live $live"; exit 1; }
+else
+  VERSION=$(python3 -c 'import sys; a,b,c=sys.argv[1].split("."); print(f"{a}.{b}.{int(c)+1}")' "$live")
+fi
 echo "Publishing staging $VERSION (live: $live)"
 
 export TAKEAWAY_CHANNEL=staging APP_VERSION=$VERSION
 
 echo "== CLI"
 (cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli)
-# An official CLI ignores POSTHOG_HOST and SENTRY_DSN only if it was built with its channel.
+# An official CLI ignores POSTHOG_HOST only if it was built with its channel.
 "$CACHE/workspace/release/takeaway" --version | grep -qF "($TAKEAWAY_CHANNEL)" \
   || { echo "The bundled CLI was built without TAKEAWAY_CHANNEL; refusing to package it." >&2; exit 1; }
 cp "$CACHE/workspace/release/takeaway" "$APP/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin"

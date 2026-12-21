@@ -146,6 +146,10 @@ pub struct NoteView {
     sidebar_expanded: bool,
     /// The note whose recording was asked for here and is still getting ready.
     starting: Option<SessionId>,
+    /// A pause/resume acknowledgement is pending; ignore repeated presses until it lands.
+    pause_pending: bool,
+    /// Error text last set by the pause control, cleared when a later request succeeds.
+    pause_error: Option<String>,
     /// The ⌘F / ⌘H find & replace bar over the shown tab.
     find: Entity<FindBar>,
     /// The open note's pre-meeting brief sources, and a brief being written.
@@ -644,6 +648,8 @@ impl NoteView {
             standalone: false,
             sidebar_expanded: true,
             starting: None,
+            pause_pending: false,
+            pause_error: None,
             find: cx.new(FindBar::new),
             brief: None,
             brief_job: None,
@@ -733,6 +739,59 @@ impl NoteView {
             && !self.loading
             && self.details.is_welcome.is_none()
             && self.message.is_empty()
+    }
+
+    /// Whether the open note's live recording is paused.
+    fn live_paused(&self, cx: &gpui::App) -> bool {
+        self.mode == SessionMode::Active
+            && self.current.as_ref().is_some_and(|session| {
+                LiveState::global(cx).is_some_and(|live| {
+                    live.read(cx)
+                        .session(&session.summary.id)
+                        .is_some_and(|live| live.paused)
+                })
+            })
+    }
+
+    fn toggle_recording_pause(&mut self, cx: &mut Context<Self>) {
+        if self.pause_pending {
+            return;
+        }
+        let paused = self.live_paused(cx);
+        self.set_recording_paused(!paused, cx);
+    }
+
+    fn set_recording_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.pause_pending {
+            return;
+        }
+        let Some(services) = cx.try_global::<MeetingServices>().cloned() else {
+            return;
+        };
+        let reply = services.capture.set_paused(paused);
+        let pending = reply.is_ok();
+        if pending {
+            self.pause_pending = true;
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let result = crate::meeting::host::acknowledged(reply).await;
+            let _ = this.update(cx, |this, cx| {
+                if pending {
+                    this.pause_pending = false;
+                }
+                if let Err(error) = result {
+                    let error = error.to_string();
+                    this.message = error.clone();
+                    this.pause_error = Some(error);
+                } else if this.pause_error.as_deref() == Some(this.message.as_str()) {
+                    this.message.clear();
+                    this.pause_error = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
@@ -2991,11 +3050,74 @@ impl NoteView {
         )
     }
 
-    /// The header meeting control: Record, Stop while live, and nothing while the transcript
-    /// finalizes or once the meeting is over.
+    /// The header meeting control: Record, Pause/Resume and Stop while live, and nothing while
+    /// the transcript finalizes or once the meeting is over.
     fn meeting_control(&self, colors: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        (self.mode != SessionMode::Finalizing && !self.meeting_over())
-            .then(|| self.meeting_button(colors, cx))
+        (self.mode != SessionMode::Finalizing && !self.meeting_over()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .when(self.mode == SessionMode::Active, |row| {
+                    row.child(self.pause_button(colors, cx))
+                })
+                .child(self.meeting_button(colors, cx))
+        })
+    }
+
+    /// Pause while recording; swaps to the primary Resume button while paused.
+    fn pause_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let paused = self.live_paused(cx);
+        let pending = self.pause_pending;
+        let control = crate::i18n::t_resolved(if paused { "Resume" } else { "Pause" }, cx);
+        let icon_path = if paused {
+            "meeting/PlayIcon.svg"
+        } else {
+            "meeting/PauseIcon.svg"
+        };
+        let icon_color = if paused {
+            colors.primary_foreground
+        } else {
+            colors.foreground
+        };
+        div()
+            .id("pause-note")
+            .ml_1()
+            .h(px(28.))
+            .pl(px(8.))
+            .pr(px(12.))
+            .rounded(radius::CONTROL)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.))
+            .border_1()
+            .border_color(if paused {
+                colors.primary
+            } else {
+                colors.border
+            })
+            .text_sm()
+            .line_height(px(20.))
+            .font_weight(crate::ui::theme::MEDIUM)
+            .a11y_button(control.text)
+            .a11y_language(control.locale)
+            .a11y_disabled(pending)
+            .when(paused, |view| {
+                view.bg(colors.primary)
+                    .text_color(colors.primary_foreground)
+                    .hover(move |style| style.bg(colors.primary.opacity(0.9)))
+            })
+            .when(!paused, |view| {
+                view.bg(colors.card)
+                    .text_color(colors.foreground)
+                    .hover(|style| style.bg(colors.accent))
+            })
+            .when(!pending, |view| {
+                view.cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_recording_pause(cx)))
+            })
+            .child(icon(icon_path, 12., icon_color))
+            .child(control.text)
     }
 
     fn meeting_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3099,6 +3221,106 @@ impl NoteView {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The speech-model download line shown in the note until the model is ready.
+    fn speech_model_status(&self, colors: &Theme, cx: &gpui::App) -> Option<AnyElement> {
+        use crate::product::local::models::{
+            SpeechModelLine, current_speech_model_notice, retry_speech_model_download,
+        };
+        let (_, stage) = current_speech_model_notice(cx)?;
+        match stage.line(crate::i18n::current_locale(cx))? {
+            SpeechModelLine::Downloading {
+                label,
+                size,
+                percent,
+                locale,
+            } => {
+                let summary = format!("{label}, {size}");
+                Some(
+                    div()
+                        .id("note-speech-model")
+                        .a11y_status(summary, false)
+                        .a11y_language(locale)
+                        .flex_none()
+                        .px_3()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(colors.foreground)
+                        .child(div().id("note-speech-model-label").child(label))
+                        .child(
+                            div()
+                                .id("note-speech-model-bar")
+                                .w(px(140.))
+                                .h(px(4.))
+                                .rounded(radius::ROUND)
+                                .bg(colors.border)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(percent as f32 / 100.))
+                                        .rounded(radius::ROUND)
+                                        .bg(colors.primary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("note-speech-model-size")
+                                .text_xs()
+                                .text_color(colors.muted_foreground)
+                                .child(size),
+                        )
+                        .into_any_element(),
+                )
+            }
+            SpeechModelLine::Failed {
+                message,
+                retry,
+                locale,
+            } => Some(
+                div()
+                    .id("note-speech-model")
+                    .a11y_status(message.clone(), false)
+                    .a11y_language(locale)
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .child(
+                        div()
+                            .id("note-speech-model-error")
+                            .text_color(colors.destructive)
+                            .child(message),
+                    )
+                    .child(
+                        div()
+                            .id("note-speech-model-retry")
+                            .a11y_button(retry.clone())
+                            .a11y_language(locale)
+                            .h(px(28.))
+                            .px_3()
+                            .rounded(radius::CONTROL)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(colors.primary)
+                            .text_color(colors.primary_foreground)
+                            .text_xs()
+                            .font_weight(crate::ui::theme::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.primary.opacity(0.9)))
+                            .child(retry)
+                            .on_click(|_, _, cx| retry_speech_model_download(cx)),
+                    )
+                    .into_any_element(),
+            ),
+        }
     }
 
     fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3775,6 +3997,9 @@ impl Render for NoteView {
                     )
                 },
             )
+            .when_some(self.speech_model_status(&colors, cx), |view, status| {
+                view.child(status)
+            })
             .children(
                 self.clock
                     .recording_gaps(&self.details.metadata_json, crate::i18n::current_locale(cx))
@@ -4596,6 +4821,194 @@ mod tests {
                 "a start that went live kept Starting…"
             );
         });
+        drop(window);
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    /// While recording, the note header shows Pause beside Stop; pausing swaps Pause for the
+    /// primary Resume button and keeps Stop beside it.
+    #[test]
+    fn recording_header_shows_pause_beside_stop_and_swaps_to_resume_while_paused() {
+        use crate::meeting::{MeetingServices, capture::CaptureService, playback::Playback};
+        use gpui::Role;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let open = futures::executor::block_on(
+            runtime
+                .create_note("Design critique".into())
+                .unwrap()
+                .receive(),
+        )
+        .unwrap();
+        let session = open.summary.id.clone();
+        let setup_session = session.clone();
+        let paused_session = session.clone();
+        let view_session = session.clone();
+        let view_runtime = runtime.clone();
+        let (capture, pause_requests) = CaptureService::pause_test_stub();
+        let services = MeetingServices {
+            capture,
+            playback: Playback::spawn().unwrap(),
+            vault: std::path::PathBuf::new(),
+        };
+        let level = std::rc::Rc::new(FakeLevel(std::cell::Cell::new(false)));
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            gpui::size(px(900.), px(600.)),
+            move |cx| {
+                cx.set_global(crate::i18n::LocaleState::new("en"));
+                cx.set_global(crate::platform::window_level::WindowLevels(level));
+                cx.set_global(services);
+                let live = LiveState::install(cx);
+                live.update(cx, |state, cx| {
+                    state.set(
+                        Some(crate::meeting::live::LiveMeeting::new(
+                            setup_session,
+                            SessionMode::Active,
+                        )),
+                        cx,
+                    );
+                });
+            },
+            move |window, cx| {
+                let mut note = NoteView::new(view_runtime, window, cx);
+                note.open(view_session, cx);
+                note
+            },
+        );
+        let buttons = || {
+            window
+                .draw_tree()
+                .all()
+                .into_iter()
+                .filter(|node| node.role() == Role::Button)
+                .map(|node| node.label().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let wait_for = |label: &str| {
+            let mut found = None;
+            for _ in 0..400 {
+                let buttons = buttons();
+                if buttons.iter().any(|button| button == label) {
+                    found = Some(buttons);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            found.unwrap_or_else(|| panic!("the note shows its {label} button"))
+        };
+        let press = |label: &str| {
+            let id = window.draw_tree().find(Role::Button, label).id;
+            window.press(id);
+        };
+        let note_message = || window.update_view(|note, _, _| note.message.clone());
+        let wait_for_message = |expected: &str| {
+            for _ in 0..400 {
+                if note_message() == expected {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!(
+                "note message is {:?}, expected {expected:?}",
+                note_message()
+            );
+        };
+        let wait_until_idle = || {
+            for _ in 0..400 {
+                if !window.update_view(|note, _, _| note.pause_pending) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("pause request stayed pending");
+        };
+
+        let header = wait_for("Pause");
+        let pause = header
+            .iter()
+            .position(|label| label == "Pause")
+            .expect("Pause button");
+        let stop = header
+            .iter()
+            .position(|label| label == "Stop")
+            .expect("Stop button");
+        assert_eq!(stop, pause + 1, "Pause sits beside Stop: {header:?}");
+        assert!(!header.iter().any(|label| label == "Resume"));
+
+        press("Pause");
+        let (paused, reply) = pause_requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Pause sends set_paused(true)");
+        assert!(paused);
+        press("Pause");
+        assert!(
+            pause_requests
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "a second press while a pause is pending sends nothing"
+        );
+        let conflict = desktop_runtime::ServiceError::Conflict;
+        let conflict_text = conflict.to_string();
+        reply.send(Err(conflict)).expect("pause reply");
+        wait_until_idle();
+        wait_for_message(&conflict_text);
+
+        press("Pause");
+        let (paused, reply) = pause_requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Pause retries set_paused(true)");
+        assert!(paused);
+        reply.send(Ok(())).expect("pause reply");
+        wait_until_idle();
+        assert_eq!(note_message(), "");
+
+        window.update_view(move |_, _, cx| {
+            let live = LiveState::global(cx).expect("live state");
+            let mut meeting =
+                crate::meeting::live::LiveMeeting::new(paused_session, SessionMode::Active);
+            meeting.paused = true;
+            live.update(cx, |state, cx| state.set(Some(meeting), cx));
+        });
+        let header = wait_for("Resume");
+        let resume = header
+            .iter()
+            .position(|label| label == "Resume")
+            .expect("Resume button");
+        let stop = header
+            .iter()
+            .position(|label| label == "Stop")
+            .expect("Stop button");
+        assert_eq!(stop, resume + 1, "Resume sits beside Stop: {header:?}");
+        assert!(
+            !header.iter().any(|label| label == "Pause"),
+            "Pause is replaced while paused: {header:?}"
+        );
+
+        press("Resume");
+        let (paused, reply) = pause_requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Resume sends set_paused(false)");
+        assert!(!paused);
+        let busy = desktop_runtime::ServiceError::Busy;
+        let busy_text = busy.to_string();
+        reply.send(Err(busy)).expect("resume reply");
+        wait_until_idle();
+        wait_for_message(&busy_text);
+
+        press("Resume");
+        let (paused, reply) = pause_requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Resume retries set_paused(false)");
+        assert!(!paused);
+        reply.send(Ok(())).expect("resume reply");
+        wait_until_idle();
+        assert_eq!(note_message(), "");
+
         drop(window);
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }

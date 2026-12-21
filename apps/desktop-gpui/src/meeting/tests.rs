@@ -600,12 +600,12 @@ async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
         assert!(!output.contains("Secret merger"), "{output}");
         assert!(!output.contains(&id), "{output}");
     }
-    // The folder mention is the person's own words; it still counts no hidden note.
+    // A mentioned folder that holds only hidden notes gives chat nothing, not even its name.
     assert!(
         !hidden[..12].iter().any(|output| output.contains("Legal")),
         "{hidden:?}"
     );
-    assert!(hidden[12].contains("(0 notes)"), "{}", hidden[12]);
+    assert!(hidden[12].is_empty(), "{}", hidden[12]);
     assert!(hidden[1].contains("Weekly sync"));
     assert!(hidden[5].contains("open-sync"), "{}", hidden[5]);
     assert!(hidden[9].contains("Board review"), "{}", hidden[9]);
@@ -628,7 +628,7 @@ async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
 }
 
 #[tokio::test]
-async fn chat_correction_waits_for_approval_before_writing() {
+async fn the_two_markdown_rebuilding_chat_edits_are_refused_and_write_nothing() {
     let fixture = Fixture::new().await;
     let approvals = super::tools::Approvals::default();
     let execute = super::tools::executor(fixture.runtime.clone(), approvals.clone());
@@ -641,38 +641,28 @@ async fn chat_correction_waits_for_approval_before_writing() {
             .await[0]["title"]
             .clone()
     };
-    for (call, approved, status, expected) in [
-        ("call-decline", false, "declined", "Meeting fixture"),
-        ("call-approve", true, "applied", "Meeting demo"),
-    ] {
-        let tool = super::ai::MeetingTool::ApplySessionCorrection {
-            session_id: None,
-            target: Some("summary".into()),
-            enhanced_note_id: None,
-            old_text: "fixture".into(),
-            new_text: "demo".into(),
-            dictionary_terms: Vec::new(),
-        };
+    let correction = super::ai::MeetingTool::ApplySessionCorrection {
+        session_id: None,
+        target: Some("summary".into()),
+        enhanced_note_id: None,
+        old_text: "fixture".into(),
+        new_text: "demo".into(),
+        dictionary_terms: Vec::new(),
+    };
+    let relocation = super::ai::MeetingTool::MoveMeetingContents {
+        source_meeting_id: None,
+        target_meeting_id: "some-other-meeting".into(),
+    };
+    for (call, tool) in [("call-correction", correction), ("call-move", relocation)] {
         let context = super::ai::ToolContext {
             call_id: call.into(),
             session: Some(fixture.session.0.to_string()),
             ..Default::default()
         };
-        let pending = tokio::spawn(execute(tool, context, CancellationToken::new()));
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !approvals.is_pending(call) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let edit = approvals.get(call).unwrap();
-        assert_eq!(edit.source.as_ref(), super::tools::ACTION_SOURCE);
-        assert!(edit.current.contains("fixture") && edit.proposed.contains("demo"));
+        let reply = execute(tool, context, CancellationToken::new()).await.unwrap();
+        assert_eq!(reply["status"], "error", "{reply}");
+        assert!(!approvals.is_pending(call));
         assert_eq!(title().await, "Meeting fixture");
-        assert!(approvals.resolve(call, approved));
-        assert_eq!(pending.await.unwrap().unwrap()["status"], status);
-        assert_eq!(title().await, expected);
     }
     fixture.close().await;
 }
@@ -8293,5 +8283,52 @@ async fn a_delete_whose_calendar_update_fails_still_reports_success() {
     .receive()
     .await;
     assert!(matches!(deleted, Ok(Some(_))), "{deleted:?}");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn an_upload_asks_to_leave_paused_time_out_only_when_the_note_recorded_a_pause() {
+    let fixture = Fixture::new().await;
+    let server = provider_fixture().await;
+    fixture
+        .setting("current_stt_provider", json!("deepgram"))
+        .await;
+    fixture.setting("current_stt_model", json!("nova-3")).await;
+    fixture
+        .setting("ai_provider:stt:deepgram", json!({"base_url": server.url}))
+        .await;
+    let services = fixture.providers(&server.url);
+    let path = fixture.directory.join("upload.wav");
+    let warn: super::upload::Warn = Arc::new(|_| {});
+    let trims = |services: &super::config::ProviderServices| {
+        let session = fixture.session.clone();
+        let path = path.clone();
+        let warn = warn.clone();
+        let services = services.clone();
+        async move {
+            super::upload::upload_params(&services, &session, &path, &warn)
+                .await
+                .unwrap()
+                .0
+                .trim_pauses
+        }
+    };
+
+    assert!(!trims(&services).await, "no gaps recorded");
+    for key in ["pause_gaps", "sleep_gaps"] {
+        fixture
+            .sql(
+                "UPDATE sessions SET metadata_json = ? WHERE id = ?",
+                vec![
+                    json!(
+                        json!({key: [{"from":"2026-12-16T18:50:00Z","to":"2026-12-16T18:53:00Z"}]})
+                            .to_string()
+                    ),
+                    json!(fixture.session),
+                ],
+            )
+            .await;
+        assert!(trims(&services).await, "{key} recorded");
+    }
     fixture.close().await;
 }

@@ -14,8 +14,12 @@ use super::{ApplicationView, toasts};
 use crate::{
     contracts::ProductRoute,
     platform::tray::UpdateMenu,
-    product::settings::{self, Snapshot},
+    product::{
+        local::models::{ModelState, SpeechModelStage},
+        settings::{self, Snapshot},
+    },
 };
+use takeaway_local_model::LocalModel;
 
 const DISMISSALS_KEY: &str = "gpui_toast_dismissals";
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -31,6 +35,112 @@ pub(super) struct Notifications {
     update_failed: bool,
     downloading: bool,
     downloads: Vec<(String, u8)>,
+    speech_model: SpeechModelTracker,
+}
+
+/// Tracks the on-device speech model the note follows. Each state poll is tied to the model
+/// and generation it was started for, so a reply from an old model is dropped when the choice
+/// changes, and a model-service revision drops the cached installed state.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct SpeechModelTracker {
+    key: String,
+    installed: Option<bool>,
+    polling: bool,
+    revision: u64,
+    generation: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SpeechModelNotice {
+    Clear,
+    Show(LocalModel, SpeechModelStage),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SpeechModelStep {
+    clear_notice: bool,
+    poll: Option<(LocalModel, u64)>,
+}
+
+impl SpeechModelTracker {
+    fn sync(
+        &mut self,
+        selected: &str,
+        unfinished: Option<&LocalModel>,
+        revision: u64,
+    ) -> SpeechModelStep {
+        let selected_local =
+            (selected.starts_with("soniqo-") || selected == "apple-speech").then_some(selected);
+        let target = selected_local
+            .map(str::to_owned)
+            .or_else(|| unfinished.map(|model| model.cli_name().to_owned()));
+        if self.revision != revision {
+            self.revision = revision;
+            self.installed = None;
+            self.generation = self.generation.wrapping_add(1);
+        }
+        let Some(target) = target else {
+            if !self.key.is_empty() || self.installed.is_some() {
+                self.key.clear();
+                self.installed = None;
+                self.generation = self.generation.wrapping_add(1);
+            }
+            return SpeechModelStep {
+                clear_notice: true,
+                poll: None,
+            };
+        };
+        let mut clear_notice = false;
+        if self.key != target {
+            self.key = target.clone();
+            self.installed = None;
+            self.generation = self.generation.wrapping_add(1);
+            clear_notice = true;
+        }
+        if self.installed == Some(true) || self.polling {
+            return SpeechModelStep {
+                clear_notice,
+                poll: None,
+            };
+        }
+        let Ok(model) = crate::product::local::models::ModelService::resolve(&target) else {
+            return SpeechModelStep {
+                clear_notice,
+                poll: None,
+            };
+        };
+        self.polling = true;
+        SpeechModelStep {
+            clear_notice,
+            poll: Some((model, self.generation)),
+        }
+    }
+
+    fn apply_result(
+        &mut self,
+        model: &LocalModel,
+        generation: u64,
+        state: Option<&ModelState>,
+    ) -> Option<SpeechModelNotice> {
+        self.polling = false;
+        if self.key != model.cli_name() || self.generation != generation {
+            return None;
+        }
+        let state = state?;
+        if state.installed {
+            self.installed = Some(true);
+            Some(SpeechModelNotice::Clear)
+        } else if state.unavailable.is_some() {
+            Some(SpeechModelNotice::Clear)
+        } else {
+            let stage = SpeechModelStage::from_state(model, state);
+            if stage == SpeechModelStage::Ready {
+                Some(SpeechModelNotice::Clear)
+            } else {
+                Some(SpeechModelNotice::Show(model.clone(), stage))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -458,15 +568,78 @@ impl ApplicationView {
 
     /// Model download percentages have no event; the host tick redraws when they move.
     pub(super) fn poll_downloads(&mut self, cx: &mut Context<Self>) {
-        let downloads = self
+        let mut downloads = self
             .native
             .as_ref()
             .map(|native| native.local.models.active_downloads())
             .unwrap_or_default();
+        // The speaker model downloads during a local run, so it shows like a speech model.
+        if let Some(percent) =
+            takeaway_asset_download::progress_percent(&takeaway_pyannote_local::segmentation::ASSET)
+        {
+            downloads.push((crate::i18n::t("Speaker labels", cx).to_string(), percent));
+            downloads.sort();
+        }
         if downloads != self.notifications.downloads {
             self.notifications.downloads = downloads;
             cx.notify();
         }
+        self.poll_speech_model(cx);
+    }
+
+    /// Follows an on-device speech model download until it is installed, updating the note's
+    /// progress or failure line.
+    fn poll_speech_model(&mut self, cx: &mut Context<Self>) {
+        let Some((models, runtime)) = self
+            .native
+            .as_ref()
+            .map(|native| (native.local.models.clone(), native.local.runtime.clone()))
+        else {
+            return;
+        };
+        let selected = self
+            .notifications
+            .preferences
+            .as_ref()
+            .map(|prefs| choice(prefs, "current_stt_model").to_owned())
+            .unwrap_or_default();
+        let unfinished = models.unfinished_download();
+        let step =
+            self.notifications
+                .speech_model
+                .sync(&selected, unfinished.as_ref(), models.revision());
+        if step.clear_notice {
+            crate::product::local::models::clear_speech_model_notice(cx);
+        }
+        let Some((model, generation)) = step.poll else {
+            return;
+        };
+        let model_for_state = model.clone();
+        cx.spawn(async move |this, cx| {
+            let state = match runtime
+                .service(move |_| async move { models.state(model_for_state).await })
+            {
+                Ok(reply) => reply.receive().await.ok(),
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let notice = this.notifications.speech_model.apply_result(
+                    &model,
+                    generation,
+                    state.as_ref(),
+                );
+                match notice {
+                    Some(SpeechModelNotice::Clear) => {
+                        crate::product::local::models::clear_speech_model_notice(cx);
+                    }
+                    Some(SpeechModelNotice::Show(model, stage)) => {
+                        crate::product::local::models::set_speech_model_notice(model, stage, cx);
+                    }
+                    None => {}
+                }
+            });
+        })
+        .detach();
     }
 
     /// The registry's notice for the current state; `None` before preferences load and while
@@ -790,5 +963,156 @@ mod tests {
                 true
             )
         );
+    }
+
+    fn model_state(
+        model: &LocalModel,
+        installed: bool,
+        progress: Option<crate::product::local::models::DownloadStatus>,
+    ) -> ModelState {
+        ModelState {
+            model: model.clone(),
+            installed,
+            in_use: false,
+            progress,
+            unavailable: None,
+        }
+    }
+
+    #[test]
+    fn switching_from_a_failed_local_model_to_cloud_clears_its_error() {
+        use crate::product::local::models::{DownloadStatus, ModelService};
+
+        let model = LocalModel::Soniqo(takeaway_local_model::SoniqoModel::ParakeetBatch);
+        let models = ModelService::default();
+        models
+            .record_progress_for_test(model.clone(), DownloadStatus::Failed("offline".to_owned()));
+        let mut tracker = SpeechModelTracker::default();
+        let selected = model.cli_name();
+        let step = tracker.sync(selected, None, models.revision());
+        let (polled, generation) = step.poll.expect("follows the selected local model");
+        let failed = model_state(
+            &model,
+            false,
+            Some(DownloadStatus::Failed("offline".to_owned())),
+        );
+        assert!(matches!(
+            tracker.apply_result(&polled, generation, Some(&failed)),
+            Some(SpeechModelNotice::Show(_, SpeechModelStage::Failed))
+        ));
+
+        // Switching to cloud abandons the failed download: no active download or selected
+        // local model remains, so the old error line and polling stop.
+        let unfinished = models.unfinished_download();
+        let step = tracker.sync("cloud", unfinished.as_ref(), models.revision());
+        assert!(
+            step.poll.is_none(),
+            "switching to cloud must not keep polling the failed local model"
+        );
+        assert!(step.clear_notice, "the old error line is cleared");
+        assert!(tracker.key.is_empty());
+        assert_eq!(tracker.installed, None);
+    }
+
+    #[test]
+    fn a_poll_from_the_previous_model_is_ignored_and_the_new_model_polls() {
+        use crate::product::local::models::DownloadStatus;
+
+        let first = LocalModel::Soniqo(takeaway_local_model::SoniqoModel::ParakeetBatch);
+        let second = LocalModel::AppleSpeech(takeaway_local_model::AppleSpeechModel::Default);
+        let mut tracker = SpeechModelTracker::default();
+        let step = tracker.sync(first.cli_name(), None, 0);
+        let (first_model, first_generation) = step.poll.expect("polls the selected model");
+
+        // The choice changes while the first model's state poll is in flight.
+        let step = tracker.sync(second.cli_name(), None, 0);
+        assert!(step.poll.is_none(), "the first poll is still in flight");
+        assert!(step.clear_notice);
+        assert_eq!(tracker.key, second.cli_name());
+
+        // The old model answers installed: it must not mark the new model installed.
+        let installed = model_state(&first, true, None);
+        assert_eq!(
+            tracker.apply_result(&first_model, first_generation, Some(&installed)),
+            None
+        );
+        assert_eq!(tracker.installed, None);
+        assert_eq!(tracker.key, second.cli_name());
+
+        // The next tick polls the newly selected model and shows its progress.
+        let step = tracker.sync(second.cli_name(), None, 0);
+        let (second_model, second_generation) = step
+            .poll
+            .expect("the new model polls once the old reply is ignored");
+        assert_eq!(second_model, second);
+        let downloading = model_state(&second, false, Some(DownloadStatus::Downloading(40)));
+        assert!(matches!(
+            tracker.apply_result(&second_model, second_generation, Some(&downloading)),
+            Some(SpeechModelNotice::Show(
+                _,
+                SpeechModelStage::Downloading { percent: 40, .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn deleting_and_redownloading_the_selected_model_polls_again() {
+        use crate::product::local::models::DownloadStatus;
+
+        let model = LocalModel::Soniqo(takeaway_local_model::SoniqoModel::ParakeetBatch);
+        let selected = model.cli_name();
+        let mut tracker = SpeechModelTracker::default();
+        let step = tracker.sync(selected, None, 1);
+        let (polled, generation) = step.poll.expect("polls the selected installed model");
+        let installed = model_state(&model, true, None);
+        assert_eq!(
+            tracker.apply_result(&polled, generation, Some(&installed)),
+            Some(SpeechModelNotice::Clear)
+        );
+        assert_eq!(tracker.installed, Some(true));
+
+        // While nothing changes, the cached installed state avoids polling again.
+        let step = tracker.sync(selected, None, 1);
+        assert!(step.poll.is_none());
+        assert_eq!(tracker.installed, Some(true));
+
+        // Deleting the model bumps the service revision: the cache drops and state is polled.
+        let step = tracker.sync(selected, None, 2);
+        let (polled, generation) = step
+            .poll
+            .expect("deleting the model invalidates the installed cache");
+        // Re-downloading bumps it again while that poll is in flight.
+        let step = tracker.sync(selected, None, 3);
+        assert!(step.poll.is_none());
+        assert_eq!(
+            tracker.apply_result(&polled, generation, Some(&installed)),
+            None,
+            "the poll started before the re-download is stale"
+        );
+
+        // The re-download's progress and failure are shown again, with Retry.
+        let step = tracker.sync(selected, None, 3);
+        let (polled, generation) = step.poll.expect("polls the re-downloaded model");
+        let downloading = model_state(&model, false, Some(DownloadStatus::Downloading(25)));
+        assert!(matches!(
+            tracker.apply_result(&polled, generation, Some(&downloading)),
+            Some(SpeechModelNotice::Show(
+                _,
+                SpeechModelStage::Downloading { percent: 25, .. }
+            ))
+        ));
+        let step = tracker.sync(selected, None, 3);
+        let (polled, generation) = step
+            .poll
+            .expect("polls while the download is not installed");
+        let failed = model_state(
+            &model,
+            false,
+            Some(DownloadStatus::Failed("offline".to_owned())),
+        );
+        assert!(matches!(
+            tracker.apply_result(&polled, generation, Some(&failed)),
+            Some(SpeechModelNotice::Show(_, SpeechModelStage::Failed))
+        ));
     }
 }

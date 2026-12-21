@@ -245,6 +245,21 @@ impl PlatformAccount {
         })
     }
 
+    /// Files a problem report for the signed-in account, off the UI thread.
+    pub fn file_report(
+        &self,
+        report: crate::telemetry::ProblemReportBody,
+    ) -> BoxFuture<'static, Result<()>> {
+        let platform = self.platform.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .service(move |_| async move { platform.file_report(&report).await })?
+                .receive()
+                .await
+        })
+    }
+
     pub fn scope(&self) -> crate::product::services::Scope {
         crate::product::services::Scope {
             account_id: self.platform.account_id(),
