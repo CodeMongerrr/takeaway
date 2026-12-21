@@ -121,8 +121,27 @@ fn safe_identifier(value: &str) -> Option<&str> {
     .then_some(value)
 }
 
+/// The text without terminal colour codes (`ESC [ ... letter`). The log is coloured for a
+/// terminal, and a code in the middle of a value would hide it from the rules below.
+fn strip_ansi(value: &str) -> String {
+    let mut plain = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        if character == '\u{1b}' {
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(character);
+        }
+    }
+    plain
+}
+
 fn redact_sensitive_text(value: &str, home_dir: Option<&str>) -> String {
-    let mut redacted = value.to_string();
+    let mut redacted = strip_ansi(value);
     if let Some(home) = home_dir {
         redacted = redacted.replace(home, "[HOME]");
     }
@@ -555,6 +574,38 @@ mod tests {
         assert!(!out.contains("Acme") && !out.contains("Board"), "{out}");
         // Lines about something else keep their quoted words.
         assert!(cleaned("WARN audio \"device changed\"").contains("device changed"));
+    }
+
+    #[test]
+    fn colour_codes_never_reach_the_report_and_never_hide_a_value() {
+        let _recent_log = recent_log_test_guard();
+        let token = fake(&["abc123", "DEF456", "ghi"]);
+        let line = format!(
+            "\u{1b}[2m2026-12-21T14:24:47Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mdesktop_gpui\u{1b}[0m: sync failed access_token=\u{1b}[1m{}\u{1b}[0m{} open /Volumes/Work/Clients/acme/a.wav\n",
+            &token[..6],
+            &token[6..],
+        );
+        let mut out = Vec::new();
+        {
+            let mut writer = RedactingWriter::with_home_dir(&mut out, Some("/Users/alice".into()));
+            writer.write_all(line.as_bytes()).unwrap();
+        }
+        let written = String::from_utf8(out).unwrap();
+        assert!(!written.contains('\u{1b}'), "{written:?}");
+        assert!(
+            written.contains("WARN") && written.contains("sync failed"),
+            "{written}"
+        );
+        assert!(
+            !written.contains(&token) && !written.contains("DEF456"),
+            "{written}"
+        );
+        assert!(!written.contains("acme"), "{written}");
+        let kept = recent_log().join("\n");
+        assert!(
+            !kept.contains('\u{1b}') && !kept.contains("DEF456"),
+            "{kept:?}"
+        );
     }
 
     #[test]

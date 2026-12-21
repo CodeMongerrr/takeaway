@@ -49,14 +49,13 @@ pub fn start(runtime: RuntimeHandle, cx: &mut App) {
     let summaries = SummaryJobs::global(cx);
     cx.subscribe(&summaries, {
         let runtime = runtime.clone();
-        move |_, event, _| {
-            if let SummaryEvent::AutoFinished { session, status } = event {
-                write(
-                    &runtime,
-                    "UPDATE local_recording_import_jobs SET summary_status = ?, updated_at = unixepoch() WHERE meeting_id = ? AND processing_status = 'done'",
-                    vec![json!(status), json!(session)],
-                );
+        move |_, event, _| match event {
+            SummaryEvent::AutoStarted(session) => summary_status(&runtime, session, "running"),
+            // However the summary was started: by itself or by the person pressing Generate.
+            SummaryEvent::AutoFinished { session, status } => {
+                summary_status(&runtime, session, status)
             }
+            SummaryEvent::Completed { .. } => {}
         }
     })
     .detach();
@@ -244,11 +243,27 @@ fn finish(
         "UPDATE local_recording_import_jobs SET processing_status = ?, error = ?, file_path = '', updated_at = unixepoch() WHERE meeting_id = ?",
         vec![json!(status), json!(error), json!(session)],
     );
+    if status == "done" {
+        // Notes are written only when the person asks (or an automatic summary starts), so a
+        // finished transcript with no summary yet is "not_started", never "pending" for ever.
+        summary_status(runtime, session, "not_started");
+    }
     if let Err(error) = std::fs::remove_file(&staged)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(%error, "staged recording not removed");
     }
+}
+
+/// Moves a finished-transcript job's summary status on. `not_started` and `running` never
+/// overwrite a later status, whichever event arrives first.
+fn summary_status(runtime: &RuntimeHandle, session: &SessionId, status: &'static str) {
+    let sql = if matches!(status, "not_started" | "running") {
+        "UPDATE local_recording_import_jobs SET summary_status = ?, updated_at = unixepoch() WHERE meeting_id = ? AND processing_status = 'done' AND summary_status IN ('pending', 'not_started')"
+    } else {
+        "UPDATE local_recording_import_jobs SET summary_status = ?, updated_at = unixepoch() WHERE meeting_id = ? AND processing_status = 'done'"
+    };
+    write(runtime, sql, vec![json!(status), json!(session)]);
 }
 
 fn write(runtime: &RuntimeHandle, sql: &'static str, params: Vec<Value>) {
@@ -394,5 +409,57 @@ mod tests {
         assert!(!staged.exists());
         assert!(claim(&runtime, "/vault".into()).await.is_empty());
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn the_summary_status_moves_from_not_started_to_the_real_outcome() {
+        let directory =
+            std::env::temp_dir().join(format!("takeaway-import-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.join("db.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(
+                        "INSERT INTO local_recording_import_jobs (id, meeting_id, file_path) VALUES ('job', 'meeting', '')".into(),
+                        vec![],
+                    )
+                    .await
+                    .map_err(|error| ServiceError::Failed(error.to_string().into()))
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let session = SessionId("meeting".into());
+        let status = || {
+            rows(
+                &runtime,
+                "SELECT summary_status FROM local_recording_import_jobs",
+            )
+        };
+
+        // Before the transcript is done nothing moves it.
+        summary_status(&runtime, &session, "done");
+        assert_eq!(status().await[0]["summary_status"], "pending");
+
+        // A finished transcript with no notes yet is not "pending" for ever.
+        finish(&runtime, &session, directory.join("none.wav"), "done", None);
+        assert_eq!(status().await[0]["summary_status"], "not_started");
+
+        // The person presses Generate, or it runs by itself, and it ends: whichever way, it shows.
+        summary_status(&runtime, &session, "running");
+        assert_eq!(status().await[0]["summary_status"], "running");
+        summary_status(&runtime, &session, "done");
+        assert_eq!(status().await[0]["summary_status"], "done");
+        // A late "not started" or "running" never overwrites how it ended.
+        summary_status(&runtime, &session, "not_started");
+        summary_status(&runtime, &session, "running");
+        assert_eq!(status().await[0]["summary_status"], "done");
     }
 }
