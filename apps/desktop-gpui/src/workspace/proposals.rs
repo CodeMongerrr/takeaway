@@ -253,7 +253,7 @@ async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
 /// What in the stored document a rebuild from Markdown would lose, if anything. Only the nodes
 /// and marks Markdown round-trips are allowed. A body that isn't ProseMirror JSON is left alone.
 fn lossy_for_markdown(body: &str) -> Option<&'static str> {
-    fn walk(node: &Value) -> Option<&'static str> {
+    fn walk(node: &Value, in_item: bool) -> Option<&'static str> {
         let attr = |name: &str| {
             node["attrs"][name]
                 .as_str()
@@ -261,28 +261,43 @@ fn lossy_for_markdown(body: &str) -> Option<&'static str> {
         };
         match node["type"].as_str()? {
             "doc" | "paragraph" | "heading" | "text" | "hardBreak" | "bulletList"
-            | "orderedList" | "listItem" | "blockquote" | "codeBlock" | "horizontalRule"
-            | "taskList" => {}
+            | "listItem" | "blockquote" | "codeBlock" | "horizontalRule" | "taskList" => {}
+            // Markdown can't hold a nested list that starts past 1: it folds into its parent.
+            "orderedList" if in_item && node["attrs"]["start"].as_i64().is_some_and(|n| n != 1) => {
+                return Some("a nested numbered list that doesn't start at 1")
+            }
+            "orderedList" => {}
             "taskItem" if attr("taskId") => return Some("a task with its own id"),
             "taskItem" => {}
+            // The rebuild drops images: the assistant's Markdown may not fetch any (O25).
             "image" if attr("attachmentId") => return Some("an attached image"),
-            "image" => {}
+            "image" => return Some("an image"),
             "table" => return Some("a table"),
             "fileAttachment" => return Some("an attached file"),
             _ => return Some("content of a kind Markdown can't hold"),
         }
         let marks = node["marks"].as_array().into_iter().flatten();
+        let mut count = 0;
+        let mut link = false;
         for mark in marks {
+            // Strikethrough has no Markdown writer here yet; a link under another mark loses
+            // its address on the way back.
             if !matches!(
                 mark["type"].as_str(),
-                Some("bold" | "italic" | "strike" | "code" | "link")
+                Some("bold" | "italic" | "code" | "link")
             ) {
                 return Some("formatting Markdown can't hold");
             }
+            count += 1;
+            link |= mark["type"] == "link";
         }
-        node["content"].as_array()?.iter().find_map(walk)
+        if link && count > 1 {
+            return Some("a link inside other formatting");
+        }
+        let in_item = in_item || node["type"] == "listItem";
+        node["content"].as_array()?.iter().find_map(|child| walk(child, in_item))
     }
-    walk(&serde_json::from_str::<Value>(body).ok()?)
+    walk(&serde_json::from_str::<Value>(body).ok()?, false)
 }
 
 fn stale() -> ServiceError {
@@ -510,4 +525,52 @@ mod tests {
             }
         }
     }
+    fn guard_p(text: &str) -> Value {
+        json!({"type":"paragraph","content":[{"type":"text","text":text}]})
+    }
+
+    fn guard_doc(content: Vec<Value>) -> String {
+        json!({"type":"doc","content":content}).to_string()
+    }
+
+    fn guard_marked(marks: Value) -> String {
+        guard_doc(vec![json!({"type":"paragraph","content":[{"type":"text","text":"x","marks":marks}]})])
+    }
+
+    fn guard_nested(start: i64) -> String {
+        let item = |content: Vec<Value>| json!({"type":"listItem","content":content});
+        guard_doc(vec![json!({"type":"orderedList","attrs":{"start":1},"content":[item(vec![
+            guard_p("a"),
+            json!({"type":"orderedList","attrs":{"start":start},"content":[item(vec![guard_p("b")])]}),
+        ])]})])
+    }
+
+    fn guard_link() -> Value {
+        json!({"type":"link","attrs":{"href":"https://example.com"}})
+    }
+
+    #[test]
+    fn the_guard_refuses_strikethrough() {
+        assert!(lossy_for_markdown(&guard_marked(json!([{"type":"strike"}]))).is_some());
+    }
+
+    #[test]
+    fn the_guard_refuses_a_link_inside_other_formatting_but_not_a_lone_link() {
+        assert!(lossy_for_markdown(&guard_marked(json!([{"type":"bold"}, guard_link()]))).is_some());
+        assert!(lossy_for_markdown(&guard_marked(json!([guard_link()]))).is_none());
+        assert!(lossy_for_markdown(&guard_marked(json!([{"type":"bold"},{"type":"italic"}]))).is_none());
+    }
+
+    #[test]
+    fn the_guard_refuses_an_image() {
+        let image = json!({"type":"image","attrs":{"src":"a.png"}});
+        assert!(lossy_for_markdown(&guard_doc(vec![image])).is_some());
+    }
+
+    #[test]
+    fn the_guard_refuses_a_nested_numbered_list_that_starts_past_one() {
+        assert!(lossy_for_markdown(&guard_nested(5)).is_some());
+        assert!(lossy_for_markdown(&guard_nested(1)).is_none());
+    }
+
 }
