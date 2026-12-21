@@ -62,7 +62,7 @@ If you see **The update download failed**, press **Retry** on that message.
 
 1. Open the **Help** menu and choose **Report a problem**. **Settings** opens on **Privacy**, with the form under **Report a problem**.
 2. Describe what went wrong if you like. A message is optional.
-3. Tick **Include recent logs** if you want to send them. Select **Preview logs** to read them first. That ticks the box for you, so untick it if you change your mind. Logs stay off until you tick the box or open the preview.
+3. Tick **Include recent logs** if you want to send them. Select **Preview logs** to read them first. Logs stay off unless you tick the box.
 4. Select **Send report**.
 
 A report is linked to your account so we can reply. We delete it after 30 days and when you delete your account. If you're not signed in or can't send it, select **Email support** on the same form. It opens a message with your words and your Takeaway and macOS versions. Logs are not included. See [Privacy](privacy.md) for what leaves your Mac.
