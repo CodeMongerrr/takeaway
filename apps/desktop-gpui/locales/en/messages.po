@@ -2651,8 +2651,8 @@ msgstr "No completed items yet"
 msgid "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
 msgstr "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
 
-msgid "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
-msgstr "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
+msgid "Follow-ups from all your meetings."
+msgstr "Follow-ups from all your meetings."
 
 msgid "All caught up"
 msgstr "All caught up"

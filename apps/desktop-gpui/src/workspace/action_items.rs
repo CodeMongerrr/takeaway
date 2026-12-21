@@ -7,7 +7,7 @@ use desktop_runtime::{CancellationToken, RuntimeHandle, ServiceError, SessionId}
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Entity, EventEmitter, FocusHandle, IntoElement,
     KeyDownEvent, Render, SharedString, Styled, Subscription, Window, div, ease_out_quint,
-    linear_color_stop, linear_gradient, prelude::*, px, svg,
+    prelude::*, px, svg,
 };
 use serde_json::{Value, json};
 
@@ -151,7 +151,7 @@ impl Filter {
     }
 }
 
-const HEADER_SUBTITLE: &str = "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context.";
+const HEADER_SUBTITLE: &str = "Follow-ups from all your meetings.";
 
 const ITEMS_SQL: &str = "SELECT a.id, a.session_id, a.source_type, a.source_id, a.text, a.status, a.assignee_human_id, COALESCE(h.name, '') AS assignee_name, a.due_at, a.updated_at, COALESCE(s.title, '') AS meeting_title, COALESCE(s.title, '') AS title, COALESCE(s.started_at, s.created_at, '') AS meeting_at, s.id AS resolved_session FROM action_items a LEFT JOIN session_documents sd ON a.source_type = 'enhanced_note' AND sd.id = a.source_id AND sd.deleted_at IS NULL JOIN sessions s ON s.id = COALESCE(CASE WHEN a.source_type = 'session_raw_note' THEN a.source_id END, CASE WHEN a.source_type = 'enhanced_note' THEN sd.session_id END, NULLIF(a.session_id, ''), NULLIF(a.source_id, '')) AND s.deleted_at IS NULL LEFT JOIN humans h ON h.id = a.assignee_human_id AND h.deleted_at IS NULL WHERE a.deleted_at IS NULL AND (s.locked = 0 OR s.id IN (SELECT value FROM json_each(?1))) ORDER BY CASE WHEN a.status IN ('done', 'completed') THEN 1 ELSE 0 END, a.updated_at DESC, a.id LIMIT 500";
 
@@ -571,7 +571,7 @@ impl ActionItemsView {
             .when(!enabled, |button| button.opacity(0.55))
             .when(primary, |button| {
                 button
-                    .bg(Self::primary_gradient(colors))
+                    .bg(colors.primary)
                     .text_color(colors.primary_foreground)
                     .when(enabled, |button| {
                         button.hover(|style| style.bg(colors.primary_hover))
@@ -586,43 +586,6 @@ impl ActionItemsView {
                     })
             })
             .child(label)
-    }
-
-    fn primary_gradient(colors: &Theme) -> gpui::Background {
-        linear_gradient(
-            135.,
-            linear_color_stop(colors.primary, 0.),
-            linear_color_stop(colors.primary_hover, 1.),
-        )
-    }
-
-    fn accent_wash(colors: &Theme, start: f32, end: f32) -> gpui::Background {
-        linear_gradient(
-            125.,
-            linear_color_stop(colors.primary.opacity(start), 0.),
-            linear_color_stop(colors.chart_3.opacity(end), 1.),
-        )
-    }
-
-    fn accent_tile(icon: &'static str, colors: &Theme) -> gpui::Div {
-        div()
-            .flex_none()
-            .size(px(38.))
-            .rounded(radius::LG)
-            .bg(linear_gradient(
-                135.,
-                linear_color_stop(colors.primary, 0.),
-                linear_color_stop(colors.chart_3, 1.),
-            ))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .path(icon)
-                    .size(px(19.))
-                    .text_color(colors.primary_foreground),
-            )
     }
 
     fn completion_motion<E: IntoElement + Styled + 'static>(
@@ -674,11 +637,7 @@ impl ActionItemsView {
             .h_full()
             .w(gpui::relative(progress))
             .rounded(radius::ROUND)
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(colors.primary, 0.),
-                linear_color_stop(colors.chart_3, 1.),
-            ));
+            .bg(colors.primary);
         let fill = if animate {
             let from = self.progress_from;
             fill.with_animation(
@@ -778,9 +737,7 @@ impl ActionItemsView {
                 .line_height(px(16.))
                 .font_weight(crate::ui::theme::MEDIUM)
                 .when(selected, |button| {
-                    button
-                        .bg(Self::accent_wash(colors, 0.20, 0.12))
-                        .text_color(colors.foreground)
+                    button.bg(colors.accent).text_color(colors.foreground)
                 })
                 .when(!selected, |button| {
                     button
@@ -800,7 +757,7 @@ impl ActionItemsView {
                         .font_weight(crate::ui::theme::MEDIUM)
                         .font_features(crate::ui::theme::tabular_figures())
                         .text_color(if selected {
-                            colors.primary
+                            colors.foreground
                         } else {
                             colors.muted_foreground
                         })
@@ -809,87 +766,45 @@ impl ActionItemsView {
         };
         div()
             .id("action-items-header")
-            .relative()
-            .overflow_hidden()
-            .rounded(radius::XL)
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.card)
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
-                    .absolute()
-                    .inset_0()
-                    .bg(Self::accent_wash(colors, 0.11, 0.08)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(3.))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(colors.primary, 0.),
-                        linear_color_stop(colors.chart_3, 1.),
-                    )),
-            )
-            .child(
-                div()
-                    .relative()
-                    .px_5()
-                    .pt(px(20.))
-                    .pb_5()
                     .flex()
-                    .flex_col()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
                     .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .min_w_0()
-                                    .child(Self::accent_tile("product/CheckIcon.svg", colors))
-                                    .child(div().min_w_0().child(title)),
-                            )
-                            .when(show_filters, |row| {
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_1()
-                                        .flex_none()
-                                        .child(filter_button(Filter::Open, 0, cx))
-                                        .child(filter_button(Filter::Done, 1, cx))
-                                        .child(filter_button(Filter::All, 2, cx)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("action-items-subtitle")
-                            .a11y_text(subtitle.text)
-                            .a11y_language(subtitle.locale)
-                            .max_w(px(680.))
-                            .text_sm()
-                            .line_height(px(20.))
-                            .text_color(colors.muted_foreground)
-                            .child(subtitle.text),
-                    )
-                    .when(
-                        !self.items.is_empty() && self.load_error.is_empty(),
-                        |column| {
-                            column.child(self.progress_strip(colors, done_count, open_count, cx))
-                        },
-                    ),
+                    .child(div().min_w_0().child(title))
+                    .when(show_filters, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .flex_none()
+                                .child(filter_button(Filter::Open, 0, cx))
+                                .child(filter_button(Filter::Done, 1, cx))
+                                .child(filter_button(Filter::All, 2, cx)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("action-items-subtitle")
+                    .a11y_text(subtitle.text)
+                    .a11y_language(subtitle.locale)
+                    .max_w(px(680.))
+                    .text_sm()
+                    .line_height(px(20.))
+                    .text_color(colors.muted_foreground)
+                    .child(subtitle.text),
+            )
+            .when(
+                !self.items.is_empty() && self.load_error.is_empty(),
+                |column| column.child(self.progress_strip(colors, done_count, open_count, cx)),
             )
     }
 
@@ -987,13 +902,7 @@ impl ActionItemsView {
                             } else {
                                 colors.input
                             })
-                            .when(done, |box_| {
-                                box_.bg(linear_gradient(
-                                    135.,
-                                    linear_color_stop(colors.primary, 0.),
-                                    linear_color_stop(colors.chart_3, 1.),
-                                ))
-                            })
+                            .when(done, |box_| box_.bg(colors.primary))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1416,23 +1325,6 @@ impl Render for ActionItemsView {
                         .text_center()
                         .child(
                             div()
-                                .size(px(44.))
-                                .rounded(radius::LG)
-                                .border_1()
-                                .border_color(colors.alert_border)
-                                .bg(colors.alert)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    svg()
-                                        .path("product/AlertCircleIcon.svg")
-                                        .size(px(20.))
-                                        .text_color(colors.destructive),
-                                ),
-                        )
-                        .child(
-                            div()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
@@ -1470,7 +1362,7 @@ impl Render for ActionItemsView {
                                 } else {
                                     colors.primary.opacity(0.)
                                 })
-                                .bg(Self::primary_gradient(&colors))
+                                .bg(colors.primary)
                                 .text_xs()
                                 .line_height(px(16.))
                                 .font_weight(crate::ui::theme::MEDIUM)
@@ -1506,32 +1398,11 @@ impl Render for ActionItemsView {
                         .max_w(px(440.))
                         .px_6()
                         .py_8()
-                        .rounded(radius::XL)
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.card)
                         .flex()
                         .flex_col()
                         .items_center()
                         .gap_3()
                         .text_center()
-                        .child(
-                            div()
-                                .size(px(44.))
-                                .rounded(radius::LG)
-                                .border_1()
-                                .border_color(colors.primary.opacity(0.22))
-                                .bg(Self::accent_wash(&colors, 0.16, 0.09))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    svg()
-                                        .path("product/CheckIcon.svg")
-                                        .size(px(20.))
-                                        .text_color(colors.primary),
-                                ),
-                        )
                         .child(
                             div()
                                 .flex()
@@ -1655,7 +1526,10 @@ mod tests {
 
     #[test]
     fn stale_assignee_lookup_is_ignored_after_selection_changes() {
-        assert!(!lookup_matches_selected_session(Some("current"), "previous"));
+        assert!(!lookup_matches_selected_session(
+            Some("current"),
+            "previous"
+        ));
         assert!(lookup_matches_selected_session(Some("current"), "current"));
     }
 }
