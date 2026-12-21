@@ -112,6 +112,9 @@ strip = "symbols"
 # PDF export, plugins, image decoding and prompt templates run rarely and never on a hot path:
 # optimise them for size.
 # `image` itself stays at full speed: frame signatures got 65% slower and JPEG encode 13% at "s".
+[profile.release.package.desktop-gpui]
+codegen-units = 2
+
 [profile.release.package.typst-library]
 opt-level = "s"
 [profile.release.package.typst-layout]

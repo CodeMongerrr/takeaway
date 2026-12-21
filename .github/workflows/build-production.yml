@@ -42,6 +42,9 @@ jobs:
           zstd --version
       # Cargo build scripts, Swift and Node run here, so this job has no secret at all. The values are public: the
       # production addresses and the PostHog project key that ships inside the app.
+      - name: Sample peak memory (window measurement)
+        run: |
+          nohup bash -c 'max=0; while true; do kb=$(ps -axo rss=,comm= | awk "/rustc|\\/ld|cc|clang/ {s+=\$1} END {print s+0}"); [ "$kb" -gt "$max" ] && { max=$kb; echo "$max" > /tmp/peak_rss_kb; }; sleep 2; done' >/dev/null 2>&1 &
       - id: build
         env:
           APP_VERSION: ${{ inputs.version }}
@@ -50,6 +53,9 @@ jobs:
           PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL || 'https://takeaway-downloads.theconveniencestore.ai' }}
           POSTHOG_API_KEY: phc_runner_window_placeholder
         run: apps/desktop-gpui/packaging/publish-production.sh build
+      - name: Report peak memory
+        if: always()
+        run: echo "peak summed rustc/linker memory $(( $(cat /tmp/peak_rss_kb 2>/dev/null || echo 0) / 1024 )) MB" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Pack the build
         env:
           VERSION: ${{ steps.build.outputs.version }}
