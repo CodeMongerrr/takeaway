@@ -1005,6 +1005,8 @@ impl DevelopersView {
                                     !self.creating_webhook,
                                     colors,
                                 )
+                                // As tall as the address box beside it.
+                                .h(px(32.))
                                 .child(i18n::t("Add webhook", cx))
                                 .when(
                                     !self.creating_webhook,
