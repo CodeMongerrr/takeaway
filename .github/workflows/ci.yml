@@ -23,9 +23,30 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  # On a push to main only: is main's tree exactly the tree of a parent commit whose full run is green on staging?
+  # If so the heavy lanes skip and the repo guard (history, commit messages, secrets) still runs. Any doubt says
+  # no. The production deploy checks this again itself and trusts nothing printed here.
+  identical:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      same: ${{ steps.same.outputs.same }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: same
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/require_ci.py identical
+
   api-checks:
-    needs: changes
-    if: needs.changes.outputs.docs-only != 'true'
+    needs: [changes, identical]
+    if: needs.changes.outputs.docs-only != 'true' && needs.identical.outputs.same != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -128,8 +149,8 @@ jobs:
   # Fast feedback on Linux before paying for a full native build. Each workspace
   # uses its own rust-toolchain.toml. Keep the quick subset independent of GPUI.
   quick-crates:
-    needs: changes
-    if: needs.changes.outputs.skip-crates != 'true'
+    needs: [changes, identical]
+    if: needs.changes.outputs.skip-crates != 'true' && needs.identical.outputs.same != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -156,8 +177,8 @@ jobs:
           cargo test --config .github/ci-rust.toml --locked --lib "${packages[@]}"
 
   quick-app:
-    needs: changes
-    if: needs.changes.outputs.skip-app != 'true'
+    needs: [changes, identical]
+    if: needs.changes.outputs.skip-app != 'true' && needs.identical.outputs.same != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -356,8 +377,8 @@ jobs:
 
   # test_bundle includes a Darwin-only native binary check.
   mac-native:
-    needs: changes
-    if: needs.changes.outputs.docs-only != 'true'
+    needs: [changes, identical]
+    if: needs.changes.outputs.docs-only != 'true' && needs.identical.outputs.same != 'true'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -406,6 +427,7 @@ jobs:
   rust-crates:
     needs: &required-lanes
       - changes
+      - identical
       - docs-only
       - api-checks
       - repo-guard
@@ -421,20 +443,22 @@ jobs:
     steps: &required-steps
       - env:
           DOCS: ${{ needs.changes.outputs.docs-only == 'true' && 'success' || 'skipped' }}
-          STANDARD: ${{ needs.changes.outputs.docs-only == 'true' && 'skipped' || 'success' }}
+          HEAVY: ${{ (needs.changes.outputs.docs-only == 'true' || needs.identical.outputs.same == 'true') && 'skipped' || 'success' }}
+          GUARD: ${{ needs.changes.outputs.docs-only == 'true' && 'skipped' || 'success' }}
           DMG: >-
             ${{ (github.event_name != 'pull_request' ||
                  (needs.changes.outputs.skip-app == 'true' &&
                   needs.changes.outputs.skip-crates == 'true' &&
                   needs.changes.outputs.capture-changed != 'true')) && 'skipped' || 'success' }}
-          CRATES: ${{ needs.changes.outputs.skip-crates == 'true' && 'skipped' || 'success' }}
-          APP: ${{ needs.changes.outputs.skip-app == 'true' && 'skipped' || 'success' }}
+          CRATES: ${{ (needs.changes.outputs.skip-crates == 'true' || needs.identical.outputs.same == 'true') && 'skipped' || 'success' }}
+          APP: ${{ (needs.changes.outputs.skip-app == 'true' || needs.identical.outputs.same == 'true') && 'skipped' || 'success' }}
         run: |
           test "${{ needs.changes.result }}" = success
+          test "${{ needs.identical.result }}" = success
           test "${{ needs.docs-only.result }}" = "$DOCS"
-          test "${{ needs.api-checks.result }}" = "$STANDARD"
-          test "${{ needs.repo-guard.result }}" = "$STANDARD"
-          test "${{ needs.mac-native.result }}" = "$STANDARD"
+          test "${{ needs.api-checks.result }}" = "$HEAVY"
+          test "${{ needs.repo-guard.result }}" = "$GUARD"
+          test "${{ needs.mac-native.result }}" = "$HEAVY"
           test "${{ needs.dmg-size.result }}" = "$DMG"
           test "${{ needs.quick-crates.result }}" = "$CRATES"
           test "${{ needs.crates-checks.result }}" = "$CRATES"

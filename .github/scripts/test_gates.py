@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 import sys
@@ -87,6 +88,109 @@ class ReleaseTests(unittest.TestCase):
     def test_a_run_with_more_jobs_than_one_page_fails_closed(self):
         with self.assertRaises(SystemExit):
             self.check([self.run_], total=len(self.jobs) + 1)
+
+
+class IdenticalTreeTests(unittest.TestCase):
+    """Main may ride on staging's green run only when its tree is byte for byte a parent's tree, and fails closed otherwise."""
+
+    MAIN, STAGING, OLD = "m" * 40, "s" * 40, "o" * 40
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.commits = {
+            self.MAIN: {"commit": {"tree": {"sha": "T"}}, "parents": [{"sha": self.OLD}, {"sha": self.STAGING}]},
+            self.OLD: {"commit": {"tree": {"sha": "X"}}, "parents": []},
+            self.STAGING: {"commit": {"tree": {"sha": "T"}}, "parents": []},
+        }
+        self.runs = {
+            ("staging", self.STAGING): dict(id=10, event="push", head_branch="staging", head_sha=self.STAGING, status="completed",
+                                            conclusion="success", head_repository={"full_name": "o/r"}),
+            ("main", self.MAIN): dict(id=20, event="push", head_branch="main", head_sha=self.MAIN, status="completed",
+                                      conclusion="success", head_repository={"full_name": "o/r"}),
+        }
+        self.jobs = {10: set(require_ci.REQUIRED), 20: set(require_ci.MAIN_WHEN_IDENTICAL)}
+        self.broken = False
+
+    def gh(self, path):
+        if self.broken:
+            raise subprocess.CalledProcessError(1, "gh")
+        return self.commits[path.split("/", 1)[1]]
+
+    def api(self, path):
+        if self.broken:
+            raise subprocess.CalledProcessError(1, "gh")
+        if path.startswith("workflows/ci.yml/runs"):
+            branch = re.search(r"branch=(\w+)", path).group(1)
+            sha = re.search(r"head_sha=(\w+)", path).group(1)
+            run = self.runs.get((branch, sha))
+            return {"workflow_runs": [run] if run else []}
+        run_id = int(re.search(r"runs/(\d+)/jobs", path).group(1))
+        jobs = [dict(name=n, conclusion="success") for n in self.jobs[run_id]]
+        return {"jobs": jobs, "total_count": len(jobs)}
+
+    def ok(self):
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            require_ci.require_ci("main", self.MAIN)
+
+    def refused(self):
+        with self.assertRaises(SystemExit):
+            self.ok()
+
+    def test_an_identical_tree_with_a_full_green_staging_run_is_accepted(self):
+        self.ok()
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            self.assertTrue(require_ci.same_as_staging(self.MAIN))
+
+    def test_one_byte_different_is_refused(self):
+        self.commits[self.MAIN]["commit"]["tree"]["sha"] = "T2"
+        self.refused()
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            self.assertFalse(require_ci.same_as_staging(self.MAIN))
+
+    def test_a_red_partial_or_pull_request_staging_run_is_refused(self):
+        run = self.runs[("staging", self.STAGING)]
+        for change in (dict(conclusion="failure"), dict(conclusion="cancelled"), dict(status="in_progress"),
+                       dict(event="pull_request"), dict(head_branch="feature"), dict(head_sha="z" * 40),
+                       dict(head_repository={"full_name": "fork/r"})):
+            with self.subTest(change=change):
+                self.runs[("staging", self.STAGING)] = {**run, **change}
+                self.refused()
+        self.runs[("staging", self.STAGING)] = run
+        for job in require_ci.REQUIRED:
+            with self.subTest(missing=job):
+                self.jobs[10] = require_ci.REQUIRED - {job}
+                self.refused()
+
+    def test_a_commit_that_is_not_a_parent_is_refused(self):
+        self.commits[self.MAIN]["parents"] = [{"sha": self.OLD}]
+        self.refused()
+
+    def test_an_api_error_is_refused(self):
+        self.broken = True
+        self.refused()
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            self.assertFalse(require_ci.same_as_staging(self.MAIN))
+
+    def test_mains_own_scans_must_have_run(self):
+        self.jobs[20] = require_ci.MAIN_WHEN_IDENTICAL - {"repo-guard"}
+        self.refused()
+        self.jobs[20] = set(require_ci.MAIN_WHEN_IDENTICAL)
+        self.runs[("main", self.MAIN)]["status"] = "in_progress"
+        self.refused()
+        del self.runs[("main", self.MAIN)]
+        self.refused()
+
+    def test_staging_deploys_never_use_the_identical_path(self):
+        def no_commit_lookup(path):
+            raise AssertionError("staging must not compare trees")
+
+        with patch.object(require_ci, "gh", no_commit_lookup), patch.object(require_ci, "api", self.api):
+            require_ci.require_ci("staging", self.STAGING)  # a full green staging run is accepted as before
+            self.jobs[10] = {"changes"}
+            with self.assertRaises(SystemExit):
+                require_ci.require_ci("staging", self.STAGING)
 
 
 class DocsOnlyTests(unittest.TestCase):
