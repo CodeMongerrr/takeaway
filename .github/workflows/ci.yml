@@ -9,12 +9,12 @@ run-name: ${{ github.event_name == 'pull_request' && format('pr-base:{0}', githu
 on:
   # Release PRs into main reuse the full staging push checks on their head SHA.
   pull_request:
-    branches: [staging]
+    branches: [staging, ci-faster-base]
   # Test the synthetic merge commit in full if a branch adopts a merge queue.
   merge_group:
     types: [checks_requested]
   push:
-    branches: [staging, main]
+    branches: [staging, main, ci-faster-base]
 
 permissions:
   contents: read
@@ -48,6 +48,7 @@ jobs:
       - id: same
         env:
           GH_TOKEN: ${{ github.token }}
+          TAKEAWAY_STAGING_BRANCH: ci-faster-base
         run: python3 -I .github/scripts/require_ci.py identical
 
   api-checks:
@@ -206,7 +207,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     env:
-      SAVE_DEPS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+      SAVE_DEPS: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/ci-faster-base') }}
       RUST_CACHE_MANIFEST: ${{ github.workspace }}/Cargo.toml
       RUST_CACHE_TARGET: ${{ github.workspace }}/target
     strategy:
@@ -294,7 +295,7 @@ jobs:
       run:
         working-directory: apps/desktop-gpui
     env:
-      SAVE_DEPS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+      SAVE_DEPS: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/ci-faster-base') }}
       RUST_CACHE_MANIFEST: ${{ github.workspace }}/apps/desktop-gpui/Cargo.toml
       RUST_CACHE_TARGET: ${{ github.workspace }}/apps/desktop-gpui/target
     strategy:
@@ -311,7 +312,7 @@ jobs:
   # never runs for a pull request, and a failure here never fails the run (that would block the staging deploy).
   prune-ci-caches:
     needs: [crates-checks, app-checks]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/ci-faster-base') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true

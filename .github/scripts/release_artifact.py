@@ -156,6 +156,7 @@ def check_attestation(results, repository, workflow, sha, branch="main"):
 def verify_attestation(archive, repository, workflow, sha, branch="main"):
     out = subprocess.check_output(["gh", "attestation", "verify", archive, "--repo", repository,
                                    "--signer-workflow", f"{repository}/.github/workflows/{workflow}", "--format", "json"])
+    print(out.decode())  # TEMPORARY (runner window): the real shape
     check_attestation(json.loads(out), repository, workflow, sha, branch)
     print("Attestation verified")
 

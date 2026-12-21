@@ -19,6 +19,8 @@ REQUIRED = {
 # the history and secret scan really ran, and the four named checks passed.
 # The gate and the checks run from the commit they judge, so the shortcut is refused whenever these paths changed
 # since the last production release (the code that could weaken a check is then checked by a full run on main).
+# TEMPORARY (runner window): the branch that plays staging.
+STAGING = os.environ.get("TAKEAWAY_STAGING_BRANCH", "staging")
 PROTECTED_PATHS = (".github", "tools/repo-guard")
 # The four required check names and the jobs that prove the scans ran; with the lanes skipped these are what must be green.
 AGGREGATORS = {"rust-crates", "mac-app", "mac-checks", "takeaway-api"}
@@ -102,8 +104,8 @@ def protected_paths_unchanged(sha):
 
 def full_staging_run(commit):
     """A push run on staging for `commit` that ran every lane to green: the previous tip, or a parent of a release."""
-    run = latest_push_run("staging", commit)
-    if not completed_ok(run, "staging", commit) or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
+    run = latest_push_run(STAGING, commit)
+    if not completed_ok(run, STAGING, commit) or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
         raise SystemExit(f"{commit} has no green staging run of its own")
     if REQUIRED - successful_jobs(run):
         raise SystemExit(f"{commit}'s staging run did not run every lane to green")
@@ -125,7 +127,7 @@ def pr_tested_run(sha):
         base, head = parents
         protected_paths_equal(sha, base, "the previous staging tip")
         pr = next((p for p in gh(f"commits/{sha}/pulls") if p.get("merge_commit_sha") == sha and p["head"]["sha"] == head
-                   and p["base"]["ref"] == "staging" and p["head"]["repo"]["full_name"] == repository), None)
+                   and p["base"]["ref"] == STAGING and p["head"]["repo"]["full_name"] == repository), None)
         if pr is None:
             raise SystemExit("No pull request from this repository merged as this commit")
         runs = api(f"workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=30")["workflow_runs"]
@@ -177,8 +179,8 @@ def require_identical(sha):
 
 def require_pr_tested(sha):
     run = pr_tested_run(sha)
-    own = latest_push_run("staging", sha)
-    if not completed_ok(own, "staging", sha) or MAIN_WHEN_IDENTICAL - successful_jobs(own):
+    own = latest_push_run(STAGING, sha)
+    if not completed_ok(own, STAGING, sha) or MAIN_WHEN_IDENTICAL - successful_jobs(own):
         raise SystemExit(f"Staging's own run for {sha} has not finished its scans and checks")
     print(f"Verified staging at {sha} by the pull request run {run['id']} that tested the same merge")
 
@@ -221,7 +223,7 @@ if __name__ == "__main__":
         push = os.environ.get("GITHUB_EVENT_NAME") == "push"
         sha = os.environ["GITHUB_SHA"]
         same = (push and os.environ.get("GITHUB_REF") == "refs/heads/main" and same_as_staging(sha)) or (
-            push and os.environ.get("GITHUB_REF") == "refs/heads/staging" and same_as_pr(sha))
+            push and os.environ.get("GITHUB_REF") == f"refs/heads/{STAGING}" and same_as_pr(sha))
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             out.write(f"same={'true' if same else 'false'}\n")
         print(f"same={same}")

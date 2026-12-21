@@ -1,0 +1,32 @@
+# TEMPORARY (runner window, never merged): proves GitHub's attestation output against our parser in a job with no
+# environment and no secret. Verifying needs neither.
+name: Rehearse verify
+on:
+  workflow_dispatch:
+    inputs:
+      workflow:
+        description: build-staging.yml or build-production.yml
+        required: true
+        default: build-staging.yml
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/fetch-prebuilt
+        with:
+          workflow: ${{ inputs.workflow }}
+          branch: ${{ inputs.workflow == 'build-staging.yml' && 'ci-faster-base' || 'ci-faster-base-production' }}
+          channel: ${{ inputs.workflow == 'build-staging.yml' && 'staging' || 'stable' }}
+          artifact-prefix: ${{ inputs.workflow == 'build-staging.yml' && 'staging' || 'production' }}
+          cache-env: REHEARSAL_CACHE
+          token: ${{ github.token }}
+      - run: ls -la "$REHEARSAL_CACHE" "$RUNNER_TEMP/artifact"

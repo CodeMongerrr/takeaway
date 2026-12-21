@@ -6,7 +6,7 @@ name: Build production
 
 on:
   push:
-    branches: [main]
+    branches: [ci-faster-base-production]
   workflow_dispatch:
     inputs:
       version:
@@ -23,10 +23,9 @@ concurrency:
 
 jobs:
   build:
-    if: vars.TAKEAWAY_PRODUCTION_PREBUILT == 'on' && github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    if: github.ref == 'refs/heads/ci-faster-base-production'
+    runs-on: macos-15
     timeout-minutes: 150
-    environment: production-build
     permissions:
       contents: read
     steps:
@@ -35,6 +34,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/pnpm_install
       # A release compiles from clean: no cache of any kind is restored here.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
       - run: xcodebuild -downloadComponent MetalToolchain
       - name: Check the zstd tool
         run: |
@@ -45,10 +45,10 @@ jobs:
       - id: build
         env:
           APP_VERSION: ${{ inputs.version }}
-          TAKEAWAY_ISSUER_URL: ${{ vars.TAKEAWAY_PRODUCTION_ISSUER_URL }}
-          TAKEAWAY_API_URL: ${{ vars.TAKEAWAY_PRODUCTION_API_URL }}
-          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
-          POSTHOG_API_KEY: ${{ vars.TAKEAWAY_POSTHOG_API_KEY }}
+          TAKEAWAY_ISSUER_URL: https://example.invalid
+          TAKEAWAY_API_URL: https://example.invalid
+          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL || 'https://example.invalid' }}
+          POSTHOG_API_KEY: phc_runner_window_placeholder
         run: apps/desktop-gpui/packaging/publish-production.sh build
       - name: Pack the build
         env:

@@ -6,7 +6,7 @@ name: Build staging
 
 on:
   push:
-    branches: [staging]
+    branches: [staging, ci-faster-base]
 
 permissions: {}
 
@@ -17,10 +17,9 @@ concurrency:
 
 jobs:
   build:
-    if: vars.TAKEAWAY_STAGING_PREBUILT == 'on' && github.ref == 'refs/heads/staging'
+    if: github.ref == 'refs/heads/ci-faster-base'
     runs-on: macos-15
     timeout-minutes: 150
-    environment: staging-build
     permissions:
       contents: read
     steps:
@@ -50,10 +49,10 @@ jobs:
       # ship inside the staging app.
       - id: build
         env:
-          TAKEAWAY_ISSUER_URL: ${{ vars.TAKEAWAY_STAGING_ISSUER_URL }}
-          TAKEAWAY_API_URL: ${{ vars.TAKEAWAY_STAGING_API_URL }}
-          POSTHOG_API_KEY: ${{ vars.TAKEAWAY_POSTHOG_API_KEY }}
-          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL }}
+          TAKEAWAY_ISSUER_URL: https://example.invalid
+          TAKEAWAY_API_URL: https://example.invalid
+          POSTHOG_API_KEY: phc_runner_window_placeholder
+          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL || 'https://example.invalid' }}
         run: apps/desktop-gpui/packaging/publish-staging.sh build
       - name: Pack the build
         env:
