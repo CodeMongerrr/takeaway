@@ -40,6 +40,7 @@ pub(crate) const PERSON: &[&str] = &[
 /// Every event, with the properties beyond `COMMON` it may carry.
 pub const EVENTS: &[(&str, &[&str])] = &[
     ("ai_provider_configured", &["provider", "type"]),
+    ("app_crash", &["location"]),
     ("app_exit_requested", &[]),
     ("app_first_opened", &["first_open_marker"]),
     ("app_opened", &[]),
@@ -107,6 +108,10 @@ pub const EVENTS: &[(&str, &[&str])] = &[
     ("onboarding_step_completed", &["step", "platform"]),
     ("onboarding_step_skipped", &["step", "platform"]),
     ("onboarding_step_viewed", &["step", "platform"]),
+    (
+        "operational_error",
+        &["operation", "stage", "provider", "status_code"],
+    ),
     ("option_selected", &[]),
     ("participant_assigned", &["assignment_scope", "word_count"]),
     ("paywall_viewed", &["entry_point", "feature"]),

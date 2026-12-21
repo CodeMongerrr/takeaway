@@ -780,7 +780,16 @@ mod tests {
         }
     }
 
-    /// The pinned event list carries nothing that ties usage to an account or a person.
+    /// "Report a problem" goes to our own server, never to PostHog, so no event can carry it.
+    #[test]
+    fn a_problem_report_is_never_an_analytics_event() {
+        assert!(!allow_list::EVENTS.iter().any(|(event, _)| *event == "problem_report"));
+        let mut properties = HashMap::new();
+        properties.insert("report".to_owned(), serde_json::json!("It broke"));
+        assert!(allowed_properties("problem_report", &properties).is_empty());
+        assert!(allowed_properties("app_crash", &properties).is_empty());
+    }
+
     #[test]
     fn no_listed_property_can_carry_an_account_or_a_person() {
         let names = allow_list::EVENTS
