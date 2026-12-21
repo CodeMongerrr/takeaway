@@ -1564,8 +1564,9 @@ fn settings_narrow(
     capture(cx, window, out, "narrow-settings-billing");
     open(cx, window, Route::Settings("developers".into()));
     capture(cx, window, out, "narrow-settings-developers");
-    // Reopens the sidebar the narrow window collapsed.
     resize(cx, WINDOW.0);
+    // Reopens the sidebar the narrow window collapsed.
+    click(cx, window, 94., 23.);
 }
 
 /// The memo's templates in a narrow window: short titles still show in full, and a long one
