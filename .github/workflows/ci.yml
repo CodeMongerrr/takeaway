@@ -161,37 +161,81 @@ jobs:
         working-directory: apps/desktop-gpui
 
   # Each workspace needs Apple frameworks and a different Rust toolchain. Run lint
-  # beside tests on separate runners. Two target caches would crowd out the staging
-  # build in the 10 GB cache budget and add about 35 minutes to deploys.
+  # beside tests on separate runners. Swatinem/rust-cache removes our crates and
+  # incremental state and keys on the lockfile, toolchain and environment. Deploy
+  # caches use separate staging-rust-v2 and production-rust keys.
   crates-checks:
+    name: crates-checks (${{ matrix.check }})
     needs: quick-crates
     runs-on: macos-15
     timeout-minutes: 90
-    strategy: &rust-strategy
+    env:
+      RUST_CACHE_MANIFEST: ${{ github.workspace }}/Cargo.toml
+      RUST_CACHE_TARGET: ${{ github.workspace }}/target
+    strategy:
       fail-fast: false
       matrix:
         check: [test, clippy]
+        lockfile: [Cargo.lock]
+        toolchain: [rust-toolchain.toml]
+        workspaces: [.]
     steps: &rust-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
       # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - id: xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version | grep -q "^Xcode 26"
+          version=$(xcodebuild -version | awk '/^Xcode /{print $2; exit}')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: xcodebuild -downloadComponent MetalToolchain
+      # PRs, merge groups and main pushes restore read-only. The action's post step
+      # only saves after a successful job; cache-on-failure stays false.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: ci-deps-v1
+          shared-key: ${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-devdebug0-testdebug0-incremental0-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}
+          workspaces: ${{ matrix.workspaces }}
+          cache-directories: ~/Library/Caches/ort.pyke.io
+          cache-bin: "false"
+          cache-on-failure: "false"
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
       - if: matrix.check == 'clippy'
         run: cargo clippy --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace --all-targets --no-deps -- -D warnings
       - if: matrix.check == 'test'
         run: cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace
+      # rust-cache sees shared path crates outside the app workspace root as dependencies.
+      # Remove only those repo-owned crates before its post step saves the cache.
+      - name: Clean repo path dependencies before caching
+        if: github.event_name == 'push' && github.ref == 'refs/heads/staging' && matrix.workspaces == 'apps/desktop-gpui'
+        continue-on-error: true
+        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/clean_app_path_deps.py" "$RUST_CACHE_MANIFEST"
+      - name: Report cache sizes
+        if: always()
+        run: |
+          du -sh "$RUST_CACHE_TARGET" "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/Library/Caches/ort.pyke.io" 2>/dev/null || true
 
   app-checks:
+    name: app-checks (${{ matrix.check }})
     needs: quick-app
     runs-on: macos-15
     timeout-minutes: 120
     defaults:
       run:
         working-directory: apps/desktop-gpui
-    strategy: *rust-strategy
+    env:
+      RUST_CACHE_MANIFEST: ${{ github.workspace }}/apps/desktop-gpui/Cargo.toml
+      RUST_CACHE_TARGET: ${{ github.workspace }}/apps/desktop-gpui/target
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [test, clippy]
+        lockfile: [apps/desktop-gpui/Cargo.lock]
+        toolchain: [apps/desktop-gpui/rust-toolchain.toml]
+        workspaces: [apps/desktop-gpui]
     steps: *rust-steps
 
   repo-guard:

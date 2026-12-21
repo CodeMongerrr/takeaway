@@ -11,7 +11,7 @@ PRs changing only `*.md` or `docs/**` use a 10-minute Ubuntu job. Changes under 
 | When | Work | Estimated minutes saved | Cost and risk |
 | --- | --- | --- | --- |
 | Now | Format each affected workspace on Ubuntu. Run Clippy and library tests for small changed portable crates plus two smoke packages. Start the corresponding Mac jobs after a pass. Run Worker and guard checks independently. | Aim for failures in 2–3 min, 10–38 earlier. | Adds up to 3 min on green runs. Keep native crates off Linux. |
-| Now | Run full locked Clippy and tests in parallel on separate standard Macs with the CI profile. Cancel superseded PR runs. | App 8–15, crates 5–10 before the fast lane. | Cold dependency builds repeat. Six Macs can contend with deploys. Watch audio test timeouts. |
+| Now | Run full locked Clippy and tests in parallel on separate standard Macs with the CI profile. Cancel superseded PR runs. | App 8–15, crates 5–10 before the fast lane. | Warm dependency caches remove repeated dependency builds; a cold lockfile, toolchain, Xcode or flag change still repeats them. Six Macs can contend with deploys. Watch audio test timeouts. |
 | Now | On other PRs, skip unrelated Rust workspaces. Count deletions and both sides of renames. Keep API contracts, skills, CLI docs, channel config and design tokens with their consumers. | Avoid 34–41 per skipped workspace at baseline. | Unknown inputs run both. Keep the full-history guard on every run. |
 | Now | Show wait, runtime, median, P90 and cache use. Compare total time by event and Rust scope. Warn above the median by both 20% and 1 minute with 5–10 samples. | 0 directly | One advisory Ubuntu job. Exclude reruns and monitor queue noise. |
 | Now | Support `merge_group` with full checks. Preserve `takeaway-api`, `rust-crates`, `mac-app` and `mac-checks`. | 0 directly | One full run per merge group if enabled. |
@@ -22,17 +22,41 @@ PRs changing only `*.md` or `docs/**` use a 10-minute Ubuntu job. Changes under 
 
 ## Cache policy
 
-GitHub uses [one eviction pool](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy) across prefixes. On Dec 20 the API reported 14.99 GB across three staging entries, newest 7.07 GB. Target **10 GB** with 8 GB for staging, 1 GB for production downloads and 1 GB headroom. CI writes **0 GB** now to protect about 35 minutes per staging cache hit.
+GitHub uses [one eviction pool](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy) across prefixes. On Dec 21 the repository reported **4.2 GB** in use: **3.5 GB** for the staging deploy cache (`staging-rust-v2-`, worth about 35 minutes per deploy) and **0.8 GB** for the production downloads cache (`production-rust-`). Both must not be evicted. CI uses [Swatinem/rust-cache v2.9.3](https://github.com/Swatinem/rust-cache) pinned at `d1527c8f67ef9af357290475d4af4b0fab8f12e0` under the `ci-deps-v1-` prefix, adding four per-job caches (app and shared-crate Clippy/test) expected to use **3.2–4.6 GB compressed** and keep the reported total around **7.4–8.8 GB of the 10 GB budget**. A lockfile change starts a new cache for one workspace while the old one remains until LRU eviction; watch the `du` output in job logs and clear `ci-deps-v1-*` caches if usage approaches 10 GB.
 
-Later, measure compressed sizes across two lockfile changes. Only pilot a cache if all retained generations plus headroom fit. Give any pilot a maximum of 0.5 GB from verified spare capacity. Save only on trusted staging pushes, restore read-only on PRs, and stop saves if the budget is exceeded. Never cache credentials, signing material, local config or the entire Cargo home.
-
-| Layer and scope | When and key inputs | Warm minutes saved | Cost and risk |
+| Layer and scope | When and key inputs | Expected compressed size | Cost and risk |
 | --- | --- | --- | --- |
-| Cargo downloads | Later, `ci-src-v1` + OS, arch and both lock hashes. Only registry index, crate archives and git DBs. | 0.5–2 | Large GPUI git history can consume the pilot alone. |
-| Rust toolchains | Now use runner tools and both rustup pins. Later consider `ci-tools-v1` + OS, arch and toolchain file hash. | 0–0.5 | Downloading a cached toolchain can be slower. |
-| Compiled dependencies | Keep `staging-rust-v2-` release reuse and `production-rust-` downloads keyed by OS, both locks and toolchain pins. Later compare a trimmed `ci-deps-v1` with [sccache GHA](https://github.com/mozilla/sccache/blob/main/docs/GHA.md) separately. Scope by workspace, arch, compiler, SDK, profile, flags and lock. | 5–15 | Reject unbounded writes. Keep production builds clean and signing outside CI. |
-| Xcode and Swift | Now use image Xcode and Metal. Later try SwiftPM download repositories under `ci-spm-v1` + arch, Xcode build, SDK and Package.swift / Package.resolved hashes. | 0–2 | Avoid DerivedData and patched Soniqo checkouts. |
-| Node | Now run the guard with Node alone and use a frozen Worker install. Later consider a pnpm store under `ci-pnpm-v1` + OS, arch, Node, pnpm and lock hash. | 0.1–0.3 | Native modules vary by platform. Avoid caching node_modules. |
+| `ci-deps-v1-*` via Swatinem/rust-cache, one per workspace, job and matrix check | Restores on every run; saves only after a successful `push` to `refs/heads/staging` (`save-if` checks event and ref, `cache-on-failure: false`; PRs, merge groups and `main` pushes restore read-only). The action automatically keys on the workspace `Cargo.lock`/`Cargo.toml`, `rust-toolchain.toml`, rustc version and environment; the explicit shared key adds job, matrix check, Xcode version, `devdebug0-testdebug0-incremental0` flags, workspace toolchain and `Cargo.lock` hashes and the `.github/ci-rust.toml` hash. | App Clippy/test **1.1–1.6 GB** each; shared-crate Clippy/test **0.5–0.8 GB** each | Caches each workspace's `target` dependencies, `~/.cargo/registry` (registry source directory cleaned by the action), `~/.cargo/git` and `~/Library/Caches/ort.pyke.io` via `cache-directories`. `cache-bin: false` avoids caching Cargo binaries. The action removes workspace crates, incremental state and unused dependency artifacts before saving. The ort cache is required for restored targets to link `onnxruntime`. |
+| App shared path crates | `.github/scripts/clean_app_path_deps.py` runs before rust-cache's post save on staging app jobs only. | Included in the app cache estimate above | Swatinem/rust-cache treats packages whose manifest is outside the workspace root as dependencies. The app workspace path-depends on shared crates under `crates/`, so the small script runs `cargo clean -p` for only those repo-owned path packages; it is not a general pruner. |
+| Staging deploy cache | Saved by staging deploys under `staging-rust-v2-` + both lock and toolchain pins; includes release target, workspace cache and ort. | 3.5 GB measured | Must not be evicted; saves about 35 minutes per deploy. Deploy workflows use only `staging-rust-v2-` and never restore CI or PR-written caches. |
+| Production deploy cache | Saved by production deploys under `production-rust-`; downloaded sources only. | 0.8 GB measured | Separate trusted key; production builds compile clean and never restore CI or PR-written caches. |
+
+Only successful staging pushes save; pull requests can restore trusted caches read-only and cannot write a cache consumed by another build. `CARGO_INCREMENTAL=0` stays in the workflow environment and is also exported by rust-cache. Debug info is set to `debug = 0` in `.github/ci-rust.toml`; because swift-rs reads the Cargo build script `DEBUG` env to choose Swift's debug or release configuration, the six Swift-linking packages keep `debug = "line-tables-only"` package overrides so `DEBUG` stays true and the Swift helpers build exactly as before. Cache misses, cleanup failures or a missing cache only make the job slower and never fail a check. One short `du` step prints the target, registry, git and ort sizes after each job; there is no custom cache-size limit.
+
+### Expected job times
+
+Cold means a cache miss (first staging push after a lockfile, toolchain, Xcode or flag change, or after the CI caches are cleared); warm means restoring the matching caches. Clippy and tests already run as separate parallel matrix jobs in both workspaces. Ranges include checkout, Xcode selection, Metal toolchain download, cache restore and the app path dependency cleanup.
+
+| Job | Cold | Warm caches | Saved |
+| --- | ---: | ---: | ---: |
+| `app-checks (clippy)` | about 16.3 min measured | about 6.5–7.5 min | about 9–10 min |
+| `app-checks (test)` | about 19.4 min measured (17.7 build + 1.7 run) | about 9–10 min | about 9.5–10.5 min |
+| `crates-checks (clippy)` | about 12–14 min (estimate) | about 4–5 min | about 8–9 min |
+| `crates-checks (test)` | about 14–16 min (estimate) | about 5–6 min | about 9–10 min |
+
+App cold figures are measured staging timings; shared-crate figures are estimates until two warm staging runs are reported by the `timings` job. A cold cache still runs every check; it recompiles dependencies instead of restoring them.
+
+### Clearing CI caches
+
+Clearing CI caches does not touch the deploy caches and requires no workflow change. Delete only keys starting with `ci-deps-v1-` on Actions → Caches, or with the API:
+
+```sh
+gh api --paginate repos/The-Convenience-Store/takeaway/actions/caches \
+  --jq '.actions_caches[] | select(.key | startswith("ci-deps-v1-")) | .id' \
+  | xargs -n1 gh api -X DELETE repos/The-Convenience-Store/takeaway/actions/caches/
+```
+
+Bump `prefix-key` or the `shared-key` inputs of the rust-cache step in `.github/workflows/ci.yml` to roll all CI caches after a key or flag change. Do not delete `staging-rust-v2-*` or `production-rust-*`; those are the deploy caches.
 
 ## Release gates
 
