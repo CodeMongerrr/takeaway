@@ -429,36 +429,42 @@ impl Render for FolderPicker {
                                     })
                                     .collect::<Vec<_>>(),
                             ),
-                    ),
+                    )
+                    .child({
+                        let see_all = crate::i18n::t_resolved("See all folders", cx);
+                        div()
+                            .id("folder-picker-all")
+                            .a11y_button(see_all.text)
+                            .a11y_language(see_all.locale)
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
+                            .px_3()
+                            .border_t_1()
+                            .border_color(colors.border)
+                            // The panel clips to its rectangle, not its corners: the hover
+                            // background rounds to the border's inner corner itself.
+                            .rounded_b(radius::LG - px(1.))
+                            .py(px(6.))
+                            .text_xs()
+                            .line_height(px(16.))
+                            .font_weight(crate::ui::theme::MEDIUM)
+                            .text_color(colors.muted_foreground)
+                            .cursor_pointer()
+                            .hover(move |style| {
+                                style.bg(colors.accent).text_color(colors.foreground)
+                            })
+                            .child(see_all.text)
+                            .child(icon(
+                                "workspace/ArrowRight01Icon.svg",
+                                14.,
+                                colors.muted_foreground,
+                            ))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FolderPickerEvent::SeeAll)))
+                    }),
             )
-            .child({
-                let see_all = crate::i18n::t_resolved("See all folders", cx);
-                div()
-                    .id("folder-picker-all")
-                    .a11y_button(see_all.text)
-                    .a11y_language(see_all.locale)
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .px_3()
-                    .py(px(6.))
-                    .rounded_b(radius::LG)
-                    .text_xs()
-                    .line_height(px(16.))
-                    .font_weight(crate::ui::theme::MEDIUM)
-                    .text_color(colors.muted_foreground)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(colors.accent).text_color(colors.foreground))
-                    .child(see_all.text)
-                    .child(icon(
-                        "workspace/ArrowRight01Icon.svg",
-                        14.,
-                        colors.muted_foreground,
-                    ))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FolderPickerEvent::SeeAll)))
-            })
     }
 }
 

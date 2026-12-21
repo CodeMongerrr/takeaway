@@ -2973,6 +2973,7 @@ impl NoteView {
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .rounded(radius::CONTROL)
                                 .border_1()
                                 .border_color(colors.border)
                                 .text_size(px(13.))
