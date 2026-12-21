@@ -398,6 +398,9 @@ impl AnalyticsCore {
     /// The plan and a coarse trial step, as person properties on the install id. No account id,
     /// email or date goes with them.
     fn set_plan(&self, plan: &str, trial_ends_at: Option<i64>) -> bool {
+        if !(self.enabled)() {
+            return false;
+        }
         let next = Plan {
             plan: plan.to_owned(),
             trial: trial_bucket(trial_ends_at, chrono::Utc::now().timestamp()),
@@ -441,6 +444,9 @@ impl AnalyticsCore {
     }
 
     fn sync_settings_properties(&self, snapshot: &Snapshot) -> bool {
+        if !(self.enabled)() {
+            return false;
+        }
         let map = settings_properties_map(snapshot);
         *self
             .pending_settings
@@ -724,7 +730,11 @@ mod tests {
         assert_eq!(rt.block_on(server.received_requests()).unwrap().len(), 0);
 
         enabled.store(true, Ordering::SeqCst);
-        assert!(core.sync_plan());
+        assert!(
+            !core.sync_plan(),
+            "a plan set while off is not queued for later"
+        );
+        assert!(core.set_plan("medium", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
         assert!(core.flush(Duration::from_secs(5)));
         assert!(!core.sync_plan(), "the same plan is sent once");
 
@@ -888,6 +898,81 @@ mod tests {
             })
             .collect();
         assert_eq!(events, ["app_opened"]);
+    }
+
+    /// Off by default and until the person opts in, nothing is sent and nothing tracked before
+    /// then is held to be sent later. The setup steps before the last one must never be replayed.
+    #[test]
+    fn nothing_is_queued_before_opt_in_and_earlier_setup_steps_are_not_replayed() {
+        let _consent = super::super::consent_test_guard();
+        let rt = runtime();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/i/v0/e/"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+        });
+        let client = AnalyticsClientBuilder::default()
+            .with_posthog_endpoint("phc_test", server.uri())
+            .build();
+        let enabled = Arc::new(AtomicBool::new(false));
+        let toggle = enabled.clone();
+        let core = AnalyticsCore::new(
+            client,
+            rt.handle().clone(),
+            None,
+            None,
+            Box::new(move || toggle.load(Ordering::SeqCst)),
+        );
+        for step in ["permissions", "login", "calendar"] {
+            assert!(!core.track(
+                "onboarding_step_viewed".into(),
+                &[("step", json!(step)), ("platform", json!("macos"))]
+            ));
+            assert!(!core.track(
+                "onboarding_step_completed".into(),
+                &[("step", json!(step)), ("platform", json!("macos"))]
+            ));
+        }
+        assert!(!core.set_plan("medium", Some(chrono::Utc::now().timestamp() + 5 * 86_400)));
+        let snapshot = crate::product::settings::decode(&[
+            json!({
+                "id": "current_stt_provider",
+                "value_json": "\"takeaway\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+            json!({
+                "id": "current_llm_provider",
+                "value_json": "\"anthropic\"",
+                "oversized": 0,
+                "source_rank": 0,
+            }),
+        ])
+        .unwrap();
+        assert!(!core.sync_settings_properties(&snapshot));
+
+        enabled.store(true, Ordering::SeqCst);
+        assert!(!core.sync_plan());
+        assert!(!core.sync_settings_properties_if_pending());
+        assert!(core.track("app_started".into(), &[]));
+        assert!(core.flush(Duration::from_secs(5)));
+
+        let events: Vec<Value> = rt
+            .block_on(server.received_requests())
+            .unwrap()
+            .iter()
+            .map(|request| serde_json::from_slice::<Value>(&request.body).unwrap())
+            .collect();
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(events[0]["event"], "app_started");
+        for event in &events {
+            let name = event["event"].as_str().unwrap_or_default();
+            assert!(!name.starts_with("onboarding_step_"), "{event}");
+            assert_ne!(name, "$set", "{event}");
+        }
     }
 
     /// Crashes, operational errors and reports go through the same allow-list. Secrets planted
