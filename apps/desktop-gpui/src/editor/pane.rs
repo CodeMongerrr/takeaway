@@ -194,6 +194,9 @@ pub struct EditorPane {
     pub(super) resize: Option<ImageResize>,
     /// Native spellcheck backend, per-row misspelling cache, and right-click context menu.
     spell_checker: Arc<dyn SpellChecker>,
+    /// The AI wrote this document (the Clean notes summary): its words are not the person's to
+    /// fix, so it is not spell-checked.
+    pub(super) ai_written: bool,
     spell_cache: HashMap<u64, (SpellRowKey, Vec<Range<usize>>)>,
     pub(super) spell_pending: HashMap<u64, SpellRowKey>,
     pub(super) spell_generation: u64,
@@ -236,6 +239,13 @@ pub(super) struct SpellRowKey {
     kind: String,
     text: SharedString,
     excluded: Vec<Range<usize>>,
+}
+
+/// Whether the word at `range` of `text` starts with a capital letter.
+fn starts_with_capital(text: &str, range: &Range<usize>) -> bool {
+    text.get(range.clone())
+        .and_then(|word| word.chars().next())
+        .is_some_and(char::is_uppercase)
 }
 
 fn spell_row_key(row: &surface::Row) -> Option<SpellRowKey> {
@@ -327,6 +337,8 @@ impl EditorPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // A titled editor is the summary the AI wrote.
+        let ai_written = title.is_some();
         // An editor opened while its note is held, such as a summary shown during a deletion's
         // save, starts read-only too.
         let read_only = NoteHolds::held(cx, &init.session_id);
@@ -622,6 +634,7 @@ impl EditorPane {
             image_bounds: HashMap::new(),
             resize: None,
             spell_checker: crate::platform::spellcheck::shared(),
+            ai_written,
             spell_cache: HashMap::new(),
             spell_pending: HashMap::new(),
             spell_generation: 0,
@@ -740,7 +753,7 @@ impl EditorPane {
     }
 
     fn schedule_spellcheck(&mut self, row: &Arc<surface::Row>, cx: &mut Context<Self>) {
-        if self.read_only || self.spell_checker.is_noop() {
+        if self.read_only || self.ai_written || self.spell_checker.is_noop() {
             return;
         }
         let Some(key) = spell_row_key(row) else {
@@ -777,6 +790,9 @@ impl EditorPane {
                         .iter()
                         .any(|ex| range.start < ex.end && ex.start < range.end)
                 })
+                // A name or a place starts with a capital letter, and the dictionary doesn't
+                // know it: not a mistake to underline.
+                .filter(|range| !starts_with_capital(&text, range))
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |entity, cx| {
