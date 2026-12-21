@@ -1365,9 +1365,20 @@ impl ProductPane {
         let count = shown.len();
         let rows = shown.into_iter().enumerate().map(|(index, (key, left))| {
             let limit = claims.limits.get(key).copied().filter(|limit| *limit > 0.);
+            // Time used, so the bar starts empty and fills as the person records.
+            let used = limit.map(|limit| (limit - left).clamp(0., limit));
+            let used_text = used.map(|used| {
+                if used <= 0. {
+                    "0 h".to_owned()
+                } else {
+                    amount(key, used)
+                }
+            });
             let left_text = amount(key, *left);
-            let filled = *left > 0.;
-            let remaining = limit.map(|limit| (left / limit).clamp(0., 1.) as f32);
+            let filled = used.is_some_and(|used| used > 0.);
+            let fraction = used
+                .zip(limit)
+                .map(|(used, limit)| (used / limit).clamp(0., 1.) as f32);
             div()
                 .px_5()
                 .py_4()
@@ -1386,16 +1397,58 @@ impl ProductPane {
                                 .flex_col()
                                 .gap_1()
                                 .child(
-                                    text_sm(colors, false)
-                                        .font_weight(crate::ui::theme::MEDIUM)
-                                        .child(usage_label(key, cx)),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            text_sm(colors, false)
+                                                .font_weight(crate::ui::theme::MEDIUM)
+                                                .child(usage_label(key, cx)),
+                                        )
+                                        .when(key == account::TRANSCRIPTION, |view| {
+                                            view.child(crate::product::controls::info(
+                                                "info-usage-transcription",
+                                                crate::i18n::t_shared(
+                                                    "The hours of recordings your plan can turn into text each month.",
+                                                    cx,
+                                                ),
+                                                colors,
+                                            ))
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_end()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .line_height(px(24.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_features(crate::ui::theme::tabular_figures())
+                                        .child(match &used_text {
+                                            Some(used) => crate::i18n::tf(
+                                                "{amount} used",
+                                                &[("amount", used)],
+                                                cx,
+                                            ),
+                                            None => crate::i18n::tf(
+                                                "{amount} left",
+                                                &[("amount", &left_text)],
+                                                cx,
+                                            ),
+                                        }),
                                 )
                                 .when_some(limit, |view, limit| {
                                     let total = amount(key, limit);
                                     view.child(
                                         div()
                                             .text_xs()
-                                            .line_height(px(16.))
+                                            .line_height(px(20.))
                                             .text_color(colors.muted_foreground)
                                             .child(crate::i18n::tf(
                                                 "of {total}",
@@ -1404,22 +1457,9 @@ impl ProductPane {
                                             )),
                                     )
                                 }),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_lg()
-                                .line_height(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .font_features(crate::ui::theme::tabular_figures())
-                                .child(crate::i18n::tf(
-                                    "{amount} left",
-                                    &[("amount", &left_text)],
-                                    cx,
-                                )),
                         ),
                 )
-                .when_some(remaining, |view, remaining| {
+                .when_some(fraction, |view, fraction| {
                     view.child(
                         div()
                             .mt_3()
@@ -1431,7 +1471,7 @@ impl ProductPane {
                             .child(
                                 div()
                                     .h_full()
-                                    .w(gpui::relative(remaining))
+                                    .w(gpui::relative(fraction))
                                     .when(filled, |view| view.min_w(px(8.)))
                                     .rounded(radius::ROUND)
                                     .bg(colors.primary),

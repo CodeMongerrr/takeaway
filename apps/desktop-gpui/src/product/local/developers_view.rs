@@ -521,6 +521,21 @@ fn small(colors: &Theme) -> Div {
         .text_color(colors.muted_foreground)
 }
 
+/// A section title with its explanation behind an (i).
+fn titled(
+    title: impl IntoElement,
+    id: &'static str,
+    explanation: SharedString,
+    colors: &Theme,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(title)
+        .child(controls::info(id, explanation, colors))
+}
+
 fn label(text: impl Into<SharedString>) -> Div {
     div()
         .text_sm()
@@ -684,6 +699,14 @@ impl DevelopersView {
                         .items_center()
                         .gap(px(6.))
                         .child(label(i18n::t("Takeaway CLI", cx)))
+                        .child(controls::info(
+                            "info-cli",
+                            i18n::t_shared(
+                                "A command that lets you and your AI agents use Takeaway in Terminal.",
+                                cx,
+                            ),
+                            colors,
+                        ))
                         .when(installed, |view| {
                             view.child(controls::icon(
                                 "product/CheckmarkCircle02Icon.svg",
@@ -744,7 +767,15 @@ impl DevelopersView {
         );
         let copy_config = i18n::t_resolved("Copy config", cx);
         let mcp = row(
-            label(i18n::t("MCP server", cx)),
+            titled(
+                label(i18n::t("MCP server", cx)),
+                "info-mcp",
+                i18n::t_shared(
+                    "Lets other AI apps read your meetings. Paste this into an app that isn't listed above.",
+                    cx,
+                ),
+                colors,
+            ),
             button("copy-mcp", Variant::Outline, mcp_ready, colors)
                 .a11y_button(copy_config.text)
                 .a11y_language(copy_config.locale)
@@ -775,12 +806,16 @@ impl DevelopersView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(controls::section_title(i18n::t("Coding agents", cx)))
-            .child(small(colors).child(i18n::t(
-                "Connect an agent and it can search, read and import your meetings.",
-                cx,
-            )))
-            .children(self.agents.iter().map(|status| {
+            .child(titled(
+                controls::section_title(i18n::t("Coding agents", cx)),
+                "info-agents",
+                i18n::t_shared(
+                    "Connect an agent and it can search, read and import your meetings.",
+                    cx,
+                ),
+                colors,
+            ))
+            .child(div().grid().grid_cols(2).gap_3().children(self.agents.iter().map(|status| {
                 let agent = status.agent;
                 let connecting = self.connecting == Some(agent);
                 let ready = status.connected && status.installed;
@@ -823,7 +858,12 @@ impl DevelopersView {
                         button.on_click(cx.listener(move |this, _, _, cx| this.connect(agent, cx)))
                     }),
                 )
-            }))
+                .px_3()
+                .py_2()
+                .rounded(radius::LG)
+                .border_1()
+                .border_color(colors.border)
+            })))
     }
 
     fn created(
@@ -894,16 +934,20 @@ impl DevelopersView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(controls::section_title(i18n::t("Webhooks", cx)))
+            .child(titled(
+                controls::section_title(i18n::t("Webhooks", cx)),
+                "info-webhooks",
+                i18n::t_shared(
+                    "Post-meeting automation: send the meeting notes and summaries, participants, action items, and transcript text to your endpoint. Locked notes are never sent.",
+                    cx,
+                ),
+                colors,
+            ))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(small(colors).child(i18n::t(
-                        "Post-meeting automation: send the meeting notes and summaries, participants, action items, and transcript text to your endpoint. Locked notes are never sent.",
-                        cx,
-                    )))
                     .child(
                         div()
                             .flex()

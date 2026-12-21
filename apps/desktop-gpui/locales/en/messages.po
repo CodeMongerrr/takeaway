@@ -2867,3 +2867,27 @@ msgstr "Tells us what failed and where in the code. Never your meetings."
 
 msgid "Tells us which features are used. Never your meetings."
 msgstr "Tells us which features are used. Never your meetings."
+
+msgid "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+msgstr "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+
+msgid "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
+msgstr "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
+
+msgid "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+msgstr "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+
+msgid "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list."
+msgstr "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list."
+
+msgid "The hours of recordings your plan can turn into text each month."
+msgstr "The hours of recordings your plan can turn into text each month."
+
+msgid "A command that lets you and your AI agents use Takeaway in Terminal."
+msgstr "A command that lets you and your AI agents use Takeaway in Terminal."
+
+msgid "Lets other AI apps read your meetings. Paste this into an app that isn't listed above."
+msgstr "Lets other AI apps read your meetings. Paste this into an app that isn't listed above."
+
+msgid "{amount} used"
+msgstr "{amount} used"

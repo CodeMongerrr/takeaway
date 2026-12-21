@@ -1179,12 +1179,27 @@ impl PreferencesView {
                     .child({
                         let exclude_label = i18n::t_resolved("Exclude apps from detection", cx);
                         div()
-                            .id("exclude-apps-label")
-                            .a11y_text(exclude_label.text)
-                            .a11y_language(exclude_label.locale)
-                            .text_sm()
-                            .font_weight(crate::ui::theme::MEDIUM)
-                            .child(exclude_label.text)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("exclude-apps-label")
+                                    .a11y_text(exclude_label.text)
+                                    .a11y_language(exclude_label.locale)
+                                    .text_sm()
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .child(exclude_label.text),
+                            )
+                            .child(controls::info(
+                                "info-exclude-apps",
+                                i18n::t(
+                                    "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list.",
+                                    cx,
+                                )
+                                .into(),
+                                &colors,
+                            ))
                     })
                     .child(self.excluded_apps(colors, window, cx)),
             )
@@ -1804,10 +1819,21 @@ impl PreferencesView {
                     .flex_col()
                     .child(
                         div()
-                            .text_sm()
-                            .line_height(px(20.))
-                            .font_weight(crate::ui::theme::MEDIUM)
-                            .child(title.text),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .line_height(px(20.))
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .child(title.text),
+                            )
+                            .child(controls::info(
+                                SharedString::from(format!("setting-info:{key}")),
+                                i18n::t(consent_info(key), cx).into(),
+                                colors,
+                            )),
                     )
                     .child(controls::description(detail.text, colors)),
             )
@@ -1841,9 +1867,13 @@ impl PreferencesView {
                         let checked = self.flag("lock_app") && available;
                         setting_row(
                             lock_label,
-                            (!available).then_some(
+                            Some(
                                 i18n::t(
-                                    "Device authentication is not available on this computer.",
+                                    if available {
+                                        "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+                                    } else {
+                                        "Device authentication is not available on this computer."
+                                    },
                                     cx,
                                 )
                                 .into(),
@@ -2848,6 +2878,15 @@ fn consent_rows(has_key: bool) -> Vec<(&'static str, &'static str, &'static str)
             "Tells us which features are used. Never your meetings.",
         ),
     ]
+}
+
+/// What each consent switch sends, behind its (i).
+fn consent_info(key: &str) -> &'static str {
+    if key == "telemetry_consent" {
+        "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+    } else {
+        "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
+    }
 }
 
 fn shortcut_chip(label: String, colors: &Theme) -> Div {
