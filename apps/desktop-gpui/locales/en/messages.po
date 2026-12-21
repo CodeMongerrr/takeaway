@@ -512,6 +512,9 @@ msgstr "Could not transcribe voice input"
 msgid "Could not update the note date."
 msgstr "Could not update the note date."
 
+msgid "Couldn't transcribe this meeting"
+msgstr "Couldn't transcribe this meeting"
+
 msgid "Couldn't load your badges. Reopen this page to try again."
 msgstr "Couldn't load your badges. Reopen this page to try again."
 
@@ -896,6 +899,9 @@ msgstr "Tell people on the call when you record them. Some places require their 
 msgid "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
 msgstr "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
 
+msgid "Browser didn't open? <0>Open sign-in</0>"
+msgstr "Browser didn't open? <0>Open sign-in</0>"
+
 msgid "Write my notes"
 msgstr "Write my notes"
 
@@ -1141,6 +1147,9 @@ msgstr "Maximize"
 
 msgid "Median transcribed time across {0} conversations with timing."
 msgstr "Median transcribed time across {0} conversations with timing."
+
+msgid "Median transcribed time across {0} conversation with timing."
+msgstr "Median transcribed time across {0} conversation with timing."
 
 msgid "Medium"
 msgstr "Medium"
@@ -1454,9 +1463,6 @@ msgstr "Re-transcribe"
 msgid "Re-transcribe this audio, or upload a transcript file."
 msgstr "Re-transcribe this audio, or upload a transcript file."
 
-msgid "Re-transcription failed"
-msgstr "Re-transcription failed"
-
 msgid "Ready"
 msgstr "Ready"
 
@@ -1673,9 +1679,6 @@ msgstr "Send message"
 msgid "Send sanitized crash and error reports to help improve Takeaway."
 msgstr "Send sanitized crash and error reports to help improve Takeaway."
 
-msgid "Sent. Thank you."
-msgstr "Sent. Thank you."
-
 msgid "Session note views"
 msgstr "Session note views"
 
@@ -1868,6 +1871,9 @@ msgstr "You're out of hours"
 msgid "Recording paused {range} (Mac was asleep)"
 msgstr "Recording paused {range} (Mac was asleep)"
 
+msgid "Recording is paused. Resume when you're ready."
+msgstr "Recording is paused. Resume when you're ready."
+
 msgid "Open note"
 msgstr "Open note"
 
@@ -1940,12 +1946,6 @@ msgstr "Team"
 msgid "Teams"
 msgstr "Teams"
 
-msgid "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
-msgstr "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
-
-msgid "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
-msgstr "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
-
 msgid "Template content with Jinja2, like {{ variable }} or {% if condition %}"
 msgstr "Template content with Jinja2, like {{ variable }} or {% if condition %}"
 
@@ -1960,6 +1960,9 @@ msgstr "Test delivered ({0})"
 
 msgid "Test failed ({0})"
 msgstr "Test failed ({0})"
+
+msgid "The speech service is busy. Your recording is safe on this Mac."
+msgstr "The speech service is busy. Your recording is safe on this Mac."
 
 msgid "The update download failed"
 msgstr "The update download failed"
@@ -2002,9 +2005,6 @@ msgstr "Transcript"
 
 msgid "Transcription"
 msgstr "Transcription"
-
-msgid "Transcription failed"
-msgstr "Transcription failed"
 
 msgid "Travel & places"
 msgstr "Travel & places"
@@ -2114,9 +2114,6 @@ msgstr "What are my action items from this meeting?"
 msgid "What are my outstanding action items across my meetings?"
 msgstr "What are my outstanding action items across my meetings?"
 
-msgid "What happened?"
-msgstr "What happened?"
-
 msgid "What key decisions were made in my recent meetings?"
 msgstr "What key decisions were made in my recent meetings?"
 
@@ -2164,6 +2161,9 @@ msgstr "Your badges"
 
 msgid "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
 msgstr "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
+
+msgid "Your busiest weekdays are tied at {peakCount} conversation each in the selected period."
+msgstr "Your busiest weekdays are tied at {peakCount} conversation each in the selected period."
 
 msgid "Your conversation patterns"
 msgstr "Your conversation patterns"
@@ -2341,6 +2341,9 @@ msgstr "{title} deleted"
 
 msgid "{total} conversations"
 msgstr "{total} conversations"
+
+msgid "{total} conversation"
+msgstr "{total} conversation"
 
 msgid "{value} / {target} active weeks"
 msgstr "{value} / {target} active weeks"
@@ -2564,6 +2567,9 @@ msgstr "You'll need to sign in again to use Takeaway. Your notes stay on this Ma
 msgid "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI."
 msgstr "Continue with Google also gives Takeaway read-only access to your Google Calendar. It reads event titles, times, attendees and meeting links to show your meetings and name your notes. Your AI provider sees them only to write your notes, never to train AI."
 
+msgid "Google sign-in also shares your calendar, read-only."
+msgstr "Google sign-in also shares your calendar, read-only."
+
 msgid "<0>How we use it</0>"
 msgstr "<0>How we use it</0>"
 
@@ -2654,8 +2660,8 @@ msgstr "No completed items yet"
 msgid "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
 msgstr "Check off a follow-up and it will move here. Switch to Open to see what's still in progress."
 
-msgid "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
-msgstr "Follow-ups from your meetings and notes. Check one off, edit the wording, or change who owns it. Open the source meeting for context."
+msgid "Follow-ups from all your meetings."
+msgstr "Follow-ups from all your meetings."
 
 msgid "All caught up"
 msgstr "All caught up"
@@ -2765,6 +2771,9 @@ msgstr "When notifications are on"
 msgid "Speaker"
 msgstr "Speaker"
 
+msgid "Speaker labels"
+msgstr "Speaker labels"
+
 msgid "Change plan"
 msgstr "Change plan"
 
@@ -2773,3 +2782,115 @@ msgstr "Your team manages seats and billing."
 
 msgid "Resume your plan in the billing portal."
 msgstr "Resume your plan in the billing portal."
+
+msgid "Run this hook?"
+msgstr "Run this hook?"
+
+msgid "A hook you added wants to run {trigger}."
+msgstr "A hook you added wants to run {trigger}."
+
+msgid "Don't allow"
+msgstr "Don't allow"
+
+msgid "Allow once"
+msgstr "Allow once"
+
+msgid "Always allow"
+msgstr "Always allow"
+
+msgid "after this meeting ends"
+msgstr "after this meeting ends"
+
+msgid "before this meeting starts"
+msgstr "before this meeting starts"
+
+msgid "when a note is written"
+msgstr "when a note is written"
+
+msgid "when this happens"
+msgstr "when this happens"
+
+msgid "Getting the speech model"
+msgstr "Getting the speech model"
+
+msgid "{done} of {total} MB"
+msgstr "{done} of {total} MB"
+
+msgid "Couldn't get the speech model. Check your connection."
+msgstr "Couldn't get the speech model. Check your connection."
+
+msgid "Tell us what went wrong. Adding logs is optional."
+msgstr "Tell us what went wrong. Adding logs is optional."
+
+msgid "What happened? (optional)"
+msgstr "What happened? (optional)"
+
+msgid "Include recent logs"
+msgstr "Include recent logs"
+
+msgid "Preview logs"
+msgstr "Preview logs"
+
+msgid "Hide logs"
+msgstr "Hide logs"
+
+msgid "The last 100 warnings and errors from recent logs. Read them before you send. Names or file names can still show up."
+msgstr "The last 100 warnings and errors from recent logs. Read them before you send. Names or file names can still show up."
+
+msgid "A report is linked to your account so we can reply."
+msgstr "A report is linked to your account so we can reply."
+
+msgid "Send report"
+msgstr "Send report"
+
+msgid "Sent"
+msgstr "Sent"
+
+msgid "Thanks. If we need more, we'll write to your account email."
+msgstr "Thanks. If we need more, we'll write to your account email."
+
+msgid "Recording"
+msgstr "Recording"
+
+msgid "Your transcript and notes will be ready after you stop."
+msgstr "Your transcript and notes will be ready after you stop."
+
+
+msgid "Share error reports and usage data"
+msgstr "Share error reports and usage data"
+
+msgid "Helps us fix bugs. Never your meetings. Change it any time in Settings."
+msgstr "Helps us fix bugs. Never your meetings. Change it any time in Settings."
+
+msgid "Tells us what failed and where in the code. Never your meetings."
+msgstr "Tells us what failed and where in the code. Never your meetings."
+
+msgid "Tells us which features are used. Never your meetings."
+msgstr "Tells us which features are used. Never your meetings."
+
+msgid "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+msgstr "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+
+msgid "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
+msgstr "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
+
+msgid "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+msgstr "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+
+msgid "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list."
+msgstr "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list."
+
+msgid "The hours of recordings your plan can turn into text each month."
+msgstr "The hours of recordings your plan can turn into text each month."
+
+msgid "A command that lets you and your AI agents use Takeaway in Terminal."
+msgstr "A command that lets you and your AI agents use Takeaway in Terminal."
+
+msgid "Lets other AI apps read your meetings. Paste this into an app that isn't listed above."
+msgstr "Lets other AI apps read your meetings. Paste this into an app that isn't listed above."
+
+msgid "{amount} used"
+msgstr "{amount} used"
+
+msgid "More information"
+msgstr "More information"

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use desktop_runtime::{CancellationToken, Result, RuntimeHandle, ServiceError, SessionId};
+use desktop_runtime::{
+    CancellationToken, Result, RuntimeHandle, ServiceError, SessionId, TranscriptionErrorKind,
+};
 use futures::{
     StreamExt,
     channel::mpsc,
@@ -45,6 +47,9 @@ const NO_PROVIDER: &str = "Transcription isn't set up yet. Choose a service in S
 /// Ends the line shown when a provider refused its key; such errors offer transcription settings.
 const KEY_REJECTED: &str = "didn't accept your API key.";
 const MISSING_RECORDING: &str = "Recording not found. It may have been deleted.";
+/// Why a note says it could not be transcribed while the speech service is down or busy.
+pub(crate) const SERVICE_BUSY: &str =
+    "The speech service is busy. Your recording is safe on this Mac.";
 
 /// What Retranscribe sends.
 #[derive(Debug, PartialEq, Eq)]
@@ -1206,7 +1211,8 @@ enum Update {
 struct Run {
     id: u64,
     cancellation: CancellationToken,
-    /// A failed re-transcription toasts; a failed upload only shows in the transcript.
+    /// A failed re-transcription kicks the retry loop; a failed upload only shows in the
+    /// transcript.
     retranscribe: bool,
 }
 
@@ -1855,13 +1861,27 @@ pub fn audio_drop_target(
         .when(over, |view| view.child(drop_overlay(colors)))
 }
 
+/// Whether a 2px dot centered at (x, y) sits inside a `width` by `height` frame whose corners
+/// have the large-card radius (less the 1px border).
+fn inside_rounded_corners(x: f32, y: f32, width: f32, height: f32) -> bool {
+    let radius = f32::from(radius::XL) - 1.;
+    let nearest_x = x.clamp(radius, (width - radius).max(radius));
+    let nearest_y = y.clamp(radius, (height - radius).max(radius));
+    (x - nearest_x).hypot(y - nearest_y) <= radius - 1.5
+}
+
 /// The overlay's dashed frame over an 18px dot grid, and its centered card.
 fn drop_overlay(colors: Theme) -> impl IntoElement {
     let formats = AUDIO_EXTENSIONS.map(str::to_uppercase);
     let (last, rest) = formats.split_last().unwrap_or((&formats[0], &[]));
     div()
         .absolute()
-        .inset_0()
+        // An even margin all round, and the large-card radius like the cards around it.
+        .top(px(16.))
+        .right(px(16.))
+        .bottom(px(16.))
+        .left(px(16.))
+        .rounded(radius::XL)
         .flex()
         .items_center()
         .justify_center()
@@ -1884,6 +1904,12 @@ fn drop_overlay(colors: Theme) -> impl IntoElement {
                     while y < height {
                         let mut x = offset(width) + step / 2.;
                         while x < width {
+                            // The frame clips to a rectangle, not to its rounded corners, so a
+                            // dot inside a corner's square but outside its arc is left out.
+                            if !inside_rounded_corners(x, y, width, height) {
+                                x += step;
+                                continue;
+                            }
                             window.paint_quad(radius::pill_fill(
                                 Bounds::new(
                                     bounds.origin + point(px(x - 1.), px(y - 1.)),
@@ -1975,7 +2001,13 @@ async fn transcribe_and_retain(
     Ok(())
 }
 
-fn message(error: &ServiceError) -> String {
+pub(crate) fn message(error: &ServiceError) -> String {
+    if matches!(
+        error.transcription_kind(),
+        Some(TranscriptionErrorKind::ProviderDown | TranscriptionErrorKind::RateLimited)
+    ) {
+        return SERVICE_BUSY.to_owned();
+    }
     let text = match error {
         ServiceError::Failed(message) => message.to_string(),
         error => error.to_string(),
@@ -2033,6 +2065,24 @@ mod tests {
         assert_eq!(shown, "Deepgram didn't accept your API key.");
         assert!(super::needs_settings(&shown));
         assert!(!super::needs_settings(super::EMPTY_TRANSCRIPT));
+    }
+
+    #[test]
+    fn a_busy_speech_service_says_the_recording_is_safe() {
+        for kind in [
+            TranscriptionErrorKind::ProviderDown,
+            TranscriptionErrorKind::RateLimited,
+        ] {
+            let error = ServiceError::Transcription {
+                kind,
+                message: "busy, try again shortly".into(),
+            };
+            assert_eq!(super::message(&error), super::SERVICE_BUSY);
+        }
+        assert_eq!(
+            super::SERVICE_BUSY,
+            "The speech service is busy. Your recording is safe on this Mac."
+        );
     }
 
     #[test]
@@ -2853,6 +2903,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn failed_retranscription_with_existing_words_shows_error_toast(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            toasts::install(cx);
+        });
+        let session = SessionId("retranscribe".into());
+        let uploads = cx.new(|_| {
+            let mut uploads = Uploads::default();
+            uploads.runs.insert(
+                session.clone(),
+                Run {
+                    id: 1,
+                    cancellation: CancellationToken::new(),
+                    retranscribe: true,
+                },
+            );
+            uploads
+        });
+        uploads.update(cx, |uploads, cx| {
+            uploads.finish(
+                &session,
+                1,
+                Err(failure("The provider is unavailable.")),
+                cx,
+            );
+        });
+        uploads.read_with(cx, |uploads, _| match uploads.job(&session) {
+            Some(Job::Failed(error)) => assert_eq!(error.as_ref(), "The provider is unavailable."),
+            _ => panic!("the failed re-transcription job is kept"),
+        });
+        cx.update(|cx| {
+            let shown = toasts::active(cx);
+            assert!(
+                shown.iter().any(|(tone, message, description)| {
+                    *tone == toasts::Tone::Error
+                        && message.as_ref() == "Re-transcription failed"
+                        && description.as_deref() == Some("The provider is unavailable.")
+                }),
+                "a failed re-transcription keeps its error toast even when the note already has words: {shown:?}"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn clear_failed_removes_only_failed_jobs(cx: &mut gpui::TestAppContext) {
         let failed = SessionId("failed".into());
         let running = SessionId("running".into());
@@ -2927,5 +3020,15 @@ mod tests {
                 assert_eq!(uploads.claim_summary(&other), None);
             });
         });
+    }
+
+    #[test]
+    fn drop_zone_dots_stay_inside_the_rounded_corners() {
+        // Dead centre and along an edge are in; a dot in the corner's square but off its arc is out.
+        assert!(inside_rounded_corners(200., 100., 400., 300.));
+        assert!(inside_rounded_corners(200., 5., 400., 300.));
+        assert!(!inside_rounded_corners(1., 1., 400., 300.));
+        assert!(!inside_rounded_corners(399., 299., 400., 300.));
+        assert!(inside_rounded_corners(12., 12., 400., 300.));
     }
 }

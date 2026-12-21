@@ -515,7 +515,11 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
         (
             i18n::t_shared("No single busiest day", cx),
             i18n::tf(
-                "Your busiest weekdays are tied at {peakCount} conversations each in the selected period.",
+                if peak == 1 {
+                    "Your busiest weekdays are tied at {peakCount} conversation each in the selected period."
+                } else {
+                    "Your busiest weekdays are tied at {peakCount} conversations each in the selected period."
+                },
                 &[("peakCount", &peak.to_string())],
                 cx,
             )
@@ -598,7 +602,11 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
                             .child(heading(i18n::t("Your week at a glance", cx)))
                             .child(small(
                                 i18n::tf(
-                                    "{total} conversations",
+                                    if total == 1 {
+                                        "{total} conversation"
+                                    } else {
+                                        "{total} conversations"
+                                    },
                                     &[("total", &total.to_string())],
                                     cx,
                                 )
@@ -663,8 +671,12 @@ fn patterns(stats: &Stats, colors: &Theme, cx: &gpui::App) -> gpui::Div {
                                 },
                             ),
                             i18n::tf(
-                                "Median transcribed time across {0} conversations with timing.",
-                                &[("0", &stats.timed_conversations.to_string())],
+                if stats.timed_conversations == 1 {
+                    "Median transcribed time across {0} conversation with timing."
+                } else {
+                    "Median transcribed time across {0} conversations with timing."
+                },
+                &[("0", &stats.timed_conversations.to_string())],
                                 cx,
                             )
                             .into(),

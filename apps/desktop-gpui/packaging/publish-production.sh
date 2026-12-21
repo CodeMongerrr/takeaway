@@ -3,7 +3,7 @@
 # live one. A copy of publish-staging.sh with the stable names, so a change here can't break
 # staging's deploys. Three stages, so third-party build code never gets a secret in its env:
 #
-#   build   compiles everything. Needs TAKEAWAY_ISSUER_URL, TAKEAWAY_API_URL and
+#   build   compiles everything. Needs TAKEAWAY_ISSUER_URL, TAKEAWAY_API_URL, POSTHOG_API_KEY and
 #           PRODUCTION_DOWNLOADS. The first release has no feed to read, so it needs APP_VERSION
 #           as well; later releases may set it to skip ahead.
 #   sign    signs, notarises and signs the update. Needs APPLE_SIGNING_IDENTITY, APPLE_TEAM_ID,
@@ -54,6 +54,9 @@ published() {
 build() (
   unset $SECRETS
   : "${TAKEAWAY_ISSUER_URL:?}" "${TAKEAWAY_API_URL:?}" "${PRODUCTION_DOWNLOADS:?}"
+  # The app's analytics key is a public project key that ships inside the app. Stopping here beats
+  # shipping a build that silently sends no usage or error reports.
+  [[ "${POSTHOG_API_KEY:-}" == phc_* ]] || { echo "POSTHOG_API_KEY is missing or not a phc_ project key. Add the POSTHOG_API_KEY secret to this environment." >&2; exit 1; }
   live=$(feed_version)
   if [[ -n "${APP_VERSION:-}" ]]; then
     VERSION=$APP_VERSION
@@ -79,7 +82,7 @@ build() (
   echo "== CLI and update tools"
   (cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli \
     && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p updater-core --bins)
-  # An official CLI ignores POSTHOG_HOST and SENTRY_DSN only if it was built with its channel.
+  # An official CLI ignores POSTHOG_HOST only if it was built with its channel.
   "$CACHE/workspace/release/takeaway" --version | grep -qF "($TAKEAWAY_CHANNEL)" \
     || { echo "The bundled CLI was built without TAKEAWAY_CHANNEL; refusing to package it." >&2; exit 1; }
   cp "$CACHE/workspace/release/takeaway" "$APP/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin"

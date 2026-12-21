@@ -600,12 +600,12 @@ async fn chat_context_never_names_a_locked_note_or_its_folder_until_revealed() {
         assert!(!output.contains("Secret merger"), "{output}");
         assert!(!output.contains(&id), "{output}");
     }
-    // The folder mention is the person's own words; it still counts no hidden note.
+    // A mentioned folder that holds only hidden notes gives chat nothing, not even its name.
     assert!(
         !hidden[..12].iter().any(|output| output.contains("Legal")),
         "{hidden:?}"
     );
-    assert!(hidden[12].contains("(0 notes)"), "{}", hidden[12]);
+    assert!(hidden[12].is_empty(), "{}", hidden[12]);
     assert!(hidden[1].contains("Weekly sync"));
     assert!(hidden[5].contains("open-sync"), "{}", hidden[5]);
     assert!(hidden[9].contains("Board review"), "{}", hidden[9]);

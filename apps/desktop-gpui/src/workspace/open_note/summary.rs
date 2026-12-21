@@ -480,13 +480,15 @@ impl gpui::Global for SummaryJobsGlobal {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SummaryEvent {
+    /// A summary job really started, however it was asked for. Sent once per job.
+    Started(SessionId),
     AutoStarted(SessionId),
     Completed {
         session: SessionId,
         document: DocumentId,
         title: String,
     },
-    /// How an automatic summary ended: `done`, `failed`, `skipped_no_model` or
+    /// How a summary ended, however it started: `done`, `failed`, `skipped_no_model` or
     /// `skipped_too_short`, the statuses recording imports report.
     AutoFinished {
         session: SessionId,
@@ -567,6 +569,7 @@ impl SummaryJobs {
         if self.jobs.get(&session).is_some_and(SummaryJob::running) {
             return;
         }
+        cx.emit(SummaryEvent::Started(session.clone()));
         let is_auto = matches!(trigger, SummaryTrigger::Auto { .. });
         let if_empty = matches!(trigger, SummaryTrigger::Auto { if_empty: true });
         let stream = Arc::new(Mutex::new((String::new(), String::new())));
@@ -676,17 +679,17 @@ impl SummaryJobs {
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |this, cx| {
-                if is_auto {
-                    let status = match &result {
-                        Ok(SummaryOutcome::Completed { .. }) => "done",
-                        Ok(SummaryOutcome::Skipped) => "skipped_no_model",
-                        Err(_) => "failed",
-                    };
-                    cx.emit(SummaryEvent::AutoFinished {
-                        session: session.clone(),
-                        status,
-                    });
-                }
+                // Every summary reports how it ended, started by itself or by the person, so a
+                // recording import never waits on one that already finished.
+                let status = match &result {
+                    Ok(SummaryOutcome::Completed { .. }) => "done",
+                    Ok(SummaryOutcome::Skipped) => "skipped_no_model",
+                    Err(_) => "failed",
+                };
+                cx.emit(SummaryEvent::AutoFinished {
+                    session: session.clone(),
+                    status,
+                });
                 match result {
                     Ok(SummaryOutcome::Completed { document, title }) => {
                         this.jobs.remove(&session);
@@ -2007,6 +2010,7 @@ mod tests {
         assert_eq!(
             events.lock().unwrap().as_slice(),
             [
+                SummaryEvent::Started(session.clone()),
                 SummaryEvent::AutoStarted(session.clone()),
                 SummaryEvent::AutoFinished {
                     session: session.clone(),

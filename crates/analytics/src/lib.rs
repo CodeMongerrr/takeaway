@@ -4,9 +4,12 @@ use std::sync::Arc;
 mod allow_list;
 mod error;
 
-pub use allow_list::EVENTS;
+pub use allow_list::{EVENTS, PERSON_FIELDS};
 
 pub use error::*;
+
+/// PostHog's European ingestion host. Both the Mac app and the CLI send here.
+pub const EU_POSTHOG_HOST: &str = "https://eu.i.posthog.com";
 
 use posthog_rs::{ClientOptions, Event};
 
@@ -85,28 +88,7 @@ fn allowed_properties(
         .filter(|(key, _)| {
             allow_list::COMMON.contains(&key.as_str()) || keys.contains(&key.as_str())
         })
-        .map(|(key, value)| {
-            let value = match (key.as_str(), value) {
-                ("$set", serde_json::Value::Object(set)) => serde_json::Value::Object(
-                    person_properties(set.clone().into_iter().collect())
-                        .into_iter()
-                        .collect(),
-                ),
-                _ => value.clone(),
-            };
-            (key.clone(), value)
-        })
-        .collect();
-    sanitized_properties(&kept)
-}
-
-/// Person properties on the allow-list, then the content checks.
-fn person_properties(
-    properties: HashMap<String, serde_json::Value>,
-) -> HashMap<String, serde_json::Value> {
-    let kept = properties
-        .into_iter()
-        .filter(|(key, _)| allow_list::PERSON.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     sanitized_properties(&kept)
 }
@@ -127,6 +109,13 @@ fn sanitized_entry(
     value: &serde_json::Value,
     allow_revision: bool,
 ) -> Option<serde_json::Value> {
+    // No person profiles and no identify calls: approved fields travel on the event itself.
+    if matches!(
+        key,
+        "$set" | "$set_once" | "$identify" | "$groupidentify" | "$groups" | "$group_set"
+    ) {
+        return None;
+    }
     if is_sensitive_property(key, value) {
         return None;
     }
@@ -418,7 +407,7 @@ impl AnalyticsClientBuilder {
 
     pub fn with_posthog(mut self, key: impl Into<String>) -> Self {
         self.posthog_key = Some(key.into());
-        self.posthog_endpoint = None;
+        self.posthog_endpoint = Some(EU_POSTHOG_HOST.to_owned());
         self
     }
 
@@ -444,6 +433,25 @@ impl AnalyticsClientBuilder {
     }
 }
 
+/// Crashes and failed steps go to PostHog's Error tracking as `$exception` events. Only the
+/// allow-listed fields become the exception's type and value; panic messages and error text
+/// never reach this sink.
+fn exception_list(
+    event: &str,
+    properties: &HashMap<String, serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let (kind, key) = match event {
+        "app_crash" => ("app_crash", "location"),
+        "operational_error" => ("operational_error", "operation"),
+        _ => return None,
+    };
+    let value = properties
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::String(kind.to_owned()));
+    Some(serde_json::json!([{ "type": kind, "value": value }]))
+}
+
 impl AnalyticsClient {
     async fn capture(&self, state: &PosthogState, mut event: Event) -> Result<(), Error> {
         // No location lookup from the connection's IP; no IP is ever sent.
@@ -451,6 +459,9 @@ impl AnalyticsClient {
         for (key, value) in &self.event_properties {
             let _ = event.insert_prop(key, value);
         }
+        // Keep no PostHog person profile for anyone: events are anonymous and approved context
+        // travels in the event's properties.
+        let _ = event.insert_prop("$process_person_profile", false);
         state.client.capture(event).await?;
         Ok(())
     }
@@ -471,9 +482,19 @@ impl AnalyticsClient {
         }
         if let Some(lazy) = &self.posthog {
             let state = lazy.get().await;
-            let mut event = Event::new(safe_event_name(&payload.event), &distinct_id);
-            for (key, value) in allowed_properties(&payload.event, &payload.props) {
+            let properties = allowed_properties(&payload.event, &payload.props);
+            let exception = exception_list(&payload.event, &properties);
+            let name = if exception.is_some() {
+                "$exception"
+            } else {
+                safe_event_name(&payload.event)
+            };
+            let mut event = Event::new(name, &distinct_id);
+            for (key, value) in properties {
                 let _ = event.insert_prop(key, value);
+            }
+            if let Some(list) = exception {
+                let _ = event.insert_prop("$exception_list", list);
             }
             if let Some(session_id) = payload
                 .props
@@ -494,29 +515,13 @@ impl AnalyticsClient {
         Ok(())
     }
 
+    /// Person profiles are off. Approved person fields travel on each event instead, so this
+    /// does not send a `$set` or `$set_once` event.
     pub async fn set_properties(
         &self,
-        distinct_id: impl Into<String>,
-        payload: PropertiesPayload,
+        _distinct_id: impl Into<String>,
+        _payload: PropertiesPayload,
     ) -> Result<(), Error> {
-        let distinct_id = distinct_id.into();
-
-        if let Some(lazy) = &self.posthog {
-            let state = lazy.get().await;
-            let mut event = Event::new("$set", &distinct_id);
-            let set_props = person_properties(payload.set);
-            if !set_props.is_empty() {
-                let _ = event.insert_prop("$set", &set_props);
-            }
-            let set_once = person_properties(payload.set_once);
-            if !set_once.is_empty() {
-                let _ = event.insert_prop("$set_once", &set_once);
-            }
-            self.capture(state, event).await?;
-        } else {
-            tracing::info!("analytics_backend_unavailable");
-        }
-
         Ok(())
     }
 }
@@ -689,28 +694,23 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["note_enhanced", "$set"],
-            "unlisted events are not sent"
+            ["note_enhanced"],
+            "unlisted events and person updates are not sent"
         );
         for event in &events {
             assert_eq!(event["properties"]["$geoip_disable"], true, "{event}");
+            assert_eq!(event["properties"]["$process_person_profile"], false);
+            assert!(event["properties"].get("$set").is_none(), "{event}");
+            assert!(event["properties"].get("$set_once").is_none(), "{event}");
         }
         let note = &events[0]["properties"];
         assert_eq!(note["llm_provider"], "anthropic");
         assert_eq!(note["is_auto"], true);
         assert!(note.get("prompt").is_none() && note.get("unlisted_count").is_none());
-        assert_eq!(
-            events[1]["properties"]["$set"],
-            serde_json::json!({"platform": "macos", "plan": "medium"})
-        );
-        assert!(
-            events[1]["properties"].get("$set_once").is_none(),
-            "channel is not a person property"
-        );
     }
 
     /// Secrets planted in every listed property of every listed event, in unlisted properties and
-    /// in person properties, never reach the request body.
+    /// in approved person fields, never reach the request body.
     #[tokio::test]
     async fn seeded_secrets_never_leave_in_any_event() {
         const SECRETS: &[&str] = &[
@@ -754,24 +754,9 @@ mod tests {
             }
             client.event("install-1", builder.build()).await.unwrap();
         }
-        let mut person = PropertiesPayload::builder();
-        for (n, key) in allow_list::PERSON.iter().enumerate() {
-            person = person
-                .set(*key, SECRETS[n % SECRETS.len()])
-                .set_once(*key, SECRETS[(n + 1) % SECRETS.len()]);
-        }
-        for word in PLAIN {
-            person = person
-                .set(format!("{word}_name"), *word)
-                .set_once(format!("{word}_team"), *word);
-        }
-        client
-            .set_properties("install-1", person.build())
-            .await
-            .unwrap();
 
         let bodies = server.received_requests().await.unwrap();
-        assert_eq!(bodies.len(), allow_list::EVENTS.len() + 1);
+        assert_eq!(bodies.len(), allow_list::EVENTS.len());
         for request in bodies {
             let body = String::from_utf8_lossy(&request.body);
             for secret in SECRETS.iter().chain(PLAIN) {
@@ -780,14 +765,92 @@ mod tests {
         }
     }
 
-    /// The pinned event list carries nothing that ties usage to an account or a person.
+    /// "Report a problem" goes to our own server, never to PostHog, so no event can carry it.
+    #[test]
+    fn a_problem_report_is_never_an_analytics_event() {
+        assert!(
+            !allow_list::EVENTS
+                .iter()
+                .any(|(event, _)| *event == "problem_report")
+        );
+        let mut properties = HashMap::new();
+        properties.insert("report".to_owned(), serde_json::json!("It broke"));
+        assert!(allowed_properties("problem_report", &properties).is_empty());
+        assert!(allowed_properties("app_crash", &properties).is_empty());
+    }
+
+    #[tokio::test]
+    async fn crashes_and_failed_steps_are_exception_events_without_message_text() {
+        let (client, server) = mock_client().await;
+        // Deliver through the allow-list sink as the app does.
+        client
+            .event(
+                "install-1",
+                AnalyticsPayload::builder("app_crash")
+                    .with("location", "capture.rs:5980")
+                    .with("message", "panic with private meeting title")
+                    .build(),
+            )
+            .await
+            .unwrap();
+        client
+            .event(
+                "install-1",
+                AnalyticsPayload::builder("operational_error")
+                    .with("operation", "upload")
+                    .with("stage", "transcode")
+                    .with("provider", "takeaway")
+                    .with("status_code", 502)
+                    .with("error", "error text with secret")
+                    .with("message", "message text with secret")
+                    .build(),
+            )
+            .await
+            .unwrap();
+        let events = sent(&server).await;
+        assert_eq!(events.len(), 2, "{events:#?}");
+        for event in &events {
+            assert_eq!(event["event"], "$exception", "{event}");
+            let raw = event.to_string();
+            assert!(!raw.contains("private meeting title"), "{raw}");
+            assert!(!raw.contains("error text with secret"), "{raw}");
+            assert!(!raw.contains("message text with secret"), "{raw}");
+            assert!(event["properties"].get("message").is_none(), "{event}");
+            assert!(event["properties"].get("error").is_none(), "{event}");
+        }
+        assert_eq!(
+            events[0]["properties"]["$exception_list"],
+            serde_json::json!([{ "type": "app_crash", "value": "capture.rs:5980" }])
+        );
+        assert_eq!(
+            events[1]["properties"]["$exception_list"],
+            serde_json::json!([{ "type": "operational_error", "value": "upload" }])
+        );
+        assert_eq!(events[1]["properties"]["operation"], "upload");
+        assert_eq!(events[1]["properties"]["stage"], "transcode");
+        assert_eq!(events[1]["properties"]["provider"], "takeaway");
+        assert_eq!(events[1]["properties"]["status_code"], 502);
+    }
+
+    #[test]
+    fn the_default_posthog_host_is_the_eu_cloud() {
+        assert_eq!(EU_POSTHOG_HOST, "https://eu.i.posthog.com");
+        let client = AnalyticsClientBuilder::default()
+            .with_posthog("phc_test")
+            .build();
+        let lazy = client.posthog.expect("a client with the key");
+        assert_eq!(lazy.endpoint.as_deref(), Some(EU_POSTHOG_HOST));
+    }
+
     #[test]
     fn no_listed_property_can_carry_an_account_or_a_person() {
+        for field in allow_list::PERSON_FIELDS {
+            assert!(allow_list::COMMON.contains(field), "{field} is not common");
+        }
         let names = allow_list::EVENTS
             .iter()
             .flat_map(|(event, keys)| std::iter::once(*event).chain(keys.iter().copied()))
-            .chain(allow_list::COMMON.iter().copied())
-            .chain(allow_list::PERSON.iter().copied());
+            .chain(allow_list::COMMON.iter().copied());
         const BANNED: &[&str] = &[
             "email",
             "name",
@@ -800,6 +863,8 @@ mod tests {
             "trial_end_date",
             "period_end",
             "$ip",
+            "$set",
+            "$set_once",
             "$identify",
             "$groupidentify",
             "$groups",
@@ -844,12 +909,9 @@ mod tests {
             ),
         ]);
 
-        assert_eq!(
-            sanitized_properties(&properties),
-            HashMap::from([(
-                "$set".to_string(),
-                serde_json::json!({ "platform": "desktop" })
-            )])
+        assert!(
+            sanitized_properties(&properties).is_empty(),
+            "person profile updates are dropped"
         );
     }
 
@@ -894,18 +956,6 @@ mod tests {
         ] {
             client.event("test-user", payload).await.unwrap();
         }
-        client
-            .set_properties(
-                "test-user",
-                PropertiesPayload::builder()
-                    .set("account_created_date", "2026-01-01T00:00:00.123456+00:00")
-                    .set("current_llm_model", "System Language Model")
-                    .set("current_stt_model", serde_json::Value::Null)
-                    .build(),
-            )
-            .await
-            .unwrap();
-
         let requests = server.received_requests().await.unwrap();
         let events: Vec<serde_json::Value> = requests
             .iter()
@@ -913,11 +963,14 @@ mod tests {
             .collect();
         assert_eq!(
             events.len(),
-            7,
+            6,
             "the token-shaped event name is not sent at all"
         );
-        for event in &events[..6] {
+        for event in &events {
             assert_eq!(event["properties"]["git_hash"], full_sha);
+            assert_eq!(event["properties"]["$process_person_profile"], false);
+            assert!(event["properties"].get("$set").is_none(), "{event}");
+            assert!(event["properties"].get("$set_once").is_none(), "{event}");
         }
         assert_eq!(events[0]["properties"]["has_email"], true);
         assert_eq!(events[1]["properties"]["has_event_id"], false);
@@ -928,13 +981,64 @@ mod tests {
         assert!(events[3]["properties"].get("stt_model").is_none());
         assert!(events[4]["properties"].get("llm_model").is_none());
         assert!(events[5]["properties"].get("has_email").is_none());
-        assert_eq!(
-            events[6]["properties"]["$set"],
-            serde_json::json!({
-                "current_llm_model": "System Language Model",
-                "current_stt_model": null
-            }),
-            "account_created_date is not a person property any more"
-        );
+    }
+
+    #[tokio::test]
+    async fn every_event_is_personless_and_carries_approved_person_fields_on_the_event() {
+        let (client, server) = mock_client().await;
+        for (event, _) in allow_list::EVENTS {
+            client
+                .event(
+                    "install-1",
+                    AnalyticsPayload::builder(*event)
+                        .with("plan", "medium")
+                        .with("trial", "4-7")
+                        .with("spoken_languages", serde_json::json!(["en", "fr"]))
+                        .with("current_llm_provider", "anthropic")
+                        .with("current_llm_model", "claude-sonnet-4-5-20250929-thinking")
+                        .with("current_stt_provider", "deepseek")
+                        .with("current_stt_model", serde_json::Value::Null)
+                        .with("has_configured_ai", true)
+                        .with("is_signed_up", true)
+                        .with("os_version", "26.1")
+                        .with("$set", serde_json::json!({"plan": "pro"}))
+                        // check-clean:allow-start made-up address planted to prove it never leaves
+                        .with("$set_once", serde_json::json!({"email": "a@b.co"}))
+                        // check-clean:allow-end
+                        .build(),
+                )
+                .await
+                .unwrap();
+        }
+        let events = sent(&server).await;
+        assert_eq!(events.len(), allow_list::EVENTS.len());
+        for event in &events {
+            let properties = event["properties"].as_object().unwrap();
+            assert_eq!(
+                properties.get("$process_person_profile"),
+                Some(&serde_json::json!(false)),
+                "{event}"
+            );
+            assert!(!properties.contains_key("$set"), "{event}");
+            assert!(!properties.contains_key("$set_once"), "{event}");
+            assert!(!event.to_string().contains("$set"), "{event}");
+            assert_eq!(properties["plan"], "medium", "{event}");
+            assert_eq!(properties["trial"], "4-7", "{event}");
+            assert_eq!(
+                properties["spoken_languages"],
+                serde_json::json!(["en", "fr"]),
+                "{event}"
+            );
+            assert_eq!(properties["current_llm_provider"], "anthropic", "{event}");
+            assert_eq!(
+                properties["current_llm_model"], "claude-sonnet-4-5-20250929-thinking",
+                "{event}"
+            );
+            assert_eq!(properties["current_stt_provider"], "deepseek", "{event}");
+            assert!(properties["current_stt_model"].is_null(), "{event}");
+            assert_eq!(properties["has_configured_ai"], true, "{event}");
+            assert_eq!(properties["is_signed_up"], true, "{event}");
+            assert_eq!(properties["os_version"], "26.1", "{event}");
+        }
     }
 }

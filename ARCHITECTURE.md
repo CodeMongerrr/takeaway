@@ -69,7 +69,6 @@ Names only. No value is in this repository.
 | `SONIOX_API_KEY`, `LLM_API_KEY` | Worker secrets (`wrangler secret put`), or `.dev.vars` locally |
 | `PLATFORM_JWKS` | Public signing keys. A Worker variable set at deploy |
 | Staging addresses and resource ids | `apps/takeaway-api/wrangler.staging.local.jsonc`, gitignored |
-| `SENTRY_DSN` | Set at build time for release builds. Absent in local builds, which then can't send reports |
 | Signing and notarising credentials | The owner's Apple account. Never in this repository or in CI variables that pull requests can read |
 
 ## The contract with the account service

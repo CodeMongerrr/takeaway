@@ -59,6 +59,36 @@ fn tildify_path_in(path: &str, home: Option<&std::path::Path>) -> String {
     }
 }
 
+/// Only the authenticated report endpoint can send: a build without a platform account, or one
+/// with nobody signed in, offers the support email instead.
+fn can_send_problem_report(cx: &gpui::App) -> bool {
+    cx.try_global::<crate::application_services::PlatformAccount>()
+        .is_some()
+        && {
+            let account = crate::product::account::current(cx);
+            account.signed_in() || account.stored_sign_in
+        }
+}
+
+/// The quiet support link on the report form and its Sent state.
+fn email_support_link(note: String, colors: &Theme, cx: &gpui::App) -> AnyElement {
+    let label = i18n::t_resolved("Email support", cx);
+    let foreground = colors.foreground;
+    div()
+        .id("problem-email-support")
+        .a11y_link(label.text)
+        .a11y_language(label.locale)
+        .text_xs()
+        .line_height(px(16.))
+        .text_color(colors.muted_foreground)
+        .underline()
+        .cursor_pointer()
+        .hover(move |style| style.text_color(foreground))
+        .child(label.text)
+        .on_click(move |_, _, cx| cx.open_url(&crate::telemetry::support_mailto(&note)))
+        .into_any_element()
+}
+
 impl PreferencesView {
     /// The General page.
     pub(super) fn general(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1149,12 +1179,27 @@ impl PreferencesView {
                     .child({
                         let exclude_label = i18n::t_resolved("Exclude apps from detection", cx);
                         div()
-                            .id("exclude-apps-label")
-                            .a11y_text(exclude_label.text)
-                            .a11y_language(exclude_label.locale)
-                            .text_sm()
-                            .font_weight(crate::ui::theme::MEDIUM)
-                            .child(exclude_label.text)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("exclude-apps-label")
+                                    .a11y_text(exclude_label.text)
+                                    .a11y_language(exclude_label.locale)
+                                    .text_sm()
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .child(exclude_label.text),
+                            )
+                            .child(controls::info(
+                                "info-exclude-apps",
+                                i18n::t(
+                                    "Takeaway notices a meeting when an app uses your microphone. It ignores the apps on this list.",
+                                    cx,
+                                )
+                                .into(),
+                                colors,
+                            ))
                     })
                     .child(self.excluded_apps(colors, window, cx)),
             )
@@ -1745,6 +1790,68 @@ impl PreferencesView {
         .into_any_element()
     }
 
+    /// A consent switch with its explanation visible under the label.
+    fn consent_switch_row(
+        &self,
+        key: &'static str,
+        title: i18n::LocalizedText,
+        detail: i18n::LocalizedText,
+        colors: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let checked = self.flag(key);
+        div()
+            .id(SharedString::from(format!("setting:{key}")))
+            .a11y_group(gpui::Role::Group, title.text)
+            .aria_description(detail.text)
+            .a11y_language(title.locale)
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .line_height(px(20.))
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .child(title.text),
+                            )
+                            .child(controls::info(
+                                SharedString::from(format!("setting-info:{key}")),
+                                i18n::t(consent_info(key), cx).into(),
+                                colors,
+                            )),
+                    )
+                    .child(controls::description(detail.text, colors)),
+            )
+            .child(
+                controls::switch(
+                    SharedString::from(format!("switch-{key}")),
+                    checked,
+                    self.writable(key),
+                    colors,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set(key, json!(!checked), cx);
+                    }),
+                )
+                .aria_label(title.text),
+            )
+            .into_any_element()
+    }
+
     /// The Privacy page.
     pub(super) fn privacy(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
@@ -1760,9 +1867,13 @@ impl PreferencesView {
                         let checked = self.flag("lock_app") && available;
                         setting_row(
                             lock_label,
-                            (!available).then_some(
+                            Some(
                                 i18n::t(
-                                    "Device authentication is not available on this computer.",
+                                    if available {
+                                        "Asks for Touch ID or your Mac password before Takeaway shows your notes. It locks again when you close or hide the window."
+                                    } else {
+                                        "Device authentication is not available on this computer."
+                                    },
                                     cx,
                                 )
                                 .into(),
@@ -1780,22 +1891,14 @@ impl PreferencesView {
                         )
                     })
                     .children(
-                        consent_rows(
-                            crate::telemetry::can_share_usage(),
-                            crate::telemetry::can_send_reports(),
-                        )
-                        .into_iter()
-                        .map(|(key, label)| {
-                            self.switch_row(
-                                key,
-                                i18n::t_resolved(label, cx),
-                                None,
-                                true,
-                                &colors,
-                                cx,
-                            )
-                        })
-                        .collect::<Vec<_>>(),
+                        consent_rows(crate::telemetry::can_share_usage())
+                            .into_iter()
+                            .map(|(key, title, detail)| {
+                                let title = i18n::t_resolved(title, cx);
+                                let detail = i18n::t_resolved(detail, cx);
+                                self.consent_switch_row(key, title, detail, &colors, cx)
+                            })
+                            .collect::<Vec<_>>(),
                     ),
             )
             .child(
@@ -1826,94 +1929,262 @@ impl PreferencesView {
             .into_any_element()
     }
 
-    /// "Report a problem": the person's words and the diagnostics, shown in full and sent only
-    /// when they press Send, whatever the error report switch says. A build that can't send
-    /// reports offers a support email with the person's words instead.
+    /// "Report a problem": an optional message and optional recent logs, with the log preview
+    /// shown before anything goes. Nothing is sent until Send report, and a report never carries
+    /// meeting content or account tokens.
     fn report_a_problem(&mut self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let note = self.problem_note.read(cx).buffer.text.clone();
-        let can_send = crate::telemetry::can_send_reports();
-        let report = can_send.then(|| crate::telemetry::problem_report(&note));
-        let status = match (can_send, self.problem_sent) {
-            (true, Some(true)) => Some(i18n::t("Sent. Thank you.", cx)),
-            (true, Some(false)) => Some(i18n::t("It couldn't be sent. Try again.", cx)),
-            _ => None,
-        };
-        let description = if can_send {
-            "Tell us what went wrong. Nothing is sent until you press Send. Below is everything the report holds."
-        } else {
-            "Tell us what went wrong. Email support opens a message with your words and the versions of Takeaway and your system."
-        };
-        let action = if can_send {
-            controls::outline_button(
-                "send-problem-report",
-                i18n::t_resolved("Send", cx).text,
-                true,
-                colors,
-                Some(Box::new(
-                    cx.listener(|this, _, _, cx| this.send_problem_report(cx)),
-                )),
-            )
-        } else {
-            controls::outline_button(
-                "email-support",
-                i18n::t_resolved("Email support", cx).text,
-                true,
-                colors,
-                Some(Box::new(move |_, _, cx: &mut gpui::App| {
-                    cx.open_url(&crate::telemetry::support_mailto(&note))
-                })),
-            )
-        };
-        div()
-            .pt_10()
+        let can_send = can_send_problem_report(cx);
+        let section = div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(controls::section_title(
-                i18n::t_resolved("Report a problem", cx).text,
+            .child(section_title(i18n::t_resolved("Report a problem", cx)));
+        let message = self.problem_note.read(cx).buffer.text.clone();
+        if self.problem_form.sent == Some(true) {
+            let sent = i18n::t_resolved("Sent", cx);
+            let thanks = i18n::t_resolved(
+                "Thanks. If we need more, we'll write to your account email.",
+                cx,
+            );
+            return section
+                .child(
+                    div()
+                        .id("problem-report-sent")
+                        .a11y_status(sent.text, false)
+                        .a11y_language(sent.locale)
+                        .py(px(48.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .size(px(56.))
+                                .rounded(radius::ROUND)
+                                .border_1()
+                                .border_color(colors.primary)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(controls::icon(
+                                    "product/CheckIcon.svg",
+                                    24.,
+                                    colors.primary,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .line_height(px(28.))
+                                .font_weight(crate::ui::theme::MEDIUM)
+                                .child(sent.text),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .line_height(px(20.))
+                                .text_color(colors.muted_foreground)
+                                .text_center()
+                                .child(thanks.text),
+                        ),
+                )
+                .child(div().flex().justify_center().child(email_support_link(
+                    String::new(),
+                    colors,
+                    cx,
+                )))
+                .into_any_element();
+        }
+
+        let include = i18n::t_resolved("Include recent logs", cx);
+        let checked = self.problem_form.include_logs;
+        let checkbox = div()
+            .id("problem-include-logs")
+            .a11y_checkbox(include.text, checked)
+            .a11y_language(include.locale)
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.problem_form.toggle_include_logs();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(px(14.))
+                    .rounded(radius::XS)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .map(|control| {
+                        if checked {
+                            control.bg(colors.primary).child(controls::icon(
+                                "product/CheckIcon.svg",
+                                10.,
+                                colors.primary_foreground,
+                            ))
+                        } else {
+                            control
+                                .border_1()
+                                .border_color(colors.input)
+                                .bg(colors.background)
+                        }
+                    }),
+            )
+            .child(div().text_xs().line_height(px(16.)).child(include.text));
+        let preview = i18n::t_resolved(
+            if self.problem_form.show_logs {
+                "Hide logs"
+            } else {
+                "Preview logs"
+            },
+            cx,
+        );
+        let preview_link = div()
+            .id("problem-preview-logs")
+            .a11y_button(preview.text)
+            .a11y_language(preview.locale)
+            .text_xs()
+            .line_height(px(16.))
+            .text_color(colors.primary)
+            .underline()
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.8))
+            .child(preview.text)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.problem_form.toggle_logs_preview();
+                cx.notify();
+            }));
+        let logs_preview = self.problem_form.preview_logs(&message);
+
+        let send = i18n::t_resolved("Send report", cx);
+        let sending = self.problem_form.sending;
+        let send_button = div()
+            .id("send-problem-report")
+            .a11y_button(send.text)
+            .a11y_language(send.locale)
+            .a11y_disabled_language(sending, send.locale)
+            .h(px(32.))
+            .px_4()
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .line_height(px(16.))
+            .font_weight(crate::ui::theme::MEDIUM)
+            .text_color(colors.primary_foreground)
+            .bg(colors.primary)
+            .when(sending, |view| view.opacity(0.5))
+            .when(!sending, |view| {
+                view.cursor_pointer()
+                    .hover(move |style| style.bg(colors.primary_hover))
+                    .on_click(cx.listener(|this, _, _, cx| this.send_problem_report(cx)))
+            })
+            .child(send.text);
+        let footer = i18n::t_resolved("A report is linked to your account so we can reply.", cx);
+        let error = (self.problem_form.sent == Some(false))
+            .then(|| i18n::t_resolved("It couldn't be sent. Try again.", cx));
+
+        section
+            .child(controls::description(
+                i18n::t("Tell us what went wrong. Adding logs is optional.", cx),
+                colors,
             ))
-            .child(controls::description(i18n::t(description, cx), colors))
             .child(div().text_sm().child(self.problem_note.clone()))
-            .when_some(report, |section, report| {
-                section.child(
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(checkbox)
+                    .child(preview_link),
+            )
+            .when_some(logs_preview, |view, logs| {
+                view.child(
                     div()
                         .id("problem-report-preview")
-                        .a11y_text(report.clone())
-                        .max_h(px(200.))
+                        .a11y_text(logs.clone())
+                        .max_h(px(160.))
                         .overflow_y_scroll()
                         .p_3()
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.secondary)
+                        .font_family(crate::ui::theme::monospace_font(cx))
                         .text_xs()
                         .line_height(px(16.))
-                        .text_color(colors.muted_foreground)
-                        .child(report),
+                        .text_color(colors.foreground)
+                        .child(logs),
+                )
+                .child(controls::description(
+                    i18n::t(
+                        "The last 100 warnings and errors from recent logs. Read them before you send. Names or file names can still show up.",
+                        cx,
+                    ),
+                    colors,
+                ))
+            })
+            .when(can_send, |view| {
+                view.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .text_color(colors.muted_foreground)
+                                .child(footer.text),
+                        )
+                        .when_some(error, |view, error| {
+                            view.child(
+                                div()
+                                    .id("problem-report-error")
+                                    .a11y_status(error.text, true)
+                                    .a11y_language(error.locale)
+                                    .text_sm()
+                                    .text_color(colors.destructive)
+                                    .child(error.text),
+                            )
+                        })
+                        .child(div().flex().child(send_button)),
                 )
             })
-            .child(div().flex().items_center().gap_3().child(action).when_some(
-                status,
-                |row, status| {
-                    row.child(
-                        div()
-                            .text_sm()
-                            .text_color(colors.muted_foreground)
-                            .child(status),
-                    )
-                },
-            ))
+            .child(email_support_link(message, colors, cx))
             .into_any_element()
     }
 
     fn send_problem_report(&mut self, cx: &mut Context<Self>) {
-        let note = self.problem_note.read(cx).buffer.text.clone();
-        let sent = crate::telemetry::send_problem_report(crate::telemetry::problem_report(&note));
-        if sent {
-            self.problem_note
-                .update(cx, |input, cx| input.set_text(String::new(), cx));
-        }
-        self.problem_sent = Some(sent);
+        let message = self.problem_note.read(cx).buffer.text.clone();
+        let Some(report) = self.problem_form.begin_send(&message) else {
+            return;
+        };
+        let Some(account) = cx
+            .try_global::<crate::application_services::PlatformAccount>()
+            .cloned()
+        else {
+            self.problem_form.finish_send(false);
+            cx.notify();
+            return;
+        };
+        let send = account.file_report(report);
+        cx.spawn(async move |this, cx| {
+            let sent = send.await.is_ok();
+            let _ = this.update(cx, |this, cx| {
+                if sent {
+                    this.problem_note
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                }
+                this.problem_form.finish_send(sent);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -2588,17 +2859,33 @@ impl PreferencesView {
     }
 }
 
-/// Privacy's consent switches as (setting, label). Each shows only when this build can act
-/// on it: usage data needs a PostHog key, error reports a reporting address.
-fn consent_rows(usage: bool, reports: bool) -> Vec<(&'static str, &'static str)> {
-    let mut rows = Vec::new();
-    if usage {
-        rows.push(("telemetry_consent", "Share usage data"));
+/// Privacy's consent switches as (setting, label, description), shown together only in builds
+/// that have a PostHog key.
+fn consent_rows(has_key: bool) -> Vec<(&'static str, &'static str, &'static str)> {
+    if !has_key {
+        return Vec::new();
     }
-    if reports {
-        rows.push(("crash_reporting_consent", "Share error reports"));
+    vec![
+        (
+            "crash_reporting_consent",
+            "Share error reports",
+            "Tells us what failed and where in the code. Never your meetings.",
+        ),
+        (
+            "telemetry_consent",
+            "Share usage data",
+            "Tells us which features are used. Never your meetings.",
+        ),
+    ]
+}
+
+/// What each consent switch sends, behind its (i).
+fn consent_info(key: &str) -> &'static str {
+    if key == "telemetry_consent" {
+        "Can include your plan or trial, which settings are on, transcription languages, AI providers and models, app version, macOS version, chip type and a random number. Never your name or email."
+    } else {
+        "Sends the app version, your macOS version, your chip type and a random number. It can name the AI provider involved. Never your name, email or plan."
     }
-    rows
 }
 
 fn shortcut_chip(label: String, colors: &Theme) -> Div {
@@ -2668,7 +2955,7 @@ fn paint_dark_half(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
     let text_width = width - 12. - text_left;
     let dark = Theme::dark();
     let mut shapes = vec![
-        (rect(0., 0., width, height), dark.background),
+        (rounded_top_right(width, height), dark.background),
         (rect(12., 30., sidebar, height - 42.), dark.secondary),
         (rect(text_left, 34., 40., 6.), dark.foreground),
     ];
@@ -2697,6 +2984,22 @@ fn paint_dark_half(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
             window.paint_path(path, color);
         }
     }
+}
+
+/// The whole preview with its top-right corner rounded to the card's inner radius, so the dark
+/// half doesn't paint over the card's border there (clipping to a rectangle isn't enough).
+fn rounded_top_right(width: f32, height: f32) -> Vec<(f32, f32)> {
+    let radius = f32::from(radius::LG) - 1.;
+    let mut points = vec![(0., 0.), (width - radius, 0.)];
+    for step in 1..=8 {
+        let angle = -std::f32::consts::FRAC_PI_2 * (1. - step as f32 / 8.);
+        points.push((
+            width - radius + radius * angle.cos(),
+            radius + radius * angle.sin(),
+        ));
+    }
+    points.extend([(width, height), (0., height)]);
+    points
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Vec<(f32, f32)> {
@@ -2737,6 +3040,9 @@ fn preview_canvas(colors: Theme) -> Div {
     div()
         .absolute()
         .inset_0()
+        // The card clips its corners only by radius, so the preview rounds its own top ones to
+        // sit inside the card's border.
+        .rounded_t(radius::LG - px(1.))
         .p_3()
         .flex()
         .flex_col()
@@ -2809,22 +3115,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_keyless_build_shows_no_consent_switches() {
+    fn keyless_builds_hide_both_consent_switches_and_keyed_builds_explain_them() {
         // Tests build with no PostHog key and start no reporting client.
-        assert!(
-            consent_rows(
-                crate::telemetry::can_share_usage(),
-                crate::telemetry::can_send_reports(),
-            )
-            .is_empty()
-        );
+        assert!(consent_rows(crate::telemetry::can_share_usage()).is_empty());
+        assert!(consent_rows(false).is_empty());
         assert_eq!(
-            consent_rows(true, false),
-            [("telemetry_consent", "Share usage data")]
-        );
-        assert_eq!(
-            consent_rows(false, true),
-            [("crash_reporting_consent", "Share error reports")]
+            consent_rows(true),
+            [
+                (
+                    "crash_reporting_consent",
+                    "Share error reports",
+                    "Tells us what failed and where in the code. Never your meetings.",
+                ),
+                (
+                    "telemetry_consent",
+                    "Share usage data",
+                    "Tells us which features are used. Never your meetings.",
+                ),
+            ]
         );
     }
 
@@ -2872,5 +3180,21 @@ mod tests {
             tildify_path_in("/Users/alice/takeaway", None),
             "/Users/alice/takeaway"
         );
+    }
+
+    #[test]
+    fn the_preview_corner_follows_the_cards_inner_radius() {
+        let radius = f32::from(radius::LG) - 1.;
+        let polygon = rounded_top_right(200., 112.);
+        // Every point of the arc is at the radius from its centre, never in the square corner.
+        let arc = &polygon[2..polygon.len() - 2];
+        for &(x, y) in arc {
+            let distance = (x - (200. - radius)).hypot(y - radius);
+            assert!(
+                (distance - radius).abs() < 0.01,
+                "({x}, {y}) is {distance} away"
+            );
+        }
+        assert!(!polygon.contains(&(200., 0.)));
     }
 }

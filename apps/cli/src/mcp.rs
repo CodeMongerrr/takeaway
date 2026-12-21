@@ -65,7 +65,7 @@ impl TakeawayMcpServer {
 
     #[tool(
         title = "Get recording import",
-        description = "Get durable recording import processing_status, summary_status and error. A failed summary preserves the meeting and transcript. awaiting_approval waits for the person to approve the file in the desktop app; queued requires the desktop app to run.",
+        description = "Get durable recording import processing_status, summary_status and error. Poll processing_status until done or failed: that is the transcript. summary_status is not_started once the transcript is done, because notes are written only when the person presses Generate or an automatic summary starts. It then shows running, and finally done, failed, skipped_no_model or skipped_too_short. Do not wait for summary_status to change. A failed summary preserves the meeting and transcript. awaiting_approval waits for the person to approve the file in the desktop app; queued requires the desktop app to run.",
         output_schema = rmcp::handler::server::tool::schema_for_type::<access::RecordingImport>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]

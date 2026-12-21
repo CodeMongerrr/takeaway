@@ -63,6 +63,8 @@ struct State {
     unavailable: HashSet<&'static str>,
     /// When the last download attempt failed.
     failed_at: HashMap<&'static str, Instant>,
+    /// Bytes so far and the total, if known, of a running download.
+    bytes: HashMap<&'static str, (u64, Option<u64>)>,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -137,7 +139,10 @@ pub fn prefetch(asset: &'static Asset) {
         .name("asset-download".into())
         .spawn(move || {
             download_with_retry(asset, &url, &dest);
-            state(|state| state.running.remove(asset.file));
+            state(|state| {
+                state.bytes.remove(asset.file);
+                state.running.remove(asset.file)
+            });
         });
     if spawned.is_err() {
         state(|state| state.running.remove(asset.file));
@@ -173,7 +178,20 @@ pub fn wait(asset: &'static Asset, timeout: Duration) -> Result<PathBuf> {
     }
 }
 
-fn download_with_retry(asset: &Asset, url: &str, dest: &Path) {
+/// How far a running download of this asset has got, in percent. `None` when none is running;
+/// 0 until the size is known.
+pub fn progress_percent(asset: &'static Asset) -> Option<u8> {
+    state(|state| {
+        if !state.running.contains(asset.file) {
+            return None;
+        }
+        let (done, total) = state.bytes.get(asset.file).copied().unwrap_or((0, None));
+        let total = total.unwrap_or(asset.size).max(1);
+        Some((done.min(total) * 100 / total) as u8)
+    })
+}
+
+fn download_with_retry(asset: &'static Asset, url: &str, dest: &Path) {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -183,7 +201,9 @@ fn download_with_retry(asset: &Asset, url: &str, dest: &Path) {
     let client = client();
     let mut backoff = Duration::from_secs(5);
     loop {
-        match runtime.block_on(fetch(&client, url, asset, dest, |_, _| {})) {
+        match runtime.block_on(fetch(&client, url, asset, dest, |done, total| {
+            state(|state| state.bytes.insert(asset.file, (done, total)));
+        })) {
             Ok(_) => {
                 tracing::info!(asset = asset.file, "asset_downloaded");
                 return;
@@ -332,6 +352,26 @@ mod tests {
             size: BODY.len() as u64,
             bundled: None,
         }))
+    }
+
+    #[test]
+    fn a_running_download_reports_its_percent_and_a_finished_one_none() {
+        let asset: &'static Asset = Box::leak(Box::new(Asset {
+            file: "progress-test.onnx",
+            sha256: "",
+            size: 200,
+            bundled: None,
+        }));
+        assert_eq!(progress_percent(asset), None);
+        state(|state| state.running.insert(asset.file));
+        assert_eq!(progress_percent(asset), Some(0));
+        state(|state| state.bytes.insert(asset.file, (50, Some(200))));
+        assert_eq!(progress_percent(asset), Some(25));
+        state(|state| {
+            state.bytes.remove(asset.file);
+            state.running.remove(asset.file)
+        });
+        assert_eq!(progress_percent(asset), None);
     }
 
     fn body_asset() -> &'static Asset {

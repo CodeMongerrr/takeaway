@@ -57,7 +57,7 @@ pub fn telemetry_enabled() -> bool {
         .unwrap_or(false)
 }
 
-const DEFAULT_HOST: &str = "https://us.i.posthog.com";
+const DEFAULT_HOST: &str = "https://eu.i.posthog.com";
 
 /// Built by our publish scripts, which set TAKEAWAY_CHANNEL (staging or production) before
 /// building the CLI that ships inside the app. A build from source has no channel.
@@ -103,6 +103,7 @@ fn payload(
             "distinct_id": distinct_id,
             "$session_id": new_id(),
             "$geoip_disable": true,
+            "$process_person_profile": false,
             "surface": "cli",
             "analytics_schema_version": 1,
             "app_version": takeaway_cli::VERSION,
@@ -168,8 +169,9 @@ mod tests {
         let (key, host) = env();
         assert_eq!(
             endpoint(true, Some("phc_built_in"), key, host),
-            Some(("phc_built_in".into(), DEFAULT_HOST.into()))
+            Some(("phc_built_in".into(), "https://eu.i.posthog.com".into()))
         );
+        assert_eq!(DEFAULT_HOST, "https://eu.i.posthog.com");
         let (key, host) = env();
         assert_eq!(
             endpoint(true, None, key, host),
@@ -203,6 +205,7 @@ mod tests {
             keys,
             [
                 "$geoip_disable",
+                "$process_person_profile",
                 "$session_id",
                 "analytics_schema_version",
                 "app_version",
@@ -214,5 +217,8 @@ mod tests {
             ]
         );
         assert_eq!(properties["$geoip_disable"], true);
+        assert_eq!(properties["$process_person_profile"], false);
+        assert!(properties.get("$set").is_none());
+        assert!(properties.get("$set_once").is_none());
     }
 }

@@ -111,6 +111,9 @@ const START_RESOLVE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Serializes tests that spawn `CaptureService` so `listener-core`'s process-global
 /// `ractor::registry` actor names never collide under parallel `cargo test`.
 #[cfg(test)]
+pub(crate) type PauseRequests = std::sync::mpsc::Receiver<(bool, oneshot::Sender<Result<()>>)>;
+
+#[cfg(test)]
 pub(crate) static CAPTURE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4769,6 +4772,45 @@ impl CaptureService {
             .try_send(Command::SetPaused(paused, reply))
             .map_err(|_| ServiceError::Busy)?;
         Ok(receive)
+    }
+
+    /// A capture command peer for NoteView pause controls: forwards `SetPaused` requests and
+    /// records the requested state with the reply sender so the test can answer them.
+    #[cfg(test)]
+    pub(crate) fn pause_test_stub() -> (Self, PauseRequests) {
+        let (sender, mut commands) = mpsc::channel::<Command>(8);
+        let (urgent_stops, _urgent_stops) = mpsc::unbounded_channel();
+        let (requests_tx, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let executor = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("pause test executor");
+            executor.block_on(async move {
+                while let Some(command) = commands.recv().await {
+                    if let Command::SetPaused(paused, reply) = command
+                        && requests_tx.send((paused, reply)).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        });
+        let meeting_runtime = MeetingRuntime::new(
+            std::env::temp_dir().join(format!("takeaway-pause-stub-{}", std::process::id())),
+        );
+        let audio: Arc<dyn AudioProvider> = Arc::new(takeaway_audio_mock::MockAudio::new(1));
+        let meeting_router = MeetingAudioRouter::new(audio, meeting_runtime.clone());
+        let capture = Self {
+            sender,
+            urgent_stops,
+            state: Arc::new(Mutex::new(State::default())),
+            selected_microphone: Arc::new(Mutex::new(None)),
+            activities: Activities::default(),
+            meeting_runtime,
+            meeting_router,
+        };
+        (capture, requests)
     }
 
     #[cfg(test)]

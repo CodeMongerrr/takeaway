@@ -135,6 +135,10 @@ fn main() {
         meeting(&mut cx, window, profile.path(), &out);
         return;
     }
+    if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("action-items") {
+        capture_action_items(&mut cx, window, &runtime, &out);
+        return;
+    }
     if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("onboarding") {
         capture_onboarding(&mut cx, window, &out);
         return;
@@ -347,6 +351,7 @@ fn main() {
     ai_features(&mut cx, window, &runtime, profile.path(), &out);
     zoom(&mut cx, window, &out);
     memo_templates_narrow(&mut cx, window, &runtime, &out);
+    settings_narrow(&mut cx, window, &out);
     capture_onboarding(&mut cx, window, &out);
 }
 
@@ -1539,6 +1544,31 @@ fn note_depth(
     capture(cx, window, out, "memo-templates");
 }
 
+/// Billing and Developers in a window under 860 px, where the usage bar and the agent cards
+/// stack into one column.
+fn settings_narrow(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<ApplicationView>,
+    out: &std::path::Path,
+) {
+    let resize = |cx: &mut HeadlessAppContext, width: f32| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.resize(size(px(width), px(WINDOW.1)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+        settle(cx);
+    };
+    resize(cx, 700.);
+    open(cx, window, Route::Settings("billing".into()));
+    capture(cx, window, out, "narrow-settings-billing");
+    open(cx, window, Route::Settings("developers".into()));
+    capture(cx, window, out, "narrow-settings-developers");
+    resize(cx, WINDOW.0);
+    // Reopens the sidebar the narrow window collapsed.
+    click(cx, window, 94., 23.);
+}
+
 /// The memo's templates in a narrow window: short titles still show in full, and a long one
 /// ends in an ellipsis. Late, because the narrow window collapses the sidebar.
 fn memo_templates_narrow(
@@ -2281,6 +2311,53 @@ fn finish_onboarding(runtime: &RuntimeHandle) {
 
 /// Each onboarding step from seeded state, so no permission, account or audio is touched. The
 /// downloaded app's path first, which can't skip the account step, then a build from source's.
+/// The Action items page with a few items, all done, then empty. Made-up meetings and people.
+fn capture_action_items(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<ApplicationView>,
+    runtime: &RuntimeHandle,
+    out: &std::path::Path,
+) {
+    sql(
+        runtime,
+        "INSERT INTO sessions (id, title, created_at, started_at, ended_at, folder_path) VALUES
+            ('ai-launch', 'Launch review', '2026-11-17T10:00:00Z', '2026-11-17T10:00:00Z', '', ''),
+            ('ai-pricing', 'Pricing sync', '2026-11-18T10:00:00Z', '2026-11-18T10:00:00Z', '', ''),
+            ('ai-support', 'Support weekly', '2026-11-19T10:00:00Z', '2026-11-19T10:00:00Z', '', '')",
+    );
+    sql(
+        runtime,
+        "INSERT INTO humans (id, name) VALUES
+            ('ai-riya', 'Riya'), ('ai-rahul', 'Rahul'), ('ai-meera', 'Meera')",
+    );
+    sql(
+        runtime,
+        "INSERT INTO action_items (id, session_id, source_type, source_id, text, status, assignee_human_id, updated_at) VALUES
+            ('ai-1', 'ai-launch', 'session_raw_note', 'ai-launch', 'Finish the pricing page by Friday', 'todo', 'ai-riya', '2026-11-19T09:00:00Z'),
+            ('ai-2', 'ai-launch', 'session_raw_note', 'ai-launch', 'Complete the homepage fix by Monday', 'todo', 'ai-rahul', '2026-11-19T08:00:00Z'),
+            ('ai-3', 'ai-pricing', 'session_raw_note', 'ai-pricing', 'Send the new plan table to finance', 'todo', 'ai-meera', '2026-11-18T12:00:00Z'),
+            ('ai-4', 'ai-pricing', 'session_raw_note', 'ai-pricing', 'Update the pricing FAQ', 'done', 'ai-riya', '2026-11-18T11:00:00Z'),
+            ('ai-5', 'ai-support', 'session_raw_note', 'ai-support', 'Reply to the two open enterprise tickets', 'todo', 'ai-rahul', '2026-11-19T07:00:00Z')",
+    );
+    let show = |cx: &mut HeadlessAppContext, name: &str| {
+        open(cx, window, Route::Empty);
+        open(cx, window, Route::ActionItems);
+        settle(cx);
+        capture(cx, window, out, name);
+    };
+    show(cx, "action-items-few");
+    sql(
+        runtime,
+        "UPDATE action_items SET status = 'done', updated_at = '2026-11-19T10:00:00Z'",
+    );
+    show(cx, "action-items-done");
+    sql(
+        runtime,
+        "UPDATE action_items SET deleted_at = '2026-11-19T11:00:00Z'",
+    );
+    show(cx, "action-items-empty");
+}
+
 fn capture_onboarding(
     cx: &mut HeadlessAppContext,
     window: WindowHandle<ApplicationView>,
@@ -2375,6 +2452,11 @@ fn capture_onboarding(
         preview(cx, step, state);
         capture(cx, window, out, name);
     }
+    // The (i) beside the Google calendar line, pressed: the popover opens beside the line.
+    preview(cx, Step::Login, granted.clone());
+    click(cx, window, 522., 315.);
+    capture(cx, window, out, "onboarding-login-info");
+    click(cx, window, 522., 315.);
     cx.update(|cx| cx.remove_global::<Required>());
     for (name, step, state) in [
         ("onboarding-login-source", Step::Login, granted),

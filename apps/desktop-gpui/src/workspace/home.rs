@@ -507,6 +507,18 @@ impl WorkspaceView {
                 );
             }
         }
+        // The first and last rows round to the card's inner corners, so a hover never paints a
+        // square corner over the rounded border.
+        let inner = radius::LG - px(1.);
+        let last = rows.len().saturating_sub(1);
+        let rows: Vec<_> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                row.when(index == 0, |row| row.rounded_t(inner))
+                    .when(index == last, |row| row.rounded_b(inner))
+            })
+            .collect();
         Some(
             div()
                 .w_full()
@@ -526,20 +538,28 @@ impl WorkspaceView {
                         .child(title.text),
                 )
                 .child(
+                    // The card draws the rounded border and background. Careful: overflow_hidden clips
+                    // children to the card's rectangle, not to its rounded corners, so a child that
+                    // paints into a corner needs the same radius. The inner list scrolls.
                     div()
-                        .id("home-coming-up")
                         .w_full()
-                        // A busy week scrolls inside the card, so the meetings below stay in view:
-                        // three rows (hairlines included) and the card's border.
-                        .max_h(px(3. * ROW_HEIGHT + 2.))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
                         .rounded(radius::LG)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.background)
-                        .children(rows),
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .id("home-coming-up")
+                                .w_full()
+                                // A busy week scrolls inside the card, so the meetings below
+                                // stay in view: three rows, hairlines included.
+                                .max_h(px(3. * ROW_HEIGHT))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .children(rows),
+                        ),
                 )
                 .into_any_element(),
         )
