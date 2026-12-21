@@ -27,7 +27,7 @@ While a recording runs, press **Pause** beside **Stop** at the top of the note. 
 
 The recording bar also has a pause button. It shows a play icon while paused and resumes from there.
 
-Takeaway doesn't record while paused. The transcript says **Paused** and **Recording is paused. Resume when you're ready.** When you resume or stop, the note shows a line such as **Recording paused 12:00–12:03 PM** so you can see the gap.
+Takeaway doesn't record while paused. The transcript says **Paused** and **Recording is paused. Resume when you're ready.** When you resume or stop, the note shows a line such as **Recording paused 12:00–12:03 PM** so you can see the gap. The times follow your 12-hour or 24-hour clock setting.
 
 ## Stop a recording
 
