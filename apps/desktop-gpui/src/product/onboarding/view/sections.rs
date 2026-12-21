@@ -636,7 +636,10 @@ impl OnboardingView {
             .child(
                 text(13., 18.)
                     .text_color(colors.muted_foreground)
-                    .child(i18n::t("Google sign-in also shares your calendar, read-only.", cx)),
+                    .child(i18n::t(
+                        "Google sign-in also shares your calendar, read-only.",
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1121,64 +1124,65 @@ impl OnboardingView {
             cx,
         );
         let checked = self.state.share_error_reports_and_usage;
-        let consent = crate::telemetry::can_share_usage().then(|| div()
-            .id("onboarding-consent")
-            .a11y_checkbox(consent_label.text, checked)
-            .aria_description(consent_detail.text)
-            .a11y_language(consent_label.locale)
-            .flex()
-            .items_start()
-            .gap_2()
-            .when(self.state.finishing, |row| row.opacity(0.5))
-            .when(!self.state.finishing, |row| {
-                row.cursor_pointer().on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.state.share_error_reports_and_usage =
-                            !this.state.share_error_reports_and_usage;
-                        cx.notify();
-                    },
-                ))
-            })
-            .child(
-                div()
-                    .mt(px(2.))
-                    .size(px(16.))
-                    .flex_none()
-                    .rounded(radius::SM)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .map(|control| {
-                        if checked {
-                            control.bg(colors.primary).child(icon(
-                                "product/CheckIcon.svg",
-                                12.,
-                                colors.primary_foreground,
-                            ))
-                        } else {
-                            control
-                                .border_1()
-                                .border_color(colors.input)
-                                .bg(colors.background)
-                        }
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        text(14., 20.)
-                            .font_weight(crate::ui::theme::MEDIUM)
-                            .child(consent_label.text),
-                    )
-                    .child(
-                        text(13., 18.)
-                            .text_color(colors.muted_foreground)
-                            .child(consent_detail.text),
-                    ),
-            )
-            .into_any_element());
+        let consent = crate::telemetry::can_share_usage().then(|| {
+            div()
+                .id("onboarding-consent")
+                .a11y_checkbox(consent_label.text, checked)
+                .aria_description(consent_detail.text)
+                .a11y_language(consent_label.locale)
+                .flex()
+                .items_start()
+                .gap_2()
+                .when(self.state.finishing, |row| row.opacity(0.5))
+                .when(!self.state.finishing, |row| {
+                    row.cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.state.share_error_reports_and_usage =
+                                !this.state.share_error_reports_and_usage;
+                            cx.notify();
+                        }))
+                })
+                .child(
+                    div()
+                        .mt(px(2.))
+                        .size(px(16.))
+                        .flex_none()
+                        .rounded(radius::SM)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .map(|control| {
+                            if checked {
+                                control.bg(colors.primary).child(icon(
+                                    "product/CheckIcon.svg",
+                                    12.,
+                                    colors.primary_foreground,
+                                ))
+                            } else {
+                                control
+                                    .border_1()
+                                    .border_color(colors.input)
+                                    .bg(colors.background)
+                            }
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            text(14., 20.)
+                                .font_weight(crate::ui::theme::MEDIUM)
+                                .child(consent_label.text),
+                        )
+                        .child(
+                            text(13., 18.)
+                                .text_color(colors.muted_foreground)
+                                .child(consent_detail.text),
+                        ),
+                )
+                .into_any_element()
+        });
         div()
             .flex()
             .flex_col()
@@ -1448,5 +1452,4 @@ mod tests {
         );
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
-
 }

@@ -14,10 +14,10 @@ use crate::{
     contracts::ProductEvent,
     product::{
         local::{PERMISSION_ALLOWED, PERMISSION_NOT_REQUIRED},
-        settings,
         services::{
             Action, Mutation, Operation, Outcome, ProductServices, Request, Scope, Surface,
         },
+        settings,
     },
     workspace::calendar_sidebar::{self, CalendarRow},
 };
@@ -1044,8 +1044,7 @@ mod consent_tests {
             assert_eq!(snapshot["telemetry_consent"].value, serde_json::json!(true));
             assert_eq!(snapshot["telemetry_consent"].source, "Device");
             assert_eq!(
-                snapshot["crash_reporting_consent"].source,
-                "Managed",
+                snapshot["crash_reporting_consent"].source, "Managed",
                 "the managed consent is not overwritten"
             );
             runtime.shutdown().await.unwrap();
@@ -1080,8 +1079,8 @@ mod consent_tests {
                 })
                 .unwrap();
                 ready.receive().await.unwrap();
-                let result = complete_onboarding(&runtime, share, can_share, async { Ok(opened()) })
-                    .await;
+                let result =
+                    complete_onboarding(&runtime, share, can_share, async { Ok(opened()) }).await;
                 assert!(matches!(result, Ok(Outcome::OpenSession(_))));
                 let snapshot = saved_consents(&runtime).await;
                 assert_eq!(snapshot["telemetry_consent"].source, "Default");
@@ -1090,5 +1089,4 @@ mod consent_tests {
             }
         });
     }
-
 }
