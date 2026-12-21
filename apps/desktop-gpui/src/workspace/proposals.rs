@@ -264,7 +264,7 @@ fn lossy_for_markdown(body: &str) -> Option<&'static str> {
             | "listItem" | "blockquote" | "codeBlock" | "horizontalRule" | "taskList" => {}
             // Markdown can't hold a nested list that starts past 1: it folds into its parent.
             "orderedList" if in_item && node["attrs"]["start"].as_i64().is_some_and(|n| n != 1) => {
-                return Some("a nested numbered list that doesn't start at 1")
+                return Some("a numbered sublist that doesn't start at 1")
             }
             "orderedList" => {}
             "taskItem" if attr("taskId") => return Some("a task with its own id"),
@@ -294,7 +294,7 @@ fn lossy_for_markdown(body: &str) -> Option<&'static str> {
         if link && count > 1 {
             return Some("a link inside other formatting");
         }
-        let in_item = in_item || node["type"] == "listItem";
+        let in_item = in_item || matches!(node["type"].as_str(), Some("listItem" | "taskItem"));
         node["content"].as_array()?.iter().find_map(|child| walk(child, in_item))
     }
     walk(&serde_json::from_str::<Value>(body).ok()?, false)
@@ -571,6 +571,15 @@ mod tests {
     fn the_guard_refuses_a_nested_numbered_list_that_starts_past_one() {
         assert!(lossy_for_markdown(&guard_nested(5)).is_some());
         assert!(lossy_for_markdown(&guard_nested(1)).is_none());
+        // The same list inside a checklist item.
+        let in_task = |start: i64| {
+            guard_doc(vec![json!({"type":"taskList","content":[{"type":"taskItem","content":[
+                guard_p("a"),
+                json!({"type":"orderedList","attrs":{"start":start},"content":[{"type":"listItem","content":[guard_p("b")]}]}),
+            ]}]})])
+        };
+        assert!(lossy_for_markdown(&in_task(5)).is_some());
+        assert!(lossy_for_markdown(&in_task(1)).is_none());
     }
 
 }
