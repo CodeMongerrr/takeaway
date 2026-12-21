@@ -236,18 +236,36 @@ async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
         )));
     }
     // An assistant wrote it: no remote image the editor would fetch (O25).
-    let body: Arc<str> = crate::meeting::model::untrusted_markdown_document(&proposal.proposed)?
-        .to_string()
-        .into();
-    runtime
-        .save_document(SaveDocument { base, body })?
+    let mut document = crate::meeting::model::untrusted_markdown_document(&proposal.proposed)?;
+    // Its checkboxes are the note's own tasks again, so the page keeps their rows.
+    if let Ok(before) = serde_json::from_str::<Value>(&base.body) {
+        crate::editor::tasks::carry_task_ids(&before, &mut document);
+    }
+    let body: Arc<str> = document.to_string().into();
+    let saved = runtime
+        .save_document(SaveDocument {
+            base,
+            body: body.clone(),
+        })?
         .receive()
         .await
         .map_err(|error| match error {
             ServiceError::Conflict => stale(),
             error => error,
         })?;
+    crate::editor::tasks::mirror_after_save(runtime, &saved, &body).await;
     Ok(())
+}
+
+/// Whether a task node holds anything beyond what an edit carries over: its ids, its status and
+/// whether it is ticked.
+fn task_has_other_details(node: &Value) -> bool {
+    node["attrs"].as_object().is_some_and(|attrs| {
+        attrs.iter().any(|(key, value)| {
+            !matches!(key.as_str(), "taskId" | "taskItemId" | "status" | "checked")
+                && !value.is_null()
+        })
+    })
 }
 
 /// What in the stored document a rebuild from Markdown would lose, if anything. Only the nodes
@@ -260,14 +278,18 @@ fn lossy_for_markdown(body: &str) -> Option<&'static str> {
                 .is_some_and(|value| !value.is_empty())
         };
         match node["type"].as_str()? {
-            "doc" | "paragraph" | "heading" | "text" | "hardBreak" | "bulletList"
-            | "listItem" | "blockquote" | "codeBlock" | "horizontalRule" | "taskList" => {}
+            "doc" | "paragraph" | "heading" | "text" | "hardBreak" | "bulletList" | "listItem"
+            | "blockquote" | "codeBlock" | "horizontalRule" | "taskList" => {}
             // Markdown can't hold a nested list that starts past 1: it folds into its parent.
             "orderedList" if in_item && node["attrs"]["start"].as_i64().is_some_and(|n| n != 1) => {
-                return Some("a numbered sublist that doesn't start at 1")
+                return Some("a numbered sublist that doesn't start at 1");
             }
             "orderedList" => {}
-            "taskItem" if attr("taskId") => return Some("a task with its own id"),
+            // A task's id, state and assignee survive an edit: the rewrite carries them over by
+            // the task's text. Anything else on the node would be lost.
+            "taskItem" if task_has_other_details(node) => {
+                return Some("a task with details Markdown can't hold");
+            }
             "taskItem" => {}
             // The rebuild drops images: the assistant's Markdown may not fetch any (O25).
             "image" if attr("attachmentId") => return Some("an attached image"),
@@ -295,7 +317,10 @@ fn lossy_for_markdown(body: &str) -> Option<&'static str> {
             return Some("a link inside other formatting");
         }
         let in_item = in_item || matches!(node["type"].as_str(), Some("listItem" | "taskItem"));
-        node["content"].as_array()?.iter().find_map(|child| walk(child, in_item))
+        node["content"]
+            .as_array()?
+            .iter()
+            .find_map(|child| walk(child, in_item))
     }
     walk(&serde_json::from_str::<Value>(body).ok()?, false)
 }
@@ -399,7 +424,7 @@ mod tests {
         )
         .await;
         let table = r#"{"type":"doc","content":[{"type":"table","content":[]}]}"#;
-        let task = r#"{"type":"doc","content":[{"type":"taskList","content":[{"type":"taskItem","attrs":{"taskId":"t-1","checked":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Send"}]}]}]}]}"#;
+        let task = r#"{"type":"doc","content":[{"type":"taskList","content":[{"type":"taskItem","attrs":{"taskId":"t-1","checked":false,"dueAt":"2026-12-24"},"content":[{"type":"paragraph","content":[{"type":"text","text":"Send"}]}]}]}]}"#;
         let plain = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Old","marks":[{"type":"bold"}]}]}]}"#;
         for (id, body) in [("table", table), ("task", task), ("plain", plain)] {
             let insert = format!(
@@ -534,15 +559,19 @@ mod tests {
     }
 
     fn guard_marked(marks: Value) -> String {
-        guard_doc(vec![json!({"type":"paragraph","content":[{"type":"text","text":"x","marks":marks}]})])
+        guard_doc(vec![
+            json!({"type":"paragraph","content":[{"type":"text","text":"x","marks":marks}]}),
+        ])
     }
 
     fn guard_nested(start: i64) -> String {
         let item = |content: Vec<Value>| json!({"type":"listItem","content":content});
-        guard_doc(vec![json!({"type":"orderedList","attrs":{"start":1},"content":[item(vec![
-            guard_p("a"),
-            json!({"type":"orderedList","attrs":{"start":start},"content":[item(vec![guard_p("b")])]}),
-        ])]})])
+        guard_doc(vec![
+            json!({"type":"orderedList","attrs":{"start":1},"content":[item(vec![
+                guard_p("a"),
+                json!({"type":"orderedList","attrs":{"start":start},"content":[item(vec![guard_p("b")])]}),
+            ])]}),
+        ])
     }
 
     fn guard_link() -> Value {
@@ -556,9 +585,13 @@ mod tests {
 
     #[test]
     fn the_guard_refuses_a_link_inside_other_formatting_but_not_a_lone_link() {
-        assert!(lossy_for_markdown(&guard_marked(json!([{"type":"bold"}, guard_link()]))).is_some());
+        assert!(
+            lossy_for_markdown(&guard_marked(json!([{"type":"bold"}, guard_link()]))).is_some()
+        );
         assert!(lossy_for_markdown(&guard_marked(json!([guard_link()]))).is_none());
-        assert!(lossy_for_markdown(&guard_marked(json!([{"type":"bold"},{"type":"italic"}]))).is_none());
+        assert!(
+            lossy_for_markdown(&guard_marked(json!([{"type":"bold"},{"type":"italic"}]))).is_none()
+        );
     }
 
     #[test]
@@ -573,13 +606,246 @@ mod tests {
         assert!(lossy_for_markdown(&guard_nested(1)).is_none());
         // The same list inside a checklist item.
         let in_task = |start: i64| {
-            guard_doc(vec![json!({"type":"taskList","content":[{"type":"taskItem","content":[
-                guard_p("a"),
-                json!({"type":"orderedList","attrs":{"start":start},"content":[{"type":"listItem","content":[guard_p("b")]}]}),
-            ]}]})])
+            guard_doc(vec![
+                json!({"type":"taskList","content":[{"type":"taskItem","content":[
+                    guard_p("a"),
+                    json!({"type":"orderedList","attrs":{"start":start},"content":[{"type":"listItem","content":[guard_p("b")]}]}),
+                ]}]}),
+            ])
         };
         assert!(lossy_for_markdown(&in_task(5)).is_some());
         assert!(lossy_for_markdown(&in_task(1)).is_none());
     }
 
+    async fn start(name: &str) -> (RuntimeHandle, tempfile::TempDir) {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join(format!("{name}.sqlite")),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        (runtime, directory)
+    }
+
+    async fn summary_base(
+        runtime: &RuntimeHandle,
+        session: &str,
+        document: &str,
+    ) -> DocumentSnapshot {
+        runtime
+            .load_document(
+                DocumentId(document.into()),
+                Some(SessionId(session.into())),
+                CancellationToken::new(),
+            )
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The Action items page's rows for the notes this person may see.
+    async fn page(runtime: &RuntimeHandle, open: &str) -> Vec<Value> {
+        let mut found = rows(
+            runtime,
+            super::super::action_items::ITEMS_SQL.into(),
+            vec![json!(open)],
+        )
+        .await
+        .unwrap();
+        found.sort_by_key(|row| row["text"].as_str().unwrap_or_default().to_owned());
+        found
+    }
+
+    const FOLLOW_UPS: &str = "# Next Steps\n\n- [ ] Riya will send the deck by Friday\n- [ ] मोहन बजट भेजेगा\n- Next meeting is on Tuesday\n";
+
+    /// AI Markdown in, the note saved, the follow-ups on the Action items page, one ticked there
+    /// and in the note, and then "make it shorter" still applies and keeps what the page knows.
+    #[tokio::test]
+    async fn ai_follow_ups_reach_the_action_items_page_and_survive_a_tick_and_a_shorter_rewrite() {
+        use crate::editor::tasks::{InboxEdit, apply_inbox_edit};
+        let (runtime, _directory) = start("end-to-end").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('d', 's', 'summary', 'Summary', '{"type":"doc","content":[{"type":"paragraph"}]}', '2026-11-01T00:00:00.000Z')"#).await;
+
+        // The summary is saved, and its two checkboxes are on the page; the plain bullet is not.
+        let base = summary_base(&runtime, "s", "d").await;
+        crate::meeting::ai::save_summary(&runtime, base, FOLLOW_UPS)
+            .await
+            .unwrap();
+        let items = page(&runtime, "[]").await;
+        let texts: Vec<_> = items
+            .iter()
+            .map(|row| row["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            ["Riya will send the deck by Friday", "मोहन बजट भेजेगा"]
+        );
+        let riya = items[0]["id"].as_str().unwrap().to_owned();
+        let mohan = items[1]["id"].as_str().unwrap().to_owned();
+
+        // Assigned and ticked on the page: the note's own task is ticked too.
+        apply_inbox_edit(
+            &runtime,
+            riya.clone(),
+            InboxEdit::Assignee("person-1".into()),
+        )
+        .await
+        .unwrap();
+        apply_inbox_edit(&runtime, riya.clone(), InboxEdit::Done(true))
+            .await
+            .unwrap();
+        let stored = rows(
+            &runtime,
+            "SELECT body FROM session_documents WHERE id = 'd'".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+        let note: Value = serde_json::from_str(stored[0]["body"].as_str().unwrap()).unwrap();
+        let ticked = crate::editor::tasks::extract(&note);
+        let task = ticked.iter().find(|task| task.id == riya).unwrap();
+        assert_eq!(task.status, "done");
+        assert!(
+            stored[0]["body"]
+                .as_str()
+                .unwrap()
+                .contains(r#""checked":true"#)
+        );
+
+        // "Make the summary shorter": the assistant drops the bullet and keeps both tasks.
+        persist_chat(
+            &runtime,
+            NewProposal {
+                id: "shorter".into(),
+                session_id: "s".into(),
+                kind: SUMMARY,
+                target_id: "d".into(),
+                current: FOLLOW_UPS.into(),
+                proposed:
+                    "# Next Steps\n\n- [x] Riya will send the deck by Friday\n- [ ] मोहन बजट भेजेगा\n"
+                        .into(),
+            },
+        )
+        .await
+        .unwrap();
+        apply(&runtime, "shorter".into()).await.unwrap();
+        let after = page(&runtime, "[]").await;
+        assert_eq!(after.len(), 2, "{after:?}");
+        let by_id = |id: &str| after.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(by_id(&riya)["assignee_human_id"], "person-1");
+        assert_eq!(by_id(&riya)["status"], "done");
+        assert_eq!(by_id(&mohan)["status"], "todo");
+
+        // A mirror that cannot run leaves the saved note as it is.
+        let saved = summary_base(&runtime, "s", "d").await;
+        let before = saved.body.clone();
+        crate::editor::tasks::mirror_after_save(&runtime, &saved, "not a document").await;
+        assert_eq!(summary_base(&runtime, "s", "d").await.body, before);
+        assert_eq!(page(&runtime, "[]").await.len(), 2);
+        runtime.shutdown().await.unwrap();
+    }
+
+    /// The page and the agents see a note's tasks only when they may see the note.
+    #[tokio::test]
+    async fn a_locked_notes_tasks_stay_off_the_page_until_it_is_opened() {
+        let (runtime, _directory) = start("locked-tasks").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title, locked) VALUES ('hidden', 'Private', 1)",
+        )
+        .await;
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('dh', 'hidden', 'summary', 'Summary', '{"type":"doc","content":[{"type":"paragraph"}]}', '2026-11-01T00:00:00.000Z')"#).await;
+        let base = summary_base(&runtime, "hidden", "dh").await;
+        crate::meeting::ai::save_summary(&runtime, base, FOLLOW_UPS)
+            .await
+            .unwrap();
+        // Written, so it shows once the note is opened; hidden until then.
+        let all = rows(
+            &runtime,
+            "SELECT id FROM action_items WHERE deleted_at IS NULL".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(
+            page(&runtime, "[]").await.is_empty(),
+            "a locked note's tasks are not on the page"
+        );
+        assert_eq!(page(&runtime, r#"["hidden"]"#).await.len(), 2);
+        let refused = runtime
+            .read(CancellationToken::new(), |services| async move {
+                Ok(
+                    takeaway_agent_access::readable(services.db.pool(), "hidden", "[]")
+                        .await
+                        .is_err(),
+                )
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        assert!(refused, "agents cannot read a locked note or its tasks");
+        runtime.shutdown().await.unwrap();
+    }
+
+    /// A task with an id, a status and a tick is carried through an edit; one with anything else
+    /// on it is still refused untouched.
+    #[tokio::test]
+    async fn a_task_with_its_ids_can_be_edited_and_one_with_other_details_cannot() {
+        let (runtime, _directory) = start("guard-tasks").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        let plain = r#"{"type":"doc","content":[{"type":"taskList","content":[{"type":"taskItem","attrs":{"taskId":"t-1","taskItemId":"i-1","status":"in_progress","checked":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Send"}]}]}]}]}"#;
+        let due = plain.replace(
+            r#""checked":false"#,
+            r#""checked":false,"dueAt":"2026-12-24""#,
+        );
+        for (id, body) in [("plain", plain.to_owned()), ("due", due)] {
+            let insert = format!(
+                "INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('{id}', 's', 'summary', 'S', '{body}', '2026-11-01T00:00:00.000Z')"
+            );
+            sql(&runtime, Box::leak(insert.into_boxed_str())).await;
+            persist_chat(
+                &runtime,
+                NewProposal {
+                    id: id.into(),
+                    session_id: "s".into(),
+                    kind: SUMMARY,
+                    target_id: id.into(),
+                    current: "Send".into(),
+                    proposed: "- [ ] Send\n- A new bullet".into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        apply(&runtime, "plain".into()).await.unwrap();
+        let stored = rows(
+            &runtime,
+            "SELECT body FROM session_documents WHERE id = 'plain'".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+        let body = stored[0]["body"].as_str().unwrap();
+        // The same task, with its ids and its in-progress status, now beside a plain bullet.
+        assert!(
+            body.contains(r#""taskId":"t-1""#) && body.contains("in_progress"),
+            "{body}"
+        );
+        let error = apply(&runtime, "due".into()).await.unwrap_err().to_string();
+        assert!(error.contains("Nothing was changed"), "{error}");
+        runtime.shutdown().await.unwrap();
+    }
 }
