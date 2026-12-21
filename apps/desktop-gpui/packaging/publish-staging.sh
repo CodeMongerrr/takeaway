@@ -7,6 +7,9 @@
 set -euo pipefail
 
 : "${TAKEAWAY_ISSUER_URL:?}" "${TAKEAWAY_API_URL:?}" "${STAGING_BUCKET:?}" "${STAGING_DOWNLOADS:?}"
+# The app's analytics key is a public project key that ships inside the app. Stopping here beats
+# shipping a build that silently sends no usage or error reports.
+[[ "${POSTHOG_API_KEY:-}" == phc_* ]] || { echo "POSTHOG_API_KEY is missing or not a phc_ project key. Add the POSTHOG_API_KEY secret to this environment." >&2; exit 1; }
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 APP="$ROOT/apps/desktop-gpui"
 # Kept between runs so each build only recompiles what changed.
