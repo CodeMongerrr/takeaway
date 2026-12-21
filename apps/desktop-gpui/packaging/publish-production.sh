@@ -11,7 +11,8 @@
 #   upload  checks what Gatekeeper and the updater will see, then uploads. Needs
 #           PRODUCTION_BUCKET, PRODUCTION_DOWNLOADS and Cloudflare credentials.
 #
-# The deploy-production workflow runs each stage as its own step. With no argument, all three run.
+# The deploy-production workflow runs each stage as its own step. With no argument, all three run. (check-version and check are
+# for a build made earlier by build-production.yml, `check` alone is the rehearsal: never part of `all`.)
 # shortcut: on macOS a process can read the env another process of the same user started with
 # (`ps eww`). So with no argument, cargo, Swift and node can read every secret exported to this
 # script, and in CI the app that bundle.py runs to check itself can read the sign step's
@@ -95,6 +96,19 @@ build() (
   "$APP/packaging/archive-dsym.sh" "$CACHE/app/release/desktop-gpui" "$APP/target/dsym/Takeaway-$VERSION.dSYM.zip"
 )
 
+# For a build made earlier by build-production.yml and signed here: the version compiled into it must still be the next
+# one. Another release may have landed since, and the updater never moves down.
+check-version() (
+  unset $SECRETS
+  : "${PRODUCTION_DOWNLOADS:?}"
+  VERSION=$(<"$CACHE/version")
+  [[ $VERSION =~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ]] || { echo "The prebuilt version $VERSION is not MAJOR.MINOR.PATCH"; exit 1; }
+  live=$(feed_version)
+  [[ -z "$live" ]] || python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) <= v(sys.argv[2]))' "$VERSION" "$live" \
+    || { echo "The prebuilt version $VERSION is not above the live $live; build again"; exit 1; }
+  ! published "$VERSION" || { echo "Version $VERSION was published before; build again"; exit 1; }
+)
+
 sign() (
   unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
   VERSION=$(<"$CACHE/version")
@@ -160,7 +174,7 @@ upload() (
 )
 
 case ${1:-all} in
-  build | sign | upload) $1 ;;
+  build | check-version | sign | check | upload) $1 ;;
   all) build; sign; upload ;;
-  *) echo "Usage: publish-production.sh [build|sign|upload]"; exit 2 ;;
+  *) echo "Usage: publish-production.sh [build|check-version|sign|check|upload]"; exit 2 ;;
 esac

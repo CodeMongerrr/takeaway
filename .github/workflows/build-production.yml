@@ -1,0 +1,82 @@
+# Builds the production app from clean sources as soon as main has the commit, long before anyone approves a release.
+# Nothing here is signed or published, and nothing here can read a key: this job names no protected environment, only
+# `production-build`, which holds public values. The result is a tar plus GitHub's attestation of it, and deploy-production
+# verifies both on a fresh machine before it signs. Off until the repository variable TAKEAWAY_PRODUCTION_PREBUILT is "on".
+name: Build production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, above the live one. Empty bumps the live patch."
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  # A newer commit on main replaces an older, unfinished build. The deploy only ever uses the build of its own commit.
+  group: build-production
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: vars.TAKEAWAY_PRODUCTION_PREBUILT == 'on' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 150
+    environment: production-build
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pnpm_install
+      # A release compiles from clean: no cache of any kind is restored here.
+      - run: xcodebuild -downloadComponent MetalToolchain
+      - name: Check the zstd tool
+        run: |
+          command -v zstd || brew install zstd
+          zstd --version
+      # Cargo build scripts, Swift and Node run here, so this job has no secret at all. The values are public: the
+      # production addresses and the PostHog project key that ships inside the app.
+      - id: build
+        env:
+          APP_VERSION: ${{ inputs.version }}
+          TAKEAWAY_ISSUER_URL: ${{ vars.TAKEAWAY_PRODUCTION_ISSUER_URL }}
+          TAKEAWAY_API_URL: ${{ vars.TAKEAWAY_PRODUCTION_API_URL }}
+          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
+          POSTHOG_API_KEY: ${{ vars.TAKEAWAY_POSTHOG_API_KEY }}
+        run: apps/desktop-gpui/packaging/publish-production.sh build
+      - name: Pack the build
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          python3 -I .github/scripts/release_artifact.py pack "$RUNNER_TEMP/release.tar" --sha "$GITHUB_SHA" --channel stable \
+            --version "$VERSION" --cache "$HOME/Library/Caches/takeaway-production-ci" --repo "$GITHUB_WORKSPACE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-${{ github.sha }}
+          path: ${{ runner.temp }}/release.tar
+          if-no-files-found: error
+          retention-days: 14
+
+  # Its own job and its own machine: the attestation permission is never in a job that compiles code.
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: production-${{ github.sha }}
+          path: ${{ runner.temp }}/artifact
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/artifact/release.tar

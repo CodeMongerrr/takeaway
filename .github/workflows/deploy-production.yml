@@ -9,6 +9,10 @@ on:
         description: "Version to publish, above the live one. Required for the first release; empty bumps the live patch."
         required: false
         default: ""
+      rehearsal:
+        description: "Prebuilt path only: verify, sign and notarise and run every check, but deploy no API and upload nothing."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,8 +42,119 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           python3 -I .github/scripts/require_ci.py
 
+  # The new path: one job, one approval. It starts when the owner approves the `production` environment, on a fresh
+  # machine that has never run build code, and signs only what it has verified.
+  publish:
+    needs: verify-ci
+    if: vars.TAKEAWAY_PRODUCTION_DEPLOY == 'on' && vars.TAKEAWAY_PRODUCTION_PREBUILT == 'on' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pnpm_install
+      - name: Check the zstd tool
+        run: |
+          command -v zstd || brew install zstd
+          zstd --version
+      # The approval may have waited for hours: main must still be this commit.
+      - name: Check that main has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - id: run
+        name: Find the build of this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "id=$(python3 -I .github/scripts/release_artifact.py find-run --workflow build-production.yml --sha "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: production-${{ github.sha }}
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/artifact
+      - name: Verify the attestation, the manifest and every file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I .github/scripts/release_artifact.py verify-attestation "$RUNNER_TEMP/artifact/release.tar" --workflow build-production.yml --sha "$GITHUB_SHA"
+          echo "TAKEAWAY_PRODUCTION_CACHE=$RUNNER_TEMP/production-cache" >> "$GITHUB_ENV"
+          python3 -I .github/scripts/release_artifact.py unpack "$RUNNER_TEMP/artifact/release.tar" --sha "$GITHUB_SHA" --channel stable \
+            --cache "$RUNNER_TEMP/production-cache" --repo "$GITHUB_WORKSPACE"
+      - name: Check the version is still the next one
+        env:
+          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
+        run: apps/desktop-gpui/packaging/publish-production.sh check-version
+      - name: Deploy the production API
+        if: ${{ !inputs.rehearsal }}
+        working-directory: apps/takeaway-api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_PRODUCTION: ${{ secrets.TAKEAWAY_API_PRODUCTION_WRANGLER }}
+        run: |
+          printf '%s' "$WRANGLER_PRODUCTION" > wrangler.production.local.jsonc
+          # Its output names the account; errors still reach the log.
+          pnpm exec wrangler deploy -c wrangler.production.local.jsonc --var ZERO_RETENTION:1 > /dev/null
+          rm -f wrangler.production.local.jsonc
+      - name: Import the Developer ID certificate
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+      - name: Sign and notarise
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.TAKEAWAY_PRODUCTION_UPDATER_KEY }}
+        run: apps/desktop-gpui/packaging/publish-production.sh sign
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      - name: "Check the signatures (rehearsal, nothing is uploaded)"
+        if: ${{ inputs.rehearsal }}
+        run: apps/desktop-gpui/packaging/publish-production.sh check
+      - name: Check the signatures, then upload
+        if: ${{ !inputs.rehearsal }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TAKEAWAY_PRODUCTION_R2_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PRODUCTION_BUCKET: ${{ vars.TAKEAWAY_PRODUCTION_BUCKET }}
+          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL }}
+        run: apps/desktop-gpui/packaging/publish-production.sh upload
+      - name: Keep the crash symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsym-production-${{ github.run_number }}
+          path: apps/desktop-gpui/target/dsym/*.dSYM.zip
+          if-no-files-found: error
+          retention-days: 90
+      - name: Record the release for manual tagging
+        if: ${{ !inputs.rehearsal }}
+        run: echo "Published v$(cat "$TAKEAWAY_PRODUCTION_CACHE/version") from $GITHUB_SHA. The release lead can tag this commit." >> "$GITHUB_STEP_SUMMARY"
+
+  # The old path, kept as the fallback: build, sign and publish in one run. Used while TAKEAWAY_PRODUCTION_PREBUILT is not "on".
   api:
     needs: verify-ci
+    if: vars.TAKEAWAY_PRODUCTION_PREBUILT != 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -62,7 +177,7 @@ jobs:
 
   mac:
     needs: api
-    if: vars.TAKEAWAY_PRODUCTION_DEPLOY == 'on' && github.ref == 'refs/heads/main'
+    if: vars.TAKEAWAY_PRODUCTION_DEPLOY == 'on' && vars.TAKEAWAY_PRODUCTION_PREBUILT != 'on' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 150
     environment: production

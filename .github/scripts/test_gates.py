@@ -251,6 +251,64 @@ class BuildStepSecretsTests(unittest.TestCase):
                     self.assertNotIn(name, step)
 
 
+class PrebuiltWorkflowShapeTests(unittest.TestCase):
+    """The shape that makes the prebuilt production path safe, read from the workflow files themselves."""
+
+    @staticmethod
+    def jobs(name):
+        text = (Path(__file__).parent.parent / "workflows" / name).read_text()
+        parts = re.split(r"\n  ([a-z][a-z-]*):\n", "\n" + text.split("\njobs:\n", 1)[1])
+        return dict(zip(parts[1::2], parts[2::2]))
+
+    def test_the_build_job_has_no_secret_no_protected_environment_and_no_attestation_permission(self):
+        build = self.jobs("build-production.yml")["build"]
+        self.assertNotIn("secrets.", build)
+        self.assertIn("environment: production-build", build)
+        self.assertNotRegex(build, r"environment: production\s")
+        for forbidden in ("id-token", "attestations", "keychain", "APPLE_", "UPDATER_SIGNING", "CLOUDFLARE"):
+            self.assertNotIn(forbidden, build)
+
+    def test_attestation_is_in_its_own_job_that_compiles_nothing(self):
+        jobs = self.jobs("build-production.yml")
+        self.assertIn("id-token: write", jobs["attest"])
+        for forbidden in ("cargo", "pnpm", "publish-production.sh"):
+            self.assertNotIn(forbidden, jobs["attest"])
+        for name, body in jobs.items():
+            if name != "attest":
+                self.assertNotIn("id-token", body)
+
+    def test_the_build_workflow_runs_only_on_main_or_by_hand(self):
+        text = (Path(__file__).parent.parent / "workflows" / "build-production.yml").read_text()
+        header = text.split("\npermissions:", 1)[0]
+        self.assertNotIn("pull_request", header)
+        self.assertIn("branches: [main]", header)
+
+    def test_only_the_publish_job_and_the_old_mac_job_can_read_the_signing_keys(self):
+        for name, body in self.jobs("deploy-production.yml").items():
+            if name not in ("publish", "mac"):
+                with self.subTest(job=name):
+                    for secret in ("APPLE_", "UPDATER_KEY", "UPDATER_SIGNING"):
+                        self.assertNotIn(secret, body)
+
+    def test_publish_verifies_everything_before_the_first_key_is_used_and_is_one_approval(self):
+        publish = self.jobs("deploy-production.yml")["publish"]
+        self.assertEqual(publish.count("environment: production"), 1)
+        order = ["Check that main has not moved", "Find the build of this exact commit", "download-artifact",
+                 "Verify the attestation, the manifest and every file", "Check the version is still the next one",
+                 "Deploy the production API", "Import the Developer ID certificate", "Sign and notarise", "Check the signatures, then upload"]
+        positions = [publish.index(step) for step in order]
+        self.assertEqual(positions, sorted(positions))
+        # The artifact is never built here: no cargo, no build stage.
+        self.assertNotIn("publish-production.sh build", publish)
+        self.assertNotIn("cargo", publish)
+
+    def test_the_old_path_is_the_fallback_and_never_runs_beside_the_new_one(self):
+        jobs = self.jobs("deploy-production.yml")
+        self.assertIn("TAKEAWAY_PRODUCTION_PREBUILT == 'on'", jobs["publish"])
+        for name in ("api", "mac"):
+            self.assertIn("TAKEAWAY_PRODUCTION_PREBUILT != 'on'", jobs[name])
+
+
 class DocsOnlyTests(unittest.TestCase):
     """Runs the workflow's own classifier, so a path list that skips Rust checks is tested as written."""
 

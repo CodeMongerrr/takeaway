@@ -1,0 +1,148 @@
+import io
+import json
+import os
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import release_artifact as ra
+
+SHA, REPO = "a" * 40, "o/r"
+WORKFLOW = "build-production.yml"
+
+
+def cert(**change):
+    base = dict(sourceRepositoryDigest=SHA, sourceRepositoryRef="refs/heads/main", sourceRepositoryURI=f"https://github.com/{REPO}",
+                buildSignerURI=f"https://github.com/{REPO}/.github/workflows/{WORKFLOW}@refs/heads/main")
+    return [{"verificationResult": {"signature": {"certificate": {**base, **change}}}}]
+
+
+class PackTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.cache, self.repo, self.out = root / "cache", root / "repo", root / "release.tar"
+        for rel in ("version", "app/release/desktop-gpui", "workspace/release/takeaway", "workspace/release/sign-updater-artifact",
+                    "workspace/release/verify-updater-signature"):
+            self.put(self.cache / rel, rel.encode(), rel != "version")
+        self.put(self.repo / "apps/desktop-gpui/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin", b"cli", True)
+        self.put(self.repo / "target/meeting-helpers/helper", b"swift", True)
+        self.put(self.repo / "target/meeting-helpers/data.json", b"{}", False)
+        self.put(self.repo / "apps/desktop-gpui/target/dsym/Takeaway-1.2.3.dSYM.zip", b"dsym", False)
+        ra.pack(str(self.out), SHA, "stable", "1.2.3", self.cache, self.repo)
+
+    def put(self, path, data, executable):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o755 if executable else 0o644)
+
+    def unpack(self, **change):
+        args = dict(sha=SHA, channel="stable")
+        args.update(change)
+        dest = Path(self.tmp.name) / "dest"
+        ra.unpack(str(self.out), args["sha"], args["channel"], dest / "cache", dest / "repo")
+        return dest
+
+    def rewrite(self, edit):
+        """Rewrite the tar with `edit(members: dict name -> bytes)` applied, keeping the manifest as it was unless edit changes it."""
+        with tarfile.open(self.out) as tar:
+            members = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+        edit(members)
+        with tarfile.open(self.out, "w") as tar:
+            for name, data in members.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+
+    def test_round_trip_keeps_content_and_executable_bits(self):
+        dest = self.unpack()
+        self.assertEqual((dest / "cache/app/release/desktop-gpui").read_bytes(), b"app/release/desktop-gpui")
+        self.assertTrue(os.access(dest / "cache/workspace/release/sign-updater-artifact", os.X_OK))
+        self.assertTrue(os.access(dest / "repo/target/meeting-helpers/helper", os.X_OK))
+        self.assertFalse(os.access(dest / "repo/target/meeting-helpers/data.json", os.X_OK))
+        self.assertEqual((dest / "cache/version").read_text(), "version")
+
+    def test_another_commit_or_channel_is_refused(self):
+        for change in (dict(sha="b" * 40), dict(channel="staging")):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.unpack(**change)
+
+    def test_a_changed_byte_is_refused(self):
+        self.rewrite(lambda m: m.__setitem__("cache/app/release/desktop-gpui", b"app/release/desktop-gpuX"))
+        with self.assertRaises(SystemExit):
+            self.unpack()
+
+    def test_an_extra_or_missing_file_or_an_unexpected_path_is_refused(self):
+        def extra(m):
+            manifest = json.loads(m["manifest.json"])
+            manifest["files"]["repo/.github/workflows/evil.yml"] = [ra.sha256(b"x"), False]
+            m["manifest.json"] = json.dumps(manifest).encode()
+            m["repo/.github/workflows/evil.yml"] = b"x"
+        self.rewrite(extra)
+        with self.assertRaises(SystemExit):
+            self.unpack()  # listed in the manifest, still not an allowed path
+        self.setUp()
+        self.rewrite(lambda m: m.__setitem__("repo/target/meeting-helpers/unlisted", b"x"))
+        with self.assertRaises(SystemExit):
+            self.unpack()
+        self.setUp()
+        self.rewrite(lambda m: m.pop("cache/version"))
+        with self.assertRaises(SystemExit):
+            self.unpack()
+
+    def test_path_traversal_and_links_are_refused(self):
+        def traverse(m):
+            manifest = json.loads(m["manifest.json"])
+            manifest["files"]["repo/target/meeting-helpers/../../../escape"] = [ra.sha256(b"x"), False]
+            m["manifest.json"] = json.dumps(manifest).encode()
+            m["repo/target/meeting-helpers/../../../escape"] = b"x"
+        self.rewrite(traverse)
+        with self.assertRaises(SystemExit):
+            self.unpack()
+        self.setUp()
+        with tarfile.open(self.out, "a") as tar:
+            link = tarfile.TarInfo("repo/target/meeting-helpers/link")
+            link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(link)
+        with self.assertRaises(SystemExit):
+            self.unpack()
+
+    def test_a_symlink_in_the_build_output_is_not_packed(self):
+        (self.repo / "target/meeting-helpers/link").symlink_to("/etc/passwd")
+        with self.assertRaises(SystemExit):
+            ra.pack(str(self.out), SHA, "stable", "1.2.3", self.cache, self.repo)
+
+
+class RunAndAttestationTests(unittest.TestCase):
+    def run_record(self, **change):
+        run = dict(id=7, head_sha=SHA, head_branch="main", event="push", conclusion="success", head_repository={"full_name": REPO})
+        return {"workflow_runs": [{**run, **change}]}
+
+    def test_finds_only_a_successful_push_run_on_main_for_this_commit_and_repository(self):
+        with patch.object(ra, "gh_json", return_value=self.run_record()):
+            self.assertEqual(ra.find_run(REPO, WORKFLOW, SHA), 7)
+        for change in (dict(head_sha="b" * 40), dict(head_branch="feature"), dict(event="pull_request"), dict(conclusion="failure"),
+                       dict(head_repository={"full_name": "fork/r"})):
+            with self.subTest(change=change), patch.object(ra, "gh_json", return_value=self.run_record(**change)), self.assertRaises(SystemExit):
+                ra.find_run(REPO, WORKFLOW, SHA)
+        with patch.object(ra, "gh_json", return_value={"workflow_runs": []}), self.assertRaises(SystemExit):
+            ra.find_run(REPO, WORKFLOW, SHA)
+
+    def test_the_attestation_must_name_this_workflow_branch_and_commit(self):
+        ra.check_attestation(cert(), REPO, WORKFLOW, SHA)
+        for change in (dict(sourceRepositoryDigest="b" * 40), dict(sourceRepositoryRef="refs/heads/staging"),
+                       dict(buildSignerURI=f"https://github.com/{REPO}/.github/workflows/ci.yml@refs/heads/main"),
+                       dict(buildSignerURI=f"https://github.com/{REPO}/.github/workflows/{WORKFLOW}@refs/heads/staging"),
+                       dict(sourceRepositoryURI="https://github.com/fork/r")):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                ra.check_attestation(cert(**change), REPO, WORKFLOW, SHA)
+        for broken in ([], [{}], [{"verificationResult": {}}], None):
+            with self.subTest(broken=broken), self.assertRaises(SystemExit):
+                ra.check_attestation(broken, REPO, WORKFLOW, SHA)
+
+
+if __name__ == "__main__":
+    unittest.main()
