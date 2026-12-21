@@ -793,6 +793,16 @@ impl Platform {
         .await
     }
 
+    /// Files a problem report tied to the signed-in account through `POST /report`.
+    pub async fn file_report(&self, report: &crate::telemetry::ProblemReportBody) -> Result<()> {
+        let body = serde_json::to_value(report)
+            .map_err(|_| failure("Couldn't prepare the report. Try again."))?;
+        let _: serde_json::Value = self
+            .api_with(reqwest::Method::POST, "/report", Some(body))
+            .await?;
+        Ok(())
+    }
+
     async fn api<T: serde::de::DeserializeOwned>(
         &self,
         method: reqwest::Method,
@@ -3059,5 +3069,40 @@ mod tests {
             let shown = crate::product::trial::next(&account, now, &Default::default());
             assert_eq!(shown.map(|(dialog, _)| dialog), dialog, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn problem_report_preview_matches_what_is_sent() {
+        let server = MockServer::start().await;
+        let logs = "WARN audio::capture device changed, retrying\nERROR transcribe::hosted service busy (503)".to_owned();
+        let preview = crate::telemetry::problem_report_from(
+            "It stopped after I pressed Stop",
+            Some(logs.clone()),
+            Some("Takeaway 1.0 · macOS 15.4".into()),
+        );
+        assert_eq!(preview.logs.as_deref(), Some(logs.as_str()));
+        Mock::given(method("POST"))
+            .and(path("/report"))
+            .and(header("authorization", "Bearer report-token"))
+            .and(wiremock::matchers::body_json(
+                serde_json::to_value(&preview).unwrap(),
+            ))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(serde_json::json!({ "id": "report-1" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryStore::default());
+        *store.0.lock().unwrap() = Some(
+            serde_json::json!({ "access_token": "report-token", "expires_at": u64::MAX / 2 })
+                .to_string(),
+        );
+        let platform = platform(&server, store).await;
+        platform.file_report(&preview).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(sent, serde_json::to_value(&preview).unwrap());
     }
 }

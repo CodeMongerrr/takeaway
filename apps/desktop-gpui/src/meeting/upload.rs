@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use desktop_runtime::{CancellationToken, Result, RuntimeHandle, ServiceError, SessionId};
+use desktop_runtime::{
+    CancellationToken, Result, RuntimeHandle, ServiceError, SessionId, TranscriptionErrorKind,
+};
 use futures::{
     StreamExt,
     channel::mpsc,
@@ -45,6 +47,9 @@ const NO_PROVIDER: &str = "Transcription isn't set up yet. Choose a service in S
 /// Ends the line shown when a provider refused its key; such errors offer transcription settings.
 const KEY_REJECTED: &str = "didn't accept your API key.";
 const MISSING_RECORDING: &str = "Recording not found. It may have been deleted.";
+/// Why a note says it could not be transcribed while the speech service is down or busy.
+pub(crate) const SERVICE_BUSY: &str =
+    "The speech service is busy. Your recording is safe on this Mac.";
 
 /// What Retranscribe sends.
 #[derive(Debug, PartialEq, Eq)]
@@ -1206,7 +1211,8 @@ enum Update {
 struct Run {
     id: u64,
     cancellation: CancellationToken,
-    /// A failed re-transcription toasts; a failed upload only shows in the transcript.
+    /// A failed re-transcription kicks the retry loop; a failed upload only shows in the
+    /// transcript.
     retranscribe: bool,
 }
 
@@ -1975,7 +1981,13 @@ async fn transcribe_and_retain(
     Ok(())
 }
 
-fn message(error: &ServiceError) -> String {
+pub(crate) fn message(error: &ServiceError) -> String {
+    if matches!(
+        error.transcription_kind(),
+        Some(TranscriptionErrorKind::ProviderDown | TranscriptionErrorKind::RateLimited)
+    ) {
+        return SERVICE_BUSY.to_owned();
+    }
     let text = match error {
         ServiceError::Failed(message) => message.to_string(),
         error => error.to_string(),
@@ -2033,6 +2045,24 @@ mod tests {
         assert_eq!(shown, "Deepgram didn't accept your API key.");
         assert!(super::needs_settings(&shown));
         assert!(!super::needs_settings(super::EMPTY_TRANSCRIPT));
+    }
+
+    #[test]
+    fn a_busy_speech_service_says_the_recording_is_safe() {
+        for kind in [
+            TranscriptionErrorKind::ProviderDown,
+            TranscriptionErrorKind::RateLimited,
+        ] {
+            let error = ServiceError::Transcription {
+                kind,
+                message: "busy, try again shortly".into(),
+            };
+            assert_eq!(super::message(&error), super::SERVICE_BUSY);
+        }
+        assert_eq!(
+            super::SERVICE_BUSY,
+            "The speech service is busy. Your recording is safe on this Mac."
+        );
     }
 
     #[test]
@@ -2849,6 +2879,49 @@ mod tests {
         uploads.read_with(cx, |uploads, _| {
             assert_eq!(uploads.job(&stopped), None);
             assert!(matches!(uploads.job(&failed), Some(Job::Failed(_))));
+        });
+    }
+
+    #[gpui::test]
+    fn failed_retranscription_with_existing_words_shows_error_toast(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            toasts::install(cx);
+        });
+        let session = SessionId("retranscribe".into());
+        let uploads = cx.new(|_| {
+            let mut uploads = Uploads::default();
+            uploads.runs.insert(
+                session.clone(),
+                Run {
+                    id: 1,
+                    cancellation: CancellationToken::new(),
+                    retranscribe: true,
+                },
+            );
+            uploads
+        });
+        uploads.update(cx, |uploads, cx| {
+            uploads.finish(
+                &session,
+                1,
+                Err(failure("The provider is unavailable.")),
+                cx,
+            );
+        });
+        uploads.read_with(cx, |uploads, _| match uploads.job(&session) {
+            Some(Job::Failed(error)) => assert_eq!(error.as_ref(), "The provider is unavailable."),
+            _ => panic!("the failed re-transcription job is kept"),
+        });
+        cx.update(|cx| {
+            let shown = toasts::active(cx);
+            assert!(
+                shown.iter().any(|(tone, message, description)| {
+                    *tone == toasts::Tone::Error
+                        && message.as_ref() == "Re-transcription failed"
+                        && description.as_deref() == Some("The provider is unavailable.")
+                }),
+                "a failed re-transcription keeps its error toast even when the note already has words: {shown:?}"
+            );
         });
     }
 

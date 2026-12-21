@@ -102,10 +102,10 @@ pub struct PreferencesView {
     pub(super) dictation_try: Entity<TextInput>,
     /// The transcript last copied from "Last dictation", for its Copied label.
     pub(super) dictation_copied: Option<SharedString>,
-    /// "Report a problem" on the Privacy page: the person's words, and whether the last send
-    /// went out.
+    /// "Report a problem" on the Privacy page: the person's words, from the optional message to
+    /// the log choice and Sent state.
     pub(super) problem_note: Entity<TextInput>,
-    pub(super) problem_sent: Option<bool>,
+    pub(super) problem_form: crate::telemetry::ProblemReportForm,
     pub(super) ticket: super::ticket::Ticket,
     _subscriptions: Vec<Subscription>,
 }
@@ -152,13 +152,15 @@ impl PreferencesView {
             .rows(2, None)
         });
         let problem_note = cx.new(|cx| {
-            TextInput::new(crate::i18n::t("What happened?", cx), cx)
+            TextInput::new(crate::i18n::t("What happened? (optional)", cx), cx)
                 .multiline()
                 .rows(3, Some(6))
         });
-        let problem_subscription = cx.subscribe(&problem_note, |this, _, _: &InputEvent, cx| {
-            this.problem_sent = None;
-            cx.notify();
+        let problem_subscription = cx.subscribe(&problem_note, |this, _, event, cx| {
+            if matches!(event, InputEvent::Changed) {
+                this.problem_form.edited();
+                cx.notify();
+            }
         });
         let (ticket, ticket_subscription) = super::ticket::Ticket::new(cx);
         let locale_subscription = cx.observe_global::<crate::i18n::LocaleState>(|this, cx| {
@@ -172,7 +174,7 @@ impl PreferencesView {
                 crate::i18n::t("Click here, then press your dictation shortcut.", cx);
             this.dictation_try
                 .update(cx, |input, _| input.set_placeholder(dictation_placeholder));
-            let problem_placeholder = crate::i18n::t("What happened?", cx);
+            let problem_placeholder = crate::i18n::t("What happened? (optional)", cx);
             this.problem_note
                 .update(cx, |input, _| input.set_placeholder(problem_placeholder));
             this.ticket.refresh_locale(cx);
@@ -225,7 +227,7 @@ impl PreferencesView {
             dictation_try,
             dictation_copied: None,
             problem_note,
-            problem_sent: None,
+            problem_form: crate::telemetry::ProblemReportForm::default(),
             ticket,
             _subscriptions: subscriptions,
         };
@@ -1048,6 +1050,40 @@ mod tests {
             view.read_with(cx, |view, _| assert_eq!(view.flag("lock_app"), expected));
         }
         drop(view);
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn report_problem_hides_send_report_without_a_signed_in_account() {
+        use gpui::{Role, px, size};
+
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let rt = runtime.clone();
+        let window = crate::ui::a11y::TestA11yWindow::open(
+            size(px(900.), px(900.)),
+            |cx| cx.set_global(crate::i18n::LocaleState::default()),
+            move |_, cx| {
+                let mut view = PreferencesView::new(rt, None, cx);
+                view.select("privacy", cx);
+                view
+            },
+        );
+        let tree = window.draw_tree();
+        assert!(
+            tree.try_find(Role::Button, "Send report").is_none(),
+            "a build with no signed-in account must not offer Send report:\n{}",
+            tree.outline()
+        );
+        assert!(
+            tree.try_find(Role::Link, "Email support").is_some(),
+            "the support email link is offered instead:\n{}",
+            tree.outline()
+        );
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

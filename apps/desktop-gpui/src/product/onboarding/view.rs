@@ -27,6 +27,14 @@ const SCROLL_DELAY: Duration = Duration::from_millis(70);
 
 /// Everything the sections render. Live onboarding fills it from the product services; a
 /// [`OnboardingPreview`] supplies it directly.
+/// Restarts at once. Nothing can be unsaved during onboarding, and a restart that waits on the
+/// quit drain shuts the runtime down before macOS cancels the quit, which leaves the app open
+/// with services that no longer answer.
+fn restart_now(cx: &mut gpui::App) {
+    crate::platform::terminate::drained();
+    cx.restart();
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub microphone: Access,
@@ -82,6 +90,8 @@ pub struct OnboardingView {
     restart_offered: bool,
     /// The (i) fine print under the open step's reason is showing.
     show_detail: bool,
+    /// The (i) beside the Google calendar line on the sign-in step is open.
+    show_signin_info: bool,
     troubleshooting_actions: bool,
     /// Set by "Connect Apple Calendar": the calendars found next are turned on and the step
     /// moves on, so connecting is one click. Settings → Calendar changes the choice later.
@@ -120,6 +130,7 @@ impl OnboardingView {
             requested: HashSet::new(),
             restart_offered: false,
             show_detail: false,
+            show_signin_info: false,
             troubleshooting_actions: false,
             calendar_auto: false,
             scroll: ScrollHandle::new(),
@@ -162,7 +173,7 @@ impl OnboardingView {
                             );
                             cx.spawn(async move |_, cx| {
                                 if answer.await == Ok(0) {
-                                    cx.update(|cx| cx.restart());
+                                    cx.update(restart_now);
                                 }
                             })
                             .detach();

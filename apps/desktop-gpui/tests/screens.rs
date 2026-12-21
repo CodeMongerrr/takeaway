@@ -2375,6 +2375,11 @@ fn capture_onboarding(
         preview(cx, step, state);
         capture(cx, window, out, name);
     }
+    // The (i) beside the Google calendar line, pressed: the popover opens beside the line.
+    preview(cx, Step::Login, granted.clone());
+    click(cx, window, 522., 315.);
+    capture(cx, window, out, "onboarding-login-info");
+    click(cx, window, 522., 315.);
     cx.update(|cx| cx.remove_global::<Required>());
     for (name, step, state) in [
         ("onboarding-login-source", Step::Login, granted),

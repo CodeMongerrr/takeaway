@@ -84,6 +84,12 @@ pub fn frames_for_samples(samples: usize) -> usize {
     samples.saturating_sub(FRAME_START) / FRAME_SIZE
 }
 
+/// Starts fetching the model in the background. Local diarization asks for it when a local
+/// run begins, so nobody who only uses hosted transcription ever downloads it.
+pub fn prefetch() {
+    takeaway_asset_download::prefetch(&ASSET);
+}
+
 pub struct Segmenter {
     session: Session,
 }

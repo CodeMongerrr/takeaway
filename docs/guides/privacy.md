@@ -27,10 +27,11 @@ You choose how long recordings stay. Open **Settings**, then **Meetings**, and s
 ## Report a problem
 
 1. Open the **Help** menu and choose **Report a problem**. **Settings** opens on **Privacy**.
-2. Type what went wrong.
-3. Press **Email support**.
+2. Tell us what happened. A message is optional.
+3. Tick **Include recent logs** if you want to send them. Choose **Preview logs** to read them first. Logs stay off unless you tick the box.
+4. Press **Send report**.
 
-An email to [support@takeaway.theconveniencestore.ai](mailto:support@takeaway.theconveniencestore.ai) opens in your mail app. It holds your words and your Takeaway and macOS versions. Send it from there.
+A report holds your message, your Takeaway and macOS versions, and the last 100 warnings and errors if you ticked the box. Names or file names can still show up, so read them first. A report is linked to your account so we can reply. We delete it after 30 days, and when you delete your account. If you can't send it, **Email support** opens a message with your words.
 
 ## What leaves your Mac
 
@@ -39,6 +40,7 @@ That depends on how you transcribe and summarise. See [Models and keys](models.m
 - With an on-device model, audio stays on your Mac.
 - With your own provider key, Takeaway works with that provider and does not need our servers.
 - With your free trial or a plan, we run the transcripts and summaries for you. After the meeting, the recording and the names of the people in it go through our servers on Cloudflare to Soniox, which writes the transcript. We delete the recording at Soniox as soon as the transcript is written, and the transcript once Takeaway has it, usually within minutes. Nothing stays there longer than about two and a half hours. Our servers then send the transcript to an AI model we run through trusted cloud providers, with zero data retention. It writes the summary.
+- A problem report you send, through our servers on Cloudflare.
 
 **Nothing is kept.** Your notes are written by an AI model we run through trusted cloud providers. Every request asks for zero data retention, so your words are never stored by the provider or used to train any AI.
 
@@ -48,7 +50,7 @@ Takeaway's own chat can't see a locked note, not even its title or folder, until
 
 Takeaway needs a free account, even with an on-device model or your own key.
 
-This version sends no usage data or error reports.
+This version sends no usage data or error reports on its own. A report you send yourself is the only thing that leaves.
 
 Takeaway also connects to a few services whatever you choose.
 

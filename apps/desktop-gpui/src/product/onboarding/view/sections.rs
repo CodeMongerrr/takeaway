@@ -5,8 +5,8 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage,
-    prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Transformation, Window, anchored, deferred, div,
+    percentage, prelude::FluentBuilder, px, relative,
 };
 
 use super::OnboardingView;
@@ -399,6 +399,35 @@ impl OnboardingView {
             }))
     }
 
+    /// "Browser didn't open? Open sign-in": a click reopens the waiting sign-in page, as a
+    /// second click on the sign-in button does.
+    fn sign_in_fallback(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+        let foreground = colors.foreground;
+        let locale = i18n::current_locale(cx);
+        text(13., 18.)
+            .max_w(px(520.))
+            .flex()
+            .flex_wrap()
+            .text_color(colors.muted_foreground)
+            .children(
+                i18n::rich_segments(i18n::t("Browser didn't open? <0>Open sign-in</0>", cx))
+                    .into_iter()
+                    .map(|segment| match segment {
+                        i18n::RichSegment::Text(text) => div().child(text).into_any_element(),
+                        i18n::RichSegment::Tagged { index, text } => div()
+                            .id(("onboarding-sign-in-fallback", index))
+                            .a11y_link(text.clone())
+                            .a11y_language(locale)
+                            .underline()
+                            .cursor_pointer()
+                            .hover(move |style| style.text_color(foreground))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.sign_in(cx)))
+                            .child(text)
+                            .into_any_element(),
+                    }),
+            )
+    }
+
     fn permissions(&self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let macos = cfg!(target_os = "macos");
         let row = |permission: Permission,
@@ -482,7 +511,7 @@ impl OnboardingView {
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if restart {
-                            cx.restart();
+                            super::restart_now(cx);
                         } else {
                             this.act_on_permission(permission, cx)
                         }
@@ -542,6 +571,91 @@ impl OnboardingView {
             .into_any_element()
     }
 
+    /// The one visible calendar line under the sign-in buttons and the popover behind its (i).
+    /// The popover opens beside the line so the Terms line below is never covered.
+    fn google_disclosure(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+        let label = i18n::t_resolved("More about this", cx);
+        let open = self.show_signin_info;
+        let popover = open.then(|| {
+            div()
+                .absolute()
+                .top(px(-8.))
+                .left(relative(1.))
+                .ml_6()
+                .child(deferred(
+                    anchored().child(
+                        div()
+                            .id("onboarding-sign-in-info")
+                            .occlude()
+                            .w(px(300.))
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .rounded(radius::LG)
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.card)
+                            .text_color(colors.foreground)
+                            .shadow_md()
+                            .child(
+                                text(12., 17.)
+                                    .child(i18n::t(GOOGLE_SIGN_IN_DISCLOSURE, cx)),
+                            )
+                            .child(linked_line(
+                                "onboarding-google-disclosure",
+                                "<0>How we use it</0>",
+                                &[GOOGLE_DATA_URL],
+                                colors,
+                                cx,
+                            ))
+                            .when(crate::product::platform::configured(), |column| {
+                                column.child(
+                                    div()
+                                        .pt_2()
+                                        .border_t_1()
+                                        .border_color(colors.border)
+                                        .child(
+                                            text(12., 17.)
+                                                .text_color(colors.muted_foreground)
+                                                .child(i18n::t(
+                                                    "Your browser opens to sign in. If we email you a link, open it on this Mac.",
+                                                    cx,
+                                                )),
+                                        ),
+                                )
+                            }),
+                    ),
+                ))
+        });
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                text(13., 18.)
+                    .text_color(colors.muted_foreground)
+                    .child(i18n::t("Google sign-in also shares your calendar, read-only.", cx)),
+            )
+            .child(
+                div()
+                    .id("onboarding-sign-in-info-toggle")
+                    .a11y_button(label.text)
+                    .a11y_language(label.locale)
+                    .flex_none()
+                    .cursor_pointer()
+                    .opacity(if open { 1. } else { 0.7 })
+                    .hover(|style| style.opacity(1.))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.show_signin_info = !this.show_signin_info;
+                        cx.notify();
+                    }))
+                    .child(icon("InfoIcon.svg", 14., colors.muted_foreground)),
+            )
+            .children(popover)
+    }
+
     fn login(&self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if !self.state.signed_in {
             let get_started = i18n::t_resolved("Continue with email", cx);
@@ -589,42 +703,25 @@ impl OnboardingView {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.sign_in(cx)))
                         .child(get_started.text),
                 ))
-                // Google's policy: say the calendar is read before it's asked.
-                // The sentences sit apart from the link: text inside a link line doesn't wrap.
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            text(13., 18.)
-                                .max_w(px(520.))
-                                .text_color(colors.muted_foreground)
-                                .child(i18n::t(GOOGLE_SIGN_IN_DISCLOSURE, cx)),
-                        )
-                        .child(linked_line(
-                            "onboarding-google-disclosure",
-                            "<0>How we use it</0>",
-                            &[GOOGLE_DATA_URL],
-                            colors,
-                            cx,
-                        )),
+                // Google's policy: say the calendar is read before it's asked. One short line is
+                // always in view; the full disclosure is one click away in the popover beside it.
+                .child(self.google_disclosure(colors, cx))
+                // The platform asks for one Allow click in the browser on every sign-in. While
+                // waiting, the line and the way to reopen the page stay on the screen.
+                .when(
+                    crate::product::platform::configured() && self.state.signing_in,
+                    |column| {
+                        column
+                            .child(
+                                text(13., 18.).text_color(colors.muted_foreground).child(i18n::t(
+                                    "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac.",
+                                    cx,
+                                )),
+                            )
+                            // The browser may not have come forward, so the page can be opened again by hand.
+                            .child(self.sign_in_fallback(colors, cx))
+                    },
                 )
-                // The platform asks for one Allow click in the browser on every sign-in. An
-                // email link only finds its way back to the app on this Mac.
-                .when(crate::product::platform::configured(), |column| {
-                    column.child(
-                        text(13., 18.)
-                            .text_color(colors.muted_foreground)
-                            .child(i18n::t(
-                                if self.state.signing_in {
-                                    "Waiting for your browser. Press Allow there to finish. If we email you a link, open it on this Mac."
-                                } else {
-                                    "Your browser opens to sign in. If we email you a link, open it on this Mac."
-                                },
-                                cx,
-                            )),
-                    )
-                })
                 .child(linked_line(
                     "onboarding-legal",
                     "By continuing, you agree to the <0>Terms</0> and <1>Privacy policy</1>.",
