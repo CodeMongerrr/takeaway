@@ -32,6 +32,8 @@ final class MicrophoneRecoveryTests: XCTestCase {
     /// Runs once, as the next graph starts.
     var onStart: (() -> Void)?
     var onBindingRead: (() -> Void)?
+    /// How many times the helper has read where the unit is.
+    var bindingReads = 0
     var running = false
     var changed: (@MainActor (MicrophoneChange) -> Void)?
 
@@ -44,6 +46,7 @@ final class MicrophoneRecoveryTests: XCTestCase {
         defaultInput: { self.defaultInput },
         outputRoute: { self.route },
         binding: {
+          self.bindingReads += 1
           let binding = self.binding
           let onRead = self.onBindingRead
           self.onBindingRead = nil
@@ -312,22 +315,33 @@ final class MicrophoneRecoveryTests: XCTestCase {
   /// AVAudioEngine moves a plain graph's unit to a new default input by itself, tens of
   /// milliseconds after the change. On device QA, binding it first lost that race: the journal
   /// named the engine's aggregate, or the tap's format went stale and the rebuild failed.
+  /// The order of events, not a clock: while the engine has not moved the unit, the rebuild keeps
+  /// looking and binds nothing; once it moves it, the rebuild follows; and when the engine never
+  /// moves it, the wait ends and the rebuild binds the unit itself.
   func testARebuildWaitsForTheEngineToMoveItsUnitButNotForever() async throws {
     let fake = FakeMicrophone()
     let builtIn = fake.defaultInput
     fake.bound = InputBinding(device: builtIn.id, inputs: [builtIn.id], sampleRate: 48_000)
     let (microphone, output, feed) = try capture(fake)
-    microphone.followSeconds = 0.3
+    // Long enough that no stall can end the wait; the second change below shortens it.
+    microphone.followSeconds = 30
     defer { feed.cancel() }
     try await microphone.start(deviceUID: builtIn.uid, output: output)
     let aggregate = InputBinding(device: 10, inputs: [usb.id], sampleRate: 48_000)
+    let reads = fake.bindingReads
     fake.defaultInput = usb
     fake.changed?(.input)
-    try await Task.sleep(for: .milliseconds(100))
+    // The rebuild is waiting for the engine: it looks at the unit again and again, and has not
+    // bound it itself nor recovered.
+    try await until { fake.bindingReads >= reads + 5 }
+    XCTAssertEqual(fake.binds, [])
+    XCTAssertEqual(recoveries(), 0)
     fake.bound = aggregate
     try await until { self.recoveries() == 1 }
 
-    // The engine never moves it back to the built-in microphone: the rebuild binds it itself.
+    // The engine never moves it back to the built-in microphone: the wait ends and the rebuild
+    // binds it itself.
+    microphone.followSeconds = 0.05
     fake.defaultInput = builtIn
     fake.changed?(.input)
     try await until { self.recoveries() == 2 }
