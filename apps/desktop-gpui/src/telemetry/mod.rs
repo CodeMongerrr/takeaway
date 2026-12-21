@@ -307,8 +307,16 @@ impl ProblemReportForm {
     }
 
     pub fn preview_logs(&mut self, message: &str) -> Option<String> {
-        let body = self.body(message);
-        self.show_logs.then(|| body.logs.unwrap_or_default())
+        if !self.show_logs {
+            return None;
+        }
+        // Looking never ticks the box: an unticked preview shows what would go out if it were.
+        let body = if self.include_logs {
+            self.body(message)
+        } else {
+            problem_report_body(message, true)
+        };
+        Some(body.logs.unwrap_or_default())
     }
 
     pub fn edited(&mut self) {
@@ -328,9 +336,6 @@ impl ProblemReportForm {
 
     pub fn toggle_logs_preview(&mut self) {
         self.show_logs = !self.show_logs;
-        if self.show_logs {
-            self.include_logs = true;
-        }
         self.edited();
     }
 
@@ -752,6 +757,18 @@ mod tests {
         form.finish_send(true);
         assert_eq!(form.sent, Some(true));
         assert!(form.begin_send("The app froze on Stop").is_none());
+    }
+
+    #[test]
+    fn previewing_logs_never_ticks_the_box() {
+        let _recent_log = sentry::recent_log_test_guard();
+        sentry::remember_log_line_for_test("WARN preview_does_not_tick_unique_line");
+        let mut form = ProblemReportForm::default();
+        form.toggle_logs_preview();
+        assert!(!form.include_logs, "previewing must leave the box unticked");
+        assert!(form.preview_logs("It broke").is_some());
+        let sent = form.begin_send("It broke").expect("send builds the body");
+        assert_eq!(sent.logs, None, "an unticked send carries no logs");
     }
 
     #[test]
