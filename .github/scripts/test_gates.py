@@ -112,15 +112,29 @@ class IdenticalTreeTests(unittest.TestCase):
         }
         self.jobs = {10: set(require_ci.REQUIRED), 20: set(require_ci.MAIN_WHEN_IDENTICAL)}
         self.broken = False
+        # The last production release: a commit whose workflows, scripts and repo guard are the same objects as main's.
+        self.REL = "r" * 40
+        self.commits[self.REL] = {"commit": {"tree": {"sha": "TR"}}, "parents": []}
+        self.trees = {
+            "T": {"tree": [{"path": ".github", "sha": "G1"}, {"path": "tools", "sha": "TOOLS"}, {"path": "src", "sha": "S"}]},
+            "TR": {"tree": [{"path": ".github", "sha": "G1"}, {"path": "tools", "sha": "TOOLS_R"}, {"path": "src", "sha": "S0"}]},
+            "X": {"tree": []},
+            "TOOLS": {"tree": [{"path": "repo-guard", "sha": "RG1"}]},
+            "TOOLS_R": {"tree": [{"path": "repo-guard", "sha": "RG1"}]},
+        }
+        self.release_runs = [dict(id=1, conclusion="success", head_branch="main", head_sha=self.REL)]
 
     def gh(self, path):
         if self.broken:
             raise subprocess.CalledProcessError(1, "gh")
-        return self.commits[path.split("/", 1)[1]]
+        kind, name = path.split("/", 1)[0], path.rsplit("/", 1)[1]
+        return self.trees[name] if kind == "git" else self.commits[name]
 
     def api(self, path):
         if self.broken:
             raise subprocess.CalledProcessError(1, "gh")
+        if path.startswith("workflows/deploy-production.yml/runs"):
+            return {"workflow_runs": self.release_runs}
         if path.startswith("workflows/ci.yml/runs"):
             branch = re.search(r"branch=(\w+)", path).group(1)
             sha = re.search(r"head_sha=(\w+)", path).group(1)
@@ -172,6 +186,29 @@ class IdenticalTreeTests(unittest.TestCase):
         self.refused()
         with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
             self.assertFalse(require_ci.same_as_staging(self.MAIN))
+
+    def test_a_change_to_workflows_scripts_or_repo_guard_since_the_last_release_needs_a_full_run(self):
+        for where, change in ((("T", 0), "G2"), (("TOOLS", 0), "RG2")):
+            with self.subTest(changed=where):
+                tree = self.trees[where[0]]["tree"]
+                kept = tree[where[1]]["sha"]
+                tree[where[1]]["sha"] = change
+                self.refused()
+                with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+                    self.assertFalse(require_ci.same_as_staging(self.MAIN))
+                tree[where[1]]["sha"] = kept
+        self.ok()  # a change elsewhere in the tree (src differs from the release) is the normal case and is accepted
+
+    def test_no_earlier_release_or_an_odd_one_or_a_truncated_listing_is_refused(self):
+        self.release_runs = []
+        self.refused()
+        self.release_runs = [dict(id=1, conclusion="failure", head_branch="main", head_sha=self.REL)]
+        self.refused()
+        self.release_runs = [dict(id=1, conclusion="success", head_branch="feature", head_sha=self.REL)]
+        self.refused()
+        self.release_runs = [dict(id=1, conclusion="success", head_branch="main", head_sha=self.REL)]
+        self.trees["T"]["truncated"] = True
+        self.refused()
 
     def test_mains_own_scans_must_have_run(self):
         self.jobs[20] = require_ci.MAIN_WHEN_IDENTICAL - {"repo-guard"}
