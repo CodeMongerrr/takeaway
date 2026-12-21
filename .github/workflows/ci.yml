@@ -176,7 +176,6 @@ jobs:
       fail-fast: false
       matrix:
         check: [test, clippy]
-        lockfile: [Cargo.lock]
         toolchain: [rust-toolchain.toml]
         workspaces: [.]
     steps: &rust-steps
@@ -197,7 +196,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ci-deps-v1
-          shared-key: ${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-devdebug0-testdebug0-incremental0-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}
+          shared-key: ${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-devdebug0-testdebug0-incremental0-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}
           workspaces: ${{ matrix.workspaces }}
           cache-directories: ~/Library/Caches/ort.pyke.io
           cache-bin: "false"
@@ -233,7 +232,6 @@ jobs:
       fail-fast: false
       matrix:
         check: [test, clippy]
-        lockfile: [apps/desktop-gpui/Cargo.lock]
         toolchain: [apps/desktop-gpui/rust-toolchain.toml]
         workspaces: [apps/desktop-gpui]
     steps: *rust-steps
