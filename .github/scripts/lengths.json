@@ -98,7 +98,7 @@
   },
   "apps/desktop-gpui/src/chat/view.rs": {
     "<file>": [
-      2392
+      2394
     ],
     "impl ChatView::body": [
       323
@@ -333,7 +333,7 @@
   },
   "apps/desktop-gpui/src/meeting/tests.rs": {
     "<file>": [
-      8334
+      8336
     ],
     "on_device_and_cloud_stt_and_llm_providers_resolve_across_modes": [
       403
