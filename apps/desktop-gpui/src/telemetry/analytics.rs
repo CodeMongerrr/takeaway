@@ -1036,6 +1036,73 @@ mod tests {
     }
 
     #[test]
+    fn crashes_and_failed_steps_appear_as_exception_events_with_only_approved_fields() {
+        let rt = runtime();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/i/v0/e/"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+        });
+        let client = AnalyticsClientBuilder::default()
+            .with_posthog_endpoint("phc_test", server.uri())
+            .build();
+        let core = AnalyticsCore::new(client, rt.handle().clone(), None, None, Box::new(|| false));
+        use super::super::errors::{crash_properties, operational_error_properties};
+        core.deliver("app_crash".into(), &crash_properties("capture.rs:5980"));
+        core.deliver(
+            "operational_error".into(),
+            &operational_error_properties("upload", Some("transcode"), Some("takeaway"), Some(502)),
+        );
+        // Even if a caller tried to attach error text, only allow-listed fields leave.
+        core.deliver(
+            "operational_error".into(),
+            &[
+                ("operation", json!("upload")),
+                ("message", json!("private panic text")),
+                ("error", json!("private error text")),
+            ],
+        );
+        assert!(core.flush(Duration::from_secs(5)));
+        let bodies: Vec<Value> = rt
+            .block_on(server.received_requests())
+            .unwrap()
+            .iter()
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 3, "{bodies:#?}");
+        for body in &bodies {
+            assert_eq!(body["event"], "$exception", "{body}");
+            assert!(body["properties"].get("message").is_none(), "{body}");
+            assert!(body["properties"].get("error").is_none(), "{body}");
+            assert!(!body.to_string().contains("private"), "{body}");
+            let list = body["properties"]["$exception_list"].as_array().unwrap();
+            assert_eq!(list.len(), 1, "{body}");
+            assert!(list[0]["type"].is_string(), "{body}");
+            assert!(list[0]["value"].is_string(), "{body}");
+        }
+        assert_eq!(
+            bodies[0]["properties"]["$exception_list"],
+            json!([{ "type": "app_crash", "value": "capture.rs:5980" }])
+        );
+        assert_eq!(
+            bodies[1]["properties"]["$exception_list"],
+            json!([{ "type": "operational_error", "value": "upload" }])
+        );
+        assert_eq!(bodies[1]["properties"]["operation"], "upload");
+        assert_eq!(bodies[1]["properties"]["stage"], "transcode");
+        assert_eq!(bodies[1]["properties"]["provider"], "takeaway");
+        assert_eq!(bodies[1]["properties"]["status_code"], 502);
+        assert_eq!(
+            bodies[2]["properties"]["$exception_list"],
+            json!([{ "type": "operational_error", "value": "upload" }])
+        );
+        assert!(bodies[2]["properties"].get("stage").is_none());
+    }
+
+    #[test]
     fn first_open_and_set_properties_deliver_and_flush_cleanly() {
         let rt = runtime();
         let server = rt.block_on(MockServer::start());

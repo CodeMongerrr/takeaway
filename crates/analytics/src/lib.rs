@@ -447,6 +447,25 @@ impl AnalyticsClientBuilder {
     }
 }
 
+/// Crashes and failed steps go to PostHog's Error tracking as `$exception` events. Only the
+/// allow-listed fields become the exception's type and value; panic messages and error text
+/// never reach this sink.
+fn exception_list(
+    event: &str,
+    properties: &HashMap<String, serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let (kind, key) = match event {
+        "app_crash" => ("app_crash", "location"),
+        "operational_error" => ("operational_error", "operation"),
+        _ => return None,
+    };
+    let value = properties
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::String(kind.to_owned()));
+    Some(serde_json::json!([{ "type": kind, "value": value }]))
+}
+
 impl AnalyticsClient {
     async fn capture(&self, state: &PosthogState, mut event: Event) -> Result<(), Error> {
         // No location lookup from the connection's IP; no IP is ever sent.
@@ -474,9 +493,19 @@ impl AnalyticsClient {
         }
         if let Some(lazy) = &self.posthog {
             let state = lazy.get().await;
-            let mut event = Event::new(safe_event_name(&payload.event), &distinct_id);
-            for (key, value) in allowed_properties(&payload.event, &payload.props) {
+            let properties = allowed_properties(&payload.event, &payload.props);
+            let exception = exception_list(&payload.event, &properties);
+            let name = if exception.is_some() {
+                "$exception"
+            } else {
+                safe_event_name(&payload.event)
+            };
+            let mut event = Event::new(name, &distinct_id);
+            for (key, value) in properties {
                 let _ = event.insert_prop(key, value);
+            }
+            if let Some(list) = exception {
+                let _ = event.insert_prop("$exception_list", list);
             }
             if let Some(session_id) = payload
                 .props
@@ -786,11 +815,68 @@ mod tests {
     /// "Report a problem" goes to our own server, never to PostHog, so no event can carry it.
     #[test]
     fn a_problem_report_is_never_an_analytics_event() {
-        assert!(!allow_list::EVENTS.iter().any(|(event, _)| *event == "problem_report"));
+        assert!(
+            !allow_list::EVENTS
+                .iter()
+                .any(|(event, _)| *event == "problem_report")
+        );
         let mut properties = HashMap::new();
         properties.insert("report".to_owned(), serde_json::json!("It broke"));
         assert!(allowed_properties("problem_report", &properties).is_empty());
         assert!(allowed_properties("app_crash", &properties).is_empty());
+    }
+
+    #[tokio::test]
+    async fn crashes_and_failed_steps_are_exception_events_without_message_text() {
+        let (client, server) = mock_client().await;
+        // Deliver through the allow-list sink as the app does.
+        client
+            .event(
+                "install-1",
+                AnalyticsPayload::builder("app_crash")
+                    .with("location", "capture.rs:5980")
+                    .with("message", "panic with private meeting title")
+                    .build(),
+            )
+            .await
+            .unwrap();
+        client
+            .event(
+                "install-1",
+                AnalyticsPayload::builder("operational_error")
+                    .with("operation", "upload")
+                    .with("stage", "transcode")
+                    .with("provider", "takeaway")
+                    .with("status_code", 502)
+                    .with("error", "error text with secret")
+                    .with("message", "message text with secret")
+                    .build(),
+            )
+            .await
+            .unwrap();
+        let events = sent(&server).await;
+        assert_eq!(events.len(), 2, "{events:#?}");
+        for event in &events {
+            assert_eq!(event["event"], "$exception", "{event}");
+            let raw = event.to_string();
+            assert!(!raw.contains("private meeting title"), "{raw}");
+            assert!(!raw.contains("error text with secret"), "{raw}");
+            assert!(!raw.contains("message text with secret"), "{raw}");
+            assert!(event["properties"].get("message").is_none(), "{event}");
+            assert!(event["properties"].get("error").is_none(), "{event}");
+        }
+        assert_eq!(
+            events[0]["properties"]["$exception_list"],
+            serde_json::json!([{ "type": "app_crash", "value": "capture.rs:5980" }])
+        );
+        assert_eq!(
+            events[1]["properties"]["$exception_list"],
+            serde_json::json!([{ "type": "operational_error", "value": "upload" }])
+        );
+        assert_eq!(events[1]["properties"]["operation"], "upload");
+        assert_eq!(events[1]["properties"]["stage"], "transcode");
+        assert_eq!(events[1]["properties"]["provider"], "takeaway");
+        assert_eq!(events[1]["properties"]["status_code"], 502);
     }
 
     #[test]
