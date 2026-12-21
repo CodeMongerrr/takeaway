@@ -2845,3 +2845,11 @@ msgstr "Recording"
 
 msgid "Your transcript and notes will be ready after you stop."
 msgstr "Your transcript and notes will be ready after you stop."
+
+
+msgid "Share error reports and usage data"
+msgstr "Share error reports and usage data"
+
+msgid "Helps us fix bugs. Never your meetings. Change it any time in Settings."
+msgstr "Helps us fix bugs. Never your meetings. Change it any time in Settings."
+
