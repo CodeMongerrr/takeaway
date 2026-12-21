@@ -89,6 +89,7 @@ def report():
         "dmg-size",
         "app-checks (clippy)",
         "app-checks (test)",
+        "crates-portable",
         "crates-checks (clippy)",
         "crates-checks (test)",
     ):
