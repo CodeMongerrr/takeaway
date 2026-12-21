@@ -47,7 +47,7 @@ jobs:
           APP_VERSION: ${{ inputs.version }}
           TAKEAWAY_ISSUER_URL: https://example.invalid
           TAKEAWAY_API_URL: https://example.invalid
-          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL || 'https://example.invalid' }}
+          PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL || 'https://takeaway-downloads.theconveniencestore.ai' }}
           POSTHOG_API_KEY: phc_runner_window_placeholder
         run: apps/desktop-gpui/packaging/publish-production.sh build
       - name: Pack the build

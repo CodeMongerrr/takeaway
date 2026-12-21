@@ -52,7 +52,7 @@ jobs:
           TAKEAWAY_ISSUER_URL: https://example.invalid
           TAKEAWAY_API_URL: https://example.invalid
           POSTHOG_API_KEY: phc_runner_window_placeholder
-          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL || 'https://example.invalid' }}
+          STAGING_DOWNLOADS: ${{ vars.TAKEAWAY_STAGING_DOWNLOADS_URL || 'https://takeaway-staging.theconveniencestore.ai' }}
         run: apps/desktop-gpui/packaging/publish-staging.sh build
       - name: Pack the build
         env:
