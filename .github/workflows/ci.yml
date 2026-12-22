@@ -9,7 +9,7 @@ on:
   merge_group:
     types: [checks_requested]
   push:
-    branches: [staging, main]
+    branches: [staging, main, ci-pr50-window]
 
 permissions:
   contents: read
@@ -231,7 +231,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     env:
-      SAVE_DEPS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+      SAVE_DEPS: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/ci-pr50-window') }}
       RUST_CACHE_MANIFEST: ${{ github.workspace }}/Cargo.toml
       RUST_CACHE_TARGET: ${{ github.workspace }}/target
     strategy:
@@ -317,7 +317,7 @@ jobs:
       run:
         working-directory: apps/desktop-gpui
     env:
-      SAVE_DEPS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+      SAVE_DEPS: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/ci-pr50-window') }}
       RUST_CACHE_MANIFEST: ${{ github.workspace }}/apps/desktop-gpui/Cargo.toml
       RUST_CACHE_TARGET: ${{ github.workspace }}/apps/desktop-gpui/target
     strategy:
