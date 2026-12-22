@@ -241,6 +241,18 @@ class DocsOnlyTests(unittest.TestCase):
         out = subprocess.run(["bash", "-c", script], input="".join(p + "\0" for p in paths), text=True, capture_output=True, check=True)
         return out.stdout.strip() == "true"
 
+    def test_only_markdown_counts_under_docs_guides(self):
+        self.assertTrue(self.docs_only(["docs/guides/start.md", "docs/guides/sub/page.md"]))
+        for path in ("docs/guides/big.rs", "docs/guides/script.sh", "docs/guides/data.json"):
+            with self.subTest(path=path):
+                self.assertFalse(self.docs_only([path]))
+
+    def test_design_tokens_are_not_skipped_for_the_crate_jobs(self):
+        # A Swift test in notification-macos reads packages/design-system/src/tokens.css.
+        yml = (Path(__file__).parent.parent / "workflows" / "ci.yml").read_text()
+        self.assertNotIn("(exclude)packages/design-system", yml)
+        self.assertNotIn("(exclude)docs/guides'", yml)
+
     def test_only_markdown_that_no_code_reads_is_docs_only(self):
         for path in ("README.md", "docs/guides/start.md", "docs/api.md", "docs/ci-plan.md", "apps/takeaway-api/README.md"):
             with self.subTest(path=path):

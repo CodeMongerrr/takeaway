@@ -90,7 +90,7 @@ jobs:
               # asserted on by Rust and takes the normal path (and the pathspecs below).
               case $path in
                 .github/*) docs_only=false ;;
-                docs/guides/*|docs/api.md|docs/ci-plan.md|apps/takeaway-api/README.md) ;;
+                docs/guides/*.md|docs/api.md|docs/ci-plan.md|apps/takeaway-api/README.md) ;;
                 */*) docs_only=false ;;
                 *.md) ;;
                 *) docs_only=false ;;
@@ -113,7 +113,7 @@ jobs:
           # Both Rust workspaces read the API contract and the Takeaway skill.
           unrelated=(
             ':(exclude,glob)*.md'
-            ':(exclude)docs/guides'
+            ':(exclude,glob)docs/guides/**/*.md'
             ':(exclude)docs/api.md'
             ':(exclude)docs/ci-plan.md'
             ':(exclude)apps/takeaway-api/README.md'
@@ -127,7 +127,7 @@ jobs:
           )
           # desktop-identity tests read the app's channel configs.
           if git diff --quiet --no-renames "$BASE_SHA" HEAD -- . "${unrelated[@]}" \
-              ':(exclude)apps/desktop-gpui' ':(exclude)packages/design-system' &&
+              ':(exclude)apps/desktop-gpui' &&
             git diff --quiet --no-renames "$BASE_SHA" HEAD -- apps/desktop-gpui/packaging/config
           then
             echo "skip-crates=true" >> "$GITHUB_OUTPUT"
