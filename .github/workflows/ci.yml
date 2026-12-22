@@ -228,6 +228,9 @@ jobs:
   crates-checks:
     name: crates-checks (${{ matrix.check }})
     needs: quick-crates
+    permissions:
+      actions: read # the cache pool check before a save
+      contents: read
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -285,6 +288,8 @@ jobs:
         id: clean
         if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
         continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           skip() { echo "::warning::Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1"; echo "Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           rm -rf "$RUST_CACHE_TARGET/debug/incremental"
@@ -294,6 +299,14 @@ jobs:
           kb=$(du -sk "$RUST_CACHE_TARGET" | cut -f1)
           echo "target is $((kb / 1024)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $kb -le $((5 * 1024 * 1024)) ]] || skip "target is over 5 GB"
+          # The 10 GB cache pool is shared with the deploy caches, and GitHub evicts the least recently used entry.
+          # Save only if the pool, with this job's older cache replaced by the new one (about a third of the target
+          # once compressed, measured 1.7 GB for the largest), stays under 9.5 GB.
+          used=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq .active_caches_size_in_bytes) || skip "cache usage unknown"
+          own=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=ci-deps-v2-${{ github.job }}-${{ matrix.check }}-&per_page=100" --jq '[.actions_caches[].size_in_bytes] | add // 0') || skip "cache listing unknown"
+          echo "cache pool $((used / 1048576)) MB, this job's own $((own / 1048576)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
+          new=$((own > 0 ? own : kb * 1024 / 3))
+          [[ $((used - own + new)) -lt $((95 * 1024 * 1024 * 1024 / 10)) ]] || skip "the cache pool would pass 9.5 GB"
       - name: Save dependencies
         if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -312,6 +325,9 @@ jobs:
   app-checks:
     name: app-checks (${{ matrix.check }})
     needs: quick-app
+    permissions:
+      actions: read # the cache pool check before a save
+      contents: read
     runs-on: macos-15
     timeout-minutes: 120
     defaults:
