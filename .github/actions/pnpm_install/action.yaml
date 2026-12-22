@@ -1,3 +1,5 @@
+name: Install pnpm dependencies
+description: Install pinned Node and workspace dependencies from the frozen lockfile.
 runs:
   using: "composite"
   steps:

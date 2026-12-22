@@ -1,0 +1,30 @@
+# The test profile inherits dev. Dependencies already keep debug=false in the
+# workspace manifests; use debug=0 for workspace crates in CI to keep builds small.
+[profile.dev]
+debug = 0
+
+# swift-rs reads the build script DEBUG env, which Cargo derives from profile
+# debug info, to choose Swift's debug or release configuration. Keep DEBUG true
+# for the packages that link Swift so the helper builds exactly as it does today.
+[profile.dev.package."desktop-gpui"]
+debug = "line-tables-only"
+
+[profile.dev.package."dictation-ui-macos"]
+debug = "line-tables-only"
+
+[profile.dev.package."notification-macos"]
+debug = "line-tables-only"
+
+[profile.dev.package."transcribe-speechanalyzer"]
+debug = "line-tables-only"
+
+[profile.dev.package."transcribe-soniqo"]
+debug = "line-tables-only"
+
+[profile.dev.package."tcc"]
+debug = "line-tables-only"
+
+# Both manifests optimize dependencies for interactive use. On fresh CI runners
+# that cost is paid every time. Keep debug assertions and overflow checks.
+[profile.dev.package."*"]
+opt-level = 0
