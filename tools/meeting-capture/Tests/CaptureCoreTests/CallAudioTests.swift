@@ -329,12 +329,9 @@ final class CallAudioRecoveryTests: XCTestCase {
     fake.changed?(.output)
     try await until { fake.opened.count == 2 }
     let quietReads = fake.processReads
-    let feed = heartbeat(fake, every: .milliseconds(100))
-    defer { feed.cancel() }
-    let beats = fake.beats
-    try await until {
-      fake.processReads > quietReads || fake.opened.count > 2 || fake.beats >= beats + 12
-    }
+    // Two completed watchdog checks, with no buffer ever heard: neither may treat it as a stall.
+    let turns = audio.watchdogTurns
+    try await until { audio.watchdogTurns >= turns + 2 || fake.opened.count > 2 }
     XCTAssertEqual(fake.processReads, quietReads)
     XCTAssertEqual(fake.opened.count, 2)
     audio.stop()
