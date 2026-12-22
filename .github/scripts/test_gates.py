@@ -363,3 +363,12 @@ class PruneTests(unittest.TestCase):
         pages = '{"actions_caches":[{"id":1}]}\n{"actions_caches":[{"id":2}]}\n'
         with patch.object(prune_ci_caches, "api", return_value=pages):
             self.assertEqual([c["id"] for c in prune_ci_caches.listed("o/r")], [1, 2])
+
+    def test_keeps_the_newest_dmg_size_cache(self):
+        caches = [
+            self.cache("ci-deps-v2-dmg-size-xcode-26.3-rust-x-lock-a", 1),
+            self.cache("ci-deps-v2-dmg-size-xcode-26.3-rust-x-lock-b", 2),
+        ]
+        delete, keep = prune_ci_caches.stale(caches)
+        self.assertEqual([c["key"] for c in delete], ["ci-deps-v2-dmg-size-xcode-26.3-rust-x-lock-a"])
+        self.assertEqual([c["key"] for c in keep], ["ci-deps-v2-dmg-size-xcode-26.3-rust-x-lock-b"])
