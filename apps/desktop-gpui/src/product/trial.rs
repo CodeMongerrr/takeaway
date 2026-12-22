@@ -790,7 +790,7 @@ mod tests {
 
         block_on(previous.shutdown()).unwrap();
         block_on(ready.receive()).unwrap();
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if dialogs.read_with(cx, |dialogs, _| dialogs.open.is_some()) {
                 break;

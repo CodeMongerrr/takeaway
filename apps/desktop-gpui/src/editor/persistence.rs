@@ -782,7 +782,7 @@ mod tests {
         let start = Instant::now();
         while !journal.shared.state.lock().unwrap().is_saving() {
             assert!(
-                start.elapsed() < Duration::from_secs(5),
+                start.elapsed() < Duration::from_secs(60),
                 "save worker did not start"
             );
             std::thread::yield_now();

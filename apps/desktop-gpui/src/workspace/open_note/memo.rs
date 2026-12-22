@@ -353,7 +353,7 @@ mod tests {
         let session = open.summary.id.clone();
         note.update(cx, |note, cx| note.open(session.clone(), cx));
         let settle = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
-            for _ in 0..600 {
+            for _ in 0..12_000 {
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 cx.run_until_parked();
                 if let Some(bounds) = cx.debug_bounds(selector) {

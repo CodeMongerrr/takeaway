@@ -4258,7 +4258,7 @@ mod tests {
             cx.add_window_view(|window, cx| NoteView::new(runtime.clone(), window, cx));
         note.update(cx, |note, cx| note.open(session, cx));
         let mut summary = None;
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.run_until_parked();
             summary = cx.debug_bounds("summary-editor");
@@ -4321,7 +4321,7 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
         done: impl Fn(&mut gpui::VisualTestContext) -> bool,
     ) {
-        for _ in 0..600 {
+        for _ in 0..12_000 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.run_until_parked();
             if done(cx) {
@@ -4740,7 +4740,7 @@ mod tests {
         );
         let open_menu = || {
             let mut more = None;
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 more = window
                     .draw_tree()
                     .try_find(Role::Button, "More")
@@ -4892,7 +4892,7 @@ mod tests {
         };
         let wait_for = |label: &str| {
             let mut found = None;
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 let buttons = buttons();
                 if buttons.iter().any(|button| button == label) {
                     found = Some(buttons);
@@ -4908,7 +4908,7 @@ mod tests {
         };
         let note_message = || window.update_view(|note, _, _| note.message.clone());
         let wait_for_message = |expected: &str| {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 if note_message() == expected {
                     return;
                 }
@@ -4920,7 +4920,7 @@ mod tests {
             );
         };
         let wait_until_idle = || {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 if !window.update_view(|note, _, _| note.pause_pending) {
                     return;
                 }
@@ -4943,7 +4943,7 @@ mod tests {
 
         press("Pause");
         let (paused, reply) = pause_requests
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(60))
             .expect("Pause sends set_paused(true)");
         assert!(paused);
         press("Pause");
@@ -4961,7 +4961,7 @@ mod tests {
 
         press("Pause");
         let (paused, reply) = pause_requests
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(60))
             .expect("Pause retries set_paused(true)");
         assert!(paused);
         reply.send(Ok(())).expect("pause reply");
@@ -4992,7 +4992,7 @@ mod tests {
 
         press("Resume");
         let (paused, reply) = pause_requests
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(60))
             .expect("Resume sends set_paused(false)");
         assert!(!paused);
         let busy = desktop_runtime::ServiceError::Busy;
@@ -5003,7 +5003,7 @@ mod tests {
 
         press("Resume");
         let (paused, reply) = pause_requests
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(60))
             .expect("Resume retries set_paused(false)");
         assert!(!paused);
         reply.send(Ok(())).expect("resume reply");

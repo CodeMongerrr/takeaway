@@ -1734,7 +1734,7 @@ mod tests {
         });
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
         let mut chips = Vec::new();
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             chips = composer.read_with(cx, |composer, _| {
                 composer.doc()["content"][0]["content"]

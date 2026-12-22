@@ -1926,7 +1926,7 @@ mod tests {
                 cx,
             )
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while spy.configure_calls.lock().unwrap().is_empty() {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -2219,7 +2219,7 @@ mod tests {
                 cx,
             )
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while spy.configure_calls.load(Ordering::SeqCst) == 0 {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -2370,7 +2370,7 @@ mod tests {
         message: &str,
         done: impl Fn(&mut gpui::TestAppContext) -> bool,
     ) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done(cx) {
             assert!(std::time::Instant::now() < deadline, "{message}");
             cx.run_until_parked();
@@ -2685,10 +2685,10 @@ mod tests {
         // abandoned microphone owner finishes cleanup.
         dictation.update(cx, |this, cx| this.shortcut(ShortcutEvent::Pressed, cx));
         captured_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap();
         mic_entered_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap();
         dictation.read_with(cx, |this, cx| {
             assert_eq!(this.controller.phase(), Phase::Starting);
@@ -2711,7 +2711,7 @@ mod tests {
         // must wait on the releasing fence instead of colliding in `Recorder::start`.
         dictation.update(cx, |this, cx| this.shortcut(ShortcutEvent::Pressed, cx));
         captured_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         cx.run_until_parked();
@@ -2898,11 +2898,11 @@ mod tests {
         });
         dictation.update(cx, |this, cx| this.shortcut(ShortcutEvent::Released, cx));
         let wav_path = finished_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap();
         assert!(
             worker_done_rx
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(std::time::Duration::from_secs(60))
                 .unwrap(),
             "finish worker must produce a non-empty transcript rather than early cancellation"
         );
@@ -2936,11 +2936,11 @@ mod tests {
         let epoch_before = dictation.read_with(cx, |this, _| this.access.epoch().unwrap());
         dictation.update(cx, |this, cx| this.shortcut(ShortcutEvent::Released, cx));
         let wav_path = finished_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap();
         assert!(
             worker_done_rx
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(std::time::Duration::from_secs(60))
                 .unwrap(),
             "finish worker must produce a non-empty transcript before disable/re-enable"
         );

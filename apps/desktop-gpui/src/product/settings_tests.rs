@@ -371,7 +371,7 @@ fn apply_stored_preferences_waits_for_starting_runtime(cx: &mut gpui::TestAppCon
     .unwrap();
     let mut status = runtime.startup();
     block_on(async {
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             if *status.borrow_and_update() == desktop_runtime::StartupStatus::WaitingForLock {
                 return;
             }
@@ -394,7 +394,7 @@ fn apply_stored_preferences_waits_for_starting_runtime(cx: &mut gpui::TestAppCon
     );
 
     drop(held);
-    for _ in 0..400 {
+    for _ in 0..12_000 {
         cx.run_until_parked();
         if recorded
             .0

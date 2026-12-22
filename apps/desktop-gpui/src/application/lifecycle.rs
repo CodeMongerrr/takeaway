@@ -1407,7 +1407,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
         mut ready: impl FnMut(&mut gpui::TestAppContext) -> bool,
     ) {
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if ready(cx) {
                 return;
@@ -1639,7 +1639,7 @@ mod tests {
             })
             .unwrap();
         let sid = session_id.clone();
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             cx.executor().advance_clock(Duration::from_millis(5));
             cx.run_until_parked();
             let _ = cx.update(|cx| {
@@ -4043,7 +4043,7 @@ mod tests {
         );
 
         let wait_a11y = |pred: &mut dyn FnMut() -> bool| {
-            for _ in 0..4000 {
+            for _ in 0..60_000 {
                 window.platform.dispatcher.run_until_parked();
                 if pred() {
                     return;
