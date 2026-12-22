@@ -20,6 +20,25 @@ PRs that change only root-level `*.md`, `docs/guides/`, `docs/api.md`, `docs/ci-
 | Later | Keep fixed seeds, native suites and push checks. Only move redundant slow copies to nightly after mandatory full merge checks cover the exact commit and direct pushes are blocked. | 0 now, potentially 20–35 per push | Delayed detection. Fresh billing seeds already run nightly. |
 | Later | Run the static site's frozen install, build and link checks on Ubuntu for site and shared content changes once its source and build command are identified. | 0 here | No site workspace in this checkout. Missing shared inputs could hide breakage. |
 
+## Three levels of checking
+
+We are an open source project and everyone sees what lands. No level trades security, efficiency or code quality for speed. Level 1 is fast by scope, never by skipping a check that applies.
+
+| Level | When | What runs | What it answers |
+| --- | --- | --- | --- |
+| 1. Pull request into staging | Every PR | Always: the secret and history scan, and a fresh review of the diff. For what the PR touches, in full: format, Clippy with `-D warnings`, and the tests of every crate the change can reach, the Mac lanes whenever Mac code changed. A PR that changes app code is never merged on Linux results alone. A docs-only PR runs no Mac job. | "Is this change safe to land?" A docs-only PR finished in about 3 minutes on a test branch. The Linux lanes take 0.4 to 9.5 minutes cold. A PR that changes Mac code waits for the Mac lanes (about 18 to 33 minutes cold, plus the queue). |
+| 2. Push to staging | Every merge into staging | Every lane, every test, the Mac app included. No path filter applies to a push. | "Is staging green?" This is the run the staging deploy and the release shortcut trust. |
+| 3. Staging into main | A release | Main's tree must equal a staging commit whose full run was green (the identical rule, failing closed), then the release gates: release notes for the version, the 53,865,000 byte DMG cap, signing, notarisation and the signature check of the update feed, all in the deploy. | "Is this exact tree fit to ship?" Never a second full run for the same tree. |
+
+### Choosing what level 1 runs: err towards more
+Selection decides which checks a PR needs, and it must only ever add work. An unknown path runs everything. A changed `Cargo.lock`, `rust-toolchain.toml`, any `Cargo.toml`, `build.rs`, a `.cargo` or `.github` file, or a workflow runs everything. A change a crate can reach through its dependents runs the dependents too. Uncertainty about the dependency graph, features or build inputs runs everything. Today the selection is the path filters in `ci.yml`; the changed-crate version with reverse dependencies is a later step and must keep these rules.
+
+### When staging is red
+A red staging is the exception, not the plan: it means a check missed something. Fix it forward on staging with a small PR within the hour, or revert the change that broke it. The fix-forward PR must also add the test (or the check) that would have caught it, so the same hole cannot reopen. While staging is red the staging app build does not deploy (it needs a green push run on the exact commit) and nothing goes to main (the identical rule and the production gate both need a full green run). A run that never got a Mac machine is restarted by the restart workflow, at most twice; it is not a red run until it has run. A flaky test is a bug: fix it in its own PR, do not rerun until it passes.
+
+### Not done yet
+A PR that changes Mac code runs the whole Mac Clippy and test lanes, not only the crates it touched, and the Linux portable lane runs all 60 crates on any Rust change. That is slower than it must be but never weaker. Changed-crate selection with reverse dependencies from locked Cargo metadata (the "Later" row below) shortens them and must follow the rules above. It cuts the length of the lanes, not the Mac queue.
+
 ## Cache policy
 
 GitHub uses [one eviction pool](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy) across prefixes: least recently used goes first once the repository passes 10 GB, and any cache not read for 7 days goes regardless. On Dec 21 the repository reported **4.2 GB** in use (measured): **3.5 GB** for the staging deploy cache (`staging-rust-v2-`, worth about 35 minutes per deploy, measured) and **0.8 GB** for the production downloads cache (`production-rust-`, measured). CI adds four caches (app and shared-crate, Clippy and test) under the `ci-deps-v2-` prefix with `actions/cache` v6.1.0 pinned by SHA. Their sizes are **not measured yet**. The earlier plan estimated 3.2–4.6 GB in all for these four, from a design that pruned unused artifacts; plain `actions/cache` does not prune, so the first cold staging run reports the real sizes (the `prune-ci-caches` job prints each kept cache's compressed size to the run summary) before this lands.
