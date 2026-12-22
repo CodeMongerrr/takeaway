@@ -5,7 +5,7 @@ use std::time::Duration;
 use common::{
     TestEvent, TestSink, expect_empty_result, expect_no_event, expect_result, insert_daily_note,
     insert_daily_summary, next_result_rows, subscribe_all_daily_notes,
-    subscribe_all_daily_summaries, wait_for_result, wait_for_stable_event_count,
+    subscribe_all_daily_summaries, wait_for_latest_result, wait_for_stable_event_count,
 };
 use serde_json::json;
 
@@ -15,12 +15,11 @@ async fn inserts_updates_and_deletes_refresh_dependent_subscriptions() {
     let (sink, events) = TestSink::capture();
 
     subscribe_all_daily_notes(&runtime, sink).await.unwrap();
-    let mut at = expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
 
     insert_daily_note(&pool, "note-1", "2026-04-13", "user-1").await;
-    at = expect_result(
+    expect_result(
         &events,
-        at,
         vec![json!({ "id": "note-1", "date": "2026-04-13" })],
     )
     .await;
@@ -32,9 +31,8 @@ async fn inserts_updates_and_deletes_refresh_dependent_subscriptions() {
         .await
         .unwrap();
 
-    at = expect_result(
+    expect_result(
         &events,
-        at,
         vec![json!({ "id": "note-1", "date": "2026-04-14" })],
     )
     .await;
@@ -45,7 +43,7 @@ async fn inserts_updates_and_deletes_refresh_dependent_subscriptions() {
         .await
         .unwrap();
 
-    expect_empty_result(&events, at).await;
+    expect_empty_result(&events).await;
 }
 
 #[tokio::test]
@@ -54,7 +52,7 @@ async fn batched_writes_converge_on_latest_result() {
     let (sink, events) = TestSink::capture();
 
     subscribe_all_daily_notes(&runtime, sink).await.unwrap();
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
 
     for idx in 1..=3 {
         insert_daily_note(
@@ -86,7 +84,7 @@ async fn uncommitted_writes_do_not_refresh_until_commit() {
     let (sink, events) = TestSink::capture();
 
     subscribe_all_daily_notes(&runtime, sink).await.unwrap();
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
 
     let mut rollback_tx = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO daily_notes (id, date, body, user_id) VALUES (?, ?, ?, ?)")
@@ -134,7 +132,6 @@ async fn unrelated_writes_do_not_trigger_refresh() {
 
     expect_result(
         &events,
-        0,
         vec![json!({ "id": "note-seed", "date": "2026-04-12" })],
     )
     .await;
@@ -151,7 +148,7 @@ async fn unsubscribe_stops_future_events() {
 
     let registration = subscribe_all_daily_notes(&runtime, sink).await.unwrap();
 
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
     runtime.unsubscribe(&registration.id).await.unwrap();
 
     insert_daily_note(&pool, "note-2", "2026-04-14", "user-1").await;
@@ -166,7 +163,7 @@ async fn unsubscribe_waits_for_in_flight_refresh_delivery() {
 
     let registration = subscribe_all_daily_notes(&runtime, sink).await.unwrap();
 
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
     insert_daily_note(&pool, "note-blocked-refresh", "2026-04-23", "user-1").await;
 
     send_block.wait_until_started().await;
@@ -199,8 +196,8 @@ async fn unrelated_unsubscribe_is_not_blocked_by_another_subscriptions_delivery(
         .await
         .unwrap();
 
-    expect_empty_result(&blocked_events, 0).await;
-    expect_empty_result(&other_events, 0).await;
+    expect_empty_result(&blocked_events).await;
+    expect_empty_result(&other_events).await;
 
     insert_daily_note(&pool, "note-other-unsub", "2026-04-25", "user-1").await;
 
@@ -226,7 +223,6 @@ async fn unrelated_unsubscribe_is_not_blocked_by_another_subscriptions_delivery(
 
     expect_result(
         &blocked_events,
-        1,
         vec![json!({ "id": "note-other-unsub", "date": "2026-04-25" })],
     )
     .await;
@@ -249,7 +245,7 @@ async fn lagged_broadcast_receiver_resyncs_and_keeps_dispatcher_alive() {
     let (sink, events) = TestSink::with_delay(Duration::from_millis(5));
 
     subscribe_all_daily_notes(&runtime, sink).await.unwrap();
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
 
     for idx in 0..320 {
         insert_daily_note(
@@ -262,13 +258,9 @@ async fn lagged_broadcast_receiver_resyncs_and_keeps_dispatcher_alive() {
     }
 
     let _stable_count = wait_for_stable_event_count(&events, Duration::from_millis(100)).await;
-    let before = events.lock().unwrap().len();
 
     insert_daily_note(&pool, "note-after-lag", "2026-04-19", "user-after-lag").await;
 
-    let (_, rows) = wait_for_result(&events, before, "at least 321 rows", |rows| {
-        rows.len() >= 321
-    })
-    .await;
+    let rows = wait_for_latest_result(&events, "at least 321 rows", |rows| rows.len() >= 321).await;
     assert!(rows.len() >= 321);
 }

@@ -122,6 +122,10 @@ impl ChangeNotifier {
                 });
 
                 if wal {
+                    // This replaces SQLite's autocheckpoint hook, so after_wal_commit does that
+                    // work itself. A later `PRAGMA wal_autocheckpoint` (or
+                    // sqlite3_wal_autocheckpoint) would install SQLite's hook over this one and
+                    // silently stop change publishing, so nothing may set it.
                     let hook = Box::new(WalHook {
                         state: Arc::clone(&hook_state),
                         autocheckpoint,

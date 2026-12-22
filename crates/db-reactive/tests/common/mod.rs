@@ -227,24 +227,23 @@ pub async fn setup_runtime() -> (tempfile::TempDir, sqlx::SqlitePool, TestRuntim
     (dir, pool, LiveQueryRuntime::new(std::sync::Arc::new(db)))
 }
 
-/// Waits for the first result at or after `index` that matches `wanted`, skipping results a
-/// refresh sent before a write was visible, and returns the index after it with its rows.
-pub async fn wait_for_result(
+/// Waits until the newest event is a result that matches `wanted` and returns its rows. Looking
+/// at the newest event, not the first match after a position, means a stale result a refresh sent
+/// before a write was visible can never be taken for the final one.
+pub async fn wait_for_latest_result(
     events: &EventLog,
-    index: usize,
     what: &str,
     wanted: impl Fn(&[Value]) -> bool,
-) -> (usize, Vec<Value>) {
+) -> Vec<Value> {
     tokio::time::timeout(RESULT_TIMEOUT, async {
-        let mut index = index;
         loop {
-            match next_event(events, index, RESULT_TIMEOUT).await {
-                Ok(TestEvent::Result(rows)) if wanted(&rows) => return (index + 1, rows),
-                Ok(TestEvent::Result(_)) => index += 1,
-                Ok(TestEvent::Error(error)) => {
-                    panic!("expected {what} at {index}, got error: {error}")
-                }
-                Err(error) => panic!("no event at {index} while waiting for {what}: {error}"),
+            // Read into a binding so the lock is released before the sleep below yields; a
+            // guard held across the await would block the dispatcher that has to push the event.
+            let latest = events.lock().unwrap().last().cloned();
+            match latest {
+                Some(TestEvent::Result(rows)) if wanted(&rows) => return rows,
+                Some(TestEvent::Error(error)) => panic!("expected {what}, got error: {error}"),
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         }
     })
@@ -267,18 +266,18 @@ pub async fn wait_for_result(
     })
 }
 
-/// Waits for `expected` at or after `index` and returns the index after it.
-pub async fn expect_result(events: &EventLog, index: usize, expected: Vec<Value>) -> usize {
-    let (next, rows) = wait_for_result(events, index, &format!("result {expected:?}"), |rows| {
+/// Waits until the newest result is `expected`.
+pub async fn expect_result(events: &EventLog, expected: Vec<Value>) {
+    let rows = wait_for_latest_result(events, &format!("result {expected:?}"), |rows| {
         rows == expected.as_slice()
     })
     .await;
     assert_eq!(rows, expected);
-    next
 }
 
-pub async fn expect_empty_result(events: &EventLog, index: usize) -> usize {
-    expect_result(events, index, Vec::new()).await
+/// Waits until the newest result is empty.
+pub async fn expect_empty_result(events: &EventLog) {
+    expect_result(events, Vec::new()).await;
 }
 
 pub async fn expect_error(events: &EventLog, index: usize) -> String {
