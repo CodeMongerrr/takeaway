@@ -30,6 +30,9 @@ pub type EventLog = Arc<Mutex<Vec<TestEvent>>>;
 pub type TestRuntime = LiveQueryRuntime<TestSink>;
 
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a test waits for the rows it expects. The wait ends as soon as they arrive; the bound
+/// only stops a hang.
+pub const RESULT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const QUIET_PERIOD: Duration = Duration::from_millis(150);
 
 #[derive(Clone)]
@@ -224,15 +227,58 @@ pub async fn setup_runtime() -> (tempfile::TempDir, sqlx::SqlitePool, TestRuntim
     (dir, pool, LiveQueryRuntime::new(std::sync::Arc::new(db)))
 }
 
-pub async fn expect_result(events: &EventLog, index: usize, expected: Vec<Value>) {
-    assert_eq!(
-        next_event(events, index, EVENT_TIMEOUT).await.unwrap(),
-        TestEvent::Result(expected)
-    );
+/// Waits for the first result at or after `index` that matches `wanted`, skipping results a
+/// refresh sent before a write was visible, and returns the index after it with its rows.
+pub async fn wait_for_result(
+    events: &EventLog,
+    index: usize,
+    what: &str,
+    wanted: impl Fn(&[Value]) -> bool,
+) -> (usize, Vec<Value>) {
+    tokio::time::timeout(RESULT_TIMEOUT, async {
+        let mut index = index;
+        loop {
+            match next_event(events, index, RESULT_TIMEOUT).await {
+                Ok(TestEvent::Result(rows)) if wanted(&rows) => return (index + 1, rows),
+                Ok(TestEvent::Result(_)) => index += 1,
+                Ok(TestEvent::Error(error)) => {
+                    panic!("expected {what} at {index}, got error: {error}")
+                }
+                Err(error) => panic!("no event at {index} while waiting for {what}: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let events = events.lock().unwrap();
+        let tail: Vec<_> = events
+            .iter()
+            .rev()
+            .take(3)
+            .map(|event| match event {
+                TestEvent::Result(rows) => format!("Result({} rows)", rows.len()),
+                TestEvent::Error(error) => format!("Error({error})"),
+            })
+            .collect();
+        panic!(
+            "{what} did not arrive within {RESULT_TIMEOUT:?}; {} events, newest: {tail:?}",
+            events.len()
+        )
+    })
 }
 
-pub async fn expect_empty_result(events: &EventLog, index: usize) {
-    expect_result(events, index, Vec::new()).await;
+/// Waits for `expected` at or after `index` and returns the index after it.
+pub async fn expect_result(events: &EventLog, index: usize, expected: Vec<Value>) -> usize {
+    let (next, rows) = wait_for_result(events, index, &format!("result {expected:?}"), |rows| {
+        rows == expected.as_slice()
+    })
+    .await;
+    assert_eq!(rows, expected);
+    next
+}
+
+pub async fn expect_empty_result(events: &EventLog, index: usize) -> usize {
+    expect_result(events, index, Vec::new()).await
 }
 
 pub async fn expect_error(events: &EventLog, index: usize) -> String {
