@@ -25,90 +25,33 @@ import worker, {
   outputBudget,
 } from "../src/index";
 import { JOB_CANCEL_MS, SETTLE_EVERY_MS, SONIOX_KEEP_MS } from "../src/pieces";
-import { b64url, type AccessClaims } from "../src/platform";
+import type { AccessClaims } from "../src/platform";
 import { UserState } from "../src/user-state";
 import admitFixture from "./contract/admitWork.json";
 import assistantsFixture from "./contract/assistants.json";
 import { normalise } from "./contract/normalise";
 import planFixture from "./contract/planChanged.json";
 import settleFixture from "./contract/settle.json";
-import { frames, join, limiterOn, loud, quiet, wavFile } from "./fixtures";
+import {
+  ORIGIN,
+  frames,
+  join,
+  keyFor,
+  limiterOn,
+  loud,
+  platform,
+  quiet,
+  sonioxSim,
+  token,
+  uncapped,
+  wavFile,
+} from "./fixtures";
 
-const ORIGIN = "https://takeaway.example.com";
 const enc = new TextEncoder();
 
 const SECOND = loud(41);
 /** Its name, as the apps send it. */
 const SECOND_KEY = await keyFor(SECOND);
-
-/** The fake platform-metering from vitest.config.ts. */
-const platform = env.PLATFORM as unknown as {
-  setLimit(userId: string, seconds: number): Promise<void>;
-  setAdmit(userId: string, answer: object | object[]): Promise<void>;
-  trials(userId: string): Promise<({ device?: string } | undefined)[]>;
-  asked(userId: string): Promise<object[]>;
-  setGenerate(userId: string, answer: object): Promise<void>;
-  setPlan(
-    userId: string,
-    head: { plan: string; status: string },
-  ): Promise<void>;
-  generated(userId: string): Promise<Record<string, unknown>[]>;
-  /** Every alert since the last read, from any test. */
-  alerts(): Promise<[string, Record<string, unknown>?][]>;
-  sent(
-    userId: string,
-  ): Promise<{ id?: string; kind: string; quantity?: number; hold?: string }[]>;
-  received(userId: string): Promise<
-    {
-      id?: string;
-      kind: string;
-      metric?: string;
-      type?: string;
-      quantity?: number;
-      ref?: string;
-      subject?: { id: string };
-      feature?: string;
-      provider?: string;
-      model?: string;
-      units?: Record<string, number>;
-      hold?: string;
-    }[]
-  >;
-};
-
-async function token(
-  claims: Partial<AccessClaims> = {},
-  signer: string = env.TEST_SIGNING_KEY,
-) {
-  const { kty, crv, x, y, d, kid } = JSON.parse(signer);
-  const key = await crypto.subtle.importKey(
-    "jwk",
-    { kty, crv, x, y, d },
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"],
-  );
-  const now = Math.floor(Date.now() / 1000);
-  const body: AccessClaims = {
-    iss: "http://localhost:8790",
-    sub: "usr_test",
-    aud: ORIGIN,
-    client_id: "takeaway-desktop",
-    scope: "takeaway:read takeaway:write takeaway:record",
-    sid: "sid_1",
-    iat: now,
-    exp: now + 600,
-    jti: crypto.randomUUID(),
-    ...claims,
-  };
-  const input = `${b64url(enc.encode(JSON.stringify({ alg: "ES256", typ: "at+jwt", kid })))}.${b64url(enc.encode(JSON.stringify(body)))}`;
-  const sig = await crypto.subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
-    key,
-    enc.encode(input),
-  );
-  return `${input}.${b64url(new Uint8Array(sig))}`;
-}
 
 async function call(
   path: string,
@@ -147,42 +90,6 @@ async function call(
       body: init.body,
     }),
     { ...env, ...overrides } as unknown as Env,
-    ctx,
-  );
-  await waitOnExecutionContext(ctx);
-  return res;
-}
-
-/**
- * call() on a copy without the per-person request cap, whose minute runs on the real clock:
- * a seed sends more than ten pieces in what the mocked clock calls hours.
- */
-async function uncapped(
-  path: string,
-  init: {
-    method?: string;
-    headers?: Record<string, string>;
-    claims?: Partial<AccessClaims>;
-    body?: BodyInit;
-  } = {},
-  overrides: Partial<Env> = {},
-) {
-  const piece =
-    /^\/(stt\/)?(listen|jobs)\b/.test(path) && init.body instanceof Uint8Array;
-  const ctx = createExecutionContext();
-  const res = await worker.fetch(
-    new Request(ORIGIN + path, {
-      method: init.method,
-      headers: {
-        Authorization: `Bearer ${await token(init.claims)}`,
-        ...(piece && init.headers?.["x-takeaway-chunk"] === undefined
-          ? { "x-takeaway-chunk": await keyFor(init.body as Uint8Array) }
-          : {}),
-        ...init.headers,
-      },
-      body: init.body,
-    }),
-    { ...env, STT_LIMITER: undefined, ...overrides } as unknown as Env,
     ctx,
   );
   await waitOnExecutionContext(ctx);
@@ -2023,15 +1930,6 @@ describe("alerts (v0.19)", () => {
   });
 });
 
-/** The app's name for a piece: its recording, then the first 16 hex of its bytes' SHA-256. */
-async function keyFor(body: Uint8Array, recording = "rec-1") {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
-  const hex = [...digest]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-  return `chunk_${recording}_${hex.slice(0, 32)}`;
-}
-
 describe("billing exactly once (fixes 2 to 4)", () => {
   let KEY = "";
   let hold = "";
@@ -3040,399 +2938,8 @@ describe("the app and server contract (contract/transcription.json)", () => {
   });
 });
 
-/** Soniox with any number of jobs, each finished, failed or left running by the test. */
-function sonioxSim() {
-  type SimJob = {
-    status: string;
-    file: string;
-    reference?: string;
-    deleted: boolean;
-    createdAt: number;
-    /** The Worker read it as finished. Past the privacy bound a job it never could is just deleted. */
-    seenDone?: boolean;
-  };
-  const sim = {
-    jobs: new Map<string, SimJob>(),
-    next: 1,
-    createFails: 0,
-    statusFails: 0,
-    created: 0,
-    /** Every path a DELETE reached. */
-    deletedPaths: [] as string[],
-    /** Run while a job is being created, or its status asked: to land something mid-request. */
-    onCreate: undefined as (() => Promise<unknown>) | undefined,
-    onStatus: undefined as (() => Promise<unknown>) | undefined,
-    /** How long each DELETE takes, in ms. */
-    slowDelete: 0,
-    queued: () =>
-      [...sim.jobs.entries()].filter(
-        ([, j]) => j.status === "queued" && !j.deleted,
-      ),
-  };
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = new URL(String(input));
-    const method = init?.method ?? "GET";
-    const path = url.pathname;
-    const job = sim.jobs.get(path.split("/")[3] ?? "");
-    if (method === "DELETE") {
-      if (sim.slowDelete)
-        await new Promise((done) => setTimeout(done, sim.slowDelete));
-      sim.deletedPaths.push(path);
-      if (job && path.split("/").length === 4) job.deleted = true;
-      return new Response(null, { status: 204 });
-    }
-    if (method === "POST" && path === "/v1/files") {
-      await new Response(init?.body, {
-        headers: new Headers(init?.headers),
-      }).formData();
-      return Response.json({ id: `file_${sim.next++}` });
-    }
-    if (method === "POST" && path === "/v1/transcriptions") {
-      if (sim.createFails > 0)
-        return (sim.createFails--, new Response("down", { status: 503 }));
-      await sim.onCreate?.();
-      const body = JSON.parse(String(init?.body));
-      const id = `job_${sim.next++}`;
-      sim.jobs.set(id, {
-        status: "queued",
-        file: body.file_id,
-        reference: body.client_reference_id,
-        deleted: false,
-        createdAt: Date.now(),
-      });
-      sim.created++;
-      return Response.json({ id });
-    }
-    if (method === "GET" && path === "/v1/transcriptions")
-      return Response.json({
-        transcriptions: [...sim.jobs.entries()]
-          .filter(([, j]) => !j.deleted)
-          .map(([id, j]) => ({
-            id,
-            created_at: new Date(j.createdAt).toISOString(),
-            client_reference_id: j.reference,
-          })),
-      });
-    if (method === "GET" && path === "/v1/files")
-      return Response.json({ files: [] });
-    if (!job || job.deleted) return new Response("gone", { status: 404 });
-    if (path.endsWith("/transcript"))
-      return job.status === "completed"
-        ? Response.json({
-            tokens: [
-              {
-                text: "Hi",
-                start_ms: 0,
-                end_ms: 100,
-                confidence: 1,
-                speaker: "1",
-              },
-            ],
-          })
-        : new Response("not ready", { status: 409 });
-    if (sim.statusFails > 0)
-      return (sim.statusFails--, new Response("bad gateway", { status: 502 }));
-    await sim.onStatus?.();
-    if (job.status === "completed") job.seenDone = true;
-    return Response.json({
-      status: job.status,
-      audio_duration_ms: 60_000,
-      client_reference_id: job.reference,
-    });
-  });
-  return sim;
-}
+let key = "";
 
-describe("one record per piece, under any interleaving", () => {
-  /** A small seeded generator, so a failing case replays exactly. */
-  const random = (seed: number) => () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-
-  it("bills each finished paid try exactly once, never a free re-run, and always delivers", async () => {
-    const key = await keyFor(SECOND, "prop");
-    const signedOutAt = Math.floor(Date.now() / 1000) - 100;
-    // Fixed seeds on every push; the nightly run passes a fresh base (PROP_SEED_BASE), and a
-    // failure names its seed so it replays exactly.
-    const base = Number(
-      (env as unknown as { PROP_SEED_BASE?: string }).PROP_SEED_BASE ?? 0,
-    );
-    const count = Number(
-      (env as unknown as { PROP_SEED_COUNT?: string }).PROP_SEED_COUNT ?? 200,
-    );
-    for (let seed = base + 1; seed <= base + count; seed++) {
-      const next = random(seed);
-      const pick = <T>(items: T[]) => items[Math.floor(next() * items.length)];
-      const userId = `usr_prop_${seed}`;
-      const stub = env.USERS.get(env.USERS.idFromName(userId)) as any;
-      // Tokens issued before this were signed out; the person's current ones are fine.
-      await exports.PlatformHooks.revoke(userId, { signedOutAt, sids: [] });
-      const sim = sonioxSim();
-      const start = Date.now();
-      let late = 0;
-      const clock = vi
-        .spyOn(Date, "now")
-        .mockImplementation(() => start + late);
-      const pending: Promise<Response>[] = [];
-      /**
-       * Starts a request and waits for its answer before the next step: the seed fixes the
-       * order of everything the test does, not only its choices. (Two requests of one piece at
-       * once are tried in their own test below.)
-       */
-      const run = async (request: Promise<Response>) => {
-        pending.push(request);
-        await request.catch(() => {});
-      };
-      let delivered = false;
-      let retranscribes = 0;
-      let trialEnded = false;
-      /** A Retranscribe after the trial ended: new work, rightly refused without a plan. */
-      let planRefused = false;
-      let outage: { mockRestore(): void } | undefined;
-      const send = (
-        opts: {
-          hangUp?: boolean;
-          retranscribe?: boolean;
-          stale?: boolean;
-        } = {},
-      ) => {
-        let sent = false;
-        const body = opts.hangUp
-          ? new ReadableStream<Uint8Array>({
-              async pull(c) {
-                if (sent) return c.error(new Error("the app hung up"));
-                sent = true;
-                c.enqueue(SECOND.subarray(0, 8000));
-              },
-            })
-          : SECOND;
-        const res = uncapped("/stt/jobs?meeting_id=m-prop", {
-          method: "POST",
-          headers: {
-            "content-type": "audio/mpeg",
-            "content-length": String(SECOND.length),
-            "x-takeaway-chunk": key,
-            ...(opts.retranscribe ? { "x-takeaway-retranscribe": "1" } : {}),
-          },
-          claims: {
-            sub: userId,
-            ...(opts.stale ? { iat: signedOutAt - 100 } : {}),
-          },
-          body,
-        });
-        return res.then((r) => {
-          trace.push(
-            `${opts.retranscribe ? "rt" : opts.hangUp ? "hu" : "send"}=${r.status}`,
-          );
-          if (opts.stale)
-            expect(r.status, `seed ${seed}: a signed-out token`).toBe(401);
-          // Asked for, whether or not its try then ran: a failed one is carried on by a plain
-          // retry as the same paid work. Only a stale token or a busy refusal starts nothing.
-          if (opts.retranscribe && ![401, 429].includes(r.status))
-            retranscribes++;
-          return r;
-        });
-      };
-      /** Soniox jobs and Retranscribes when the app first had the transcript. */
-      let atDelivery: { jobs: number; retranscribes: number } | undefined;
-      const poll = async () => {
-        const res = await uncapped(`/stt/jobs/${key}`, {
-          claims: { sub: userId },
-        });
-        trace.push(`poll=${res.status}`);
-        if (res.status === 200) {
-          delivered = true;
-          atDelivery ??= { jobs: sim.created, retranscribes };
-        }
-        return res.status;
-      };
-      const steps: (() => Promise<unknown>)[] = [
-        async () => run(send({ hangUp: next() < 0.3 })),
-        async () => run(send()),
-        async () => run(send({ retranscribe: true })),
-        // A signed-out token, while its sign-out still stands (a token lives 10 minutes).
-        async () => late === 0 && run(send({ stale: true })),
-        async () => {
-          const queued = sim.queued();
-          if (queued.length) pick(queued)[1].status = "completed";
-        },
-        async () => {
-          const queued = sim.queued();
-          if (queued.length) pick(queued)[1].status = "error";
-        },
-        async () => (sim.createFails += 1),
-        async () => (sim.statusFails += 2),
-        // Platform's admit throws once, as an RPC that breaks after it held.
-        async () =>
-          platform.setAdmit(userId, [
-            { throw: "rpc lost", held: true },
-            { pass: true },
-          ]),
-        // The ledger queue fails a couple of sends.
-        async () => {
-          outage = vi
-            .spyOn(env.PLATFORM_LEDGER, "sendBatch")
-            .mockRejectedValueOnce(new Error("queue down"))
-            .mockRejectedValueOnce(new Error("queue down"));
-        },
-        async () => {
-          // Hours pass between requests, never inside one: an upload's own timeout is shorter
-          // than its lease, so a live upload can't outlast it.
-          await Promise.allSettled(pending);
-          late += pick([11 * 60_000, 3 * 3600_000]);
-        },
-        async () => runDurableObjectAlarm(stub),
-        async () => sweepSoniox(env),
-        poll,
-        // Other audio under the piece's name: never run free, never billed.
-        async () =>
-          run(
-            uncapped("/stt/jobs?meeting_id=m-prop", {
-              method: "POST",
-              headers: {
-                "content-type": "audio/mpeg",
-                "content-length": String(loud(40).length),
-                "x-takeaway-chunk": key,
-              },
-              claims: { sub: userId },
-              body: loud(40),
-            }),
-          ),
-        // The trial ends once Platform has let the recording in: its retries still run.
-        async () => {
-          const known = await (
-            platform as unknown as { known(u: string): Promise<string[]> }
-          ).known(userId);
-          if (known.length) {
-            await platform.setLimit(userId, 0);
-            trialEnded = true;
-          }
-        },
-      ];
-      const trace: string[] = [];
-      for (let i = 0; i < 14; i++) {
-        const k = Math.floor(next() * steps.length);
-        trace.push(`s${k}`);
-        await steps[k]();
-      }
-      await Promise.allSettled(pending);
-      await platform.setAdmit(userId, [{ pass: true }]);
-      // Then the world recovers: the ledger, Soniox, and the app keeps asking.
-      outage?.mockRestore();
-      sim.createFails = 0;
-      sim.statusFails = 0;
-      for (let round = 0; round < 10 && !delivered; round++) {
-        for (const [, job] of sim.queued()) job.status = "completed";
-        // The app keeps asking for a while; the fake Soniox sends no webhook to cut that short.
-        late += 31_000;
-        const status = await poll();
-        if (status === 202) continue;
-        const res = await send();
-        // Past the trial, Platform v0.28 lets a piece's failed try be retried 10 times; after
-        // that it is new work, and with no plan the answer is out of hours.
-        if (res.status === 402 && trialEnded) {
-          planRefused = true;
-          break;
-        }
-        if (res.status === 429) late += 3600_000;
-      }
-      // A try still running when the steps ran out (a Retranscribe after the transcript was
-      // read) finishes now: a run's hold stays open until it does.
-      for (const [, job] of sim.queued()) job.status = "completed";
-      late += 31_000;
-      // The alarm settles whatever is left, such as a send the ledger refused, on its next runs.
-      for (let i = 0; i < 3; i++) await runDurableObjectAlarm(stub);
-      clock.mockRestore();
-      // The ledger queue delivers on its own time, in order: a marker sent after the last
-      // message is delivered only once every message before it has been.
-      const marker = `drain_${seed}`;
-      await env.PLATFORM_LEDGER.send({
-        v: 1,
-        kind: "drain",
-        id: marker,
-        userId,
-      } as never);
-      let sent: Awaited<ReturnType<typeof platform.sent>> = [];
-      await vi.waitFor(
-        async () => {
-          sent = await platform.sent(userId);
-          expect(
-            sent.some((m) => m.id === marker),
-            "the ledger queue has delivered",
-          ).toBe(true);
-        },
-        { timeout: 20_000, interval: 10 },
-      );
-      sent = sent.filter((m) => m.kind === "usage");
-      const paid = sent.filter((m) => (m.quantity ?? 0) > 0);
-      const ids = paid.map((m) => m.id!);
-      const context = `seed ${seed}: ${JSON.stringify(sent.map((m) => [m.id, m.quantity]))}, trace ${trace.join(" ")}`;
-      expect(delivered || planRefused, context).toBe(true);
-      // Each paid try sent its usage once, under its own hold.
-      expect(new Set(ids).size, context).toBe(ids.length);
-      for (const m of paid) {
-        expect(m.quantity, context).toBe(60);
-        expect(m.hold, context).toBe(`hold_k_${m.id}`);
-      }
-      // A zero report may precede a paid try's bill: a try that failed or was abandoned ends its
-      // hold at zero (id `<key>:0`), and the same attempt can still finish and be billed under
-      // `<key>`. Platform counts that usage whatever became of the hold (services/metering
-      // ledger.ts `record`: the hold is bookkeeping, usage is always added), so what matters is
-      // that every paid id is billed once, 60, above; a zero never stands in for a bill.
-      // Every job the Worker saw finish was paid for, by its own try or the billed try it re-ran.
-      const finished = [...sim.jobs.values()]
-        .filter((job) => job.seenDone)
-        .map((job) => job.reference?.split("/")[1]);
-      for (const id of finished) expect(ids, context).toContain(id);
-      // A new paid try only ever comes from the person asking for one.
-      expect(ids.length, context).toBeLessThanOrEqual(1 + retranscribes);
-      // Once the app had its transcript, Soniox ran again only for a Retranscribe.
-      if (atDelivery)
-        expect(sim.created - atDelivery.jobs, context).toBeLessThanOrEqual(
-          retranscribes - atDelivery.retranscribes,
-        );
-      // Soniox ran each paid try once, plus only the free re-runs Platform covered.
-      const asked = await platform.asked(userId);
-      const freeRuns = asked.filter(
-        (w) => (w as { rerun?: boolean }).rerun,
-      ).length;
-      const completed = [...sim.jobs.values()].filter(
-        (job) => job.seenDone,
-      ).length;
-      expect(completed, context).toBeLessThanOrEqual(ids.length + freeRuns);
-      // Every Soniox job was let in by Platform first, free re-runs included.
-      expect(
-        (await platform.asked(userId)).length,
-        context,
-      ).toBeGreaterThanOrEqual(sim.created);
-      // Nothing is left held once the piece is settled (the queue may still be delivering).
-      const openHolds = () =>
-        (
-          platform as unknown as { openHolds(u: string): Promise<string[]> }
-        ).openHolds(userId);
-      await vi
-        .waitFor(async () => expect(await openHolds()).toEqual([]), {
-          timeout: 5000,
-        })
-        .catch(async () =>
-          expect(
-            await openHolds(),
-            `${context}, trace ${trace.join(" ")}, asked ${JSON.stringify(asked.map((w: any) => [w.key, w.retryOf, w.rerun]))}`,
-          ).toEqual([]),
-        );
-      vi.restoreAllMocks();
-    }
-  }, 3_600_000);
-});
-
-describe("the billing rules, one by one (review 3)", () => {
-  let key = "";
-  beforeAll(async () => {
-    key = await keyFor(SECOND, "rules");
-  });
   const send = (
     userId: string,
     headers: Record<string, string> = {},
@@ -3477,6 +2984,10 @@ describe("the billing rules, one by one (review 3)", () => {
     return sim;
   }
 
+describe("the billing rules, one by one (review 3)", () => {
+  beforeAll(async () => {
+    key = await keyFor(SECOND, "rules");
+  });
   it("two sends of one piece racing an admit that breaks after holding bill the piece once", async () => {
     // The order the two reach Platform in is theirs to decide; whichever it is, the person pays
     // for the piece once and no hold is left open. A zero report for the failed try may come first.
