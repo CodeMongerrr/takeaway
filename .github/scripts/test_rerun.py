@@ -32,6 +32,8 @@ class RestartTests(unittest.TestCase):
 
     def test_a_job_that_ran_and_failed_is_never_restarted(self):
         failed = next(j for j in self.jobs["jobs"] if j["conclusion"] == "success")
+        # a summary job with a runner is ignored now, so this uses a normal job
+        failed["name"] = "mac-native"
         failed["conclusion"] = "failure"  # ran its steps, then failed
         self.assertFalse(self.should())
         # Even one never-started job beside a real failure is left alone: the failure needs a person.
@@ -43,7 +45,10 @@ class RestartTests(unittest.TestCase):
                        {"completed_at": "2026-12-21T17:25:00Z"}):
             with self.subTest(change=change):
                 jobs = copy.deepcopy(JOBS)
-                next(j for j in jobs["jobs"] if j["conclusion"] == "cancelled").update(change)
+                job = next(j for j in jobs["jobs"] if j["conclusion"] == "cancelled")
+                # a summary job with a runner is ignored now, so this uses a normal job
+                job["name"] = "mac-native"
+                job.update(change)
                 self.assertFalse(rerun.should_restart(self.run, jobs, [self.run], REPO))
 
     def test_nothing_unsuccessful_or_not_completed_or_another_repository_or_replaced_is_left_alone(self):
@@ -82,6 +87,32 @@ class RestartTests(unittest.TestCase):
             rerun.main()
             call.assert_not_called()
 
+
+# Real data: CI run 51009624272, attempt 1, where the four summary jobs failed on Linux after Mac jobs found no runner.
+SUMMARY_RUN = json.loads((Path(__file__).parent / "fixtures/run-51009624272-attempt1-jobs.json").read_text())
+
+
+class SummaryFailureTests(unittest.TestCase):
+    def setUp(self):
+        self.run = dict(id=51009624272, status="completed", conclusion="failure", run_attempt=1, event="push",
+                        head_repository={"full_name": REPO}, created_at="2026-12-22T08:21:30Z")
+        self.jobs = copy.deepcopy(SUMMARY_RUN)
+
+    def should(self, newer=()):
+        return rerun.should_restart(self.run, self.jobs, list(newer) + [self.run], REPO)
+
+    def test_a_run_whose_mac_jobs_never_got_a_runner_is_restarted(self):
+        self.assertTrue(self.should())
+
+    def test_a_real_job_failure_beside_it_is_not_restarted(self):
+        next(j for j in self.jobs["jobs"] if j["conclusion"] == "success")["conclusion"] = "failure"
+        self.assertFalse(self.should())
+
+    def test_only_the_summary_failures_left_is_not_restarted(self):
+        for job in self.jobs["jobs"]:
+            if job["conclusion"] == "cancelled":
+                job["conclusion"] = "success"
+        self.assertFalse(self.should())
 
 if __name__ == "__main__":
     unittest.main()

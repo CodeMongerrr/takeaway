@@ -74,17 +74,19 @@ const highEntropy = (line: string) =>
   );
 
 const seen = new Map<string, string[]>();
-function scanLine(line: string): string[] {
-  let found = seen.get(line);
+// A history diff line starts with a one-character marker, which is not part of an address.
+function scanLine(line: string, history = false): string[] {
+  const key = (history ? 'h:' : 't:') + line;
+  let found = seen.get(key);
   if (!found) {
     found = [];
     for (const v of exact) if (line.includes(v)) found.push('account detail');
     // The same marker gitleaks reads: this line was looked at and is a fixture. Account details above are never excused.
     if (!line.includes('gitleaks:allow')) {
-      for (const [what, test] of patterns) if (test(line)) found.push(what);
+      for (const [what, test] of patterns) if (test(what === 'email address' && history ? line.replace(/^[+\- ]/, '') : line)) found.push(what);
       if (highEntropy(line)) found.push('high-entropy string (token or secret?)');
     }
-    seen.set(line, found);
+    seen.set(key, found);
   }
   return found;
 }
@@ -125,7 +127,7 @@ function scan(text: string, where: string): string[] {
       for (const v of exact) if (line.includes(v)) out.push(`${where}:${i + 1} account detail`);
       return;
     }
-    for (const what of scanLine(line)) if (!(licence && what === 'email address')) out.push(`${where}:${i + 1} ${what}`);
+    for (const what of scanLine(line, where === 'history')) if (!(licence && what === 'email address')) out.push(`${where}:${i + 1} ${what}`);
   });
   if (open) out.push(`${where}:${open} ${START} with no ${END}`);
   return out;

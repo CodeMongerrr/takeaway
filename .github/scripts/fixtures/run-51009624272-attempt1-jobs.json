@@ -1,0 +1,1092 @@
+{
+ "total_count": 20,
+ "jobs": [
+  {
+   "id": 157482332170,
+   "name": "changes",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000632,
+   "runner_name": "GitHub Actions 1000000632",
+   "started_at": "2026-12-22T08:21:54Z",
+   "completed_at": "2026-12-22T08:22:02Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:21:55Z",
+     "completed_at": "2026-12-22T08:21:56Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:21:56Z",
+     "completed_at": "2026-12-22T08:22:01Z"
+    },
+    {
+     "name": "Run # Check the whole merge diff, including deletions. Markdown in .github and",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 3,
+     "started_at": "2026-12-22T08:22:01Z",
+     "completed_at": "2026-12-22T08:22:01Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-22T08:22:01Z",
+     "completed_at": "2026-12-22T08:22:01Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7,
+     "started_at": "2026-12-22T08:22:01Z",
+     "completed_at": "2026-12-22T08:22:01Z"
+    }
+   ]
+  },
+  {
+   "id": 157482332755,
+   "name": "identical",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000633,
+   "runner_name": "GitHub Actions 1000000633",
+   "started_at": "2026-12-22T08:21:44Z",
+   "completed_at": "2026-12-22T08:21:49Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:21:44Z",
+     "completed_at": "2026-12-22T08:21:45Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:21:45Z",
+     "completed_at": "2026-12-22T08:21:47Z"
+    },
+    {
+     "name": "Run python3 -I .github/scripts/require_ci.py identical",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:21:47Z",
+     "completed_at": "2026-12-22T08:21:47Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-22T08:21:47Z",
+     "completed_at": "2026-12-22T08:21:47Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7,
+     "started_at": "2026-12-22T08:21:47Z",
+     "completed_at": "2026-12-22T08:21:47Z"
+    }
+   ]
+  },
+  {
+   "id": 157482575673,
+   "name": "quick-crates",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000637,
+   "runner_name": "GitHub Actions 1000000637",
+   "started_at": "2026-12-22T08:22:08Z",
+   "completed_at": "2026-12-22T08:22:52Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:22:08Z",
+     "completed_at": "2026-12-22T08:22:09Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:22:09Z",
+     "completed_at": "2026-12-22T08:22:13Z"
+    },
+    {
+     "name": "Run cargo fmt --all -- --check",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:22:13Z",
+     "completed_at": "2026-12-22T08:22:23Z"
+    },
+    {
+     "name": "Lint and test portable crates",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-22T08:22:23Z",
+     "completed_at": "2026-12-22T08:22:50Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8,
+     "started_at": "2026-12-22T08:22:50Z",
+     "completed_at": "2026-12-22T08:22:50Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9,
+     "started_at": "2026-12-22T08:22:50Z",
+     "completed_at": "2026-12-22T08:22:50Z"
+    }
+   ]
+  },
+  {
+   "id": 157482575737,
+   "name": "repo-guard",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000636,
+   "runner_name": "GitHub Actions 1000000636",
+   "started_at": "2026-12-22T08:22:08Z",
+   "completed_at": "2026-12-22T08:22:36Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:22:09Z",
+     "completed_at": "2026-12-22T08:22:09Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:22:09Z",
+     "completed_at": "2026-12-22T08:22:14Z"
+    },
+    {
+     "name": "Run actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:22:14Z",
+     "completed_at": "2026-12-22T08:22:18Z"
+    },
+    {
+     "name": "Run node tools/repo-guard/check-clean.ts --no-local-values",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-22T08:22:18Z",
+     "completed_at": "2026-12-22T08:22:26Z"
+    },
+    {
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5,
+     "started_at": "2026-12-22T08:22:26Z",
+     "completed_at": "2026-12-22T08:22:26Z"
+    },
+    {
+     "name": "Enforce source length limits",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-22T08:22:26Z",
+     "completed_at": "2026-12-22T08:22:33Z"
+    },
+    {
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10,
+     "started_at": "2026-12-22T08:22:33Z",
+     "completed_at": "2026-12-22T08:22:33Z"
+    },
+    {
+     "name": "Post Run actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 11,
+     "started_at": "2026-12-22T08:22:33Z",
+     "completed_at": "2026-12-22T08:22:34Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 12,
+     "started_at": "2026-12-22T08:22:34Z",
+     "completed_at": "2026-12-22T08:22:34Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 13,
+     "started_at": "2026-12-22T08:22:34Z",
+     "completed_at": "2026-12-22T08:22:34Z"
+    }
+   ]
+  },
+  {
+   "id": 157482575761,
+   "name": "quick-app",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000638,
+   "runner_name": "GitHub Actions 1000000638",
+   "started_at": "2026-12-22T08:22:08Z",
+   "completed_at": "2026-12-22T08:22:34Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:22:09Z",
+     "completed_at": "2026-12-22T08:22:10Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:22:10Z",
+     "completed_at": "2026-12-22T08:22:15Z"
+    },
+    {
+     "name": "Run cargo fmt --all -- --check",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:22:15Z",
+     "completed_at": "2026-12-22T08:22:32Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-22T08:22:32Z",
+     "completed_at": "2026-12-22T08:22:32Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7,
+     "started_at": "2026-12-22T08:22:32Z",
+     "completed_at": "2026-12-22T08:22:32Z"
+    }
+   ]
+  },
+  {
+   "id": 157482575819,
+   "name": "mac-native",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "runner_id": 0,
+   "runner_name": "",
+   "started_at": "2026-12-22T08:22:02Z",
+   "completed_at": "2026-12-22T08:42:35Z",
+   "labels": [
+    "macos-26"
+   ],
+   "steps": []
+  },
+  {
+   "id": 157482575862,
+   "name": "api-checks",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000639,
+   "runner_name": "GitHub Actions 1000000639",
+   "started_at": "2026-12-22T08:22:09Z",
+   "completed_at": "2026-12-22T08:24:33Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:22:10Z",
+     "completed_at": "2026-12-22T08:22:11Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:22:11Z",
+     "completed_at": "2026-12-22T08:22:17Z"
+    },
+    {
+     "name": "Run ./.github/actions/pnpm_install",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:22:17Z",
+     "completed_at": "2026-12-22T08:22:26Z"
+    },
+    {
+     "name": "Run pnpm -F @takeaway/api typecheck",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-22T08:22:26Z",
+     "completed_at": "2026-12-22T08:22:29Z"
+    },
+    {
+     "name": "Run pnpm -F @takeaway/api test",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5,
+     "started_at": "2026-12-22T08:22:29Z",
+     "completed_at": "2026-12-22T08:24:31Z"
+    },
+    {
+     "name": "Post Run ./.github/actions/pnpm_install",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9,
+     "started_at": "2026-12-22T08:24:31Z",
+     "completed_at": "2026-12-22T08:24:31Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10,
+     "started_at": "2026-12-22T08:24:31Z",
+     "completed_at": "2026-12-22T08:24:31Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 11,
+     "started_at": "2026-12-22T08:24:31Z",
+     "completed_at": "2026-12-22T08:24:31Z"
+    }
+   ]
+  },
+  {
+   "id": 157482578377,
+   "name": "dmg-size",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": null,
+   "runner_name": null,
+   "started_at": "2026-12-22T08:22:03Z",
+   "completed_at": "2026-12-22T08:22:02Z",
+   "labels": [
+    "macos-15"
+   ],
+   "steps": []
+  },
+  {
+   "id": 157482579155,
+   "name": "docs-only",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": null,
+   "runner_name": null,
+   "started_at": "2026-12-22T08:22:03Z",
+   "completed_at": "2026-12-22T08:22:02Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": []
+  },
+  {
+   "id": 157482897027,
+   "name": "app-checks (test)",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "runner_id": 0,
+   "runner_name": "",
+   "started_at": "2026-12-22T08:22:34Z",
+   "completed_at": "2026-12-22T08:44:07Z",
+   "labels": [
+    "macos-15"
+   ],
+   "steps": []
+  },
+  {
+   "id": 157482897029,
+   "name": "app-checks (clippy)",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000655,
+   "runner_name": "GitHub Actions 1000000655",
+   "started_at": "2026-12-22T08:29:23Z",
+   "completed_at": "2026-12-22T08:39:07Z",
+   "labels": [
+    "macos-15"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:29:23Z",
+     "completed_at": "2026-12-22T08:29:24Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:29:24Z",
+     "completed_at": "2026-12-22T08:29:28Z"
+    },
+    {
+     "name": "Run sudo xcode-select -s \"$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)\"",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:29:28Z",
+     "completed_at": "2026-12-22T08:29:30Z"
+    },
+    {
+     "name": "Run xcodebuild -downloadComponent MetalToolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-22T08:29:30Z",
+     "completed_at": "2026-12-22T08:29:33Z"
+    },
+    {
+     "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5,
+     "started_at": "2026-12-22T08:29:33Z",
+     "completed_at": "2026-12-22T08:29:35Z"
+    },
+    {
+     "name": "Run ex=$([ \"\" = crates-checks ] && python3 -I \"$GITHUB_WORKSPACE/.github/scripts/portable_crates.py\" exclude || true)",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-22T08:29:35Z",
+     "completed_at": "2026-12-22T08:38:54Z"
+    },
+    {
+     "name": "Run ex=$([ \"\" = crates-checks ] && python3 -I \"$GITHUB_WORKSPACE/.github/scripts/portable_crates.py\" exclude || true)",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 7,
+     "started_at": "2026-12-22T08:38:54Z",
+     "completed_at": "2026-12-22T08:38:54Z"
+    },
+    {
+     "name": "Drop our crates before saving",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8,
+     "started_at": "2026-12-22T08:38:54Z",
+     "completed_at": "2026-12-22T08:39:02Z"
+    },
+    {
+     "name": "Save dependencies",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 9,
+     "started_at": "2026-12-22T08:39:02Z",
+     "completed_at": "2026-12-22T08:39:02Z"
+    },
+    {
+     "name": "Report cache sizes",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10,
+     "started_at": "2026-12-22T08:39:02Z",
+     "completed_at": "2026-12-22T08:39:03Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 20,
+     "started_at": "2026-12-22T08:39:03Z",
+     "completed_at": "2026-12-22T08:39:04Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 21,
+     "started_at": "2026-12-22T08:39:04Z",
+     "completed_at": "2026-12-22T08:39:06Z"
+    }
+   ]
+  },
+  {
+   "id": 157483086441,
+   "name": "crates-portable",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000644,
+   "runner_name": "GitHub Actions 1000000644",
+   "started_at": "2026-12-22T08:22:59Z",
+   "completed_at": "2026-12-22T08:34:31Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:23:00Z",
+     "completed_at": "2026-12-22T08:23:01Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:23:01Z",
+     "completed_at": "2026-12-22T08:23:04Z"
+    },
+    {
+     "name": "Run sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev libasound2-dev libdbus-1-dev libpulse-dev libglib2.0-dev libgtk-3-dev libpipewire-0.3-dev clang cmake protobuf-compiler libclang-dev",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:23:04Z",
+     "completed_at": "2026-12-22T08:23:25Z"
+    },
+    {
+     "name": "Run rustup show active-toolchain || rustup toolchain install",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-22T08:23:25Z",
+     "completed_at": "2026-12-22T08:23:34Z"
+    },
+    {
+     "name": "Run packages=$(python3 -I .github/scripts/portable_crates.py package)",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5,
+     "started_at": "2026-12-22T08:23:34Z",
+     "completed_at": "2026-12-22T08:34:30Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10,
+     "started_at": "2026-12-22T08:34:30Z",
+     "completed_at": "2026-12-22T08:34:30Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 11,
+     "started_at": "2026-12-22T08:34:30Z",
+     "completed_at": "2026-12-22T08:34:30Z"
+    }
+   ]
+  },
+  {
+   "id": 157483086476,
+   "name": "crates-checks (test)",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000664,
+   "runner_name": "GitHub Actions 1000000664",
+   "started_at": "2026-12-22T08:44:09Z",
+   "completed_at": "2026-12-22T08:58:16Z",
+   "labels": [
+    "macos-15"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:44:10Z",
+     "completed_at": "2026-12-22T08:44:11Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:44:11Z",
+     "completed_at": "2026-12-22T08:44:18Z"
+    },
+    {
+     "name": "Run sudo xcode-select -s \"$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)\"",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:44:18Z",
+     "completed_at": "2026-12-22T08:44:20Z"
+    },
+    {
+     "name": "Run xcodebuild -downloadComponent MetalToolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-22T08:44:20Z",
+     "completed_at": "2026-12-22T08:44:26Z"
+    },
+    {
+     "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5,
+     "started_at": "2026-12-22T08:44:26Z",
+     "completed_at": "2026-12-22T08:44:29Z"
+    },
+    {
+     "name": "Run ex=$([ \"\" = crates-checks ] && python3 -I \"$GITHUB_WORKSPACE/.github/scripts/portable_crates.py\" exclude || true)",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 6,
+     "started_at": "2026-12-22T08:44:29Z",
+     "completed_at": "2026-12-22T08:44:29Z"
+    },
+    {
+     "name": "Run ex=$([ \"\" = crates-checks ] && python3 -I \"$GITHUB_WORKSPACE/.github/scripts/portable_crates.py\" exclude || true)",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7,
+     "started_at": "2026-12-22T08:44:29Z",
+     "completed_at": "2026-12-22T08:57:58Z"
+    },
+    {
+     "name": "Drop our crates before saving",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8,
+     "started_at": "2026-12-22T08:57:58Z",
+     "completed_at": "2026-12-22T08:58:10Z"
+    },
+    {
+     "name": "Save dependencies",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 9,
+     "started_at": "2026-12-22T08:58:10Z",
+     "completed_at": "2026-12-22T08:58:10Z"
+    },
+    {
+     "name": "Report cache sizes",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10,
+     "started_at": "2026-12-22T08:58:10Z",
+     "completed_at": "2026-12-22T08:58:11Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 20,
+     "started_at": "2026-12-22T08:58:11Z",
+     "completed_at": "2026-12-22T08:58:12Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 21,
+     "started_at": "2026-12-22T08:58:12Z",
+     "completed_at": "2026-12-22T08:58:14Z"
+    }
+   ]
+  },
+  {
+   "id": 157483086723,
+   "name": "crates-checks (clippy)",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000663,
+   "runner_name": "GitHub Actions 1000000663",
+   "started_at": "2026-12-22T08:42:38Z",
+   "completed_at": "2026-12-22T08:52:37Z",
+   "labels": [
+    "macos-15"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:42:39Z",
+     "completed_at": "2026-12-22T08:42:40Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:42:40Z",
+     "completed_at": "2026-12-22T08:42:46Z"
+    },
+    {
+     "name": "Run sudo xcode-select -s \"$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)\"",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:42:46Z",
+     "completed_at": "2026-12-22T08:42:49Z"
+    },
+    {
+     "name": "Run xcodebuild -downloadComponent MetalToolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-22T08:42:49Z",
+     "completed_at": "2026-12-22T08:42:54Z"
+    },
+    {
+     "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5,
+     "started_at": "2026-12-22T08:42:54Z",
+     "completed_at": "2026-12-22T08:42:55Z"
+    },
+    {
+     "name": "Run ex=$([ \"\" = crates-checks ] && python3 -I \"$GITHUB_WORKSPACE/.github/scripts/portable_crates.py\" exclude || true)",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-22T08:42:55Z",
+     "completed_at": "2026-12-22T08:51:53Z"
+    },
+    {
+     "name": "Run ex=$([ \"\" = crates-checks ] && python3 -I \"$GITHUB_WORKSPACE/.github/scripts/portable_crates.py\" exclude || true)",
+     "status": "completed",
+     "conclusion": "skipped",
+     "number": 7,
+     "started_at": "2026-12-22T08:51:53Z",
+     "completed_at": "2026-12-22T08:51:53Z"
+    },
+    {
+     "name": "Drop our crates before saving",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8,
+     "started_at": "2026-12-22T08:51:53Z",
+     "completed_at": "2026-12-22T08:52:03Z"
+    },
+    {
+     "name": "Save dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9,
+     "started_at": "2026-12-22T08:52:03Z",
+     "completed_at": "2026-12-22T08:52:32Z"
+    },
+    {
+     "name": "Report cache sizes",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10,
+     "started_at": "2026-12-22T08:52:32Z",
+     "completed_at": "2026-12-22T08:52:34Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 20,
+     "started_at": "2026-12-22T08:52:34Z",
+     "completed_at": "2026-12-22T08:52:34Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 21,
+     "started_at": "2026-12-22T08:52:34Z",
+     "completed_at": "2026-12-22T08:52:35Z"
+    }
+   ]
+  },
+  {
+   "id": 157505379391,
+   "name": "takeaway-api",
+   "status": "completed",
+   "conclusion": "failure",
+   "runner_id": 1000000695,
+   "runner_name": "GitHub Actions 1000000695",
+   "started_at": "2026-12-22T08:58:23Z",
+   "completed_at": "2026-12-22T08:58:25Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:58:23Z",
+     "completed_at": "2026-12-22T08:58:24Z"
+    },
+    {
+     "name": "Run test \"success\" = success",
+     "status": "completed",
+     "conclusion": "failure",
+     "number": 2,
+     "started_at": "2026-12-22T08:58:24Z",
+     "completed_at": "2026-12-22T08:58:24Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:58:24Z",
+     "completed_at": "2026-12-22T08:58:24Z"
+    }
+   ]
+  },
+  {
+   "id": 157505379813,
+   "name": "rust-crates",
+   "status": "completed",
+   "conclusion": "failure",
+   "runner_id": 1000000696,
+   "runner_name": "GitHub Actions 1000000696",
+   "started_at": "2026-12-22T08:58:22Z",
+   "completed_at": "2026-12-22T08:58:24Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:58:22Z",
+     "completed_at": "2026-12-22T08:58:22Z"
+    },
+    {
+     "name": "Run test \"success\" = success",
+     "status": "completed",
+     "conclusion": "failure",
+     "number": 2,
+     "started_at": "2026-12-22T08:58:22Z",
+     "completed_at": "2026-12-22T08:58:22Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:58:22Z",
+     "completed_at": "2026-12-22T08:58:22Z"
+    }
+   ]
+  },
+  {
+   "id": 157505379836,
+   "name": "mac-app",
+   "status": "completed",
+   "conclusion": "failure",
+   "runner_id": 1000000698,
+   "runner_name": "GitHub Actions 1000000698",
+   "started_at": "2026-12-22T08:58:24Z",
+   "completed_at": "2026-12-22T08:58:26Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:58:24Z",
+     "completed_at": "2026-12-22T08:58:24Z"
+    },
+    {
+     "name": "Run test \"success\" = success",
+     "status": "completed",
+     "conclusion": "failure",
+     "number": 2,
+     "started_at": "2026-12-22T08:58:24Z",
+     "completed_at": "2026-12-22T08:58:25Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:58:25Z",
+     "completed_at": "2026-12-22T08:58:25Z"
+    }
+   ]
+  },
+  {
+   "id": 157505380745,
+   "name": "mac-checks",
+   "status": "completed",
+   "conclusion": "failure",
+   "runner_id": 1000000697,
+   "runner_name": "GitHub Actions 1000000697",
+   "started_at": "2026-12-22T08:58:24Z",
+   "completed_at": "2026-12-22T08:58:28Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:58:25Z",
+     "completed_at": "2026-12-22T08:58:25Z"
+    },
+    {
+     "name": "Run test \"success\" = success",
+     "status": "completed",
+     "conclusion": "failure",
+     "number": 2,
+     "started_at": "2026-12-22T08:58:25Z",
+     "completed_at": "2026-12-22T08:58:25Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:58:25Z",
+     "completed_at": "2026-12-22T08:58:25Z"
+    }
+   ]
+  },
+  {
+   "id": 157505382999,
+   "name": "prune-ci-caches",
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": null,
+   "runner_name": null,
+   "started_at": "2026-12-22T08:58:16Z",
+   "completed_at": "2026-12-22T08:58:16Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": []
+  },
+  {
+   "id": 157505504539,
+   "name": "timings",
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1000000699,
+   "runner_name": "GitHub Actions 1000000699",
+   "started_at": "2026-12-22T08:58:48Z",
+   "completed_at": "2026-12-22T08:59:03Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-22T08:58:49Z",
+     "completed_at": "2026-12-22T08:58:51Z"
+    },
+    {
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-22T08:58:51Z",
+     "completed_at": "2026-12-22T08:58:52Z"
+    },
+    {
+     "name": "Run python3 -I .github/scripts/ci-timings.py >> \"$GITHUB_STEP_SUMMARY\"",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-22T08:58:52Z",
+     "completed_at": "2026-12-22T08:59:01Z"
+    },
+    {
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-22T08:59:01Z",
+     "completed_at": "2026-12-22T08:59:01Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7,
+     "started_at": "2026-12-22T08:59:02Z",
+     "completed_at": "2026-12-22T08:59:02Z"
+    }
+   ]
+  }
+ ]
+}
