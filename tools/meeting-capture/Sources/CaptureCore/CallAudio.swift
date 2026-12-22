@@ -139,6 +139,8 @@ final class CallAudio {
   /// The quiet time after which a tap that had sound, while its processes still play, counts as
   /// stalled and is rebuilt.
   var stallSeconds = 3.0
+  /// How many checks the watchdog has finished; a test waits on this instead of a clock.
+  private(set) var watchdogTurns = 0
   /// The wait between attempts while no tap can be opened.
   var retryDelay: Duration = .seconds(1)
 
@@ -166,6 +168,7 @@ final class CallAudio {
         {
           self.changed(.stalled)
         }
+        self.watchdogTurns += 1
       }
     }
   }

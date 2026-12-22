@@ -35,7 +35,10 @@ echo "Publishing staging $VERSION (live: $live)"
 export TAKEAWAY_CHANNEL=staging APP_VERSION=$VERSION
 
 echo "== CLI"
-(cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli)
+# The update signer is built here, with the CLI, as production does. Left to bundle.py it compiles in debug
+# (2m26 in run 50806153925) while the signing key is already in the environment.
+(cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p takeaway-cli \
+  && CARGO_TARGET_DIR="$CACHE/workspace" cargo build --locked --release -p updater-core --bins)
 # An official CLI ignores POSTHOG_HOST only if it was built with its channel.
 "$CACHE/workspace/release/takeaway" --version | grep -qF "($TAKEAWAY_CHANNEL)" \
   || { echo "The bundled CLI was built without TAKEAWAY_CHANNEL; refusing to package it." >&2; exit 1; }
@@ -51,12 +54,14 @@ echo "== App"
 
 echo "== Bundle"
 # Ad-hoc unless a Developer ID identity is given; APPLE_NOTARY_PROFILE turns on notarisation.
-(cd "$APP" && APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" python3 packaging/bundle.py bundle --channel staging \
+(cd "$APP" && APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" UPDATER_SIGNER="$CACHE/workspace/release/sign-updater-artifact" \
+  python3 packaging/bundle.py bundle --channel staging \
   --target aarch64-apple-darwin --binary "$CACHE/app/release/desktop-gpui" --version "$VERSION" \
   --meeting-helpers ../../target/meeting-helpers)
 
 BUNDLE="$APP/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
 DMG=$(ls "$BUNDLE"/dmg/*"_${VERSION}_"*.dmg)
+python3 "$APP/packaging/release_checks.py" size "$DMG"
 put() {
   (cd "$ROOT/apps/takeaway-api" && pnpm exec wrangler r2 object put "$STAGING_BUCKET/$1" \
     --file "$2" --content-type "$3" --cache-control "$4" --remote)
@@ -73,17 +78,10 @@ echo "== Upload"
 # before its files are there.
 # The models and fonts this build downloads on first use, before anything that points at it.
 "$APP/packaging/upload-models.sh" "$STAGING_BUCKET" "$STAGING_DOWNLOADS"
+put "releases/$VERSION/Takeaway-Staging.app.tar.gz" "$BUNDLE/update/Takeaway-Staging.app.tar.gz" application/gzip no-cache
+put "releases/$VERSION/Takeaway-Staging.app.tar.zst" "$ZST" application/zstd no-cache
+python3 "$APP/packaging/release_checks.py" archives "$BUNDLE/update" "$STAGING_DOWNLOADS" "$VERSION" Takeaway-Staging
 put Takeaway-Staging.dmg "$DMG" application/x-apple-diskimage no-cache
-put Takeaway-Staging.app.tar.gz "$BUNDLE/update/Takeaway-Staging.app.tar.gz" application/gzip no-cache
-put Takeaway-Staging.app.tar.zst "$ZST" application/zstd no-cache
 put latest.json "$BUNDLE/update/latest.json" application/json no-store
-
-served=$(curl -fsS "$STAGING_DOWNLOADS/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-[[ "$served" == "$VERSION" ]] || { echo "The feed serves $served, not $VERSION"; exit 1; }
-want=$(shasum -a 256 "$BUNDLE/update/Takeaway-Staging.app.tar.gz" | cut -d' ' -f1)
-got=$(curl -fsS "$STAGING_DOWNLOADS/Takeaway-Staging.app.tar.gz" | shasum -a 256 | cut -d' ' -f1)
-[[ "$want" == "$got" ]] || { echo "The served update archive differs from the build"; exit 1; }
-want=$(shasum -a 256 "$ZST" | cut -d' ' -f1)
-got=$(curl -fsS "$STAGING_DOWNLOADS/Takeaway-Staging.app.tar.zst" | shasum -a 256 | cut -d' ' -f1)
-[[ "$want" == "$got" ]] || { echo "The served zstd update archive differs from the build"; exit 1; }
+python3 "$APP/packaging/release_checks.py" feed "$BUNDLE/update" "$STAGING_DOWNLOADS"
 echo "Staging $VERSION is live"

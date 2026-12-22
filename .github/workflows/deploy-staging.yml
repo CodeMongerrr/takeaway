@@ -1,9 +1,10 @@
-# Every push to staging deploys staging: the API, then the Mac app, both from GitHub-hosted
-# runners. The update-signing key comes from a secret of the staging environment.
+# Publish the exact staging push that completed CI. Never deploy PR or merge group code.
 name: Deploy staging
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [staging]
   workflow_dispatch:
     inputs:
@@ -16,23 +17,55 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-staging
+  # An unrelated completion, or a dispatch from another branch, must not evict a queued release.
+  group: >-
+    ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') ||
+        (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_sha == github.sha)) && 'deploy-staging' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
+  verify-ci:
+    # For workflow_run, github.sha is the default branch tip. Require the
+    # completed push to match it before checking out any code with deploy access.
+    if: >-
+      vars.TAKEAWAY_STAGING_DEPLOY == 'on' && github.ref == 'refs/heads/staging' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'staging' &&
+        github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A newer push may have arrived while this deployment was queued.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/staging" --jq .object.sha)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/require_ci.py
+
   api:
-    # Off until the staging secrets exist: set the variable to "on" to start.
-    if: vars.TAKEAWAY_STAGING_DEPLOY == 'on'
+    needs: verify-ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: staging
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/pnpm_install
-      - run: pnpm -F @takeaway/api typecheck
-      - run: pnpm -F @takeaway/api test
+      # Typecheck and test already passed on this exact commit in the push CI that verify-ci checks.
       - name: Deploy the staging API
         working-directory: apps/takeaway-api
         env:
@@ -52,6 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/pnpm_install
       # A cold release build takes about 50 minutes; this keeps compiled dependencies between
@@ -67,7 +101,7 @@ jobs:
           restore-keys: staging-rust-v2-${{ runner.os }}-
       # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
       # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcode=$(xcodebuild -version) && grep -q "^Xcode 26" <<<"$xcode"
       - run: xcodebuild -downloadComponent MetalToolchain
       # Updates ship as zstd beside gzip (bundle.py, publish scripts). Installed on the runner if
       # its image lacks it; fails here, before any build or upload, if it still isn't there.

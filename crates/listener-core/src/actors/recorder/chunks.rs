@@ -1301,9 +1301,21 @@ mod tests {
         Ok(())
     }
 
-    fn slow_sync(file: &File) -> std::io::Result<()> {
-        std::thread::sleep(Duration::from_millis(500));
-        file.sync_all()
+    static GATE_OPEN: AtomicBool = AtomicBool::new(false);
+    static SYNC_STARTED: AtomicBool = AtomicBool::new(false);
+    static SYNC_FINISHED: AtomicBool = AtomicBool::new(false);
+
+    /// A sync that does not finish until the test opens the gate. The wait is bounded only so a
+    /// bug fails the test rather than hanging it.
+    fn gated_sync(file: &File) -> std::io::Result<()> {
+        SYNC_STARTED.store(true, Ordering::SeqCst);
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while !GATE_OPEN.load(Ordering::SeqCst) && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let result = file.sync_all();
+        SYNC_FINISHED.store(true, Ordering::SeqCst);
+        result
     }
 
     fn fail_first_three_syncs(file: &File) -> std::io::Result<()> {
@@ -1395,17 +1407,39 @@ mod tests {
         }
     }
 
+    /// The order of events, not a time limit: while a chunk's sync is still under way the writer
+    /// has already returned and the chunk is not yet published; once it finishes, both chunks are.
     #[test]
     fn slow_chunk_sync_neither_blocks_the_writer_nor_publishes_early() {
+        GATE_OPEN.store(false, Ordering::SeqCst);
+        SYNC_STARTED.store(false, Ordering::SeqCst);
+        SYNC_FINISHED.store(false, Ordering::SeqCst);
         let dir = tempfile::tempdir().unwrap();
         let mut config = test_config();
-        config.sync = slow_sync;
-        config.finish_deadline = Duration::from_secs(2);
+        config.sync = gated_sync;
+        config.finish_deadline = Duration::from_secs(30);
         let mut sink = ChunkedSink::new(dir.path(), 123, 0, false, false, config).unwrap();
-        let started = Instant::now();
         write_one_chunk(&mut sink);
-        assert!(started.elapsed() < Duration::from_millis(500));
-        assert!(list_recovery_chunks(dir.path()).unwrap().is_empty());
+        // The writer came back while the sync had not finished: it did not wait for it.
+        assert!(
+            !SYNC_FINISHED.load(Ordering::SeqCst),
+            "the writer waited for the chunk's sync"
+        );
+        // Wait for the sync to be under way, so the next check is made while it is.
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while !SYNC_STARTED.load(Ordering::SeqCst) && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            SYNC_STARTED.load(Ordering::SeqCst),
+            "the sync never started"
+        );
+        assert!(
+            !SYNC_FINISHED.load(Ordering::SeqCst)
+                && list_recovery_chunks(dir.path()).unwrap().is_empty(),
+            "the chunk was published before its sync finished"
+        );
+        GATE_OPEN.store(true, Ordering::SeqCst);
         sink.write(&[0.1; 160], &[0.1; 160]).unwrap();
         sink.finish().unwrap();
         let chunks = list_recovery_chunks(dir.path()).unwrap();
