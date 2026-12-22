@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bundle  # noqa: E402
+import executables  # noqa: E402
 import release_checks  # noqa: E402
 
 
@@ -1344,22 +1345,22 @@ class StripTests(unittest.TestCase):
             subprocess.run(["cc", "-O0", str(source), "-o", str(binary)], check=True)
             copy = root / "copy"
             shutil.copy2(binary, copy)
-            source_symbols = bundle.symbol_count(binary)
-            self.assertGreater(bundle.symbol_count(copy), 0)
-            bundle.strip_symbols(copy)
-            self.assertEqual(bundle.symbol_count(binary), source_symbols)
-            self.assertLess(bundle.symbol_count(copy), source_symbols)
+            source_symbols = executables.symbol_count(binary)
+            self.assertGreater(executables.symbol_count(copy), 0)
+            executables.strip_symbols(copy)
+            self.assertEqual(executables.symbol_count(binary), source_symbols)
+            self.assertLess(executables.symbol_count(copy), source_symbols)
             with mock.patch.object(
-                bundle, "symbol_count", side_effect=[1, bundle.STRIP_SYMBOL_LIMIT + 1]
+                executables, "symbol_count", side_effect=[1, executables.STRIP_SYMBOL_LIMIT + 1]
             ):
                 with self.assertRaises(SystemExit):
-                    bundle.strip_symbols(copy)
+                    executables.strip_symbols(copy)
             failed = subprocess.CompletedProcess(["strip"], 1, "", "boom")
             with mock.patch.object(
-                bundle, "symbol_count", return_value=1
-            ), mock.patch.object(bundle.subprocess, "run", return_value=failed):
+                executables, "symbol_count", return_value=1
+            ), mock.patch.object(executables.subprocess, "run", return_value=failed):
                 with self.assertRaises(SystemExit):
-                    bundle.strip_symbols(copy)
+                    executables.strip_symbols(copy)
 
 
 if __name__ == "__main__":
