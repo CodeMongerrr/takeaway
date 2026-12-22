@@ -31,6 +31,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from executables import copy_executable, strip_all
+
 PACKAGING = Path(__file__).resolve().parent
 CONFIG_DIR = PACKAGING / "config"
 REPO = PACKAGING.parents[2]
@@ -455,13 +457,6 @@ def copy_entry(src: Path, dst: Path):
     else:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
-
-
-def copy_executable(src: Path, dst: Path):
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
-    if os.name != "nt":
-        dst.chmod(dst.stat().st_mode | 0o755)
 
 
 def build_macos_info_plist(config, version, packaging_dir=PACKAGING):
@@ -895,12 +890,15 @@ def bundle_macos(
         capture_dest = macos_bin_dir / MEETING_CAPTURE_BIN
         copy_executable(helpers["capture_bin"], capture_dest)
 
-    # 7. PkgInfo & Info.plist.
+    # 7. Strip the copies (the dSYM's binaries stay whole), before any signing.
+    strip_all(macos_bin_dir / exe, *sidecars, capture_dest)
+
+    # 8. PkgInfo & Info.plist.
     (contents / "PkgInfo").write_bytes(b"APPL????")
     info = build_macos_info_plist(config, args.version, packaging_dir=packaging_path)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML))
 
-    # 8. Inside-out code signing + notarization.
+    # 9. Inside-out code signing + notarization.
     identity = run_env.get("APPLE_SIGNING_IDENTITY")
     if not args.no_sign and identity and shutil.which("codesign"):
         entitlements = (
@@ -922,7 +920,7 @@ def bundle_macos(
             # A stable build reaches the public, and Gatekeeper blocks it unless notarised.
             notarize_macos_app(app, run_env, required=args.channel == "stable")
 
-    # 9. Updater tarball + signature.
+    # 10. Updater tarball + signature.
     updater = macos_dir / f"{product}.app.tar.gz"
     zst = create_macos_updater_tarball(app, updater)
     # The update archive is signed only when a signing key is supplied.
@@ -942,7 +940,7 @@ def bundle_macos(
             versioned=args.channel in ("stable", "staging"),
         )
 
-    # 10. DMG.
+    # 11. DMG.
     if "dmg" in bundles:
         create_macos_dmg(
             app,
