@@ -72,7 +72,7 @@ jobs:
   mac:
     needs: api
     if: vars.TAKEAWAY_PRODUCTION_DEPLOY == 'on' && github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 150
     environment: production
     outputs:
@@ -90,6 +90,9 @@ jobs:
             ~/.cargo/git
           key: production-rust-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
           restore-keys: production-rust-${{ runner.os }}-
+      # macos-26 runners are often not acquired; macos-15 with Xcode 26 builds the same SDK, as the
+      # staging deploy does. Fails here if the image has no Xcode 26.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
       - run: xcodebuild -downloadComponent MetalToolchain
       # Updates ship as zstd beside gzip (bundle.py, publish scripts). Installed on the runner if
       # its image lacks it; fails here, before any build or upload, if it still isn't there.
