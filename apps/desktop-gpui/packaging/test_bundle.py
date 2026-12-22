@@ -1324,5 +1324,43 @@ int main(int argc, char **argv) {
             self.assertEqual(bundle.staged_dmg_size_mb(stage), 66)
 
 
+@unittest.skipUnless(
+    sys.platform == "darwin"
+    and shutil.which("cc")
+    and shutil.which("nm")
+    and shutil.which("strip"),
+    "Requires macOS with cc, nm and strip",
+)
+class StripTests(unittest.TestCase):
+    def test_strip_touches_only_the_copy_and_checks_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.c"
+            source.write_text(
+                "__attribute__((noinline)) static int local_helper(int x) { return x + 1; }\n"
+                "int main(void) { return local_helper(0); }\n"
+            )
+            binary = root / "binary"
+            subprocess.run(["cc", "-O0", str(source), "-o", str(binary)], check=True)
+            copy = root / "copy"
+            shutil.copy2(binary, copy)
+            source_symbols = bundle.symbol_count(binary)
+            self.assertGreater(bundle.symbol_count(copy), 0)
+            bundle.strip_symbols(copy)
+            self.assertEqual(bundle.symbol_count(binary), source_symbols)
+            self.assertLess(bundle.symbol_count(copy), source_symbols)
+            with mock.patch.object(
+                bundle, "symbol_count", side_effect=[1, bundle.STRIP_SYMBOL_LIMIT + 1]
+            ):
+                with self.assertRaises(SystemExit):
+                    bundle.strip_symbols(copy)
+            failed = subprocess.CompletedProcess(["strip"], 1, "", "boom")
+            with mock.patch.object(
+                bundle, "symbol_count", return_value=1
+            ), mock.patch.object(bundle.subprocess, "run", return_value=failed):
+                with self.assertRaises(SystemExit):
+                    bundle.strip_symbols(copy)
+
+
 if __name__ == "__main__":
     unittest.main()

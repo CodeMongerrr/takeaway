@@ -464,6 +464,65 @@ def copy_executable(src: Path, dst: Path):
         dst.chmod(dst.stat().st_mode | 0o755)
 
 
+# A stripped Mach-O keeps its dynamic symbols; anything above this is still carrying
+# static or debug symbols into the package.
+STRIP_SYMBOL_LIMIT = 50_000
+MACHO_MAGIC = {
+    bytes.fromhex("cffaedfe"),  # 64-bit little-endian
+    bytes.fromhex("cefaedfe"),  # 32-bit little-endian
+    bytes.fromhex("feedfacf"),  # 64-bit big-endian
+    bytes.fromhex("feedface"),  # 32-bit big-endian
+    bytes.fromhex("cafebabe"),  # universal
+    bytes.fromhex("bebafeca"),
+    bytes.fromhex("cafebabf"),  # universal, 64-bit
+    bytes.fromhex("bfbafeca"),
+}
+
+
+def is_macho(path: Path) -> bool:
+    with path.open("rb") as handle:
+        return handle.read(4) in MACHO_MAGIC
+
+
+def symbol_count(path: Path) -> int:
+    nm = shutil.which("nm")
+    if nm is None:
+        sys.exit("nm is required to inspect bundled executables")
+    result = subprocess.run(
+        [nm, "-U", str(path)], capture_output=True, text=True
+    )
+    count = len(result.stdout.splitlines())
+    if result.returncode != 0 and count == 0 and "no symbols" not in result.stderr.lower():
+        sys.exit(f"nm failed on {path}: {result.stderr.strip()}")
+    return count
+
+
+def strip_symbols(path: Path):
+    """Strips a bundled executable copy before it is signed.
+
+    Only the copy inside the app is touched: the dSYM and crash symbolication come
+    from the unstripped binary the package was built from.
+    """
+    if not is_macho(path):
+        return
+    before = symbol_count(path)
+    if before == 0:
+        return
+    strip = shutil.which("strip")
+    if strip is None:
+        sys.exit("strip is required to package macOS executables")
+    result = subprocess.run([strip, str(path)], capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"strip failed on {path}: {result.stderr.strip()}")
+    after = symbol_count(path)
+    if after > STRIP_SYMBOL_LIMIT:
+        sys.exit(
+            f"{path} still has {after} symbols after strip; the limit is "
+            f"{STRIP_SYMBOL_LIMIT}"
+        )
+    print(f"Stripped {path.name}: {before} -> {after} symbols")
+
+
 def build_macos_info_plist(config, version, packaging_dir=PACKAGING):
     info = plistlib.loads((Path(packaging_dir) / "Info.plist").read_bytes())
     product = config["productName"]
@@ -895,12 +954,18 @@ def bundle_macos(
         capture_dest = macos_bin_dir / MEETING_CAPTURE_BIN
         copy_executable(helpers["capture_bin"], capture_dest)
 
-    # 7. PkgInfo & Info.plist.
+    # 7. Strip the copies, never the source binaries the dSYM is built from, and do
+    # it before any code signing.
+    for executable in [macos_bin_dir / exe, *sidecars, capture_dest]:
+        if executable is not None:
+            strip_symbols(executable)
+
+    # 8. PkgInfo & Info.plist.
     (contents / "PkgInfo").write_bytes(b"APPL????")
     info = build_macos_info_plist(config, args.version, packaging_dir=packaging_path)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML))
 
-    # 8. Inside-out code signing + notarization.
+    # 9. Inside-out code signing + notarization.
     identity = run_env.get("APPLE_SIGNING_IDENTITY")
     if not args.no_sign and identity and shutil.which("codesign"):
         entitlements = (
@@ -922,7 +987,7 @@ def bundle_macos(
             # A stable build reaches the public, and Gatekeeper blocks it unless notarised.
             notarize_macos_app(app, run_env, required=args.channel == "stable")
 
-    # 9. Updater tarball + signature.
+    # 10. Updater tarball + signature.
     updater = macos_dir / f"{product}.app.tar.gz"
     zst = create_macos_updater_tarball(app, updater)
     # The update archive is signed only when a signing key is supplied.
@@ -942,7 +1007,7 @@ def bundle_macos(
             versioned=args.channel in ("stable", "staging"),
         )
 
-    # 10. DMG.
+    # 11. DMG.
     if "dmg" in bundles:
         create_macos_dmg(
             app,
