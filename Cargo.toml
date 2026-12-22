@@ -113,6 +113,7 @@ image = { version = "0.25.10", default-features = false, features = ["webp"] }
 isolang = "2.4"
 itertools = "0.14.0"
 jsonschema = "0.46.0"
+libsqlite3-sys = "0.35.0"
 regex = "1.12"
 schemars = "1"
 serde = "1"

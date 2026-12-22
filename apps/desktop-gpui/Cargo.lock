@@ -2717,6 +2717,7 @@ dependencies = [
 name = "db-change"
 version = "0.1.0"
 dependencies = [
+ "libsqlite3-sys",
  "sqlx",
  "tokio",
 ]
