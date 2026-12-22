@@ -25,16 +25,21 @@ final class LiveOutputTests: XCTestCase {
     }
 
     /// When each tick reached the reader, by the capture's own clock, in order.
-    private(set) var tickArrivals: [(frame: Int64, host: Double)] = []
+    private var ticks: [(frame: Int64, host: Double)] = []
     func noteTick(frame: Int64) {
       lock.lock()
-      tickArrivals.append((frame, captureHostTime()))
+      ticks.append((frame, captureHostTime()))
       lock.unlock()
+    }
+    var tickArrivals: [(frame: Int64, host: Double)] {
+      lock.lock()
+      defer { lock.unlock() }
+      return ticks
     }
     var tickCount: Int {
       lock.lock()
       defer { lock.unlock() }
-      return tickArrivals.count
+      return ticks.count
     }
 
     enum Message {
@@ -191,6 +196,9 @@ final class LiveOutputTests: XCTestCase {
     let ticks = arrivals.map(\.frame)
     XCTAssertEqual(ticks, ticks.sorted())
     XCTAssertEqual(Set(ticks).count, ticks.count)
+    // It moved: a watermark that stays where it is never gets here, and each tick is later than
+    // the one before.
+    XCTAssertGreaterThan(try XCTUnwrap(ticks.last), try XCTUnwrap(ticks.first))
     // No live sample is final before the device delivered it: a tick is behind the host clock
     // by the live latency at the moment the reader has it.
     for arrival in arrivals {
