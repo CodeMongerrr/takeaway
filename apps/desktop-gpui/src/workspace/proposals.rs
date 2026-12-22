@@ -243,7 +243,7 @@ async fn save(runtime: &RuntimeHandle, proposal: &Proposal) -> Result<()> {
     }
     let body: Arc<str> = document.to_string().into();
     let saved = runtime
-        .save_document(SaveDocument {
+        .replace_document(SaveDocument {
             base,
             body: body.clone(),
         })?
@@ -981,6 +981,59 @@ mod tests {
             let date = completed_at(&runtime, &riya).await;
             assert_eq!(date.is_string(), ticked == "x", "{round}: {date}");
         }
+        runtime.shutdown().await.unwrap();
+    }
+
+    /// Writes within ten minutes add no version on their own, so an AI write has to keep
+    /// what it replaces.
+    #[tokio::test]
+    async fn an_ai_write_keeps_the_text_it_replaces_even_minutes_after_the_last_version() {
+        let (runtime, _directory) = start("kept-version").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('d', 's', 'summary', 'Summary', '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"First draft"}]}]}', '2026-11-01T00:00:00.000Z')"#).await;
+        // The person's first correction stores the AI original; the second stores nothing.
+        sql(&runtime, r#"UPDATE session_documents SET body = '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Fix one"}]}]}' WHERE id = 'd'"#).await;
+        sql(&runtime, r#"UPDATE session_documents SET body = '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Fix two"}]}]}' WHERE id = 'd'"#).await;
+        let kept = |text: &'static str| {
+            let runtime = runtime.clone();
+            async move {
+                rows(
+                    &runtime,
+                    "SELECT body FROM session_document_versions WHERE document_id = 'd'".into(),
+                    vec![],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| row["body"].as_str().unwrap().contains(text))
+            }
+        };
+
+        let base = summary_base(&runtime, "s", "d").await;
+        crate::meeting::ai::save_summary(&runtime, base, "Regenerated")
+            .await
+            .unwrap();
+        assert!(kept("Fix two").await, "regenerate lost the corrected text");
+
+        persist_chat(
+            &runtime,
+            NewProposal {
+                id: "p".into(),
+                session_id: "s".into(),
+                kind: SUMMARY,
+                target_id: "d".into(),
+                current: "Regenerated".into(),
+                proposed: "Tidied by chat".into(),
+            },
+        )
+        .await
+        .unwrap();
+        apply(&runtime, "p".into()).await.unwrap();
+        assert!(kept("Regenerated").await, "apply lost the replaced text");
         runtime.shutdown().await.unwrap();
     }
 }
