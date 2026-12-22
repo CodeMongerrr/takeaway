@@ -199,10 +199,16 @@ impl SaveJournal {
                     });
                 }
             },
-            JournalPhase::Failed { draft: current, .. }
-            | JournalPhase::Conflicted { draft: current } => {
-                *current = draft;
+            // A failure is retried with the next typing; a conflict waits for the person.
+            JournalPhase::Failed { .. } => {
+                state.phase = JournalPhase::Pending {
+                    draft,
+                    first_dirty: now,
+                    last_edit: now,
+                    immediate: false,
+                };
             }
+            JournalPhase::Conflicted { draft: current } => *current = draft,
         }
         self.shared.wake.notify_one();
     }
@@ -880,5 +886,63 @@ mod tests {
         assert!(block_on(journal.flush(revision)).unwrap().is_ok());
         drop(journal);
         assert!(block_on(runtime.shutdown()).is_ok());
+    }
+
+    #[test]
+    fn typing_after_a_failed_save_saves_again_without_a_retry() {
+        use futures::StreamExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(Profile {
+            database: directory.path().join("editor.db"),
+        })
+        .unwrap();
+        block_on(ready.receive()).unwrap();
+        let run = |sql: &'static str| {
+            let reply = runtime
+                .submit(move |services| async move {
+                    services
+                        .executor
+                        .execute(sql.into(), Vec::new())
+                        .await
+                        .map_err(|error| failed(error.to_string()))
+                })
+                .unwrap();
+            block_on(reply.receive()).unwrap();
+        };
+        let session = block_on(runtime.create_note("fixture".into()).unwrap().receive()).unwrap();
+        let (journal, mut events) =
+            block_on(SaveJournal::start(runtime.clone(), session.note.unwrap())).unwrap();
+        let publish = |revision, text: &str| {
+            let body = format!(
+                r#"{{"type":"doc","content":[{{"type":"paragraph","content":[{{"type":"text","text":"{text}"}}]}}]}}"#
+            );
+            journal.publish(revision, Document::parse(body.into()).unwrap());
+        };
+        run(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON session_documents BEGIN SELECT RAISE(ABORT, 'disk'); END",
+        );
+        run(
+            "CREATE TRIGGER fail_update BEFORE UPDATE ON session_documents BEGIN SELECT RAISE(ABORT, 'disk'); END",
+        );
+        publish(1, "first");
+        assert!(matches!(
+            block_on(events.next()),
+            Some(SaveEvent::Failed(_))
+        ));
+        run("DROP TRIGGER fail_insert");
+        run("DROP TRIGGER fail_update");
+
+        publish(2, "typed after the failure");
+        let start = Instant::now();
+        while journal.saved().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "nothing tried to save again"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(journal.base().body.contains("typed after the failure"));
+        drop(journal);
+        block_on(runtime.shutdown()).unwrap();
     }
 }
