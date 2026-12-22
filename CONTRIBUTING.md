@@ -2,6 +2,15 @@
 
 Issues, bug reports, documentation fixes and pull requests are welcome.
 
+## Start here
+
+1. Read [ARCHITECTURE.md](ARCHITECTURE.md) to see the parts of Takeaway.
+2. Read [AGENTS.md](AGENTS.md), and the nearest one inside the folder you change.
+3. Changing the interface? Read [DESIGN.md](DESIGN.md) too.
+4. Pick an issue below.
+5. Set up and run the app.
+6. Check your change before you push.
+
 ## Before you start
 
 - Search existing issues and pull requests before a large change.

@@ -24,6 +24,17 @@ These are the main modules inside the Mac app.
 
 ## How data flows
 
+```mermaid
+flowchart LR
+    A[Microphone and system audio] --> B[listener-core records the meeting]
+    B --> C[After the meeting: the speech provider]
+    C --> D[Words saved in the local database]
+    D --> E[The language model writes the summary]
+    E --> F[Note, clean copy and transcript on screen]
+```
+
+Signed in, the Takeaway API stands between the app and the speech provider; with an own key or an on-device model the app talks to the provider itself.
+
 **A recording, with no account.**
 
 1. `crates/audio` captures the microphone and the system audio.
@@ -31,19 +42,26 @@ These are the main modules inside the Mac app.
 3. Words come back and are written to the local SQLite database (`crates/db-app` owns the schema).
 4. When the meeting ends, the chosen language model writes the summary. The clean copy is made locally from the transcript by dropping filler words and joining each speaker's turn.
 
-Meeting content leaves the Mac only for the providers the person chose. The app also checks for updates, reads release notes from GitHub, downloads models from Hugging Face on request, reads Google Calendar after Google sign-in, and sends usage data and error reports only when they are switched on.
+Meeting content leaves the Mac only for the providers the person chose. The app also checks for updates, reads release notes from GitHub, downloads speech models from Takeaway's download host on request, reads the calendar (Apple Calendar directly, Google Calendar after sign-in), and sends usage data and error reports only when they are switched on.
 
 **A recording, signed in.**
 
 1. The app records during the call. When it stops, it posts the recording to the Takeaway API at `/stt/listen` with the person's access token.
 2. The Worker checks the token and asks the account service how much transcription time is left. It sends the recording to Soniox with speaker labels, the meeting's languages and its own words.
-3. The Worker deletes the file and the job at Soniox as soon as the transcription is done. An hourly cleanup removes anything left behind. The Worker puts a usage message for the recording's length on the account service's queue.
+3. The Worker deletes the file and the job at Soniox as soon as the transcription is done. A cleanup every ten minutes removes anything left behind. The Worker puts a usage message for the recording's length on the account service's queue.
 4. The Worker stores no audio and no transcript. The words go back to the app, which saves them locally.
 5. For clean notes and for chat, the app posts to `/llm/messages`. The Worker hands the request to the account service, which picks the model, checks the plan and spending limits, and counts the tokens. A self-run Worker without the account service relays it with the operator's key and counts the tokens itself.
 
 **Sign-in.** OAuth 2.1 authorization code with PKCE. The app opens the browser at the account service, the person signs in and presses Allow, and the browser returns a one-time code to a listener on `127.0.0.1`. The app swaps the code for tokens.
 
 **An AI agent.** The CLI and its MCP server read meetings from the local database. Changes an agent wants (a new summary, a new memo) are proposals. They stay pending until the person approves them in the app.
+
+## How a change reaches the screen
+
+1. A write runs on a pooled SQLite connection. `crates/db-change` installs SQLite's update hook on each one, so every changed table is remembered.
+2. On commit the remembered changes are published on a broadcast channel. In WAL mode that is the WAL hook, after the commit is visible to other connections; the other journal modes use the commit hook.
+3. `crates/db-reactive` receives each notice, matches the changed tables to the subscriptions that depend on them through the schema catalog, and re-runs those queries.
+4. The new rows go to each subscription's sink. The GPUI view updates on the main actor and redraws.
 
 ## Trust boundaries
 
@@ -52,7 +70,7 @@ Meeting content leaves the Mac only for the providers the person chose. The app 
 | Browser to app (sign-in) | A one-time code | PKCE, a random `state`, loopback only, one request accepted, 15-minute window |
 | App to Takeaway API | Access token, audio | The Worker verifies the token's signature (ES256), issuer, audience, expiry and scope on every request, then checks sign-outs |
 | Takeaway API to account service | User id, usage | A service binding and a queue. Neither has a public address |
-| Takeaway API to Soniox | A finished recording | TLS, the operator's key, deleted at Soniox once transcribed, with an hourly cleanup |
+| Takeaway API to Soniox | A finished recording | TLS, the operator's key, deleted at Soniox once transcribed, with the ten-minute cleanup |
 | Agent to app (MCP) | Reads and proposals | Local only. Writes need the person's approval |
 | App to error reporting | Crash reports | Off by default. Reports are stripped of messages, paths, emails and ids before they are kept or sent |
 
@@ -67,7 +85,7 @@ Names only. No value is in this repository.
 | The person's sign-in tokens | The macOS Keychain, through the app's secure store |
 | The person's own provider keys | The macOS Keychain |
 | `SONIOX_API_KEY`, `LLM_API_KEY` | Worker secrets (`wrangler secret put`), or `.dev.vars` locally |
-| `PLATFORM_JWKS` | Public signing keys. A Worker variable set at deploy |
+| `PLATFORM_JWKS` | Public signing keys. A Worker variable set when the Worker is published |
 | Staging addresses and resource ids | `apps/takeaway-api/wrangler.staging.local.jsonc`, gitignored |
 | Signing and notarising credentials | The owner's Apple account. Never in this repository or in CI variables that pull requests can read |
 
