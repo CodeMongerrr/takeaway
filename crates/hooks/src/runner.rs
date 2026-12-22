@@ -23,6 +23,16 @@ pub struct HookResult {
 }
 
 pub async fn run_hooks_for_event(config: &HooksConfig, event: HookEvent) -> Vec<HookResult> {
+    run_hooks_for_event_within(config, event, HOOK_TIMEOUT).await
+}
+
+/// [`run_hooks_for_event`] with the wait for each hook as a parameter. A test on a loaded
+/// machine passes a longer one so a slow hook is not reported as a timeout.
+pub async fn run_hooks_for_event_within(
+    config: &HooksConfig,
+    event: HookEvent,
+    wait: Duration,
+) -> Vec<HookResult> {
     let condition_key = event.condition_key();
     let cli_args = event.cli_args();
 
@@ -38,14 +48,14 @@ pub async fn run_hooks_for_event(config: &HooksConfig, event: HookEvent) -> Vec<
 
     futures_util::stream::iter(commands.into_iter().map(|command| {
         let args = cli_args.clone();
-        async move { execute_hook(&command, &args).await }
+        async move { execute_hook(&command, &args, wait).await }
     }))
     .buffered(MAX_CONCURRENT_HOOKS)
     .collect()
     .await
 }
 
-async fn execute_hook(command: &str, args: &[OsString]) -> HookResult {
+async fn execute_hook(command: &str, args: &[OsString], wait: Duration) -> HookResult {
     let expand = |word: &str| {
         shellexpand::full(word)
             .map(|s| s.into_owned())
@@ -109,7 +119,7 @@ async fn execute_hook(command: &str, args: &[OsString]) -> HookResult {
     let stdout_task = child.stdout.take().map(spawn_output_reader);
     let stderr_task = child.stderr.take().map(spawn_output_reader);
 
-    match tokio::time::timeout(HOOK_TIMEOUT, child.wait()).await {
+    match tokio::time::timeout(wait, child.wait()).await {
         Ok(Ok(status)) => {
             let stdout = collect_output(stdout_task).await;
             let stderr = collect_output(stderr_task).await;
@@ -144,7 +154,7 @@ async fn execute_hook(command: &str, args: &[OsString]) -> HookResult {
                 success: false,
                 exit_code: None,
                 stdout: String::new(),
-                stderr: format!("hook timed out after {} seconds", HOOK_TIMEOUT.as_secs()),
+                stderr: format!("hook timed out after {} seconds", wait.as_secs()),
             }
         }
     }
@@ -214,7 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_command() {
-        let result = execute_hook("", &[]).await;
+        let result = execute_hook("", &[], HOOK_TIMEOUT).await;
         assert!(!result.success);
         assert_eq!(result.stderr, "empty command");
     }
@@ -222,7 +232,7 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn successful_command() {
-        let result = execute_hook("echo hello", &[]).await;
+        let result = execute_hook("echo hello", &[], HOOK_TIMEOUT).await;
         assert!(result.success);
         assert_eq!(result.exit_code, Some(0));
         assert_eq!(result.stdout.trim(), "hello");
@@ -231,7 +241,7 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn failed_command() {
-        let result = execute_hook("false", &[]).await;
+        let result = execute_hook("false", &[], HOOK_TIMEOUT).await;
         assert!(!result.success);
         assert_eq!(result.exit_code, Some(1));
     }
@@ -240,7 +250,7 @@ mod tests {
     #[cfg(unix)]
     async fn with_cli_args() {
         let args = vec![OsString::from("world")];
-        let result = execute_hook("echo", &args).await;
+        let result = execute_hook("echo", &args, HOOK_TIMEOUT).await;
         assert!(result.success);
         assert_eq!(result.stdout.trim(), "world");
     }
@@ -249,7 +259,7 @@ mod tests {
     #[cfg(unix)]
     async fn expands_home_env_var() {
         let home = std::env::var("HOME").unwrap();
-        let result = execute_hook("echo $HOME", &[]).await;
+        let result = execute_hook("echo $HOME", &[], HOOK_TIMEOUT).await;
         assert!(result.success);
         assert_eq!(result.stdout.trim(), home);
     }
@@ -257,7 +267,7 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn expands_tilde_in_command_path() {
-        let result = execute_hook("~/../../bin/echo tilde_works", &[]).await;
+        let result = execute_hook("~/../../bin/echo tilde_works", &[], HOOK_TIMEOUT).await;
         assert!(result.success);
         assert_eq!(result.stdout.trim(), "tilde_works");
     }
@@ -274,8 +284,8 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = script.to_str().unwrap();
 
-        let unquoted = execute_hook(path, &[OsString::from("x")]).await;
-        let quoted = execute_hook(&format!("\"{path}\" y"), &[]).await;
+        let unquoted = execute_hook(path, &[OsString::from("x")], HOOK_TIMEOUT).await;
+        let quoted = execute_hook(&format!("\"{path}\" y"), &[], HOOK_TIMEOUT).await;
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert!(unquoted.success, "{}", unquoted.stderr);
@@ -286,7 +296,7 @@ mod tests {
 
     #[tokio::test]
     async fn nonexistent_command() {
-        let result = execute_hook("nonexistent_command_12345", &[]).await;
+        let result = execute_hook("nonexistent_command_12345", &[], HOOK_TIMEOUT).await;
         assert!(!result.success);
         assert!(result.stderr.contains("failed to spawn command"));
     }
