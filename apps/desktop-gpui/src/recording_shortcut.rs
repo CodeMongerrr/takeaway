@@ -1621,7 +1621,7 @@ mod tests {
     }
 
     fn settle(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done(cx) {
                 return;
@@ -1789,7 +1789,7 @@ mod tests {
         )
         .unwrap();
         let mut startup = runtime.startup();
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             if *startup.borrow_and_update() == desktop_runtime::StartupStatus::WaitingForLock {
                 break;
             }

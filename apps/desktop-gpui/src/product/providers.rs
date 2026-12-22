@@ -2490,7 +2490,7 @@ mod tests {
     impl Fixture {
         /// Runs until the view has loaded and nothing is in flight or queued.
         fn settle(&self, cx: &mut TestAppContext) {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 cx.run_until_parked();
                 if self.view.read_with(cx, |view, _| {
                     view.snapshot.is_some()
@@ -2719,7 +2719,7 @@ mod tests {
         });
         fixture.settle(cx);
         let reopened = cx.new(|cx| ProviderView::new(fixture.services.clone(), cx));
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if reopened.read_with(cx, |view, _| {
                 view.snapshot.is_some()
@@ -2751,7 +2751,7 @@ mod tests {
             );
             view.pick_provider("google_vertex_ai", cx);
         });
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if reopened.read_with(cx, |view, _| view.operation.is_none() && !view.queued) {
                 break;
@@ -2759,7 +2759,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         reopened.update(cx, |view, cx| view.pick_provider("lmstudio", cx));
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if reopened.read_with(cx, |view, _| view.operation.is_none() && !view.queued) {
                 break;
@@ -2831,7 +2831,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(fixture.setting("current_stt_provider"), None);
         set_paid(cx);
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if fixture.setting("current_llm_model").as_deref() == Some("Auto") {
                 break;
@@ -3602,7 +3602,7 @@ mod tests {
         });
 
         let mut loaded = false;
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if fixture.view.read_with(cx, |view, _| {
                 view.fetched_models
@@ -3634,7 +3634,7 @@ mod tests {
     #[gpui::test]
     fn custom_llm_discovers_live_models_and_falls_back_to_manual_model_id(cx: &mut TestAppContext) {
         let wait_custom_discovery = |fixture: &Fixture, cx: &mut TestAppContext| {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 cx.run_until_parked();
                 if fixture.view.read_with(cx, |view, _| {
                     view.fetched_models

@@ -26,7 +26,7 @@ async fn stale_subscribers_are_removed_after_send_failures() {
 
     let registration = subscribe_all_daily_notes(&runtime, sink).await.unwrap();
 
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
 
     insert_daily_note(&pool, "note-stale", "2026-04-15", "user-1").await;
 
@@ -47,15 +47,14 @@ async fn failing_subscriber_does_not_break_other_reactive_subscribers() {
         .await
         .unwrap();
 
-    expect_empty_result(&failing_events, 0).await;
-    expect_empty_result(&healthy_events, 0).await;
+    expect_empty_result(&failing_events).await;
+    expect_empty_result(&healthy_events).await;
 
     insert_daily_note(&pool, "note-shared-1", "2026-04-16", "user-1").await;
 
     expect_no_event(&failing_events, 1).await;
     expect_result(
         &healthy_events,
-        1,
         vec![json!({ "id": "note-shared-1", "date": "2026-04-16" })],
     )
     .await;
@@ -73,7 +72,6 @@ async fn failing_subscriber_does_not_break_other_reactive_subscribers() {
 
     expect_result(
         &healthy_events,
-        2,
         vec![
             json!({ "id": "note-shared-1", "date": "2026-04-16" }),
             json!({ "id": "note-shared-2", "date": "2026-04-17" }),

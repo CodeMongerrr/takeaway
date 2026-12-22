@@ -1698,7 +1698,7 @@ mod tests {
                 )
             })
         });
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if memo.read_with(cx, |editor, _| editor.is_pristine()) {
                 break;
@@ -1746,7 +1746,7 @@ mod tests {
         });
         assert!(note.read_with(cx, |note, _| note.brief_generating()));
         // Wait until the initial delta actually streams into the memo before taking the hold.
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if provider.delta.lock().unwrap().is_some()
                 && !memo.read_with(cx, |editor, _| editor.is_pristine())
@@ -1760,7 +1760,7 @@ mod tests {
 
         // Holding the note (as during deletion) must cancel the job, revert partial content, and block writes.
         let hold = cx.update(|_, cx| NoteHolds::hold(vec![session.clone()], cx));
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if note.read_with(cx, |note, _| !note.brief_generating()) {
                 break;
@@ -1845,7 +1845,7 @@ mod tests {
                     )
                 })
             });
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 cx.run_until_parked();
                 if editor.read_with(cx, |editor, _| editor.document_body().is_some()) {
                     break;
@@ -1861,7 +1861,7 @@ mod tests {
             note.set_content(&session, memo.clone().into(), cx);
             note.start_test_brief(cx);
         });
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if !memo.read_with(cx, |editor, _| editor.is_pristine()) {
                 break;

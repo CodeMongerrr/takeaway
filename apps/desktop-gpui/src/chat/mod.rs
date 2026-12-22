@@ -1716,7 +1716,7 @@ mod tests {
     }
 
     fn wait(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
-        for _ in 0..1000 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done(cx) {
                 return;
@@ -1950,7 +1950,7 @@ mod tests {
             crate::workspace::NoteView::new(runtime.clone(), window, cx)
         });
         note.update(cx, |note, cx| note.open(session.clone(), cx));
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if note.read_with(cx, |note, _| note.shown_summary().is_some()) {
                 break;

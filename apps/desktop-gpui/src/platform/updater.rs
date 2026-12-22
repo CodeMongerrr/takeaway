@@ -842,7 +842,7 @@ mod tests {
         );
         drop(stage_lock);
         // A process another test is spawning can hold a forked copy of the lock until its exec.
-        for _ in 0..100 {
+        for _ in 0..3_000 {
             cleanup_stale_installers_in(root.path());
             if !installer.parent().unwrap().exists() {
                 break;

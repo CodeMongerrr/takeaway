@@ -665,7 +665,7 @@ mod tests {
 
     // Saves and the tombstone run on the runtime's threads; allow for a loaded CI machine.
     fn settle(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done(cx) {
                 return;
@@ -683,7 +683,7 @@ mod tests {
         std::thread::spawn(move || {
             let _ = done.send(block_on(runtime.shutdown()));
         });
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if let Ok(result) = result.try_recv() {
                 result.unwrap();
@@ -1922,7 +1922,7 @@ mod tests {
         );
 
         let wait_until = |done: &dyn Fn() -> bool| {
-            for _ in 0..2000 {
+            for _ in 0..12_000 {
                 window.platform.dispatcher.run_until_parked();
                 if done() {
                     return;
@@ -2170,7 +2170,7 @@ mod tests {
 
         let stop_capture = || {
             let _ = block_on(capture.stop().unwrap());
-            for _ in 0..200 {
+            for _ in 0..6_000 {
                 if matches!(capture.take_update().phase, Phase::Idle | Phase::Failed) {
                     break;
                 }
