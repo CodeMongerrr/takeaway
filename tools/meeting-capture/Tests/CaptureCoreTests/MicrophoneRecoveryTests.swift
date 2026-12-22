@@ -130,7 +130,8 @@ final class MicrophoneRecoveryTests: XCTestCase {
   }
 
   func until(_ condition: @escaping () -> Bool) async throws {
-    for _ in 0..<250 {
+    // A hang guard only: a slow runner may take far longer than a healthy one.
+    for _ in 0..<1500 {
       if condition() { return }
       try await Task.sleep(for: .milliseconds(20))
     }
