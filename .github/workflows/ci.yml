@@ -279,10 +279,11 @@ jobs:
           ex=$([ "${{ github.job }}" = crates-checks ] && python3 -I "$GITHUB_WORKSPACE/.github/scripts/portable_crates.py" exclude || true)
           cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace $ex
       # Our own crates change every commit; keeping their build output only bloats the cache.
-      # A failed cleanup or an oversized target only skips the save. It never fails the check.
+      # A failed cleanup or an oversized target only skips the save. It never fails the check. A failed test still
+      # saves: the dependencies it compiled are as good as after a pass.
       - name: Drop our crates before saving
         id: clean
-        if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
         continue-on-error: true
         run: |
           skip() { echo "::warning::Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1"; echo "Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
@@ -294,7 +295,7 @@ jobs:
           echo "target is $((kb / 1024)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $kb -le $((5 * 1024 * 1024)) ]] || skip "target is over 5 GB"
       - name: Save dependencies
-        if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
+        if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
