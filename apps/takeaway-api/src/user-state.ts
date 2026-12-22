@@ -17,6 +17,7 @@ const ALLOWANCE_CACHE_MS = 5 * 60_000;
 const MAX_RECORDINGS_AT_ONCE = 2;
 /** Copies of one unnamed piece in a day that cost nothing after the first. */
 const REPEATS_FREE = 3;
+const UNNAMED_A_DAY = 500;
 interface Unnamed {
   audio: string;
   at: number;
@@ -217,15 +218,14 @@ export class UserState extends DurableObject<Env> {
     const seen = (
       (await this.ctx.storage.get<Unnamed[]>("unnamed")) ?? []
     ).filter((one) => one.at > now - 86_400_000);
+    // shortcut: 500 pieces a day are remembered; past that each one bills. Dropping old ones
+    // instead would forget free copies and give them again.
+    if (seen.length >= UNNAMED_A_DAY) return true;
     const same = seen.filter((one) => one.audio === audio);
     const paid =
       !same.some((one) => one.paid) ||
       same.filter((one) => !one.paid).length >= REPEATS_FREE;
-    // shortcut: the newest 500 only, past which an old repeat bills again.
-    await this.ctx.storage.put(
-      "unnamed",
-      [...seen, { audio, at: now, paid }].slice(-500),
-    );
+    await this.ctx.storage.put("unnamed", [...seen, { audio, at: now, paid }]);
     return paid;
   }
 

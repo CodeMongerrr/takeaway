@@ -177,6 +177,23 @@ describe("hardening", () => {
     ]);
   });
 
+  it("bills every unnamed piece once the day's list is full", async () => {
+    const me = env.USERS.get(env.USERS.idFromName("usr_unnamed_full"));
+    await runInDurableObject(me, async (_, state) =>
+      state.storage.put(
+        "unnamed",
+        Array.from({ length: 500 }, () => ({
+          audio: "other",
+          at: Date.now(),
+          paid: true,
+        })),
+      ),
+    );
+    expect(await me.billUnnamed("other")).toBe(true);
+    expect(await me.billUnnamed("new")).toBe(true);
+    expect(await me.billUnnamed("new")).toBe(true);
+  });
+
   it("writes nothing about an unnamed piece once the account is deleted", async () => {
     const me = env.USERS.get(env.USERS.idFromName("usr_unnamed_gone"));
     await me.forget();
