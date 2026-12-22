@@ -279,10 +279,11 @@ jobs:
           ex=$([ "${{ github.job }}" = crates-checks ] && python3 -I "$GITHUB_WORKSPACE/.github/scripts/portable_crates.py" exclude || true)
           cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace $ex
       # Our own crates change every commit; keeping their build output only bloats the cache.
-      # A failed cleanup or an oversized target only skips the save. It never fails the check.
+      # A failed cleanup or an oversized target only skips the save. It never fails the check. A failed test still
+      # saves: the dependencies it compiled are as good as after a pass.
       - name: Drop our crates before saving
         id: clean
-        if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
         continue-on-error: true
         run: |
           skip() { echo "::warning::Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1"; echo "Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
@@ -294,7 +295,7 @@ jobs:
           echo "target is $((kb / 1024)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $kb -le $((5 * 1024 * 1024)) ]] || skip "target is over 5 GB"
       - name: Save dependencies
-        if: ${{ env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
+        if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -439,25 +440,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: xcode
-        run: |
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          xcodebuild -version | grep -q "^Xcode 26"
-          version=$(xcodebuild -version | awk '/^Xcode /{print $2; exit}')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Restore only: the daily size run on staging saves this cache.
+      # Restore only: the staging deploy's release cache (same profile and dependencies). No cache of its own.
       - continue-on-error: true # a failed restore only makes the job slower
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target
-            apps/desktop-gpui/target
             ~/.cargo/registry
             ~/.cargo/git
+            ~/Library/Caches/takeaway-staging-ci
             ~/Library/Caches/ort.pyke.io
-          key: ci-deps-v2-dmg-size-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles('rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}-lock-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock') }}-manifests-${{ hashFiles('**/Cargo.toml', '**/.cargo/config.toml') }}
-          restore-keys: |
-            ci-deps-v2-dmg-size-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles('rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}-lock-
+          key: staging-rust-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
+          restore-keys: staging-rust-v2-${{ runner.os }}-
       - uses: ./.github/actions/dmg-size
         with:
           channel: ${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'stable' || 'staging' }}

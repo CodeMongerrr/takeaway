@@ -1,5 +1,5 @@
 # The DMG size check for ordinary source changes, once a day on staging (pull requests run it only when a
-# size-relevant file changed). It also saves the size build's dependency cache, which pull requests restore.
+# size-relevant file changed). It restores the staging deploy's release cache and saves none of its own.
 name: DMG size (daily)
 
 on:
@@ -23,49 +23,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: xcode
-        run: |
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          xcodebuild -version | grep -q "^Xcode 26"
-          version=$(xcodebuild -version | awk '/^Xcode /{print $2; exit}')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - id: deps
-        continue-on-error: true # a failed restore only makes the job slower
+      # Restore only: the staging deploy's release cache (same profile and dependencies). No cache of its own.
+      - continue-on-error: true # a failed restore only makes the job slower
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target
-            apps/desktop-gpui/target
             ~/.cargo/registry
             ~/.cargo/git
+            ~/Library/Caches/takeaway-staging-ci
             ~/Library/Caches/ort.pyke.io
-          key: ci-deps-v2-dmg-size-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles('rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}-lock-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock') }}-manifests-${{ hashFiles('**/Cargo.toml', '**/.cargo/config.toml') }}
-          restore-keys: |
-            ci-deps-v2-dmg-size-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles('rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}-lock-
+          key: staging-rust-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
+          restore-keys: staging-rust-v2-${{ runner.os }}-
       - uses: ./.github/actions/dmg-size
         with:
           channel: staging
-      # Our crates change on every commit; keeping their build output only bloats the cache. A failed cleanup or
-      # an oversized target only skips the save; it never fails the check.
-      - name: Drop our crates before saving
-        id: clean
-        if: ${{ always() && steps.deps.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        run: |
-          rm -rf target/release/incremental apps/desktop-gpui/target/release/incremental
-          python3 -I .github/scripts/clean_app_path_deps.py Cargo.toml
-          python3 -I .github/scripts/clean_app_path_deps.py apps/desktop-gpui/Cargo.toml
-          kb=$(du -sk target apps/desktop-gpui/target | awk '{s+=$1} END {print s}')
-          echo "targets are $((kb / 1024)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
-          [[ $kb -le $((5 * 1024 * 1024)) ]] || { echo "::warning::Cache save skipped: targets over 5 GB"; exit 1; }
-      - name: Save dependencies
-        if: ${{ always() && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            target
-            apps/desktop-gpui/target
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/Library/Caches/ort.pyke.io
-          key: ${{ steps.deps.outputs.cache-primary-key }}
