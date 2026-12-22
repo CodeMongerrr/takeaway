@@ -67,8 +67,11 @@ export const SCOPE = `You work only inside Takeaway, a meeting notes app. Help w
 
 export type Body = Record<string, unknown>;
 
-/** How long the provider may send nothing before it's given up on, which lets the hold go. */
-export const STALL = { ms: 45_000 };
+/**
+ * How long the provider may send nothing before it's given up on, which lets the hold go. A
+ * provider other than the hosted two is one you run, which can think for minutes.
+ */
+export const STALL = { ms: 45_000, selfRunMs: 300_000 };
 
 const SSE = {
   "content-type": "text/event-stream",
@@ -287,11 +290,14 @@ async function ask(
         }
       : {}),
   };
+  const stallMs = ["api.anthropic.com", "openrouter.ai"].includes(host)
+    ? STALL.ms
+    : STALL.selfRunMs;
   const stall = new AbortController();
   let timer: number | null = null;
   const alive = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => stall.abort(), STALL.ms);
+    timer = setTimeout(() => stall.abort(), stallMs);
   };
   alive();
   const upstream = await fetch(`${base}/messages`, {

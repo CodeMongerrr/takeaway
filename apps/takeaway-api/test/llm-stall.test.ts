@@ -12,14 +12,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function ask(upstream: (signal: AbortSignal) => Promise<Response>) {
+async function ask(
+  upstream: (signal: AbortSignal) => Promise<Response>,
+  settings: Partial<Env> = {},
+) {
   STALL.ms = 50;
   vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) =>
     upstream(init!.signal!),
   );
   const done = vi.fn(async (_used: number) => {});
   const ctx = createExecutionContext();
-  const res = await llm({ messages: [] }, 100, env, ctx, "usr_stall", done);
+  const res = await llm(
+    { messages: [] },
+    100,
+    { ...env, ...settings },
+    ctx,
+    "usr_stall",
+    done,
+  );
   return { res, ctx, done };
 }
 
@@ -29,6 +39,19 @@ const aborted = (signal: AbortSignal, fail: (reason: unknown) => void) =>
 describe("a model provider that stops answering", () => {
   it("is given up on before the app itself gives up, at 60 s", () => {
     expect(real).toBeLessThan(60_000);
+  });
+
+  it("is waited for much longer when it's a model you run yourself", async () => {
+    expect(STALL.selfRunMs).toBeGreaterThanOrEqual(300_000);
+    // Silent for longer than the hosted limit.
+    const { res } = await ask(
+      () =>
+        new Promise((answer) =>
+          setTimeout(() => answer(new Response("data: {}\n\n")), 200),
+        ),
+      { LLM_BASE_URL: "https://models.example.com/v1" },
+    );
+    expect(res.status).toBe(200);
   });
 
   it("is given up on before it replies, and the hold is let go", async () => {
