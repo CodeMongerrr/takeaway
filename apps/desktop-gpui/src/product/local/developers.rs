@@ -327,7 +327,7 @@ impl DeveloperTools {
         let install = self.install_path();
         install
             .parent()
-            .is_none_or(|directory| login_path_has(Path::new(&shell), directory))
+            .is_none_or(|directory| login_path_has(Path::new(&shell), directory, 5))
     }
 
     #[cfg(not(unix))]
@@ -387,14 +387,7 @@ pub fn mcp_configuration(command: &str) -> String {
 /// Whether `shell`, started as a terminal starts it, has `directory` on its PATH. A shell
 /// that fails or takes over 5 seconds counts as yes, so a slow profile never blocks the toast.
 #[cfg(unix)]
-fn login_path_has(shell: &Path, directory: &Path) -> bool {
-    login_path_has_within(shell, directory, std::time::Duration::from_secs(5))
-}
-
-/// [`login_path_has`] with the wait as a parameter, so a loaded machine does not turn a slow
-/// shell into an answer of yes in the tests, while the timeout behaviour stays covered.
-#[cfg(unix)]
-fn login_path_has_within(shell: &Path, directory: &Path, wait: std::time::Duration) -> bool {
+fn login_path_has(shell: &Path, directory: &Path, wait: u64) -> bool {
     use std::{io::Read, process::Stdio};
 
     const MARK: &str = "takeaway-path=";
@@ -417,7 +410,7 @@ fn login_path_has_within(shell: &Path, directory: &Path, wait: std::time::Durati
             let _ = sender.send(output);
         }
     });
-    let output = receiver.recv_timeout(wait);
+    let output = receiver.recv_timeout(std::time::Duration::from_secs(wait));
     let _ = child.kill();
     let _ = child.wait();
     let Ok(output) = output else {
@@ -1957,25 +1950,17 @@ mod tests {
         );
         let off = shell("off", "printf '\\ntakeaway-path=/usr/bin:/bin'");
         let silent = shell("silent", "exit 1");
-        let settled = std::time::Duration::from_secs(60);
-        assert!(login_path_has_within(&on, bin, settled));
-        assert!(!login_path_has_within(&off, bin, settled));
-        assert!(
-            login_path_has_within(&silent, bin, settled),
-            "unknown counts as yes"
-        );
-        assert!(login_path_has_within(
-            &root.path().join("missing"),
-            bin,
-            settled
-        ));
-
+        let has = |shell: &Path, wait| login_path_has(shell, bin, wait);
+        assert!(has(&on, 60));
+        assert!(!has(&off, 60));
+        assert!(has(&silent, 60), "unknown counts as yes");
+        assert!(has(&root.path().join("missing"), 60));
         let held = shell(
             "held",
             "sleep 30 &\nprintf '\\ntakeaway-path=/usr/bin:/bin'",
         );
         let started = std::time::Instant::now();
-        assert!(login_path_has(&held, bin), "a held pipe counts as unknown");
+        assert!(has(&held, 5), "a held pipe counts as unknown");
         assert!(started.elapsed() < std::time::Duration::from_secs(7));
     }
 

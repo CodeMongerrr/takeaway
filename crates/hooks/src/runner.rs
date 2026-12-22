@@ -216,6 +216,9 @@ async fn read_output_prefix(mut reader: impl AsyncRead + Unpin, limit: usize) ->
 mod tests {
     use super::*;
 
+    /// Long enough for a loaded machine; only stops a hang.
+    const WAIT: Duration = Duration::from_secs(60);
+
     #[tokio::test]
     async fn hook_output_is_drained_but_retained_within_the_limit() {
         let output = read_output_prefix(&b"abcdefgh"[..], 4).await;
@@ -224,7 +227,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_command() {
-        let result = execute_hook("", &[], HOOK_TIMEOUT).await;
+        let result = execute_hook("", &[], WAIT).await;
         assert!(!result.success);
         assert_eq!(result.stderr, "empty command");
     }
@@ -232,7 +235,7 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn successful_command() {
-        let result = execute_hook("echo hello", &[], HOOK_TIMEOUT).await;
+        let result = execute_hook("echo hello", &[], WAIT).await;
         assert!(result.success);
         assert_eq!(result.exit_code, Some(0));
         assert_eq!(result.stdout.trim(), "hello");
@@ -241,7 +244,7 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn failed_command() {
-        let result = execute_hook("false", &[], HOOK_TIMEOUT).await;
+        let result = execute_hook("false", &[], WAIT).await;
         assert!(!result.success);
         assert_eq!(result.exit_code, Some(1));
     }
@@ -250,7 +253,7 @@ mod tests {
     #[cfg(unix)]
     async fn with_cli_args() {
         let args = vec![OsString::from("world")];
-        let result = execute_hook("echo", &args, HOOK_TIMEOUT).await;
+        let result = execute_hook("echo", &args, WAIT).await;
         assert!(result.success);
         assert_eq!(result.stdout.trim(), "world");
     }
@@ -259,7 +262,7 @@ mod tests {
     #[cfg(unix)]
     async fn expands_home_env_var() {
         let home = std::env::var("HOME").unwrap();
-        let result = execute_hook("echo $HOME", &[], HOOK_TIMEOUT).await;
+        let result = execute_hook("echo $HOME", &[], WAIT).await;
         assert!(result.success);
         assert_eq!(result.stdout.trim(), home);
     }
@@ -267,7 +270,7 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn expands_tilde_in_command_path() {
-        let result = execute_hook("~/../../bin/echo tilde_works", &[], HOOK_TIMEOUT).await;
+        let result = execute_hook("~/../../bin/echo tilde_works", &[], WAIT).await;
         assert!(result.success);
         assert_eq!(result.stdout.trim(), "tilde_works");
     }
@@ -284,8 +287,8 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = script.to_str().unwrap();
 
-        let unquoted = execute_hook(path, &[OsString::from("x")], HOOK_TIMEOUT).await;
-        let quoted = execute_hook(&format!("\"{path}\" y"), &[], HOOK_TIMEOUT).await;
+        let unquoted = execute_hook(path, &[OsString::from("x")], WAIT).await;
+        let quoted = execute_hook(&format!("\"{path}\" y"), &[], WAIT).await;
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert!(unquoted.success, "{}", unquoted.stderr);
@@ -296,7 +299,7 @@ mod tests {
 
     #[tokio::test]
     async fn nonexistent_command() {
-        let result = execute_hook("nonexistent_command_12345", &[], HOOK_TIMEOUT).await;
+        let result = execute_hook("nonexistent_command_12345", &[], WAIT).await;
         assert!(!result.success);
         assert!(result.stderr.contains("failed to spawn command"));
     }
