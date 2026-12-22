@@ -2,7 +2,8 @@
 
 Mac runners are in short supply: a queued job that finds none for 15 minutes is cancelled with no runner and no steps.
 That says nothing about the code, so the unsuccessful jobs may be run again, at most twice. A job that ran and failed
-is never restarted, and a run that a newer push replaced is left alone.
+is never restarted, and a run that a newer push replaced is left alone. A summary job that ran and failed only
+repeats the Mac jobs' failure, so it does not keep a run from restarting.
 """
 
 import json
@@ -13,6 +14,8 @@ from datetime import datetime
 MAX_RESTARTS = 2
 # GitHub gives up on an unacquired job after 15 minutes; a job cancelled sooner was cancelled by someone or by a newer push.
 MIN_WAIT_SECONDS = 14 * 60
+# The rollup jobs run on Linux and fail when a Mac job found no runner, so their own failure says nothing about the code.
+SUMMARY_JOBS = ("takeaway-api", "rust-crates", "mac-app", "mac-checks")
 
 
 def gh(path, *args):
@@ -32,7 +35,10 @@ def never_started(job):
 
 
 def should_restart(run, jobs, newer_runs, repository):
-    """True only when every unsuccessful job never had a runner, in an own-repository run that nothing replaced."""
+    """True only when every unsuccessful job never had a runner, in an own-repository run that nothing replaced.
+
+    The summary jobs are ignored when they ran, as they only report the Mac jobs' failure.
+    """
     if run["status"] != "completed" or run["conclusion"] not in ("failure", "cancelled") or run["run_attempt"] > MAX_RESTARTS:
         return False
     if (run.get("head_repository") or {}).get("full_name") != repository or run["event"] not in ("pull_request", "push"):
@@ -42,6 +48,7 @@ def should_restart(run, jobs, newer_runs, repository):
     if jobs["total_count"] > len(jobs["jobs"]):
         return False
     failed = [job for job in jobs["jobs"] if job["conclusion"] not in ("success", "skipped")]
+    failed = [job for job in failed if not (job["name"] in SUMMARY_JOBS and job["runner_id"])]
     return bool(failed) and all(never_started(job) for job in failed)
 
 
