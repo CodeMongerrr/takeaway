@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use crate::path::is_uuid;
+use crate::path::{is_safe_session_id, is_uuid};
 use crate::{Error, Result};
 
 pub fn find_session_dir(sessions_base: &Path, session_id: &str) -> Result<PathBuf> {
-    if !is_uuid(session_id) {
+    if !is_safe_session_id(session_id) {
         return Err(Error::Path("session_id_invalid".into()));
     }
 
@@ -126,6 +126,19 @@ mod tests {
 
         let result = find_session_dir(sessions.path(), UUID_1).unwrap();
         assert_eq!(result, sessions.path().join(UUID_1));
+    }
+
+    /// Imported meetings keep non-UUID ids; refusing them left deleted imports unpurged.
+    #[test]
+    fn find_session_accepts_an_imported_meetings_id() {
+        let temp = TempDir::new().unwrap();
+        let sessions = temp.child("sessions");
+        sessions.create_dir_all().unwrap();
+        let id = "meeting-import:0123abcd";
+
+        let result = find_session_dir(sessions.path(), id).unwrap();
+
+        assert_eq!(result, sessions.path().join(id));
     }
 
     #[test]
