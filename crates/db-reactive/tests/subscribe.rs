@@ -5,7 +5,7 @@ use std::time::Duration;
 use common::{
     TestEvent, TestSink, expect_empty_result, expect_no_event, expect_result, insert_daily_note,
     insert_daily_summary, next_result_rows, subscribe_all_daily_notes,
-    subscribe_all_daily_summaries, wait_for_result, wait_for_stable_event_count,
+    subscribe_all_daily_summaries, wait_for_stable_event_count,
 };
 use serde_json::json;
 
@@ -15,12 +15,12 @@ async fn inserts_updates_and_deletes_refresh_dependent_subscriptions() {
     let (sink, events) = TestSink::capture();
 
     subscribe_all_daily_notes(&runtime, sink).await.unwrap();
-    let mut at = expect_empty_result(&events, 0).await;
+    expect_empty_result(&events, 0).await;
 
     insert_daily_note(&pool, "note-1", "2026-04-13", "user-1").await;
-    at = expect_result(
+    expect_result(
         &events,
-        at,
+        1,
         vec![json!({ "id": "note-1", "date": "2026-04-13" })],
     )
     .await;
@@ -32,9 +32,9 @@ async fn inserts_updates_and_deletes_refresh_dependent_subscriptions() {
         .await
         .unwrap();
 
-    at = expect_result(
+    expect_result(
         &events,
-        at,
+        2,
         vec![json!({ "id": "note-1", "date": "2026-04-14" })],
     )
     .await;
@@ -45,7 +45,7 @@ async fn inserts_updates_and_deletes_refresh_dependent_subscriptions() {
         .await
         .unwrap();
 
-    expect_empty_result(&events, at).await;
+    expect_empty_result(&events, 3).await;
 }
 
 #[tokio::test]
@@ -266,9 +266,6 @@ async fn lagged_broadcast_receiver_resyncs_and_keeps_dispatcher_alive() {
 
     insert_daily_note(&pool, "note-after-lag", "2026-04-19", "user-after-lag").await;
 
-    let (_, rows) = wait_for_result(&events, before, "at least 321 rows", |rows| {
-        rows.len() >= 321
-    })
-    .await;
+    let rows = next_result_rows(&events, before).await;
     assert!(rows.len() >= 321);
 }
