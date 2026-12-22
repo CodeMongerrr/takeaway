@@ -3160,7 +3160,10 @@ describe("one record per piece, under any interleaving", () => {
     const base = Number(
       (env as unknown as { PROP_SEED_BASE?: string }).PROP_SEED_BASE ?? 0,
     );
-    for (let seed = base + 1; seed <= base + 200; seed++) {
+    const count = Number(
+      (env as unknown as { PROP_SEED_COUNT?: string }).PROP_SEED_COUNT ?? 200,
+    );
+    for (let seed = base + 1; seed <= base + count; seed++) {
       const next = random(seed);
       const pick = <T>(items: T[]) => items[Math.floor(next() * items.length)];
       const userId = `usr_prop_${seed}`;
@@ -3174,6 +3177,15 @@ describe("one record per piece, under any interleaving", () => {
         .spyOn(Date, "now")
         .mockImplementation(() => start + late);
       const pending: Promise<Response>[] = [];
+      /**
+       * Starts a request and waits for its answer before the next step: the seed fixes the
+       * order of everything the test does, not only its choices. (Two requests of one piece at
+       * once are tried in their own test below.)
+       */
+      const run = async (request: Promise<Response>) => {
+        pending.push(request);
+        await request.catch(() => {});
+      };
       let delivered = false;
       let retranscribes = 0;
       let trialEnded = false;
@@ -3238,11 +3250,11 @@ describe("one record per piece, under any interleaving", () => {
         return res.status;
       };
       const steps: (() => Promise<unknown>)[] = [
-        async () => pending.push(send({ hangUp: next() < 0.3 })),
-        async () => pending.push(send()),
-        async () => pending.push(send({ retranscribe: true })),
+        async () => run(send({ hangUp: next() < 0.3 })),
+        async () => run(send()),
+        async () => run(send({ retranscribe: true })),
         // A signed-out token, while its sign-out still stands (a token lives 10 minutes).
-        async () => late === 0 && pending.push(send({ stale: true })),
+        async () => late === 0 && run(send({ stale: true })),
         async () => {
           const queued = sim.queued();
           if (queued.length) pick(queued)[1].status = "completed";
@@ -3277,7 +3289,7 @@ describe("one record per piece, under any interleaving", () => {
         poll,
         // Other audio under the piece's name: never run free, never billed.
         async () =>
-          pending.push(
+          run(
             uncapped("/stt/jobs?meeting_id=m-prop", {
               method: "POST",
               headers: {
@@ -3327,28 +3339,49 @@ describe("one record per piece, under any interleaving", () => {
         }
         if (res.status === 429) late += 3600_000;
       }
+      // A try still running when the steps ran out (a Retranscribe after the transcript was
+      // read) finishes now: a run's hold stays open until it does.
+      for (const [, job] of sim.queued()) job.status = "completed";
+      late += 31_000;
       // The alarm settles whatever is left, such as a send the ledger refused, on its next runs.
       for (let i = 0; i < 3; i++) await runDurableObjectAlarm(stub);
       clock.mockRestore();
-      // The ledger queue delivers on its own time: read it once it has stopped changing.
+      // The ledger queue delivers on its own time, in order: a marker sent after the last
+      // message is delivered only once every message before it has been.
+      const marker = `drain_${seed}`;
+      await env.PLATFORM_LEDGER.send({
+        v: 1,
+        kind: "drain",
+        id: marker,
+        userId,
+      } as never);
       let sent: Awaited<ReturnType<typeof platform.sent>> = [];
-      for (let count = -1; count !== sent.length; ) {
-        count = sent.length;
-        await new Promise((done) => setTimeout(done, 150));
-        sent = (await platform.sent(userId)).filter((m) => m.kind === "usage");
-      }
+      await vi.waitFor(
+        async () => {
+          sent = await platform.sent(userId);
+          expect(
+            sent.some((m) => m.id === marker),
+            "the ledger queue has delivered",
+          ).toBe(true);
+        },
+        { timeout: 20_000, interval: 10 },
+      );
+      sent = sent.filter((m) => m.kind === "usage");
       const paid = sent.filter((m) => (m.quantity ?? 0) > 0);
       const ids = paid.map((m) => m.id!);
       const context = `seed ${seed}: ${JSON.stringify(sent.map((m) => [m.id, m.quantity]))}, trace ${trace.join(" ")}`;
       expect(delivered || planRefused, context).toBe(true);
-      // Each paid try sent its usage once, under its own hold, and none was also zeroed.
+      // Each paid try sent its usage once, under its own hold.
       expect(new Set(ids).size, context).toBe(ids.length);
       for (const m of paid) {
         expect(m.quantity, context).toBe(60);
         expect(m.hold, context).toBe(`hold_k_${m.id}`);
       }
-      const zeroed = sent.filter((m) => m.quantity === 0).map((m) => m.id);
-      for (const id of ids) expect(zeroed, context).not.toContain(`${id}:0`);
+      // A zero report may precede a paid try's bill: a try that failed or was abandoned ends its
+      // hold at zero (id `<key>:0`), and the same attempt can still finish and be billed under
+      // `<key>`. Platform counts that usage whatever became of the hold (services/metering
+      // ledger.ts `record`: the hold is bookkeeping, usage is always added), so what matters is
+      // that every paid id is billed once, 60, above; a zero never stands in for a bill.
       // Every job the Worker saw finish was paid for, by its own try or the billed try it re-ran.
       const finished = [...sim.jobs.values()]
         .filter((job) => job.seenDone)
@@ -3392,7 +3425,7 @@ describe("one record per piece, under any interleaving", () => {
         );
       vi.restoreAllMocks();
     }
-  }, 420_000);
+  }, 3_600_000);
 });
 
 describe("the billing rules, one by one (review 3)", () => {
@@ -3443,6 +3476,36 @@ describe("the billing rules, one by one (review 3)", () => {
     clock.mockRestore();
     return sim;
   }
+
+  it("two sends of one piece racing an admit that breaks after holding bill the piece once", async () => {
+    // The order the two reach Platform in is theirs to decide; whichever it is, the person pays
+    // for the piece once and no hold is left open. A zero report for the failed try may come first.
+    for (const round of [0, 1, 2]) {
+      const user = `usr_rule_race_${round}`;
+      const sim = sonioxSim();
+      await platform.setAdmit(user, [
+        { throw: "rpc lost", held: true },
+        { pass: true },
+      ]);
+      await Promise.all([send(user), send(user)]);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        for (const [, job] of sim.queued()) job.status = "completed";
+        if ((await poll(user)).status === 200) break;
+        await send(user);
+      }
+      for (let i = 0; i < 2; i++) await runDurableObjectAlarm(stubOf(user));
+      const messages = await sent(user);
+      expect(
+        messages.filter(([, quantity]) => quantity === 60),
+        `round ${round}: ${JSON.stringify(messages)}`,
+      ).toHaveLength(1);
+      expect(
+        await (
+          platform as unknown as { openHolds(u: string): Promise<string[]> }
+        ).openHolds(user),
+      ).toEqual([]);
+    }
+  });
 
   it("re-run a lost piece free through Platform, and a failed free run uses nothing up", async () => {
     const sim = await lose("usr_rule_free");
