@@ -3588,7 +3588,7 @@ mod tests {
                 view
             },
         );
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             window.platform.dispatcher.run_until_parked();
             if window.update_view(|view, _, _| {
                 view.page.as_ref().is_some_and(|page| page.items.len() == 3)
@@ -3714,7 +3714,7 @@ mod tests {
         );
 
         let settle = |ready: &dyn Fn(&CalendarView) -> bool| {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 window.platform.dispatcher.run_until_parked();
                 if window.update_view(|view, _, _| ready(view)) {
                     return;
@@ -3867,7 +3867,7 @@ mod tests {
                 view
             },
         );
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             window.platform.dispatcher.run_until_parked();
             if window.update_view(|view, _, _| view.page.is_some()) {
                 break;

@@ -61,26 +61,30 @@ pub fn encode_mono_segments_trimmed(
     let mut cutting = false;
     let mut index: usize = 0;
 
-    let mut push = |sample: f32,
-                    at: usize,
-                    current: &mut Option<SegmentEncoder>|
-     -> Result<(), Error> {
-        if current
-            .as_ref()
-            .is_some_and(|segment| segment.frames >= frames_per_segment)
-        {
-            current.take().expect("segment was just observed").finish()?;
-        }
-        if current.is_none() {
-            let path = output_dir.join(format!("segment-{:04}.mp3", segments.len()));
-            *current = Some(SegmentEncoder::create(&path, sample_rate)?);
-            segments.push(TrimmedSegment {
-                path,
-                start_secs: at as f64 / f64::from(sample_rate),
-            });
-        }
-        current.as_mut().expect("segment was just created").push(sample)
-    };
+    let mut push =
+        |sample: f32, at: usize, current: &mut Option<SegmentEncoder>| -> Result<(), Error> {
+            if current
+                .as_ref()
+                .is_some_and(|segment| segment.frames >= frames_per_segment)
+            {
+                current
+                    .take()
+                    .expect("segment was just observed")
+                    .finish()?;
+            }
+            if current.is_none() {
+                let path = output_dir.join(format!("segment-{:04}.mp3", segments.len()));
+                *current = Some(SegmentEncoder::create(&path, sample_rate)?);
+                segments.push(TrimmedSegment {
+                    path,
+                    start_secs: at as f64 / f64::from(sample_rate),
+                });
+            }
+            current
+                .as_mut()
+                .expect("segment was just created")
+                .push(sample)
+        };
 
     for sample in takeaway_audio_utils::mono_frames(source, channels) {
         match cut_frames {

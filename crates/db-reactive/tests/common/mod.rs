@@ -30,6 +30,9 @@ pub type EventLog = Arc<Mutex<Vec<TestEvent>>>;
 pub type TestRuntime = LiveQueryRuntime<TestSink>;
 
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a test waits for the rows it expects. The wait ends as soon as they arrive; the bound
+/// only stops a hang.
+pub const RESULT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const QUIET_PERIOD: Duration = Duration::from_millis(150);
 
 #[derive(Clone)]
@@ -224,15 +227,57 @@ pub async fn setup_runtime() -> (tempfile::TempDir, sqlx::SqlitePool, TestRuntim
     (dir, pool, LiveQueryRuntime::new(std::sync::Arc::new(db)))
 }
 
-pub async fn expect_result(events: &EventLog, index: usize, expected: Vec<Value>) {
-    assert_eq!(
-        next_event(events, index, EVENT_TIMEOUT).await.unwrap(),
-        TestEvent::Result(expected)
-    );
+/// Waits until the newest event is a result that matches `wanted` and returns its rows. Looking
+/// at the newest event, not the first match after a position, means a stale result a refresh sent
+/// before a write was visible can never be taken for the final one.
+pub async fn wait_for_latest_result(
+    events: &EventLog,
+    what: &str,
+    wanted: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    tokio::time::timeout(RESULT_TIMEOUT, async {
+        loop {
+            // Read into a binding so the lock is released before the sleep below yields; a
+            // guard held across the await would block the dispatcher that has to push the event.
+            let latest = events.lock().unwrap().last().cloned();
+            match latest {
+                Some(TestEvent::Result(rows)) if wanted(&rows) => return rows,
+                Some(TestEvent::Error(error)) => panic!("expected {what}, got error: {error}"),
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let events = events.lock().unwrap();
+        let tail: Vec<_> = events
+            .iter()
+            .rev()
+            .take(3)
+            .map(|event| match event {
+                TestEvent::Result(rows) => format!("Result({} rows)", rows.len()),
+                TestEvent::Error(error) => format!("Error({error})"),
+            })
+            .collect();
+        panic!(
+            "{what} did not arrive within {RESULT_TIMEOUT:?}; {} events, newest: {tail:?}",
+            events.len()
+        )
+    })
 }
 
-pub async fn expect_empty_result(events: &EventLog, index: usize) {
-    expect_result(events, index, Vec::new()).await;
+/// Waits until the newest result is `expected`.
+pub async fn expect_result(events: &EventLog, expected: Vec<Value>) {
+    let rows = wait_for_latest_result(events, &format!("result {expected:?}"), |rows| {
+        rows == expected.as_slice()
+    })
+    .await;
+    assert_eq!(rows, expected);
+}
+
+/// Waits until the newest result is empty.
+pub async fn expect_empty_result(events: &EventLog) {
+    expect_result(events, Vec::new()).await;
 }
 
 pub async fn expect_error(events: &EventLog, index: usize) -> String {

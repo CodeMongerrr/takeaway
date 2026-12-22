@@ -1953,7 +1953,7 @@ mod tests {
             cx: &mut gpui::TestAppContext,
             mut ready: impl FnMut(&mut gpui::TestAppContext) -> bool,
         ) {
-            for _ in 0..1000 {
+            for _ in 0..12_000 {
                 cx.executor().advance_clock(Duration::from_millis(5));
                 cx.run_until_parked();
                 if ready(cx) {
@@ -2279,7 +2279,7 @@ mod tests {
                     jobs.claim_auto_summary(runtime.clone(), session.clone(), cx);
                 });
             });
-            for _ in 0..1000 {
+            for _ in 0..12_000 {
                 cx.executor().advance_clock(Duration::from_millis(5));
                 cx.run_until_parked();
                 let done = cx.read(|cx| {

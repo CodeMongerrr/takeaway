@@ -15,6 +15,31 @@ final class LiveOutputTests: XCTestCase {
       lock.lock()
       data.append(chunk)
       lock.unlock()
+      // One write is one whole frame.
+      if chunk.first == WireFrame.event,
+        let line = EventLine.parse(String(decoding: chunk.dropFirst(5), as: UTF8.self)),
+        line.event == "tick", let frame = line.value("frame").flatMap(Int64.init)
+      {
+        noteTick(frame: frame)
+      }
+    }
+
+    /// When each tick reached the reader, by the capture's own clock, in order.
+    private var ticks: [(frame: Int64, host: Double)] = []
+    func noteTick(frame: Int64) {
+      lock.lock()
+      ticks.append((frame, captureHostTime()))
+      lock.unlock()
+    }
+    var tickArrivals: [(frame: Int64, host: Double)] {
+      lock.lock()
+      defer { lock.unlock() }
+      return ticks
+    }
+    var tickCount: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return ticks.count
     }
 
     enum Message {
@@ -149,22 +174,37 @@ final class LiveOutputTests: XCTestCase {
     XCTAssertGreaterThan(collector.pcm(0).count, 0)
   }
 
+  /// The order of events, not a clock: ticks keep coming after the pause, each ahead of the last,
+  /// and none is ever ahead of the host clock less the live latency when the reader gets it.
   func testTheWatermarkAdvancesThroughAPause() throws {
     let collector = Collector()
     let output = try output(collector)
     try output.started(EventLine("started"))
     try output.pause()
-    Thread.sleep(forTimeInterval: 0.9)
+    // Three ticks after the pause event. The wait only bounds a hang, never the result.
+    func ticksAfterPause() -> Int {
+      let events = collector.events
+      guard let paused = events.firstIndex(where: { $0.event == "paused" }) else { return 0 }
+      return events[paused...].filter { $0.event == "tick" }.count
+    }
+    let giveUp = Date().addingTimeInterval(30)
+    while ticksAfterPause() < 3 && Date() < giveUp { Thread.sleep(forTimeInterval: 0.01) }
     try output.end()
     _ = try output.finish(reason: "user_stopped")
-    let ticks = collector.events.filter { $0.event == "tick" }.compactMap {
-      $0.value("frame").flatMap(Int64.init)
-    }
-    XCTAssertGreaterThan(ticks.count, 2)
+    XCTAssertGreaterThanOrEqual(ticksAfterPause(), 3)
+    let arrivals = collector.tickArrivals
+    let ticks = arrivals.map(\.frame)
     XCTAssertEqual(ticks, ticks.sorted())
     XCTAssertEqual(Set(ticks).count, ticks.count)
-    // Half a second behind the host clock: no live sample is final before the device delivered it.
-    XCTAssertLessThan(ticks.last!, 48_000 * 9 / 10 - 48_000 / 2 + 4_800)
+    // It moved: a watermark that stays where it is never gets here, and each tick is later than
+    // the one before.
+    XCTAssertGreaterThan(try XCTUnwrap(ticks.last), try XCTUnwrap(ticks.first))
+    // No live sample is final before the device delivered it: a tick is behind the host clock
+    // by the live latency at the moment the reader has it.
+    for arrival in arrivals {
+      XCTAssertLessThanOrEqual(
+        arrival.frame, output.frame(at: arrival.host - AudioOutput.liveLatency))
+    }
   }
 
   /// A reader that falls behind fails the capture loudly; the tracks still finish.

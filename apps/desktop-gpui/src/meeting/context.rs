@@ -981,11 +981,10 @@ mod tests {
             .unwrap();
         setup.receive().await.unwrap();
 
-        let (_, context) =
-            load_summary(&runtime, SessionId("s-pauses".into()), None, None, false)
-                .await
-                .unwrap()
-                .expect("summary context");
+        let (_, context) = load_summary(&runtime, SessionId("s-pauses".into()), None, None, false)
+            .await
+            .unwrap()
+            .expect("summary context");
         let user = context.user;
         assert_eq!(
             user.post_meeting_memo,
@@ -1002,7 +1001,10 @@ mod tests {
             Box::new(user),
         ))
         .unwrap();
-        assert!(rendered.contains("# Recording pauses\n\nRecording interruptions (no audio was captured"));
+        assert!(
+            rendered
+                .contains("# Recording pauses\n\nRecording interruptions (no audio was captured")
+        );
         runtime.shutdown().await.unwrap();
     }
 

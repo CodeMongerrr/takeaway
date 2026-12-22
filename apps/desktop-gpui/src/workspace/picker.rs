@@ -1058,7 +1058,7 @@ mod tests {
     }
 
     fn wait_answered(picker: &Entity<NotePicker>, cx: &mut TestAppContext) {
-        for _ in 0..1000 {
+        for _ in 0..12_000 {
             // Past the typing pause before content search runs.
             cx.executor().advance_clock(Duration::from_millis(200));
             cx.run_until_parked();

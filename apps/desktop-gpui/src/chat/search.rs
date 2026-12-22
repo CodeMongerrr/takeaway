@@ -154,15 +154,18 @@ pub fn mentions(
         // Folders holding only locked notes stay hidden, as in the chat library.
         let folders = runtime
             .read(cancel.clone(), |services| async move {
-                services.executor.execute(crate::workspace::chat_folders::CHAT_LIBRARY_SQL.into(), vec![crate::meeting::access::param(), "[]".into()]).await.map_err(failure)
+                services
+                    .executor
+                    .execute(
+                        crate::workspace::chat_folders::CHAT_LIBRARY_SQL.into(),
+                        vec![crate::meeting::access::param(), "[]".into()],
+                    )
+                    .await
+                    .map_err(failure)
             })?
             .receive()
             .await?;
-        let folders = folder_paths(
-            folders
-                .iter()
-                .filter_map(|row| row["folder_path"].as_str()),
-        );
+        let folders = folder_paths(folders.iter().filter_map(|row| row["folder_path"].as_str()));
         let needle = search_query.trim().to_lowercase();
         if !needle.is_empty() {
             let folders = folders
@@ -200,7 +203,9 @@ pub fn mentions(
             // The index holds locked notes' titles; keep only sessions readable right now.
             let session_ids: Vec<String> = hits
                 .iter()
-                .filter(|hit| MentionKind::parse(&hit.document.doc_type) == Some(MentionKind::Session))
+                .filter(|hit| {
+                    MentionKind::parse(&hit.document.doc_type) == Some(MentionKind::Session)
+                })
                 .map(|hit| hit.document.id.clone())
                 .collect();
             let readable: std::collections::HashSet<String> = if session_ids.is_empty() {
@@ -452,7 +457,11 @@ mod tests {
             let run = |sql: &'static str| {
                 runtime
                     .submit(move |services| async move {
-                        services.executor.execute(sql.into(), vec![]).await.map_err(failure)
+                        services
+                            .executor
+                            .execute(sql.into(), vec![])
+                            .await
+                            .map_err(failure)
                     })
                     .unwrap()
                     .receive()
@@ -461,18 +470,36 @@ mod tests {
                  ('open', 'Zephyr roadmap', 'Open', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'), \
                  ('secret', 'Zephyr layoffs', 'Zephyr Secret', 1, '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')").await.unwrap();
             runtime.sync_search().unwrap().receive().await.unwrap();
-            let ids = |items: &[MentionItem]| items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+            let ids = |items: &[MentionItem]| {
+                items.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+            };
 
-            let found = mentions(&runtime, "zephyr".into(), CancellationToken::new()).await.unwrap();
+            let found = mentions(&runtime, "zephyr".into(), CancellationToken::new())
+                .await
+                .unwrap();
             assert_eq!(ids(&found), ["open"], "{found:?}");
-            let listed = mentions(&runtime, String::new(), CancellationToken::new()).await.unwrap();
-            assert!(!ids(&listed).contains(&"secret".into()) && !ids(&listed).contains(&"Zephyr Secret".into()), "{listed:?}");
+            let listed = mentions(&runtime, String::new(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(
+                !ids(&listed).contains(&"secret".into())
+                    && !ids(&listed).contains(&"Zephyr Secret".into()),
+                "{listed:?}"
+            );
             assert!(ids(&listed).contains(&"open".into()));
 
             crate::meeting::access::open("secret");
-            let found = mentions(&runtime, "zephyr".into(), CancellationToken::new()).await.unwrap();
-            assert!(ids(&found).contains(&"secret".into()) && ids(&found).contains(&"Zephyr Secret".into()), "{found:?}");
-            let listed = mentions(&runtime, String::new(), CancellationToken::new()).await.unwrap();
+            let found = mentions(&runtime, "zephyr".into(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(
+                ids(&found).contains(&"secret".into())
+                    && ids(&found).contains(&"Zephyr Secret".into()),
+                "{found:?}"
+            );
+            let listed = mentions(&runtime, String::new(), CancellationToken::new())
+                .await
+                .unwrap();
             assert!(ids(&listed).contains(&"secret".into()));
             crate::meeting::access::close("secret");
             runtime.shutdown().await.unwrap();

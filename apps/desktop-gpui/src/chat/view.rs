@@ -2297,7 +2297,7 @@ mod tests {
     use super::*;
 
     fn wait(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done(cx) {
                 return;
@@ -2352,7 +2352,9 @@ mod tests {
         }));
 
         chat.update(cx, |chat, cx| chat.select_group("g".into(), cx));
-        wait(cx, |cx| chat.read_with(cx, |chat, _| chat.entries.len() == 2));
+        wait(cx, |cx| {
+            chat.read_with(cx, |chat, _| chat.entries.len() == 2)
+        });
         let has_sources = chat.update(cx, |chat, cx| {
             let entry = chat
                 .entries

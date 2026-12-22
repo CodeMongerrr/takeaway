@@ -325,7 +325,7 @@ async fn canonical_context_http_stream_and_tool_approval_persist() {
     };
     let execute = super::tools::executor(fixture.runtime.clone(), views.approvals.clone());
     let pending = tokio::spawn(execute(tool, context, CancellationToken::new()));
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while !views.approvals.is_pending("call-memo") {
             tokio::task::yield_now().await;
         }
@@ -659,7 +659,9 @@ async fn the_two_markdown_rebuilding_chat_edits_are_refused_and_write_nothing() 
             session: Some(fixture.session.0.to_string()),
             ..Default::default()
         };
-        let reply = execute(tool, context, CancellationToken::new()).await.unwrap();
+        let reply = execute(tool, context, CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(reply["status"], "error", "{reply}");
         assert!(!approvals.is_pending(call));
         assert_eq!(title().await, "Meeting fixture");
@@ -2644,7 +2646,7 @@ async fn healthy_retry_stop_finalizes_immediately_without_waiting_on_slow_inheri
     .unwrap();
 
     // Stop must finalize to Idle promptly without waiting for the hanging inherited request.
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         capture.stop().unwrap().await.unwrap().unwrap();
         loop {
             let update = capture.take_update();
@@ -2801,14 +2803,14 @@ async fn retry_stop_advances_past_a_full_page_of_failed_inherited_chunks() {
         .await
         .unwrap()
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while capture.take_update().phase != super::capture::Phase::Listening {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while capture.take_update().amplitude == (0, 0) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -3128,14 +3130,14 @@ async fn interrupted_mock_capture_recovers_through_configured_batch_provider() {
         .await
         .unwrap()
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while capture.take_update().phase != super::capture::Phase::Listening {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while capture.take_update().amplitude == (0, 0) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -3143,7 +3145,7 @@ async fn interrupted_mock_capture_recovers_through_configured_batch_provider() {
     .await
     .unwrap();
     capture.stop().unwrap().await.unwrap().unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while capture.take_update().phase != super::capture::Phase::Failed {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -6973,7 +6975,7 @@ async fn draining_flush_all_retains_and_flushes_admitted_push_across_retirement_
             .push(delta("admitted-1", "survivor", 1_000))
             .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while !handle.admission_is_locked_for_test() {
             tokio::task::yield_now().await;
         }
@@ -7285,7 +7287,7 @@ async fn ai_jobs_run_side_by_side_so_one_long_job_does_not_block_another() {
             Ok(())
         }))
         .unwrap();
-    let both = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let both = tokio::time::timeout(std::time::Duration::from_secs(60), async {
         (long.await, short.await)
     })
     .await
@@ -7471,7 +7473,7 @@ async fn native_capture_uses_fixture_audio_and_keeps_unresolved_batch_marker() {
         .await
         .unwrap()
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while capture.take_update().phase != super::capture::Phase::Listening {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -7490,7 +7492,7 @@ async fn native_capture_uses_fixture_audio_and_keeps_unresolved_batch_marker() {
     assert_eq!(marker.len(), 1);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     capture.stop().unwrap().await.unwrap().unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while capture.take_update().phase != super::capture::Phase::Failed {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

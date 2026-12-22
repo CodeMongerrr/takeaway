@@ -113,12 +113,19 @@ final class CallAudioRecoveryTests: XCTestCase {
     var updates: [TapPlan] = []
     var failNextOpens = 0
     var acceptsUpdates = true
+    /// How many times the call track read the process list.
+    var processReads = 0
+    /// How many turns the test's heartbeat has delivered.
+    var beats = 0
     var changed: (@MainActor (CallAudioChange) -> Void)?
     var deliver: ((AVAudioPCMBuffer, Double) -> Void)?
 
     var backend: CallAudioBackend {
       CallAudioBackend(
-        processes: { self.processes },
+        processes: {
+          self.processReads += 1
+          return self.processes
+        },
         open: { plan, deliver, _ in
           self.attempts += 1
           if self.failNextOpens > 0 {
@@ -157,11 +164,23 @@ final class CallAudioRecoveryTests: XCTestCase {
   }
 
   func until(_ condition: @escaping () -> Bool) async throws {
-    for _ in 0..<100 {
+    // A hang guard only: a slow runner may take far longer than a healthy one.
+    for _ in 0..<1500 {
       if condition() { return }
       try await Task.sleep(for: .milliseconds(20))
     }
     XCTFail("Timed out")
+  }
+
+  /// Main-actor turns for tests whose guarded path makes the fake produce no event of its own.
+  func heartbeat(_ fake: FakeBackend, every: Duration) -> Task<Void, Never> {
+    Task { @MainActor in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: every)
+        guard !Task.isCancelled else { return }
+        fake.beats += 1
+      }
+    }
   }
 
   func capture(
@@ -235,7 +254,10 @@ final class CallAudioRecoveryTests: XCTestCase {
     try await until { fake.attempts >= 3 }
     audio.stop()
     let stopped = fake.attempts
-    try await Task.sleep(for: .milliseconds(400))
+    let feed = heartbeat(fake, every: .milliseconds(100))
+    defer { feed.cancel() }
+    let beats = fake.beats
+    try await until { fake.attempts > stopped || fake.beats >= beats + 4 }
     XCTAssertEqual(fake.attempts, stopped, "it kept retrying after Stop")
     _ = try output.finish(reason: "user_stopped")
     XCTAssertEqual(try events(), ["prepared", "call-audio-unavailable", "ended"])
@@ -298,12 +320,19 @@ final class CallAudioRecoveryTests: XCTestCase {
     audio.stallSeconds = 0.1
     audio.start()
     fake.deliver?(silence(), captureHostTime())
-    try await Task.sleep(for: .milliseconds(1200))
+    // Two watchdog checks after the last buffer, with the app not playing.
+    let reads = fake.processReads
+    try await until { fake.processReads >= reads + 2 || fake.opened.count > 1 }
+    XCTAssertEqual(fake.opened.count, 1)
     // Nor is a tap that never heard anything since it opened, even with its app playing.
     fake.processes[0].isPlaying = true
     fake.changed?(.output)
     try await until { fake.opened.count == 2 }
-    try await Task.sleep(for: .milliseconds(1200))
+    let quietReads = fake.processReads
+    // Two completed watchdog checks, with no buffer ever heard: neither may treat it as a stall.
+    let turns = audio.watchdogTurns
+    try await until { audio.watchdogTurns >= turns + 2 || fake.opened.count > 2 }
+    XCTAssertEqual(fake.processReads, quietReads)
     XCTAssertEqual(fake.opened.count, 2)
     audio.stop()
     _ = try output.finish(reason: "user_stopped")

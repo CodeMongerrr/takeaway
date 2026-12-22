@@ -3,8 +3,6 @@
 name: Deploy production
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -16,12 +14,32 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-production
+  # A dispatch from another branch only skips (verify-ci); it must not replace a queued release.
+  group: ${{ github.ref == 'refs/heads/main' && 'deploy-production' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
-  api:
+  verify-ci:
     if: vars.TAKEAWAY_PRODUCTION_DEPLOY == 'on' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A re-run or a late dispatch of an older commit must not publish it as the newest version.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/require_ci.py
+
+  api:
+    needs: verify-ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -39,8 +57,7 @@ jobs:
           [[ -f "$notes" ]] && grep -q '^- ' "$notes" \
             || { echo "$notes is missing or has no entries. Write the release notes first."; exit 1; }
       - uses: ./.github/actions/pnpm_install
-      - run: pnpm -F @takeaway/api typecheck
-      - run: pnpm -F @takeaway/api test
+      # Typecheck and test already passed on this exact commit in the push CI that verify-ci checks.
       - name: Deploy the production API
         working-directory: apps/takeaway-api
         env:
@@ -75,7 +92,7 @@ jobs:
           restore-keys: production-rust-${{ runner.os }}-
       # macos-26 runners are often not acquired; macos-15 with Xcode 26 builds the same SDK, as the
       # staging deploy does. Fails here if the image has no Xcode 26.
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcode=$(xcodebuild -version) && grep -q "^Xcode 26" <<<"$xcode"
       - run: xcodebuild -downloadComponent MetalToolchain
       # Updates ship as zstd beside gzip (bundle.py, publish scripts). Installed on the runner if
       # its image lacks it; fails here, before any build or upload, if it still isn't there.
@@ -138,7 +155,8 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # A tag per published version, on the commit it was built from.
+  # A tag per published version, on the commit it was built from. Runs only when the whole chain before it
+  # succeeded: verify-ci, the API deploy and the Mac publish.
   tag:
     needs: mac
     runs-on: ubuntu-latest

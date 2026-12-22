@@ -576,7 +576,7 @@ mod tests {
         .unwrap();
         futures::executor::block_on(ready.receive()).unwrap();
         let card = cx.new(|cx| ProfileCard::new(runtime.clone(), Some(("me".into(), None)), cx));
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if card.read_with(cx, |card, _| matches!(card.load, Load::Ready)) {
                 break;

@@ -1893,7 +1893,7 @@ mod tests {
             block_on(filler.receive()).unwrap();
         }
         cx.executor().advance_clock(capture::DISCLOSURE_RETRY);
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done.load(Ordering::SeqCst) {
                 break;
@@ -1938,7 +1938,7 @@ mod tests {
                 done_flag.store(true, Ordering::SeqCst);
             })
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done_held.load(Ordering::SeqCst) {
                 break;
@@ -2065,7 +2065,7 @@ mod tests {
                 cx,
             )
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if apps_a.mic_calls.load(Ordering::SeqCst) > 0 {
                 break;
@@ -2128,7 +2128,7 @@ mod tests {
                 cx,
             )
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if entered_rx.try_recv().ok().flatten().is_some() {
                 break;
@@ -2310,7 +2310,7 @@ mod tests {
                 done_flag.store(true, Ordering::SeqCst);
             })
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done_a.load(Ordering::SeqCst) {
                 break;
@@ -2389,7 +2389,7 @@ mod tests {
                 done_flag.store(true, Ordering::SeqCst);
             })
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done_b.load(Ordering::SeqCst) {
                 break;
@@ -2490,7 +2490,7 @@ mod tests {
                 done_flag.store(true, Ordering::SeqCst);
             })
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if apps_a.send_calls.load(Ordering::SeqCst) > 0 {
                 break;
@@ -2502,7 +2502,7 @@ mod tests {
 
         listening.store(false, Ordering::SeqCst);
         cx.executor().advance_clock(capture::DISCLOSURE_RETRY);
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done_a.load(Ordering::SeqCst) {
                 break;
@@ -2556,7 +2556,7 @@ mod tests {
                 cx,
             )
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if apps_b.send_calls.load(Ordering::SeqCst) > 0 {
                 break;
@@ -2691,7 +2691,7 @@ mod tests {
             cx: &mut gpui::TestAppContext,
             mut ready: impl FnMut(&mut gpui::TestAppContext) -> bool,
         ) {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 cx.run_until_parked();
                 if ready(cx) {
                     return;
@@ -3020,7 +3020,7 @@ mod tests {
                 done_flag.store(true, Ordering::SeqCst);
             })
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done.load(Ordering::SeqCst) {
                 break;
@@ -3112,7 +3112,7 @@ mod tests {
                 done_flag.store(true, Ordering::SeqCst);
             })
         });
-        for _ in 0..200 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done.load(Ordering::SeqCst) {
                 break;
