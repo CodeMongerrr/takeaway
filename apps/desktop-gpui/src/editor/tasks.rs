@@ -129,10 +129,11 @@ fn task_text(node: &Value) -> String {
 
 /// An assistant's edit rewrites the note from Markdown, which has no task ids. Each checkbox of
 /// `rewritten` takes the ids and the state of the task of `before` that has exactly the same text,
-/// the first one not taken yet, so the page keeps its row, its assignee and its due date. Exact
+/// preferring one under the same heading or paragraph (so equal tasks don't swap when sections
+/// move), then the first one not taken yet, so the page keeps its row, assignee and due date. Exact
 /// matches are paired for all tasks first, so a reworded task can never take one. Leftover tasks
 /// are then paired one-to-one by word overlap: lowercased words without punctuation, Dice score
-/// `2*shared/(a+b) >= 0.7`, best score first and ties by page order. Below that the checkbox is a
+/// `2*shared/(a+b) >= 0.7` with every word of the shorter one in the longer, best score first and ties by page order. Below that the checkbox is a
 /// new task and keeps the ids it was given, because assigning to the wrong task loses more than a
 /// new row. The assistant's own tick decides done or open, because the person pressed Apply on it;
 /// a task that was open and stays open keeps its own status, such as in progress. With
@@ -141,6 +142,7 @@ fn task_text(node: &Value) -> String {
 pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
     struct Old {
         text: String,
+        section: String,
         words: HashSet<String>,
         task_id: String,
         task_item_id: Option<String>,
@@ -153,35 +155,25 @@ pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
             .map(str::to_lowercase)
             .collect()
     }
-    fn collect(node: &Value, found: &mut Vec<Old>) {
-        if node["type"] == "taskItem"
-            && let Some(task_id) = node["attrs"]["taskId"]
-                .as_str()
-                .filter(|id| !id.trim().is_empty())
-        {
-            let text = task_text(node);
-            found.push(Old {
-                words: words(&text),
-                text,
-                task_id: task_id.to_owned(),
-                task_item_id: node["attrs"]["taskItemId"]
-                    .as_str()
-                    .filter(|id| !id.trim().is_empty())
-                    .map(str::to_owned),
-                status: status(&node["attrs"]),
-                taken: false,
-            });
+    /// Every task in page order, with the last heading or paragraph above it.
+    fn tasks<'a>(node: &'a Value, section: &mut String, found: &mut Vec<(&'a Value, String)>) {
+        match node["type"].as_str() {
+            Some("heading" | "paragraph") => {
+                *section = node_text(node).trim().to_owned();
+                return;
+            }
+            Some("taskItem") => found.push((node, section.clone())),
+            _ => {}
         }
+        // A task's own lines are not a heading for the tasks after it.
+        let mut own = section.clone();
+        let section = if node["type"] == "taskItem" {
+            &mut own
+        } else {
+            section
+        };
         for child in node["content"].as_array().into_iter().flatten() {
-            collect(child, found);
-        }
-    }
-    fn texts(node: &Value, found: &mut Vec<String>) {
-        if node["type"] == "taskItem" {
-            found.push(task_text(node));
-        }
-        for child in node["content"].as_array().into_iter().flatten() {
-            texts(child, found);
+            tasks(child, section, found);
         }
     }
     fn carry(
@@ -223,25 +215,56 @@ pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
                 .for_each(|child| carry(child, old, matched, next, keep_state));
         }
     }
-    let mut found = Vec::new();
-    collect(before, &mut found);
+    let mut old_tasks = Vec::new();
+    tasks(before, &mut String::new(), &mut old_tasks);
+    let mut found: Vec<Old> = old_tasks
+        .into_iter()
+        .filter_map(|(node, section)| {
+            let task_id = node["attrs"]["taskId"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())?;
+            let text = task_text(node);
+            Some(Old {
+                words: words(&text),
+                text,
+                section,
+                task_id: task_id.to_owned(),
+                task_item_id: node["attrs"]["taskItemId"]
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_owned),
+                status: status(&node["attrs"]),
+                taken: false,
+            })
+        })
+        .collect();
     if found.is_empty() {
         return;
     }
-    let mut rewritten_texts = Vec::new();
-    texts(rewritten, &mut rewritten_texts);
-    let mut matched: Vec<Option<usize>> = vec![None; rewritten_texts.len()];
-    for (new_index, text) in rewritten_texts.iter().enumerate() {
-        if let Some(old_index) = found
-            .iter()
-            .position(|candidate| !candidate.taken && candidate.text == *text)
-        {
-            found[old_index].taken = true;
-            matched[new_index] = Some(old_index);
+    let mut new_tasks = Vec::new();
+    tasks(rewritten, &mut String::new(), &mut new_tasks);
+    let new_tasks: Vec<(String, String)> = new_tasks
+        .into_iter()
+        .map(|(node, section)| (task_text(node), section))
+        .collect();
+    let mut matched: Vec<Option<usize>> = vec![None; new_tasks.len()];
+    for same_section in [true, false] {
+        for (new_index, (text, section)) in new_tasks.iter().enumerate() {
+            if matched[new_index].is_some() {
+                continue;
+            }
+            if let Some(old_index) = found.iter().position(|candidate| {
+                !candidate.taken
+                    && candidate.text == *text
+                    && (!same_section || candidate.section == *section)
+            }) {
+                found[old_index].taken = true;
+                matched[new_index] = Some(old_index);
+            }
         }
     }
     let mut pairs = Vec::new();
-    for (new_index, text) in rewritten_texts.iter().enumerate() {
+    for (new_index, (text, _)) in new_tasks.iter().enumerate() {
         if matched[new_index].is_some() {
             continue;
         }
@@ -256,7 +279,9 @@ pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
                 continue;
             }
             let score = 2.0 * shared as f64 / total as f64;
-            if score >= 0.7 {
+            // Every word of the shorter one must be in the other: "to Riya" turned into
+            // "to Mohan" is a different task, however much else they share.
+            if score >= 0.7 && shared == new_words.len().min(candidate.words.len()) {
                 pairs.push((new_index, old_index, score));
             }
         }
@@ -893,6 +918,40 @@ mod tests {
             "the similar one cannot take the exact match"
         );
         assert_eq!(found[1].1, "a");
+    }
+
+    #[test]
+    fn equal_tasks_stay_under_their_own_heading_when_sections_move() {
+        let section = |name: &str, id: &str| {
+            [
+                json!({"type": "heading", "content": [{"type": "text", "text": name}]}),
+                list(vec![plain_task(id, "Follow up", "todo", false)])["content"][0].clone(),
+            ]
+        };
+        let doc = |parts: [[Value; 2]; 2]| json!({"type": "doc", "content": parts.concat()});
+        let before = doc([section("Alice", "a"), section("Bob", "b")]);
+        let mut after = doc([section("Bob", "n1"), section("Alice", "n2")]);
+        carry_task_ids(&before, &mut after, false);
+        let found = ids(&after);
+        assert_eq!((found[0].1.as_str(), found[1].1.as_str()), ("b", "a"));
+    }
+
+    #[test]
+    fn a_task_with_one_word_swapped_is_a_new_task() {
+        let before = list(vec![plain_task(
+            "a",
+            "Send the signed contract to Riya",
+            "done",
+            true,
+        )]);
+        let mut after = list(vec![plain_task(
+            "n1",
+            "Send the signed contract to Mohan",
+            "todo",
+            false,
+        )]);
+        carry_task_ids(&before, &mut after, true);
+        assert_eq!(ids(&after)[0].1, "n1");
     }
 
     #[test]
