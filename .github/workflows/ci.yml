@@ -423,26 +423,13 @@ jobs:
        needs.changes.outputs.capture-changed == 'true')
     runs-on: macos-15
     timeout-minutes: 150
-    env:
-      TAKEAWAY_CHANNEL: ${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'stable' || 'staging' }}
-      APP_VERSION: "0.1.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
-      - run: xcodebuild -downloadComponent MetalToolchain
-      - run: |
-          cargo build --locked --release -p takeaway-cli
-          cp target/release/takeaway apps/desktop-gpui/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin
-      - working-directory: apps/desktop-gpui
-        run: |
-          node packaging/prepare-meeting-helpers.mjs
-          cargo build --locked --release
-          python3 packaging/bundle.py bundle --no-sign --channel "$TAKEAWAY_CHANNEL" \
-            --target aarch64-apple-darwin --version "$APP_VERSION" --binary target/release/desktop-gpui \
-            --meeting-helpers ../../target/meeting-helpers
-          python3 packaging/release_checks.py size target/packaging.noindex/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+      - uses: ./.github/actions/dmg-size
+        with:
+          channel: ${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'stable' || 'staging' }}
 
   # Keep all four required names. A skipped required job can look green, so
   # explicitly verify every result, including which jobs were allowed to skip.
