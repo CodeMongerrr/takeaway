@@ -33,7 +33,8 @@ def digest(stream):
 def verify_download(url, local):
     with local.open("rb") as source:
         expected = digest(source)
-    with urllib.request.build_opener(NoRedirect).open(url, timeout=60) as response:
+    request = urllib.request.Request(url, headers={"User-Agent": "takeaway-release-check"})
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as response:
         if response.status != 200 or digest(response) != expected:
             raise ValueError(f"Served {local.name} differs from the build")
     print(f"Verified {local.name}")

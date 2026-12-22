@@ -236,6 +236,18 @@ class ReleaseGateTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify()
 
+    def test_a_download_names_itself_in_a_user_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "latest.json"
+            local.write_bytes(b"{}")
+            with mock.patch("urllib.request.build_opener") as opener:
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.status = 200
+                response.read.side_effect = [b"{}", b""]
+                release_checks.verify_download("https://downloads.example/latest.json", local)
+                request = opener.return_value.open.call_args.args[0]
+                self.assertEqual(request.get_header("User-agent"), "takeaway-release-check")
+
 
 class OversizedDmgStopsPublishingTests(unittest.TestCase):
     """An oversized DMG must stop both publishers before anything is uploaded (the CI push run no longer builds one)."""
