@@ -101,7 +101,7 @@ jobs:
           restore-keys: staging-rust-v2-${{ runner.os }}-
       # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
       # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcode=$(xcodebuild -version) && grep -q "^Xcode 26" <<<"$xcode"
       - run: xcodebuild -downloadComponent MetalToolchain
       # Updates ship as zstd beside gzip (bundle.py, publish scripts). Installed on the runner if
       # its image lacks it; fails here, before any build or upload, if it still isn't there.

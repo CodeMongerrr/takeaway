@@ -9,7 +9,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+    - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcode=$(xcodebuild -version) && grep -q "^Xcode 26" <<<"$xcode"
       shell: bash
     - run: xcodebuild -downloadComponent MetalToolchain
       shell: bash

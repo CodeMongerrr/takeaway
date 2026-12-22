@@ -253,8 +253,9 @@ jobs:
       - id: xcode
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          xcodebuild -version | grep -q "^Xcode 26"
-          version=$(xcodebuild -version | awk '/^Xcode /{print $2; exit}')
+          xcode=$(xcodebuild -version)
+          grep -q "^Xcode 26" <<<"$xcode"
+          version=$(awk '/^Xcode /{print $2; exit}' <<<"$xcode")
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: xcodebuild -downloadComponent MetalToolchain
       # Every run restores; only a successful staging push saves, so PRs can't write a cache

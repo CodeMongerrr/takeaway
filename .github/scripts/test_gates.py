@@ -264,6 +264,12 @@ class DocsOnlyTests(unittest.TestCase):
                 self.assertFalse(self.docs_only([path]))
                 self.assertFalse(self.docs_only(["README.md", path]))
 
+    def test_xcodebuild_output_is_never_piped(self):
+        root = Path(__file__).parent.parent
+        for file in [*root.glob("workflows/*.yml"), *root.glob("actions/*/action.yaml")]:
+            with self.subTest(file=file):
+                self.assertNotIn("xcodebuild -version |", file.read_text())
+
     def test_dmg_size_runs_only_for_size_relevant_files(self):
         yml = (Path(__file__).parent.parent / "workflows" / "ci.yml").read_text()
         self.assertGreaterEqual(yml.count("needs.changes.outputs.size-relevant == 'true'"), 2)

@@ -92,7 +92,7 @@ jobs:
           restore-keys: production-rust-${{ runner.os }}-
       # macos-26 runners are often not acquired; macos-15 with Xcode 26 builds the same SDK, as the
       # staging deploy does. Fails here if the image has no Xcode 26.
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcode=$(xcodebuild -version) && grep -q "^Xcode 26" <<<"$xcode"
       - run: xcodebuild -downloadComponent MetalToolchain
       # Updates ship as zstd beside gzip (bundle.py, publish scripts). Installed on the runner if
       # its image lacks it; fails here, before any build or upload, if it still isn't there.
