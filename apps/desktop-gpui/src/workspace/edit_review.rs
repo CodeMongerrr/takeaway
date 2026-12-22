@@ -912,7 +912,9 @@ mod tests {
         .unwrap();
         let shown = |runtime: RuntimeHandle| async move {
             let loaded = proposals::load(&runtime, "lp-prop".into()).await.unwrap();
-            let pending = proposals::pending(&runtime, "lp-note".into()).await.unwrap();
+            let pending = proposals::pending(&runtime, "lp-note".into())
+                .await
+                .unwrap();
             let titles = match loaded.clone().and_then(Edit::from_proposal) {
                 Some(edit) => titles(&runtime, &edit).await.unwrap(),
                 None => (None, None),
@@ -921,11 +923,22 @@ mod tests {
         };
         assert_eq!(
             shown(runtime.clone()).await,
-            (true, 1, (Some("Layoffs plan".into()), Some("Secret summary".into())))
+            (
+                true,
+                1,
+                (Some("Layoffs plan".into()), Some("Secret summary".into()))
+            )
         );
         runtime
             .submit(|services| async move {
-                services.executor.execute("UPDATE sessions SET locked = 1 WHERE id = 'lp-note'".into(), vec![]).await.map_err(failure)
+                services
+                    .executor
+                    .execute(
+                        "UPDATE sessions SET locked = 1 WHERE id = 'lp-note'".into(),
+                        vec![],
+                    )
+                    .await
+                    .map_err(failure)
             })
             .unwrap()
             .receive()
@@ -933,12 +946,27 @@ mod tests {
             .unwrap();
         assert_eq!(shown(runtime.clone()).await, (false, 0, (None, None)));
         // Titles are checked on their own too, as the review tab asks for them after loading.
-        let edit = Edit { session_id: "lp-note".into(), memo: false, action: false, target_id: "lp-doc".into(), current: "Old".into(), proposed: "New".into(), source: "".into() };
+        let edit = Edit {
+            session_id: "lp-note".into(),
+            memo: false,
+            action: false,
+            target_id: "lp-doc".into(),
+            current: "Old".into(),
+            proposed: "New".into(),
+            source: "".into(),
+        };
         assert_eq!(titles(&runtime, &edit).await.unwrap(), (None, None));
         crate::meeting::access::open("lp-note");
         let revealed = shown(runtime.clone()).await;
         crate::meeting::access::close("lp-note");
-        assert_eq!(revealed, (true, 1, (Some("Layoffs plan".into()), Some("Secret summary".into()))));
+        assert_eq!(
+            revealed,
+            (
+                true,
+                1,
+                (Some("Layoffs plan".into()), Some("Secret summary".into()))
+            )
+        );
         runtime.shutdown().await.unwrap();
     }
 }

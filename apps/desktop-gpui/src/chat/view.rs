@@ -2352,7 +2352,9 @@ mod tests {
         }));
 
         chat.update(cx, |chat, cx| chat.select_group("g".into(), cx));
-        wait(cx, |cx| chat.read_with(cx, |chat, _| chat.entries.len() == 2));
+        wait(cx, |cx| {
+            chat.read_with(cx, |chat, _| chat.entries.len() == 2)
+        });
         let has_sources = chat.update(cx, |chat, cx| {
             let entry = chat
                 .entries
