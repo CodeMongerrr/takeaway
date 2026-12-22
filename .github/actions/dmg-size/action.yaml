@@ -4,6 +4,8 @@ inputs:
   channel:
     description: The channel to bundle, stable or staging.
     required: true
+# It builds into the staging deploy's target folders, so the caller can restore the staging deploy cache
+# (same release profile, same dependencies) instead of keeping a cache of its own.
 runs:
   using: composite
   steps:
@@ -15,8 +17,8 @@ runs:
         TAKEAWAY_CHANNEL: ${{ inputs.channel }}
         APP_VERSION: "0.1.0"
       run: |
-        cargo build --locked --release -p takeaway-cli
-        cp target/release/takeaway apps/desktop-gpui/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin
+        CARGO_TARGET_DIR="$HOME/Library/Caches/takeaway-staging-ci/workspace" cargo build --locked --release -p takeaway-cli
+        cp "$HOME/Library/Caches/takeaway-staging-ci/workspace/release/takeaway" apps/desktop-gpui/packaging/resources/cli/takeaway-cli-aarch64-apple-darwin
       shell: bash
     - working-directory: apps/desktop-gpui
       env:
@@ -24,9 +26,9 @@ runs:
         APP_VERSION: "0.1.0"
       run: |
         node packaging/prepare-meeting-helpers.mjs
-        cargo build --locked --release
+        CARGO_TARGET_DIR="$HOME/Library/Caches/takeaway-staging-ci/app" cargo build --locked --release
         python3 packaging/bundle.py bundle --no-sign --channel "$TAKEAWAY_CHANNEL" \
-          --target aarch64-apple-darwin --version "$APP_VERSION" --binary target/release/desktop-gpui \
+          --target aarch64-apple-darwin --version "$APP_VERSION" --binary "$HOME/Library/Caches/takeaway-staging-ci/app/release/desktop-gpui" \
           --meeting-helpers ../../target/meeting-helpers
         python3 packaging/release_checks.py size target/packaging.noindex/aarch64-apple-darwin/release/bundle/dmg/*.dmg
       shell: bash
