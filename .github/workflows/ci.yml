@@ -2,8 +2,12 @@
 name: CI
 
 on:
+  # Release PRs into main reuse the full staging push checks on their head SHA.
   pull_request:
-    branches: [staging, main]
+    branches: [staging]
+  # Test the synthetic merge commit in full if a branch adopts a merge queue.
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [staging, main]
 
@@ -19,7 +23,30 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  takeaway-api:
+  # On a push to main only: is main's tree exactly the tree of a parent commit whose full run is green on staging?
+  # If so the heavy lanes skip and the repo guard (history, commit messages, secrets) still runs. Any doubt says
+  # no. The production deploy checks this again itself and trusts nothing printed here.
+  identical:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      same: ${{ steps.same.outputs.same }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: same
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/require_ci.py identical
+
+  api-checks:
+    needs: [changes, identical]
+    if: needs.changes.outputs.docs-only != 'true' && needs.identical.outputs.same != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,55 +57,504 @@ jobs:
       - run: pnpm -F @takeaway/api typecheck
       - run: pnpm -F @takeaway/api test
 
-  # The shared crates link Apple frameworks and Swift bridges, so they are checked on macOS.
-  # No build cache: the repo's 10 GB cache budget is kept for the staging deploy, whose cache
-  # saves about 35 minutes a deploy. These checks run beside the deploy, so a cold build is fine.
-  rust-crates:
+  # Compare the full PR merge tree to its base, including both sides of renames.
+  # Only skip known unrelated paths. Pushes, merge groups and unknown paths run both.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.paths.outputs.docs-only }}
+      skip-crates: ${{ steps.paths.outputs.skip-crates }}
+      skip-app: ${{ steps.paths.outputs.skip-app }}
+      capture-changed: ${{ steps.paths.outputs.capture-changed }}
+      size-relevant: ${{ steps.paths.outputs.size-relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: paths
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Check the whole merge diff, including deletions. Markdown in .github and
+          # Markdown the code reads stay on the normal path. An empty diff never opts in.
+          paths="$RUNNER_TEMP/pr-paths"
+          git diff --name-only -z --no-renames --ignore-submodules=none "$BASE_SHA" HEAD -- > "$paths"
+          if [[ -s "$paths" ]]; then
+            docs_only=true
+            while IFS= read -r -d '' path; do
+              # An allowlist: only Markdown that no crate, app or test reads. Everything else,
+              # such as skills/, docs/reference/ and the app's changelog, is compiled or
+              # asserted on by Rust and takes the normal path (and the pathspecs below).
+              case $path in
+                .github/*) docs_only=false ;;
+                docs/guides/*.md|docs/api.md|docs/ci-plan.md|apps/takeaway-api/README.md) ;;
+                */*) docs_only=false ;;
+                *.md) ;;
+                *) docs_only=false ;;
+              esac
+              [[ $docs_only == true ]] || break
+            done < "$paths"
+            if [[ $docs_only == true ]]; then
+              echo "docs-only=true" >> "$GITHUB_OUTPUT"
+              echo "skip-crates=true" >> "$GITHUB_OUTPUT"
+              echo "skip-app=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # The bundled Swift helper can change the DMG without touching Rust.
+          if ! git diff --quiet --no-renames "$BASE_SHA" HEAD -- tools/meeting-capture; then
+            echo "capture-changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Both Rust workspaces read the API contract and the Takeaway skill.
+          unrelated=(
+            ':(exclude,glob)*.md'
+            ':(exclude,glob)docs/guides/**/*.md'
+            ':(exclude)docs/api.md'
+            ':(exclude)docs/ci-plan.md'
+            ':(exclude)apps/takeaway-api/README.md'
+            ':(exclude)apps/takeaway-api/src'
+            ':(exclude)apps/takeaway-api/test'
+            ':(exclude)apps/takeaway-api/tsconfig.json'
+            ':(exclude)apps/takeaway-api/vitest.config.ts'
+            ':(exclude,glob)apps/takeaway-api/wrangler*.jsonc'
+            ':(exclude)tools/repo-guard'
+            ':(exclude)tools/meeting-capture'
+          )
+          # desktop-identity tests read the app's channel configs.
+          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- . "${unrelated[@]}" \
+              ':(exclude)apps/desktop-gpui' &&
+            git diff --quiet --no-renames "$BASE_SHA" HEAD -- apps/desktop-gpui/packaging/config
+          then
+            echo "skip-crates=true" >> "$GITHUB_OUTPUT"
+          fi
+          # Only these CLI and test helpers have no app consumers outside Cargo.
+          # Stop excluding their sources if the app acquires a transitive dependency.
+          root_only=(':(exclude)apps/cli' ':(exclude)docs/reference')
+          for crate in audacity audio-snapshot cli-docs openrouter template-eval; do
+            if grep -Fxq "name = \"$crate\"" apps/desktop-gpui/Cargo.lock; then
+              continue
+            elif [[ $? == 1 ]]; then
+              root_only+=(":(exclude)crates/$crate/src")
+            fi
+          done
+          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- . "${unrelated[@]}" "${root_only[@]}"; then
+            echo "skip-app=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          # What can change the DMG's size: dependencies, toolchains and build settings, packaging, bundled assets
+          # and catalogs, the Swift helper, and this check itself. Ordinary source changes are caught by the daily
+          # size run on staging, and both publishers check the real DMG before any upload.
+          size=(
+            Cargo.lock apps/desktop-gpui/Cargo.lock
+            ':(glob)**/Cargo.toml' ':(glob)**/build.rs'
+            rust-toolchain.toml apps/desktop-gpui/rust-toolchain.toml
+            .cargo apps/desktop-gpui/.cargo .github/ci-rust.toml
+            apps/desktop-gpui/packaging apps/desktop-gpui/assets apps/desktop-gpui/locales
+            tools/meeting-capture .github/actions/dmg-size
+          )
+          if ! git diff --quiet --no-renames "$BASE_SHA" HEAD -- "${size[@]}"; then
+            echo "size-relevant=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Fast feedback on Linux before paying for a full native build. Each workspace
+  # uses its own rust-toolchain.toml. Keep the quick subset independent of GPUI.
+  quick-crates:
+    needs: [changes, identical]
+    if: needs.changes.outputs.skip-crates != 'true' && needs.identical.outputs.same != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: cargo fmt --all -- --check
+      - name: Lint and test portable crates
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Always exercise the two dependency-free libraries. Only pass fixed
+          # package names to Cargo, even when a PR changes arbitrary filenames.
+          packages=(-p audio-mime -p voiceprint)
+          for crate in askama-utils audacity audio calendar-interface cli-docs frontmatter \
+            fs-format meeting-import notification-interface openai-transcription tiptap; do
+            if [[ -z "$BASE_SHA" ]] || ! git diff --quiet --no-renames "$BASE_SHA" HEAD -- "crates/$crate"; then
+              packages+=(-p "$crate")
+            fi
+          done
+          cargo clippy --config .github/ci-rust.toml --locked --all-targets --no-deps "${packages[@]}" -- -D warnings
+          cargo test --config .github/ci-rust.toml --locked --lib "${packages[@]}"
+
+  # The crates with no macOS code and no Swift (the list is checked by test_portable_crates.py). Linux
+  # has no queue, so these start at once and finish while the Mac lanes are still compiling.
+  crates-portable:
+    needs: quick-crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev libasound2-dev libdbus-1-dev libpulse-dev libglib2.0-dev libgtk-3-dev libpipewire-0.3-dev clang cmake protobuf-compiler libclang-dev
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: |
+          packages=$(python3 -I .github/scripts/portable_crates.py package)
+          cargo test --config .github/ci-rust.toml --locked $packages
+          cargo clippy --config .github/ci-rust.toml --locked --all-targets --no-deps $packages -- -D warnings
+
+  quick-app:
+    needs: [changes, identical]
+    if: needs.changes.outputs.skip-app != 'true' && needs.identical.outputs.same != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all -- --check
+        working-directory: apps/desktop-gpui
+
+  # Each workspace needs Apple frameworks and a different Rust toolchain. Run lint
+  # beside tests on separate runners. actions/cache keeps third-party dependencies only
+  # (our crates are cleaned before the save) and falls back to the previous lockfile's cache.
+  # Deploy caches use separate staging-rust-v2 and production-rust keys.
+  crates-checks:
+    name: crates-checks (${{ matrix.check }})
+    needs: quick-crates
+    permissions:
+      actions: write # delete this job's older caches and check the pool before a save
+      contents: read
     runs-on: macos-15
     timeout-minutes: 90
-    steps:
+    env:
+      SAVE_DEPS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+      RUST_CACHE_MANIFEST: ${{ github.workspace }}/Cargo.toml
+      RUST_CACHE_TARGET: ${{ github.workspace }}/target
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [test, clippy]
+        toolchain: [rust-toolchain.toml]
+        lockfile: [Cargo.lock]
+        workspaces: [.]
+    steps: &rust-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
       # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
+      - id: xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcode=$(xcodebuild -version)
+          grep -q "^Xcode 26" <<<"$xcode"
+          version=$(awk '/^Xcode /{print $2; exit}' <<<"$xcode")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: xcodebuild -downloadComponent MetalToolchain
-      - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
-      - run: cargo test --locked --workspace
+      # Every run restores; only a successful staging push saves, so PRs can't write a cache
+      # another build reads. The key drops the lockfile hash in restore-keys, so a lockfile
+      # change starts from the previous cache and recompiles only what changed.
+      - id: deps
+        continue-on-error: true # a failed restore only makes the job slower
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.RUST_CACHE_TARGET }}
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/Library/Caches/ort.pyke.io
+          key: ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-${{ hashFiles(matrix.lockfile) }}-manifests-${{ hashFiles('**/Cargo.toml', '**/.cargo/config.toml') }}
+          restore-keys: |
+            ci-deps-v2-${{ github.job }}-${{ matrix.check }}-xcode-${{ steps.xcode.outputs.version }}-rust-${{ hashFiles(matrix.toolchain) }}-ci-rust-${{ hashFiles('.github/ci-rust.toml') }}-lock-
+      # The crates in .github/ci-portable-crates.txt run in crates-portable on Linux. The app workspace has none.
+      - if: matrix.check == 'clippy'
+        run: |
+          ex=$([ "${{ github.job }}" = crates-checks ] && python3 -I "$GITHUB_WORKSPACE/.github/scripts/portable_crates.py" exclude || true)
+          cargo clippy --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace $ex --all-targets --no-deps -- -D warnings
+      - if: matrix.check == 'test'
+        run: |
+          ex=$([ "${{ github.job }}" = crates-checks ] && python3 -I "$GITHUB_WORKSPACE/.github/scripts/portable_crates.py" exclude || true)
+          cargo test --config "$GITHUB_WORKSPACE/.github/ci-rust.toml" --locked --workspace $ex
+      # Our own crates change every commit; keeping their build output only bloats the cache.
+      # A failed cleanup or an oversized target only skips the save. It never fails the check. A failed test still
+      # saves: the dependencies it compiled are as good as after a pass.
+      - name: Drop our crates before saving
+        id: clean
+        if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          skip() { echo "::warning::Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1"; echo "Cache save skipped for ${{ github.job }} (${{ matrix.check }}): $1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          rm -rf "$RUST_CACHE_TARGET/debug/incremental"
+          python3 -I "$GITHUB_WORKSPACE/.github/scripts/clean_app_path_deps.py" "$RUST_CACHE_MANIFEST" || skip "cleaning our crates failed"
+          # shortcut: an estimate. About 3 to 1 compression puts 5 GB of target near 1.7 GB saved. Replace it
+          # with the measured size from the first cold staging run.
+          kb=$(du -sk "$RUST_CACHE_TARGET" | cut -f1)
+          echo "target is $((kb / 1024)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ $kb -le $((5 * 1024 * 1024)) ]] || skip "target is over 5 GB"
+          # The 10 GB cache pool is shared with the deploy caches, and GitHub evicts the least recently used entry.
+          # Save only if the pool, with this job's older cache replaced by the new one (about a third of the target
+          # once compressed, measured 1.7 GB for the largest), stays under 9.5 GB.
+          used=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq .active_caches_size_in_bytes) || skip "cache usage unknown"
+          prefix="ci-deps-v2-${{ github.job }}-${{ matrix.check }}-"
+          own=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$prefix&per_page=100" --jq '[.actions_caches[].size_in_bytes] | add // 0') || skip "cache listing unknown"
+          # The new cache is about a third of the target once compressed; the job's older caches are deleted below,
+          # right before the save, so the pool never holds both.
+          new=$((kb * 1024 / 3))
+          echo "cache pool $((used / 1048576)) MB, this job's older caches $((own / 1048576)) MB, new about $((new / 1048576)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ $((used - own + new)) -lt $((95 * 1024 * 1024 * 1024 / 10)) ]] || skip "the cache pool would pass 9.5 GB"
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$prefix&per_page=100" --jq '.actions_caches[].id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" > /dev/null || skip "could not delete an older cache"
+          done
+      - name: Save dependencies
+        if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.RUST_CACHE_TARGET }}
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/Library/Caches/ort.pyke.io
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Report cache sizes
+        if: always()
+        run: |
+          du -sh "$RUST_CACHE_TARGET" "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/Library/Caches/ort.pyke.io" 2>/dev/null || true
 
-  mac-app:
+  app-checks:
+    name: app-checks (${{ matrix.check }})
+    needs: quick-app
+    permissions:
+      actions: write # delete this job's older caches and check the pool before a save
+      contents: read
     runs-on: macos-15
     timeout-minutes: 120
     defaults:
       run:
         working-directory: apps/desktop-gpui
+    env:
+      SAVE_DEPS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+      RUST_CACHE_MANIFEST: ${{ github.workspace }}/apps/desktop-gpui/Cargo.toml
+      RUST_CACHE_TARGET: ${{ github.workspace }}/apps/desktop-gpui/target
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [test, clippy]
+        toolchain: [apps/desktop-gpui/rust-toolchain.toml]
+        lockfile: [apps/desktop-gpui/Cargo.lock]
+        workspaces: [apps/desktop-gpui]
+    steps: *rust-steps
+
+  # After a staging push saved its caches, keep only the newest per job and check, so lockfile changes can't
+  # pile caches up and push the deploy caches out of the 10 GB pool. The only job with `actions: write`; it
+  # never runs for a pull request, and a failure here never fails the run (that would block the staging deploy).
+  prune-ci-caches:
+    needs: [crates-checks, app-checks]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # shortcut: macos-26 arm64 runners were not being acquired (17 Dec); macos-15 with Xcode 26
-      # builds the same SDK. Go back to macos-26 once GitHub's capacity notice clears.
-      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version | grep -q "^Xcode 26"
-      - run: xcodebuild -downloadComponent MetalToolchain
-      - run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
-      - run: cargo test --locked --workspace
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/prune_ci_caches.py | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # The recorder helper's Swift tests, the packaging tests and the secret scan, which the jobs
-  # above never ran. A standard macOS runner, free for this public repo; no build cache needed.
-  mac-checks:
+  repo-guard:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - &full-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The scan reads every commit, so it needs the whole history.
+          fetch-depth: 0
+      # The guard uses only Node built-ins. Scan before any package install scripts.
+      - &guard-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.4"
+          package-manager-cache: false
+      # CI has no *.local.json files, so account values can't be looked for there.
+      - &run-guard
+        run: |
+          node tools/repo-guard/check-clean.ts --no-local-values
+          node --test tools/repo-guard/guard.test.ts
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Enforce source length limits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          python -m pip install --only-binary=:all: --no-deps -r .github/scripts/lengths-requirements.txt
+          python -I .github/scripts/lengths.py --base "$BASE_SHA"
+          python -I -m unittest discover -s .github/scripts -p 'test_*.py'
+
+  docs-only:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docs-only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - *full-checkout
+      - run: python3 -I .github/scripts/check-docs.py "$BASE_SHA"
+      - *guard-node
+      - *run-guard
+      - name: Scan PR history and the merged diff with Gitleaks
+        shell: bash
+        run: |
+          version=$(jq -er .version .github/gitleaks.json)
+          sha256=$(jq -er .sha256 .github/gitleaks.json)
+          dir=$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXXXX")
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_x64.tar.gz" \
+            -o "$dir/release.tar.gz"
+          echo "$sha256  $dir/release.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$dir/release.tar.gz" -C "$dir" gitleaks
+          "$dir/gitleaks" git --redact --ignore-gitleaks-allow \
+            --log-opts="--diff-merges=first-parent --no-renames $BASE_SHA..$HEAD_SHA" .
+          git diff --no-renames --unified=0 "$BASE_SHA" HEAD -- |
+            "$dir/gitleaks" stdin --redact --ignore-gitleaks-allow
+
+  # test_bundle includes a Darwin-only native binary check.
+  mac-native:
+    needs: [changes, identical]
+    if: needs.changes.outputs.docs-only != 'true' && needs.identical.outputs.same != 'true'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The scan reads every commit, so it needs the whole history.
-          fetch-depth: 0
-      - uses: ./.github/actions/pnpm_install
-      # CI has no *.local.json files, so account values can't be looked for there.
-      - run: pnpm check:clean --no-local-values
-      - run: pnpm test:guard
       - run: swift test --package-path tools/meeting-capture
       - run: python3 -m unittest test_bundle
         working-directory: apps/desktop-gpui/packaging
+
+  # Measure a real bundle without signing credentials. Publishers recheck the
+  # final signed and stapled disk image before uploading anything.
+  dmg-size:
+    needs: changes
+    # On pull requests only when a size-relevant file changed (see the changes job). A daily run on staging covers the rest.
+    if: github.event_name == 'pull_request' && needs.changes.outputs.size-relevant == 'true'
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Restore only: the staging deploy's release cache (same profile and dependencies). No cache of its own.
+      - continue-on-error: true # a failed restore only makes the job slower
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/Library/Caches/takeaway-staging-ci
+            ~/Library/Caches/ort.pyke.io
+          key: staging-rust-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'apps/desktop-gpui/Cargo.lock', 'rust-toolchain.toml', 'apps/desktop-gpui/rust-toolchain.toml') }}
+          restore-keys: staging-rust-v2-${{ runner.os }}-
+      - uses: ./.github/actions/dmg-size
+        with:
+          channel: ${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'stable' || 'staging' }}
+
+  # Keep all four required names. A skipped required job can look green, so
+  # explicitly verify every result, including which jobs were allowed to skip.
+  rust-crates:
+    needs: &required-lanes
+      - changes
+      - identical
+      - docs-only
+      - api-checks
+      - repo-guard
+      - mac-native
+      - dmg-size
+      - quick-crates
+      - crates-portable
+      - crates-checks
+      - quick-app
+      - app-checks
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: &required-steps
+      - env:
+          DOCS: ${{ needs.changes.outputs.docs-only == 'true' && 'success' || 'skipped' }}
+          HEAVY: ${{ (needs.changes.outputs.docs-only == 'true' || needs.identical.outputs.same == 'true') && 'skipped' || 'success' }}
+          GUARD: ${{ needs.changes.outputs.docs-only == 'true' && 'skipped' || 'success' }}
+          DMG: ${{ (github.event_name == 'pull_request' && needs.changes.outputs.size-relevant == 'true') && 'success' || 'skipped' }}
+          CRATES: ${{ (needs.changes.outputs.skip-crates == 'true' || needs.identical.outputs.same == 'true') && 'skipped' || 'success' }}
+          APP: ${{ (needs.changes.outputs.skip-app == 'true' || needs.identical.outputs.same == 'true') && 'skipped' || 'success' }}
+        run: |
+          test "${{ needs.changes.result }}" = success
+          test "${{ needs.identical.result }}" = success
+          test "${{ needs.docs-only.result }}" = "$DOCS"
+          test "${{ needs.api-checks.result }}" = "$HEAVY"
+          test "${{ needs.repo-guard.result }}" = "$GUARD"
+          test "${{ needs.mac-native.result }}" = "$HEAVY"
+          test "${{ needs.dmg-size.result }}" = "$DMG"
+          test "${{ needs.quick-crates.result }}" = "$CRATES"
+          test "${{ needs.crates-portable.result }}" = "$CRATES"
+          test "${{ needs.crates-checks.result }}" = "$CRATES"
+          test "${{ needs.quick-app.result }}" = "$APP"
+          test "${{ needs.app-checks.result }}" = "$APP"
+
+  mac-app:
+    needs: *required-lanes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *required-steps
+
+  mac-checks:
+    needs: *required-lanes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *required-steps
+
+  takeaway-api:
+    needs: *required-lanes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: *required-steps
+
+  # Partial reruns mix timestamps from multiple attempts. Timing is advisory.
+  timings:
+    needs: [takeaway-api, rust-crates, mac-app, mac-checks]
+    if: ${{ !cancelled() && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/ci-timings.py >> "$GITHUB_STEP_SUMMARY"

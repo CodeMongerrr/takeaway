@@ -1,3 +1,4 @@
+import inspect
 import base64
 import json
 import os
@@ -16,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bundle  # noqa: E402
+import release_checks  # noqa: E402
 
 
 FAKE_PRINT_PACKAGE_SCRIPT = """#!/usr/bin/env python3
@@ -186,6 +188,104 @@ def make_args(bundle_dir: Path, *, target="x86_64-unknown-linux-gnu"):
         meeting_helpers=None,
         bundle_dir=bundle_dir,
     )
+
+
+class ReleaseGateTests(unittest.TestCase):
+    def test_dmg_budget_is_in_decimal_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Test.dmg"
+            with path.open("wb") as f:
+                f.truncate(release_checks.MAX_DMG_BYTES)
+                release_checks.check_size(path)
+                f.truncate(release_checks.MAX_DMG_BYTES + 1)
+                with self.assertRaises(ValueError):
+                    release_checks.check_size(path)
+
+    def test_only_versioned_archives_matching_the_build_can_be_promoted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = bundle.load_config("staging", "aarch64-apple-darwin")
+            base = config["updater"]["endpoints"][0].removesuffix("/latest.json")
+            archive = root / "Takeaway Staging.app.tar.gz"
+            for path in (archive, bundle.zstd_archive_path(archive)):
+                path.write_bytes(path.suffix.encode())
+                path.with_name(path.name + ".sig").write_text("signature")
+            feed = bundle.write_macos_update_feed(
+                config, "aarch64-apple-darwin", "1.2.3", archive, root / "update",
+                versioned=True,
+            )
+
+            def verify():
+                release_checks.verify_archives(feed.parent, base, "1.2.3", "Takeaway-Staging")
+
+            with mock.patch("urllib.request.build_opener") as opener:
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.status = 200
+                response.read.side_effect = [b".gz", b"", b".zst", b""]
+                verify()
+                for chunks in ([b"wrong", b""], [b".gz", b"", b"wrong", b""]):
+                    response.read.side_effect = chunks
+                    with self.assertRaises(ValueError):
+                        verify()
+                response.status = 302
+                with self.assertRaises(ValueError):
+                    verify()
+                response.status = 200
+                feed.write_text(feed.read_text().replace("releases/1.2.3/", ""))
+                with self.assertRaises(ValueError):
+                    verify()
+
+
+class OversizedDmgStopsPublishingTests(unittest.TestCase):
+    """An oversized DMG must stop both publishers before anything is uploaded (the CI push run no longer builds one)."""
+
+    def test_production_upload_stops_on_an_oversized_dmg_before_any_upload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packaging = root / "apps/desktop-gpui/packaging"
+            packaging.mkdir(parents=True)
+            for name in ("publish-production.sh", "release_checks.py"):
+                shutil.copy(Path(__file__).parent / name, packaging / name)
+            cache = root / "cache"
+            bundle = root / "apps/desktop-gpui/target/packaging.noindex/aarch64-apple-darwin/release/bundle"
+            (bundle / "dmg").mkdir(parents=True)
+            (bundle / "update").mkdir()
+            cache.mkdir()
+            (cache / "version").write_text("9.9.9")
+            (bundle / "update/latest.json").write_text("{}")
+            with (bundle / "dmg/Takeaway_9.9.9_aarch64.dmg").open("wb") as f:
+                f.truncate(release_checks.MAX_DMG_BYTES + 1)
+            # Anything that would upload or sign is a stub that records its call.
+            stubs = root / "stubs"
+            stubs.mkdir()
+            log = root / "calls.log"
+            for tool in ("pnpm", "codesign", "xcrun", "spctl", "curl"):
+                (stubs / tool).write_text(f'#!/bin/sh\necho "{tool} $@" >> "{log}"\n')
+                (stubs / tool).chmod(0o755)
+            result = subprocess.run(
+                ["zsh", str(packaging / "publish-production.sh"), "upload"],
+                env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "TAKEAWAY_PRODUCTION_CACHE": str(cache),
+                     "PRODUCTION_BUCKET": "bucket", "PRODUCTION_DOWNLOADS": "https://example.invalid"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("oversized", result.stdout + result.stderr)
+            self.assertFalse(log.exists(), "nothing may be signed-checked or uploaded: " + (log.read_text() if log.exists() else ""))
+
+    def test_staging_checks_the_size_before_the_first_upload(self):
+        script = (Path(__file__).parent / "publish-staging.sh").read_text()
+        size = script.index('release_checks.py" size')
+        for upload in ("upload-models.sh", 'put "releases/', "put Takeaway-Staging.dmg", "put latest.json"):
+            self.assertLess(size, script.index(upload), upload)
+
+
+class VersionedFeedTests(unittest.TestCase):
+    def test_stable_and_staging_builds_write_a_versioned_feed(self):
+        # bundle_macos is too heavy to run here, so this pins the one expression that decides the feed layout.
+        # If a channel stopped writing a versioned feed, both publishers' archive check would fail only at release time.
+        source = inspect.getsource(bundle.bundle_macos)
+        self.assertIn('versioned=args.channel in ("stable", "staging")', source)
+        self.assertIn("write_macos_update_feed(", source)
 
 
 class ConfigAndGeneratorTests(unittest.TestCase):
