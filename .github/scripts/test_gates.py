@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -284,6 +285,35 @@ class DocsOnlyTests(unittest.TestCase):
         self.assertIn('-X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"', yml)
         self.assertEqual(yml.count("actions: write # delete this job"), 2)
 
+
+class ShallowBaseTests(unittest.TestCase):
+    """The paths step fetches the base commit when the shallow checkout does not have it."""
+
+    def test_the_paths_step_fetches_a_missing_base(self):
+        root = Path(__file__).parent.parent
+        step = (root / "workflows" / "ci.yml").read_text().split("      - id: paths\n", 1)[1].split("\n      - ", 1)[0]
+        fetch = next(line.strip() for line in step.splitlines() if line.strip().startswith("git cat-file -e"))
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, copy = Path(tmp) / "origin", Path(tmp) / "copy"
+
+            def git(cwd, *args):
+                return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+            origin.mkdir()
+            git(origin, "init", "-q")
+            git(origin, "config", "user.email", "tester@users.noreply.github.com")
+            git(origin, "config", "user.name", "Tester")
+            git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+            (origin / "a.txt").write_text("one\n")
+            git(origin, "add", "-A")
+            git(origin, "commit", "-qm", "one")
+            base = git(origin, "rev-parse", "HEAD").stdout.strip()
+            (origin / "a.txt").write_text("two\n")
+            git(origin, "commit", "-qam", "two")
+            git(Path(tmp), "clone", "-q", "--depth=1", f"file://{origin}", str(copy))
+            self.assertNotEqual(subprocess.run(["git", "cat-file", "-e", f"{base}^{{commit}}"], cwd=copy).returncode, 0)
+            subprocess.run(["bash", "-c", f"BASE_SHA={base}; " + fetch], cwd=copy, check=True)
+            self.assertEqual(subprocess.run(["git", "cat-file", "-e", f"{base}^{{commit}}"], cwd=copy).returncode, 0)
 
 class ProductionTagTests(unittest.TestCase):
     """Every published version is tagged on the commit it was built from, and only after a real publish."""

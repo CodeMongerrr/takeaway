@@ -112,6 +112,29 @@ test('a personal address is caught in the tree and, once removed, in history', (
   assert.match(inHistory.stdout, /history:\d+ email address/);
 });
 
+test('a diff marker before a decorator is not an address, a personal one still is', () => {
+  // Built from parts so this file's own diff never holds an at sign beside a dotted name.
+  const decorator = ['@', 'unittest', '.', 'skipUnless', '(True)'].join('');
+  const dir = repo({ 'tests/test_sample.py': 'def test_ok():\n    assert True\n' });
+  writeFileSync(join(dir, 'tests/test_sample.py'), `${decorator}\ndef test_ok():\n    assert True\n`);
+  execFileSync('git', ['commit', '-qam', 'add the decorator'], { cwd: dir });
+  writeFileSync(join(dir, 'tests/test_sample.py'), 'def test_ok():\n    assert True\n');
+  execFileSync('git', ['commit', '-qam', 'drop the decorator'], { cwd: dir });
+  const history = execFileSync('git', ['log', '-p'], { cwd: dir, encoding: 'utf8' });
+  assert.match(history, new RegExp('^[+-]' + decorator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'm'));
+  const clean = guard(dir, '--no-local-values');
+  assert.equal(clean.status, 0, clean.stdout);
+
+  writeFileSync(join(dir, 'notes.txt'), `${PERSONAL}\n`);
+  execFileSync('git', ['add', 'notes.txt'], { cwd: dir });
+  execFileSync('git', ['commit', '-qm', 'add an address'], { cwd: dir });
+  writeFileSync(join(dir, 'notes.txt'), 'write to the team\n');
+  execFileSync('git', ['commit', '-qam', 'remove it'], { cwd: dir });
+  const caught = guard(dir, '--no-local-values');
+  assert.notEqual(caught.status, 0);
+  assert.match(caught.stdout, /history:\d+ email address/);
+});
+
 test('reserved .example and .test addresses are not findings', () => {
   const dir = repo({ 'notes.txt': ['name@group.example', 'name@host.test', ''].join('\n') });
   const result = guard(dir, '--no-local-values');
