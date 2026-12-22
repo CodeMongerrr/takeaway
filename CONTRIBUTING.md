@@ -8,6 +8,12 @@ Issues, bug reports, documentation fixes and pull requests are welcome.
 - Keep each change focused. Add a test for behaviour that can regress.
 - Read [ARCHITECTURE.md](ARCHITECTURE.md) to find the right code. [AGENTS.md](AGENTS.md) lists the layout and the rules for the codebase.
 
+## Pick an issue
+
+- Look through the open issues. Ones marked "good first issue" are small and self-contained; "help wanted" are ready for someone outside the team.
+- Comment on the issue to say you are taking it, so two people don't write the same change.
+- One issue per pull request. Pull requests go to the `staging` branch.
+
 ## Set up
 
 You need these.
@@ -72,6 +78,19 @@ Before you push, check that nothing private is in your files or your commits.
 pnpm check:clean
 ```
 
+## How we write code
+
+- Match the code around you: its names, layout and error style.
+- Make the smallest change that fully solves the problem.
+- Write plain code. Optimise only when a measurement says it matters.
+- Every speed-up has a one-line reason next to it and a test or benchmark that fails if it is lost.
+- A bug fix comes with a test that fails without the fix.
+- Tests check the order of events, never a clock.
+- Ask in the issue before adding a dependency.
+- Keep functions and files under the limits CI checks.
+- A UI change comes with a light and a dark screenshot and uses values from the design kit.
+- Never include a secret, personal data or another product's name.
+
 ## Commits and branches
 
 - The branches are `staging` and `main`. Open your pull request against `staging`.
@@ -86,6 +105,12 @@ pnpm check:clean
 - Attach a short recording or GIF under Demo that shows the problem and the fix. For a change with nothing to show, write `N/A` and one line saying why.
 - List the commands and manual checks you ran.
 - Sign the [Contributor License Agreement](CLA.md) on your first pull request.
+
+## After you open it
+
+- Checks run on your pull request.
+- A maintainer reviews it, usually with a few comments.
+- Small, focused changes land fastest.
 
 ## Secrets and private data
 

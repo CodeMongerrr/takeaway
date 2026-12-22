@@ -1,25 +1,44 @@
 <!--
 Title: state the intended outcome with a concrete action.
-Explain the change for a reviewer who has not seen the conversation.
-Do not paste a commit log or file-by-file recap; each commit records its actions.
+Keep the top short. Put everything a reviewer may want under Details.
 -->
 
 ## Summary
 
-**Context:** <!-- What happened before? Include the behavior, trigger, or constraint. -->
+One or two sentences: what this changes, and why it matters to someone using or building Takeaway.
 
-**Intention:** <!-- Why was that off? State the mismatch and intended outcome in one or two short sentences. -->
+**What changes**
+-
+-
+-
 
-**Direction:** <!-- How should it change? Explain the chosen approach and resulting behavior. -->
+**Checked**
+-
+-
 
-<!-- Link the active issue when one exists. Label completed predecessors as related history. -->
+**Not in this PR** (only if it helps)
+-
 
-## Demo
+Refs #
 
-<!-- Attach a short recording/GIF showing the problem and fix. For non-functional changes, write N/A plus a one-line reason. -->
+## Checklist
 
-## Verification
+- [ ] One issue per pull request, and I commented on the issue to claim it
+- [ ] I matched the code around me and kept the change as small as it can be
+- [ ] A bug fix has a test that fails without it
+- [ ] A speed-up has its one-line reason and a test or benchmark that fails if it is lost
+- [ ] Tests check the order of events, never a clock
+- [ ] No new dependency, or the issue agreed to it
+- [ ] Functions and files are under the limits CI checks
+- [ ] UI changes have a light and a dark screenshot and use design kit values
+- [ ] No secret, personal data or another product's name
+- [ ] I ran the checks for every part I changed (listed under Details)
 
-<!-- List checks actually run and meaningful gaps. Distinguish local checks, CI, hosted behavior, and release status. -->
+<details>
+<summary>Details</summary>
+
+What a reviewer may want: the commands you ran and what they printed, measurements, files touched, caveats, and how to test the change by hand.
+
+</details>
 
 <!-- First pull request? We will post a link on it to sign the Contributor License Agreement (CLA.md). -->
