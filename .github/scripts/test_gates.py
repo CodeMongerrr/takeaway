@@ -264,6 +264,15 @@ class DocsOnlyTests(unittest.TestCase):
                 self.assertFalse(self.docs_only([path]))
                 self.assertFalse(self.docs_only(["README.md", path]))
 
+    def test_dmg_size_runs_only_for_size_relevant_files(self):
+        yml = (Path(__file__).parent.parent / "workflows" / "ci.yml").read_text()
+        self.assertGreaterEqual(yml.count("needs.changes.outputs.size-relevant == 'true'"), 2)
+        size = re.search(r"          size=\(\n(.*?)          \)", yml, re.S).group(1)
+        for path in ("Cargo.lock", "':(glob)**/Cargo.toml'", "':(glob)**/build.rs'", "rust-toolchain.toml",
+                     "apps/desktop-gpui/packaging", "apps/desktop-gpui/assets", "tools/meeting-capture"):
+            with self.subTest(path=path):
+                self.assertIn(path, size)
+
 
 class ProductionTagTests(unittest.TestCase):
     """Every published version is tagged on the commit it was built from, and only after a real publish."""
