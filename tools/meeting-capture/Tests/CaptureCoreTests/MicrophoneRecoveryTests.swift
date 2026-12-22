@@ -40,6 +40,8 @@ final class MicrophoneRecoveryTests: XCTestCase {
     var tickOnStart = false
     /// Silent buffers the newest graph's tap delivered.
     var buffers = 0
+    /// How many times the feed called `tick`, running or not.
+    var tickCalls = 0
     var running = false
     var changed: (@MainActor (MicrophoneChange) -> Void)?
 
@@ -100,6 +102,7 @@ final class MicrophoneRecoveryTests: XCTestCase {
     /// One buffer of digital silence from the newest graph, as its running tap delivers in a
     /// quiet room.
     func tick() {
+      tickCalls += 1
       guard running, let tap = taps.last, !dead.contains(taps.count - 1) else { return }
       tap(silence(), captureHostTime())
       buffers += 1
@@ -314,10 +317,13 @@ final class MicrophoneRecoveryTests: XCTestCase {
     fake.bound = InputBinding(device: 10, inputs: [usb.id], sampleRate: 48_000)
     try await until { self.recoveries() == 1 }
 
-    // Onto the next output's aggregate at the same rate: the graph keeps recording.
+    // Onto the next output's aggregate at the same rate: the graph keeps recording. Wait for
+    // the watchdog to look at the unit several times and find it still recording.
+    let reads = fake.bindingReads
     fake.changed?(.output)
     fake.bound = InputBinding(device: 11, inputs: [usb.id], sampleRate: 48_000)
-    try await Task.sleep(for: .milliseconds(600))
+    try await until { fake.bindingReads >= reads + 3 }
+    XCTAssertEqual(fake.opened.count, 2)
     microphone.stop()
     _ = try output.finish(reason: "user_stopped")
     let lines = try journal()
@@ -447,7 +453,9 @@ final class MicrophoneRecoveryTests: XCTestCase {
     fake.dead = [2]
     fake.changed?(.input)
     fake.changed?(.configuration)
-    try await Task.sleep(for: .milliseconds(1000))
+    // Any rebuild started by those callbacks has several feed turns to open its first graph.
+    let ticks = fake.tickCalls
+    try await until { fake.tickCalls >= ticks + 10 }
     XCTAssertEqual(fake.opened.count, 3, "it rebuilt after Stop")
     _ = try output.finish(reason: "user_stopped")
     let lines = try journal()
