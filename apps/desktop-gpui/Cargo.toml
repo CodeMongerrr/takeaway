@@ -109,12 +109,20 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
+# The app crate alone builds in two codegen units, sized for space ("s"). Measured 22 Dec 2026
+# against one unit at full speed: the crate builds in 381 s instead of 696 s locally, and the
+# whole CI job took 8.5 min less on a GitHub runner (two units without "s"). The real bundle
+# is 3.7 MB bigger: update 53,055,976 B (was 49,354,299) and DMG 52,457,267 B (was 48,605,192)
+# against the 53,865,000 B limit in release_checks.py, so 0.81 MB is left. Without "s" the
+# update would be 54.7 MB and over the limit. Cold launch and the transcript render are no
+# slower. Peak rustc memory was 5.15 GB locally. The owner chose this on 22 Dec.
+[profile.release.package.desktop-gpui]
+codegen-units = 2
+opt-level = "s"
+
 # PDF export, plugins, image decoding and prompt templates run rarely and never on a hot path:
 # optimise them for size.
 # `image` itself stays at full speed: frame signatures got 65% slower and JPEG encode 13% at "s".
-[profile.release.package.desktop-gpui]
-codegen-units = 2
-
 [profile.release.package.typst-library]
 opt-level = "s"
 [profile.release.package.typst-layout]
