@@ -129,4 +129,18 @@ describe("hardening", () => {
       (await env.REPORTS!.list({ prefix: "reports/usr_team_keep/" })).objects,
     ).toHaveLength(1);
   });
+
+  it("lets signed-in requests through when the rate limiter itself fails", async () => {
+    const broken = {
+      limit: async () => {
+        throw new Error("limiter down");
+      },
+    };
+    const res = await call(
+      "/stt/jobs/chunk_none",
+      {},
+      { POLL_LIMITER: broken },
+    );
+    expect(res.status).toBe(404);
+  });
 });

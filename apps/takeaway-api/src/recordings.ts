@@ -115,6 +115,8 @@ export interface Piece {
   refused: () => Response | undefined;
   /** The app's fixed name for it, when it sends one. */
   key?: string;
+  /** The first 32 hex of the body's SHA-256, once all of it has been read. */
+  digest: () => string | undefined;
 }
 
 /**
@@ -189,9 +191,10 @@ export async function readPiece(req: Request): Promise<Piece | Response> {
   const key = CHUNK_KEY.test(named) ? named : undefined;
   // The name ends in the first 32 hex (128 bits) of the body's SHA-256: the server checks it, so a name billed
   // once can never carry other audio.
-  const digest = key ? new crypto.DigestStream("SHA-256") : undefined;
-  const hashing = digest?.getWriter();
-  for (const part of head) hashing?.write(part).catch(() => {});
+  const digest = new crypto.DigestStream("SHA-256");
+  const hashing = digest.getWriter();
+  for (const part of head) hashing.write(part).catch(() => {});
+  let hashed: string | undefined;
   let refused: Response | undefined;
   const refuse = (
     answer: Response,
@@ -206,6 +209,7 @@ export async function readPiece(req: Request): Promise<Piece | Response> {
     seconds,
     refused: () => refused,
     key,
+    digest: () => hashed,
     body: new ReadableStream<Uint8Array>({
       start(c) {
         for (const part of head) c.enqueue(part);
@@ -213,24 +217,23 @@ export async function readPiece(req: Request): Promise<Piece | Response> {
       async pull(c) {
         const read = await reader.read();
         if (read.done) {
-          if (digest && hashing) {
-            await hashing.close();
-            const hex = [...new Uint8Array(await digest.digest)]
-              .map((byte) => byte.toString(16).padStart(2, "0"))
-              .join("");
-            if (!key!.endsWith(`_${hex.slice(0, 32)}`))
-              return refuse(
-                transcriptionError(
-                  "bad_request",
-                  400,
-                  "the piece's name doesn't match its audio",
-                ),
-                c,
-              );
-          }
+          await hashing.close();
+          const hex = [...new Uint8Array(await digest.digest)]
+            .map((byte) => byte.toString(16).padStart(2, "0"))
+            .join("");
+          hashed = hex.slice(0, 32);
+          if (key && !key.endsWith(`_${hashed}`))
+            return refuse(
+              transcriptionError(
+                "bad_request",
+                400,
+                "the piece's name doesn't match its audio",
+              ),
+              c,
+            );
           return c.close();
         }
-        hashing?.write(read.value).catch(() => {});
+        hashing.write(read.value).catch(() => {});
         frames?.feed(read.value);
         // Stop before Soniox has it all, so nothing runs unbilled.
         if (frames && frames.seconds > most)
@@ -307,19 +310,23 @@ export async function transcribe(
     }
     const ref =
       meetingRef(new URL(req.url).searchParams) ?? `mtg_${crypto.randomUUID()}`;
-    const messages = recordedMessages(
-      env,
-      userId,
-      undefined,
-      job.audio_duration_ms ?? 0,
-      ref,
-      hold,
-    );
-    ctx.waitUntil(
-      twice(() =>
-        env.PLATFORM_LEDGER.sendBatch(messages.map((body) => ({ body }))),
-      ).catch((e) => console.error("ledger send failed", e)),
-    );
+    // An older app sends a piece again when the reply was lost, so the same audio bills once.
+    const audio = piece.digest();
+    if (!audio || (await user(env, userId).billUnnamed(audio))) {
+      const messages = recordedMessages(
+        env,
+        userId,
+        undefined,
+        job.audio_duration_ms ?? 0,
+        ref,
+        hold,
+      );
+      ctx.waitUntil(
+        twice(() =>
+          env.PLATFORM_LEDGER.sendBatch(messages.map((body) => ({ body }))),
+        ).catch((e) => console.error("ledger send failed", e)),
+      );
+    } else if (hold) ctx.waitUntil(endHold(req, env, userId, hold));
     return transcriptResponse(
       tokens,
       Math.round((job.audio_duration_ms ?? 0) / 1000),

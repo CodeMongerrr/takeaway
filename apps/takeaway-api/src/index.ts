@@ -440,6 +440,18 @@ export function routeFor(
   };
 }
 
+/**
+ * False only when the limiter says so. A limiter that fails lets a signed-in person through and is
+ * logged: it only slows abuse, while plan hours and billing holds are checked after it.
+ */
+const withinLimit = (limiter: RateLimit, key: string) =>
+  Promise.resolve()
+    .then(() => limiter.limit({ key }))
+    .then(
+      (answer) => answer.success,
+      () => (console.error("rate limiter failed"), true),
+    );
+
 /** Runs a route behind its sign-out check. */
 export async function runChecked(route: Route, c: Call): Promise<Response> {
   const revoked = () => revokedInKv(c.env.PLATFORM_REVOCATIONS, c.claims);
@@ -496,8 +508,7 @@ export default alertOnErrors({
       });
     }
     const limiter = route.limiter?.(env);
-    if (limiter && !(await limiter.limit({ key: claims.sub })).success)
-      return tooMany();
+    if (limiter && !(await withinLimit(limiter, claims.sub))) return tooMany();
     return runChecked(route, { req, env, ctx, claims, token, jobId });
   },
 

@@ -15,6 +15,12 @@ import { ORPHAN_AGE_MS } from "./soniox";
 const ALLOWANCE_CACHE_MS = 5 * 60_000;
 /** Two devices recording at once is real use; more is not. */
 const MAX_RECORDINGS_AT_ONCE = 2;
+/** Copies of one unnamed piece in a day that cost nothing after the first. */
+const REPEATS_FREE = 3;
+interface Unnamed {
+  audio: string;
+  at: number;
+}
 /** A request's share of a pool, kept from admission until its usage is on the ledger. */
 interface Hold {
   id: string;
@@ -200,12 +206,30 @@ export class UserState extends DurableObject<Env> {
     this.cached = undefined;
   }
 
+  /**
+   * Whether an unnamed piece is billed: it has no record, so the same audio again within a day is
+   * taken as a lost reply. Past REPEATS_FREE copies it is billed again, so repeats aren't a free ride.
+   */
+  async billUnnamed(audio: string): Promise<boolean> {
+    const now = Date.now();
+    const seen = (
+      (await this.ctx.storage.get<Unnamed[]>("unnamed")) ?? []
+    ).filter((one) => one.at > now - 86_400_000);
+    const copies = seen.filter((one) => one.audio === audio).length;
+    // shortcut: the newest 500 only, past which an old repeat bills again.
+    await this.ctx.storage.put(
+      "unnamed",
+      [...seen, { audio, at: now }].slice(-500),
+    );
+    return copies % (REPEATS_FREE + 1) === 0;
+  }
+
   /** deleteUser: leave the tombstone first, so nothing for this user is served or written again. */
   /** Account deleted (12-12 decision): the marker first, then everything this user had at Soniox. */
   async forget() {
     await this.ctx.storage.put("deleted", true);
     this.cached = undefined;
     await pieces.forgetAll(this.pieces);
-    await this.ctx.storage.delete("holds");
+    await this.ctx.storage.delete(["holds", "unnamed"]);
   }
 }
