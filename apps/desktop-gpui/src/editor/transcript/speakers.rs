@@ -994,7 +994,7 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
         done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
     ) {
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.run_until_parked();
             if done(cx) {

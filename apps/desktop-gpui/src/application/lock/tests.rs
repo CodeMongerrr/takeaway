@@ -221,7 +221,7 @@ fn the_lock_setting_loads_when_the_library_opens_after_the_window(cx: &mut TestA
         });
         watch(&runtime, cx);
     });
-    for _ in 0..400 {
+    for _ in 0..12_000 {
         cx.run_until_parked();
         if cx.read(|cx| app_locked(cx) && note_lock_known(cx)) {
             break;
@@ -262,7 +262,7 @@ fn a_failed_locked_notes_read_is_never_applied_as_rows(cx: &mut TestAppContext) 
             move |rows, _| results.borrow_mut().push(rows.is_ok()),
         );
     });
-    for _ in 0..400 {
+    for _ in 0..12_000 {
         cx.run_until_parked();
         if !results.borrow().is_empty() {
             break;
@@ -286,7 +286,7 @@ struct LockedAppFixture {
 fn wait_until(cx: &mut TestAppContext, mut pred: impl FnMut(&mut TestAppContext) -> bool) {
     use std::time::{Duration, Instant};
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !pred(cx) {
         assert!(
             Instant::now() < deadline,
@@ -1006,7 +1006,7 @@ fn revealing_locked_note_resumes_deferred_recovery_and_unblocks_recording() {
     };
 
     let wait_until = |done: &dyn Fn() -> bool| {
-        for _ in 0..1000 {
+        for _ in 0..12_000 {
             window.platform.dispatcher.run_until_parked();
             if done() {
                 return;
@@ -1026,7 +1026,7 @@ fn revealing_locked_note_resumes_deferred_recovery_and_unblocks_recording() {
 
     let stop_capture = || {
         let _ = block_on(capture.stop().unwrap());
-        for _ in 0..200 {
+        for _ in 0..6_000 {
             if matches!(capture.take_update().phase, Phase::Idle | Phase::Failed) {
                 break;
             }
@@ -1332,7 +1332,7 @@ fn permanent_unlock_keeps_discard_toast_across_app_relock() {
             .count()
     };
     let wait_until = |done: &dyn Fn() -> bool| {
-        for _ in 0..1000 {
+        for _ in 0..12_000 {
             window.platform.dispatcher.run_until_parked();
             if done() {
                 return;

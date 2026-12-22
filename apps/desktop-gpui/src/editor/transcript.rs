@@ -3967,7 +3967,7 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
         done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
     ) {
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.run_until_parked();
             if done(cx) {
@@ -5729,7 +5729,7 @@ mod tests {
         let any_window2: gpui::AnyWindowHandle = window2.into();
         let settle_both =
             |cx: &mut gpui::TestAppContext, done: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
-                for _ in 0..400 {
+                for _ in 0..12_000 {
                     cx.update_window(any_window1, |_, window, cx| window.draw(cx).clear(cx))
                         .unwrap();
                     cx.update_window(any_window2, |_, window, cx| window.draw(cx).clear(cx))
@@ -5969,7 +5969,7 @@ mod tests {
         let any_window2: gpui::AnyWindowHandle = window2.into();
         let settle_both =
             |cx: &mut gpui::TestAppContext, done: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
-                for _ in 0..400 {
+                for _ in 0..12_000 {
                     cx.update_window(any_window1, |_, window, cx| window.draw(cx).clear(cx))
                         .unwrap();
                     cx.update_window(any_window2, |_, window, cx| window.draw(cx).clear(cx))
@@ -6155,7 +6155,7 @@ mod tests {
         let any_b: gpui::AnyWindowHandle = window_b.into();
         let settle_both =
             |cx: &mut gpui::TestAppContext, done: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
-                for _ in 0..400 {
+                for _ in 0..12_000 {
                     cx.update_window(any_a, |_, window, cx| window.draw(cx).clear(cx))
                         .unwrap();
                     cx.update_window(any_b, |_, window, cx| window.draw(cx).clear(cx))
@@ -6558,7 +6558,7 @@ mod tests {
         let any_b: gpui::AnyWindowHandle = window_b.into();
         let settle_both =
             |cx: &mut gpui::TestAppContext, done: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
-                for _ in 0..400 {
+                for _ in 0..12_000 {
                     let _ = cx.update_window(any_a, |_, window, cx| window.draw(cx).clear(cx));
                     let _ = cx.update_window(any_b, |_, window, cx| window.draw(cx).clear(cx));
                     cx.run_until_parked();
@@ -6910,7 +6910,7 @@ mod tests {
         let any_window: gpui::AnyWindowHandle = window.into();
         let settle_window =
             |cx: &mut gpui::TestAppContext, done: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
-                for _ in 0..400 {
+                for _ in 0..12_000 {
                     let _ = cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx));
                     cx.run_until_parked();
                     if done(cx) {

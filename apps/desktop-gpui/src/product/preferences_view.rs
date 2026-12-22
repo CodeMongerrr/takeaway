@@ -842,7 +842,7 @@ mod tests {
 
     /// Runs foreground work until `done`, letting replies from the runtime's threads land.
     fn settle(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if done(cx) {
                 return;

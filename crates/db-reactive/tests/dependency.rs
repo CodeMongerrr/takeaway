@@ -39,7 +39,7 @@ async fn view_subscriptions_refresh_after_base_table_writes() {
         }
     );
 
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
 
     sqlx::query("INSERT INTO view_notes (id, body) VALUES (?, ?)")
         .bind("view-note-1")
@@ -48,7 +48,7 @@ async fn view_subscriptions_refresh_after_base_table_writes() {
         .await
         .unwrap();
 
-    expect_result(&events, 1, vec![json!({ "id": "view-note-1" })]).await;
+    expect_result(&events, vec![json!({ "id": "view-note-1" })]).await;
 }
 
 #[tokio::test]
@@ -77,7 +77,7 @@ async fn fts_match_subscriptions_refresh_after_writes() {
         }
     );
 
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
 
     sqlx::query("INSERT INTO docs_fts (title, body) VALUES (?, ?)")
         .bind("hello world")
@@ -86,7 +86,7 @@ async fn fts_match_subscriptions_refresh_after_writes() {
         .await
         .unwrap();
 
-    expect_result(&events, 1, vec![json!({ "title": "hello world" })]).await;
+    expect_result(&events, vec![json!({ "title": "hello world" })]).await;
 }
 
 #[tokio::test]
@@ -114,14 +114,14 @@ async fn fts_shadow_table_changes_refresh_virtual_subscriptions() {
     .await
     .unwrap();
 
-    expect_result(&events, 0, vec![json!({ "title": "hello world" })]).await;
+    expect_result(&events, vec![json!({ "title": "hello world" })]).await;
 
     sqlx::query("INSERT INTO docs_fts(docs_fts) VALUES('rebuild')")
         .execute(&pool)
         .await
         .unwrap();
 
-    expect_result(&events, 1, vec![json!({ "title": "hello world" })]).await;
+    expect_result(&events, vec![json!({ "title": "hello world" })]).await;
 }
 
 #[tokio::test]
@@ -152,7 +152,7 @@ async fn ordinary_table_created_after_runtime_start_is_discovered() {
         }
     );
 
-    expect_empty_result(&events, 0).await;
+    expect_empty_result(&events).await;
 
     sqlx::query("INSERT INTO notes_added_later (id, body) VALUES (?, ?)")
         .bind("late-note-1")
@@ -161,7 +161,7 @@ async fn ordinary_table_created_after_runtime_start_is_discovered() {
         .await
         .unwrap();
 
-    expect_result(&events, 1, vec![json!({ "id": "late-note-1" })]).await;
+    expect_result(&events, vec![json!({ "id": "late-note-1" })]).await;
 }
 
 #[tokio::test]
@@ -178,7 +178,7 @@ async fn constant_selects_are_explicitly_non_reactive() {
         DependencyAnalysis::NonReactive { .. }
     ));
 
-    expect_result(&events, 0, vec![json!({ "value": 1 })]).await;
+    expect_result(&events, vec![json!({ "value": 1 })]).await;
 
     insert_daily_note(&pool, "note-nonreactive", "2026-04-24", "user-1").await;
 

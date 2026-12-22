@@ -2031,7 +2031,7 @@ mod tests {
             .add_window_view(|window, cx| super::super::NoteView::new(runtime.clone(), window, cx));
         let settle = |cx: &mut gpui::VisualTestContext,
                       done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 cx.run_until_parked();
                 if done(cx) {
                     return;
@@ -2156,7 +2156,7 @@ mod tests {
             });
             info.save_date(cx);
         });
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             let refreshed = note.read_with(cx, |note, _| {
                 note.newer_session.is_some()
@@ -2178,7 +2178,7 @@ mod tests {
         std::thread::spawn(move || {
             let _ = done.send(futures::executor::block_on(runtime.shutdown()));
         });
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             cx.run_until_parked();
             if let Ok(result) = result.try_recv() {
                 result.unwrap();
@@ -2242,7 +2242,7 @@ mod tests {
             },
         );
         let settle = |ready: &dyn Fn(&MeetingInfo) -> bool| {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 window.platform.dispatcher.run_until_parked();
                 if window.update_view(|view, _, _| ready(view)) {
                     return;

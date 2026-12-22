@@ -8,4 +8,4 @@ pub use config::{HookDefinition, HooksConfig};
 pub use error::{Error, Result};
 pub use event::{AfterListeningStoppedArgs, BeforeListeningStartedArgs, HookArgs, HookEvent};
 pub use naming::cli_flag;
-pub use runner::{HookResult, run_hooks_for_event};
+pub use runner::{HookResult, run_hooks_for_event, run_hooks_for_event_within};

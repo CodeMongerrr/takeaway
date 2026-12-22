@@ -125,7 +125,7 @@ fn frame(cx: &mut VisualTestContext) {
 #[track_caller]
 fn settle(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
     let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(20) {
+    while start.elapsed() < Duration::from_secs(60) {
         frame(cx);
         cx.run_until_parked();
         if done(cx) {

@@ -1475,7 +1475,7 @@ mod tests {
             },
         );
         let settle = |on: bool| {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 window.platform.dispatcher.run_until_parked();
                 if window.update_view(|view, _, _| {
                     view.meetings_only

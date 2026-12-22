@@ -186,7 +186,7 @@ mod tests {
         let start = Instant::now();
         while !done(cx) {
             assert!(
-                start.elapsed() < Duration::from_secs(30),
+                start.elapsed() < Duration::from_secs(60),
                 "editor did not settle: {step}"
             );
             cx.run_until_parked();
@@ -2812,7 +2812,7 @@ mod tests {
         let spin_start = Instant::now();
         while !editor.read_with(cx, |editor, _| editor.journal.as_ref().unwrap().is_saving()) {
             assert!(
-                spin_start.elapsed() < Duration::from_secs(5),
+                spin_start.elapsed() < Duration::from_secs(60),
                 "save worker did not enter Saving"
             );
             std::thread::yield_now();

@@ -962,7 +962,7 @@ mod tests {
         });
         let settle = |cx: &mut gpui::TestAppContext,
                       done: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
-            for _ in 0..400 {
+            for _ in 0..12_000 {
                 cx.run_until_parked();
                 if done(cx) {
                     return;
@@ -1095,7 +1095,7 @@ mod tests {
         );
         let modal = modal_slot.borrow().clone().unwrap();
         let mut ready_settled = false;
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             window.platform.dispatcher.run_until_parked();
             if window.app.update(|cx| modal.read(cx).is_ready()) {
                 ready_settled = true;

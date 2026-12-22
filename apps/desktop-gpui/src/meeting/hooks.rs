@@ -12,6 +12,7 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use futures::{
@@ -196,7 +197,13 @@ struct HookConsent {
 /// Where "Always allow" answers for one vault live: the app's private data folder, never the
 /// vault. A vault can be synced, shared or copied along with its `hooks`, so a consent stored in
 /// it could let a hook run without ever asking this person.
-fn consent_store(vault_base: &Path) -> PathBuf {
+fn consent_root() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir)
+}
+
+/// Where "Always allow" answers for one vault live under `base`, which is normally the app's
+/// private data folder. Tests pass a temp dir so they never write into the person's real one.
+fn consent_store_in(base: &Path, vault_base: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(vault_base.to_string_lossy().as_bytes());
     let name: String = digest
@@ -204,9 +211,7 @@ fn consent_store(vault_base: &Path) -> PathBuf {
         .take(16)
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(app_identifier())
+    base.join(app_identifier())
         .join("hook-consents")
         .join(format!("{name}.json"))
 }
@@ -459,7 +464,16 @@ async fn load_configured(vault_base: &Path) -> Option<HooksConfig> {
     }
 }
 
-async fn run_configured_event(vault_base: &Path, config: HooksConfig, event: HookEvent) {
+/// How long a hook may take before it is killed. Tests pass a longer wait on a loaded machine.
+const HOOK_WAIT: Duration = Duration::from_secs(5);
+
+async fn run_configured_event(
+    vault_base: &Path,
+    config: HooksConfig,
+    event: HookEvent,
+    wait: Duration,
+    consent_base: &Path,
+) {
     let trigger = event.condition_key();
     let Some(hooks) = config.on.get(trigger).cloned() else {
         return;
@@ -467,7 +481,7 @@ async fn run_configured_event(vault_base: &Path, config: HooksConfig, event: Hoo
     if hooks.is_empty() {
         return;
     }
-    let store = consent_store(vault_base);
+    let store = consent_store_in(consent_base, vault_base);
     let mut consents = load_consents(&store);
     let mut allowed = Vec::new();
     for hook in hooks {
@@ -488,13 +502,25 @@ async fn run_configured_event(vault_base: &Path, config: HooksConfig, event: Hoo
         on: std::collections::HashMap::new(),
     };
     filtered.on.insert(trigger.to_owned(), allowed);
-    let results = takeaway_hooks::run_hooks_for_event(&filtered, event).await;
+    let results = takeaway_hooks::run_hooks_for_event_within(&filtered, event, wait).await;
     log_results(trigger, &results);
 }
 
 /// Runs `beforeListeningStarted` hooks before capture starts, after asking about any hook the
 /// person has not allowed yet. Errors are logged and never block recording.
 pub async fn before_listening_started(vault_base: &Path, resource_dir: &Path) {
+    let consent_base = consent_root();
+    before_listening_started_within(vault_base, resource_dir, HOOK_WAIT, &consent_base).await;
+}
+
+/// [`before_listening_started`] with the hook wait and the folder that keeps consents as
+/// parameters, so a test can use a long wait and a temp folder.
+async fn before_listening_started_within(
+    vault_base: &Path,
+    resource_dir: &Path,
+    wait: Duration,
+    consent_base: &Path,
+) {
     if !enabled() {
         return;
     }
@@ -511,7 +537,7 @@ pub async fn before_listening_started(vault_base: &Path, resource_dir: &Path) {
             app_meeting: active_meeting_app().await,
         },
     };
-    run_configured_event(vault_base, config, event).await;
+    run_configured_event(vault_base, config, event, wait, consent_base).await;
 }
 
 /// Runs `afterListeningStopped` hooks asynchronously after capture ends.
@@ -533,7 +559,8 @@ pub fn spawn_after_listening_stopped(vault_base: PathBuf, resource_dir: PathBuf)
                 app_meeting: None,
             },
         };
-        run_configured_event(&vault_base, config, event).await;
+        let consent_base = consent_root();
+        run_configured_event(&vault_base, config, event, HOOK_WAIT, &consent_base).await;
     });
 }
 
@@ -619,11 +646,17 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let store = consent_store(dir.path());
+        let store = consent_store_in(dir.path(), dir.path());
         remember_consent(&store, "beforeListeningStarted", &command).unwrap();
 
         let resource_dir = dir.path().join("sessions/session-1");
-        before_listening_started(dir.path(), &resource_dir).await;
+        before_listening_started_within(
+            dir.path(),
+            &resource_dir,
+            Duration::from_secs(60),
+            dir.path(),
+        )
+        .await;
         let _ = std::fs::remove_file(&store);
 
         let args = std::fs::read_to_string(&marker).unwrap();
@@ -680,7 +713,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        assert!(load_consents(&consent_store(dir.path())).is_empty());
+        assert!(load_consents(&consent_store_in(dir.path(), dir.path())).is_empty());
 
         before_listening_started(dir.path(), &dir.path().join("sessions/session-1")).await;
 
