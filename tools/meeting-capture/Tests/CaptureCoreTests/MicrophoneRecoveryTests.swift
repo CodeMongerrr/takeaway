@@ -34,6 +34,12 @@ final class MicrophoneRecoveryTests: XCTestCase {
     var onBindingRead: (() -> Void)?
     /// How many times the helper has read where the unit is.
     var bindingReads = 0
+    /// Delivers a silent buffer whenever the helper reads the binding.
+    var tickOnBindingRead = false
+    /// Delivers a silent buffer just after the next graph starts.
+    var tickOnStart = false
+    /// Silent buffers the newest graph's tap delivered.
+    var buffers = 0
     var running = false
     var changed: (@MainActor (MicrophoneChange) -> Void)?
 
@@ -47,6 +53,7 @@ final class MicrophoneRecoveryTests: XCTestCase {
         outputRoute: { self.route },
         binding: {
           self.bindingReads += 1
+          if self.tickOnBindingRead { self.tick() }
           let binding = self.binding
           let onRead = self.onBindingRead
           self.onBindingRead = nil
@@ -71,13 +78,15 @@ final class MicrophoneRecoveryTests: XCTestCase {
           if self.lateCallbacks, self.taps.count > 1 {
             let replaced = self.taps[self.taps.count - 2]
             Task { @MainActor in
-              try? await Task.sleep(for: .milliseconds(10))
               replaced(silence(), captureHostTime())
             }
           }
           let onStart = self.onStart
           self.onStart = nil
           onStart?()
+          if self.tickOnStart {
+            Task { @MainActor in self.tick() }
+          }
         },
         isRunning: { self.running },
         close: { self.running = false },
@@ -93,6 +102,7 @@ final class MicrophoneRecoveryTests: XCTestCase {
     func tick() {
       guard running, let tap = taps.last, !dead.contains(taps.count - 1) else { return }
       tap(silence(), captureHostTime())
+      buffers += 1
     }
   }
 
@@ -229,6 +239,7 @@ final class MicrophoneRecoveryTests: XCTestCase {
     let builtIn = fake.defaultInput
     let (microphone, output, feed) = try capture(fake)
     microphone.settleTime = .milliseconds(300)
+    microphone.stallSeconds = 30
     defer { feed.cancel() }
     // Reported as the graph starts, which stays on its input at its rate.
     fake.onStart = { fake.changed?(.configuration) }
@@ -244,13 +255,27 @@ final class MicrophoneRecoveryTests: XCTestCase {
     fake.changed?(.input)
     try await until { self.recoveries() == 1 }
 
-    // Reported mid-window as the graph stops delivering: buffers before it don't count.
+    // Reported mid-window as the graph stops delivering: buffers before it don't count. The
+    // quiet window is long enough that the report below always happens inside it; the final
+    // graph shortens it again so the test still ends promptly.
+    microphone.settleTime = .seconds(2)
     fake.defaultInput = builtIn
     fake.onStart = {
       Task { @MainActor in
-        try? await Task.sleep(for: .milliseconds(100))
+        // The first turn after start is inside the quiet window. Deliver buffers through the
+        // new graph, then report the change in that same turn so settling cannot finish
+        // between them and the change.
+        let before = fake.buffers
+        for _ in 0..<5 { fake.tick() }
+        XCTAssertEqual(fake.buffers, before + 5)
         fake.dead.insert(fake.taps.count - 1)
         fake.changed?(.configuration)
+      }
+      fake.onStart = {
+        microphone.settleTime = .milliseconds(300)
+        Task { @MainActor in
+          for _ in 0..<5 { fake.tick() }
+        }
       }
     }
     fake.changed?(.input)
@@ -396,14 +421,24 @@ final class MicrophoneRecoveryTests: XCTestCase {
     let (microphone, output, feed) = try capture(fake)
     defer { feed.cancel() }
     try await microphone.start(deviceUID: "BuiltInMicrophoneDevice", output: output)
-    // Buffers of silence keep arriving: a quiet room, not a stall.
-    try await Task.sleep(for: .milliseconds(1500))
+    // Buffers of silence keep arriving: a quiet room, not a stall. Even a starved feed cannot
+    // take them away, because each watchdog check delivers a fresh silent buffer while reading
+    // the binding.
+    fake.tickOnBindingRead = true
+    let before = fake.buffers
+    for _ in 0..<50 { fake.tick() }
+    XCTAssertEqual(fake.buffers, before + 50)
+    let reads = fake.bindingReads
+    try await until { fake.bindingReads >= reads + 3 }
+    XCTAssertGreaterThanOrEqual(fake.buffers, before + 50 + 3)
     XCTAssertEqual(fake.opened.count, 1)
     XCTAssertFalse(try journal().contains { $0.event == "microphone-interrupted" })
 
     // The tap stops with no notification, and the first rebuilt graph delivers nothing either.
     // A late callback from the replaced tap doesn't make it count as delivering.
+    microphone.settleTime = .milliseconds(300)
     fake.dead = [0, 1]
+    fake.tickOnStart = true
     fake.lateCallbacks = true
     try await until { self.recoveries() == 1 }
     XCTAssertEqual(fake.opened.count, 3)
