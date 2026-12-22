@@ -129,18 +129,29 @@ fn task_text(node: &Value) -> String {
 
 /// An assistant's edit rewrites the note from Markdown, which has no task ids. Each checkbox of
 /// `rewritten` takes the ids and the state of the task of `before` that has exactly the same text,
-/// the first one not taken yet, so the page keeps its row, its assignee and its due date. A
-/// checkbox that matches none is a new task and keeps the ids it was given. The assistant's own
-/// tick decides done or open, because the person pressed Apply on it; a task that was open and
-/// stays open keeps its own status, such as in progress. With `keep_state` (a regenerated
-/// summary, where nobody ticked anything) the person's own state stays whatever the AI wrote.
+/// the first one not taken yet, so the page keeps its row, its assignee and its due date. Exact
+/// matches are paired for all tasks first, so a reworded task can never take one. Leftover tasks
+/// are then paired one-to-one by word overlap: lowercased words without punctuation, Dice score
+/// `2*shared/(a+b) >= 0.7`, best score first and ties by page order. Below that the checkbox is a
+/// new task and keeps the ids it was given, because assigning to the wrong task loses more than a
+/// new row. The assistant's own tick decides done or open, because the person pressed Apply on it;
+/// a task that was open and stays open keeps its own status, such as in progress. With
+/// `keep_state` (a regenerated summary, where nobody ticked anything) the person's own state stays
+/// whatever the AI wrote.
 pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
     struct Old {
         text: String,
+        words: HashSet<String>,
         task_id: String,
         task_item_id: Option<String>,
         status: &'static str,
         taken: bool,
+    }
+    fn words(text: &str) -> HashSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
     }
     fn collect(node: &Value, found: &mut Vec<Old>) {
         if node["type"] == "taskItem"
@@ -148,8 +159,10 @@ pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
         {
+            let text = task_text(node);
             found.push(Old {
-                text: task_text(node),
+                words: words(&text),
+                text,
                 task_id: task_id.to_owned(),
                 task_item_id: node["attrs"]["taskItemId"]
                     .as_str()
@@ -163,14 +176,24 @@ pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
             collect(child, found);
         }
     }
-    fn carry(node: &mut Value, old: &mut [Old], keep_state: bool) {
+    fn texts(node: &Value, found: &mut Vec<String>) {
         if node["type"] == "taskItem" {
-            let text = task_text(node);
-            if let Some(found) = old
-                .iter_mut()
-                .find(|candidate| !candidate.taken && candidate.text == text)
-            {
-                found.taken = true;
+            found.push(task_text(node));
+        }
+        for child in node["content"].as_array().into_iter().flatten() {
+            texts(child, found);
+        }
+    }
+    fn carry(
+        node: &mut Value,
+        old: &[Old],
+        matched: &[Option<usize>],
+        next: &mut usize,
+        keep_state: bool,
+    ) {
+        if node["type"] == "taskItem" {
+            if let Some(Some(index)) = matched.get(*next) {
+                let found = &old[*index];
                 let checked = node["attrs"]["checked"].as_bool().unwrap_or(false);
                 let attrs = &mut node["attrs"];
                 attrs["taskId"] = json!(found.task_id);
@@ -192,18 +215,62 @@ pub fn carry_task_ids(before: &Value, rewritten: &mut Value, keep_state: bool) {
                     attrs["checked"] = json!(checked);
                 }
             }
+            *next += 1;
         }
         if let Some(children) = node.get_mut("content").and_then(Value::as_array_mut) {
             children
                 .iter_mut()
-                .for_each(|child| carry(child, old, keep_state));
+                .for_each(|child| carry(child, old, matched, next, keep_state));
         }
     }
     let mut found = Vec::new();
     collect(before, &mut found);
-    if !found.is_empty() {
-        carry(rewritten, &mut found, keep_state);
+    if found.is_empty() {
+        return;
     }
+    let mut rewritten_texts = Vec::new();
+    texts(rewritten, &mut rewritten_texts);
+    let mut matched: Vec<Option<usize>> = vec![None; rewritten_texts.len()];
+    for (new_index, text) in rewritten_texts.iter().enumerate() {
+        if let Some(old_index) = found
+            .iter()
+            .position(|candidate| !candidate.taken && candidate.text == *text)
+        {
+            found[old_index].taken = true;
+            matched[new_index] = Some(old_index);
+        }
+    }
+    let mut pairs = Vec::new();
+    for (new_index, text) in rewritten_texts.iter().enumerate() {
+        if matched[new_index].is_some() {
+            continue;
+        }
+        let new_words = words(text);
+        for (old_index, candidate) in found.iter().enumerate() {
+            if candidate.taken {
+                continue;
+            }
+            let shared = new_words.intersection(&candidate.words).count();
+            let total = new_words.len() + candidate.words.len();
+            if total == 0 {
+                continue;
+            }
+            let score = 2.0 * shared as f64 / total as f64;
+            if score >= 0.7 {
+                pairs.push((new_index, old_index, score));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+    for (new_index, old_index, _) in pairs {
+        if matched[new_index].is_some() || found[old_index].taken {
+            continue;
+        }
+        found[old_index].taken = true;
+        matched[new_index] = Some(old_index);
+    }
+    let mut next = 0;
+    carry(rewritten, &found, &matched, &mut next, keep_state);
 }
 
 fn failure(error: impl std::fmt::Display) -> ServiceError {
@@ -774,18 +841,117 @@ mod tests {
     }
 
     #[test]
-    fn a_reworded_task_is_a_new_task_and_a_removed_one_is_left_out() {
+    fn an_unrelated_new_task_does_not_take_an_old_one() {
         let before = list(vec![
             plain_task("a", "Send the deck", "todo", false),
             plain_task("b", "Book the room", "todo", false),
         ]);
-        let mut after = list(vec![plain_task("n", "Send the final deck", "todo", false)]);
+        // n1 rewords a; n2 is unrelated and must not take the leftover b. b is removed.
+        let mut after = list(vec![
+            plain_task("n1", "Send the final deck", "todo", false),
+            plain_task("n2", "Buy groceries", "todo", false),
+        ]);
+        carry_task_ids(&before, &mut after, false);
+        let found = ids(&after);
+        assert_eq!(found[0].1, "a");
+        assert_eq!(found[1].1, "n2");
+    }
+
+    #[test]
+    fn a_reworded_task_keeps_its_ids_and_state() {
+        let before = list(vec![plain_task("a", "Send the deck", "in_progress", false)]);
+        for (keep_state, expected_status, expected_checked) in
+            [(false, "done", true), (true, "in_progress", false)]
+        {
+            let mut after = list(vec![plain_task("n", "Send the final deck", "todo", true)]);
+            carry_task_ids(&before, &mut after, keep_state);
+            let found = ids(&after);
+            assert_eq!(found[0].1, "a", "keep_state={keep_state}");
+            assert_eq!(found[0].2, expected_status, "keep_state={keep_state}");
+            assert_eq!(
+                after["content"][0]["content"][0]["attrs"]["taskItemId"], "a-item",
+                "keep_state={keep_state}"
+            );
+            assert_eq!(
+                after["content"][0]["content"][0]["attrs"]["checked"], expected_checked,
+                "keep_state={keep_state}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_exact_match_wins_over_a_similar_one_listed_earlier() {
+        let before = list(vec![plain_task("a", "Send the deck", "todo", false)]);
+        let mut after = list(vec![
+            plain_task("n1", "Send the final deck", "todo", false),
+            plain_task("n2", "Send the deck", "todo", false),
+        ]);
         carry_task_ids(&before, &mut after, false);
         let found = ids(&after);
         assert_eq!(
-            found,
-            [("Send the final deck".into(), "n".into(), "todo".into())]
+            found[0].1, "n1",
+            "the similar one cannot take the exact match"
         );
+        assert_eq!(found[1].1, "a");
+    }
+
+    #[test]
+    fn a_reworded_task_keeps_its_assignee_and_due_date_after_sync() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = runtime(&directory);
+        let session = format!("session-{}", uuid::Uuid::new_v4());
+        let document = format!("document-{}", uuid::Uuid::new_v4());
+        let before = list(vec![plain_task("a", "Send the deck", "in_progress", false)]);
+        run(
+            &runtime,
+            "INSERT INTO sessions (id, title, locked) VALUES (?, 'Fixture', 0)",
+            vec![json!(session)],
+        );
+        run(
+            &runtime,
+            "INSERT INTO session_documents (id, session_id, kind, body) VALUES (?, ?, 'note', ?)",
+            vec![json!(document), json!(session), json!(before.to_string())],
+        );
+        let snapshot = block_on(
+            runtime
+                .load_document(document.clone().into(), None, CancellationToken::new())
+                .unwrap()
+                .receive(),
+        )
+        .unwrap()
+        .unwrap();
+        sync(&runtime, &snapshot, &before.to_string()).unwrap();
+        run(
+            &runtime,
+            "UPDATE action_items SET assignee_human_id = 'human-1', due_at = '2026-12-30T00:00:00Z' WHERE id = 'a'",
+            vec![],
+        );
+        let mut after = list(vec![plain_task(
+            "new",
+            "Send the final deck",
+            "todo",
+            false,
+        )]);
+        carry_task_ids(&before, &mut after, true);
+        assert_eq!(ids(&after)[0].1, "a");
+        run(
+            &runtime,
+            "UPDATE session_documents SET body = ? WHERE id = ?",
+            vec![json!(after.to_string()), json!(document)],
+        );
+        sync(&runtime, &snapshot, &after.to_string()).unwrap();
+        let rows = run(
+            &runtime,
+            "SELECT id, text, assignee_human_id, due_at, deleted_at IS NOT NULL AS deleted FROM action_items WHERE source_type = 'session_raw_note' AND source_id = ?",
+            vec![json!(session)],
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "a");
+        assert_eq!(rows[0]["text"], "Send the final deck");
+        assert_eq!(rows[0]["assignee_human_id"], "human-1");
+        assert_eq!(rows[0]["due_at"], "2026-12-30T00:00:00Z");
+        assert_eq!(rows[0]["deleted"], 0);
+        block_on(runtime.shutdown()).unwrap();
     }
 
     #[test]
