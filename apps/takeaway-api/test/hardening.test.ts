@@ -1,9 +1,13 @@
 // The API hardening tests, moved out of api.test.ts to keep it inside the repo's source
 // length limits. Each test is the one that lived there, unchanged.
 
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import {
+  createExecutionContext,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import worker from "../src/index";
 import { ORIGIN, call, token } from "./support";
@@ -142,5 +146,43 @@ describe("hardening", () => {
       { POLL_LIMITER: broken },
     );
     expect(res.status).toBe(404);
+  });
+
+  it("caps free copies of an unnamed piece at three a day, however they're spaced", async () => {
+    const me = env.USERS.get(env.USERS.idFromName("usr_unnamed_cap"));
+    const bills = async (hours: number[]) => {
+      const out = [];
+      for (const hour of hours) {
+        vi.setSystemTime(Date.UTC(2030, 0, 1, hour));
+        out.push(await me.billUnnamed("same audio"));
+      }
+      vi.useRealTimers();
+      return out;
+    };
+    expect(await bills([0, 0, 0, 0, 0, 0])).toEqual([
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    // Every 8 hours must not keep one old bill covering copies for ever.
+    expect(await bills([48, 56, 64, 72, 80])).toEqual([
+      true,
+      false,
+      false,
+      true,
+      false,
+    ]);
+  });
+
+  it("writes nothing about an unnamed piece once the account is deleted", async () => {
+    const me = env.USERS.get(env.USERS.idFromName("usr_unnamed_gone"));
+    await me.forget();
+    expect(await me.billUnnamed("audio")).toBe(false);
+    await runInDurableObject(me, async (_, state) =>
+      expect(await state.storage.get("unnamed")).toBeUndefined(),
+    );
   });
 });

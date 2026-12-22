@@ -20,6 +20,7 @@ const REPEATS_FREE = 3;
 interface Unnamed {
   audio: string;
   at: number;
+  paid: boolean;
 }
 /** A request's share of a pool, kept from admission until its usage is on the ledger. */
 interface Hold {
@@ -207,21 +208,25 @@ export class UserState extends DurableObject<Env> {
   }
 
   /**
-   * Whether an unnamed piece is billed: it has no record, so the same audio again within a day is
-   * taken as a lost reply. Past REPEATS_FREE copies it is billed again, so repeats aren't a free ride.
+   * Whether an unnamed piece is billed: it has no record, so the same audio again within a day of
+   * its bill is taken as a lost reply. Past REPEATS_FREE copies each one is billed again.
    */
   async billUnnamed(audio: string): Promise<boolean> {
+    if (await this.ctx.storage.get("deleted")) return false;
     const now = Date.now();
     const seen = (
       (await this.ctx.storage.get<Unnamed[]>("unnamed")) ?? []
     ).filter((one) => one.at > now - 86_400_000);
-    const copies = seen.filter((one) => one.audio === audio).length;
+    const same = seen.filter((one) => one.audio === audio);
+    const paid =
+      !same.some((one) => one.paid) ||
+      same.filter((one) => !one.paid).length >= REPEATS_FREE;
     // shortcut: the newest 500 only, past which an old repeat bills again.
     await this.ctx.storage.put(
       "unnamed",
-      [...seen, { audio, at: now }].slice(-500),
+      [...seen, { audio, at: now, paid }].slice(-500),
     );
-    return copies % (REPEATS_FREE + 1) === 0;
+    return paid;
   }
 
   /** deleteUser: leave the tombstone first, so nothing for this user is served or written again. */

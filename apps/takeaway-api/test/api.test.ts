@@ -4930,7 +4930,7 @@ describe("an unnamed piece sent again", () => {
     await vi.waitFor(async () => expect(await billed()).toBe(60));
     await send(loud(42));
     await vi.waitFor(async () => expect(await billed()).toBe(120));
-    for (let i = 0; i < 3; i++) await send(SECOND);
-    await vi.waitFor(async () => expect(await billed()).toBe(180));
+    for (let i = 0; i < 4; i++) await send(SECOND);
+    await vi.waitFor(async () => expect(await billed()).toBe(240));
   });
 });
