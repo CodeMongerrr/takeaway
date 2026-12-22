@@ -67,6 +67,9 @@ export const SCOPE = `You work only inside Takeaway, a meeting notes app. Help w
 
 export type Body = Record<string, unknown>;
 
+/** How long the provider may send nothing before it's given up on, which lets the hold go. */
+export const STALL = { ms: 120_000 };
+
 const SSE = {
   "content-type": "text/event-stream",
   "cache-control": "no-store",
@@ -284,7 +287,15 @@ async function ask(
         }
       : {}),
   };
+  const stall = new AbortController();
+  let timer: number | null = null;
+  const alive = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => stall.abort(), STALL.ms);
+  };
+  alive();
   const upstream = await fetch(`${base}/messages`, {
+    signal: stall.signal,
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -292,8 +303,12 @@ async function ask(
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify(request),
+  }).catch((e) => {
+    if (stall.signal.aborted) return new Response(null, { status: 504 });
+    throw e;
   });
   if (!upstream.ok || !upstream.body) {
+    clearTimeout(timer);
     // These are about the app's request and worth showing it. The rest, such as the operator's
     // credits, key or rate limit, are ours and say nothing about the provider.
     if ([400, 404, 413, 422].includes(upstream.status))
@@ -305,7 +320,16 @@ async function ask(
         })
       : new Response("the model is unavailable", { status: 502 });
   }
-  const [reply, counted] = upstream.body.tee();
+  const watched = upstream.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, out) {
+        alive();
+        out.enqueue(chunk);
+      },
+      flush: () => clearTimeout(timer),
+    }),
+  );
+  const [reply, counted] = watched.tee();
   const id = crypto.randomUUID();
   meter(
     tokensUsed(counted).then(async (quantity) => {
