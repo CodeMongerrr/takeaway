@@ -109,12 +109,16 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# The app crate alone builds in two codegen units. Measured 22 Dec 2026 on an M-series Mac, 3 jobs,
-# against one unit: the crate builds in 403 s instead of 696 s (-42%), the compressed update is
-# about 5.4 MB (+11.7%) bigger, and peak rustc memory is 5.8 GB instead of 4.9 GB, so the 7 GB
-# runner has less room. More than two units gain nothing. The owner chose this on 22 Dec.
+# The app crate alone builds in two codegen units, sized for space ("s"). Measured 22 Dec 2026
+# against one unit at full speed: the crate builds in 381 s instead of 696 s locally, and the
+# whole CI job took 8.5 min less on a GitHub runner (two units without "s"). The real bundle
+# is 3.7 MB bigger: update 53,055,976 B (was 49,354,299) and DMG 52,457,267 B (was 48,605,192)
+# against the 53,865,000 B limit in release_checks.py, so 0.81 MB is left. Without "s" the
+# update would be 54.7 MB and over the limit. Cold launch and the transcript render are no
+# slower. Peak rustc memory was 5.15 GB locally. The owner chose this on 22 Dec.
 [profile.release.package.desktop-gpui]
 codegen-units = 2
+opt-level = "s"
 
 # PDF export, plugins, image decoding and prompt templates run rarely and never on a hot path:
 # optimise them for size.
