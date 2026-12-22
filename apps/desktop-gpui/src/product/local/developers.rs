@@ -388,7 +388,14 @@ pub fn mcp_configuration(command: &str) -> String {
 /// that fails or takes over 5 seconds counts as yes, so a slow profile never blocks the toast.
 #[cfg(unix)]
 fn login_path_has(shell: &Path, directory: &Path) -> bool {
-    use std::{io::Read, process::Stdio, time::Duration};
+    login_path_has_within(shell, directory, std::time::Duration::from_secs(5))
+}
+
+/// [`login_path_has`] with the wait as a parameter, so a loaded machine does not turn a slow
+/// shell into an answer of yes in the tests, while the timeout behaviour stays covered.
+#[cfg(unix)]
+fn login_path_has_within(shell: &Path, directory: &Path, wait: std::time::Duration) -> bool {
+    use std::{io::Read, process::Stdio};
 
     const MARK: &str = "takeaway-path=";
     let Ok(mut child) = std::process::Command::new(shell)
@@ -410,7 +417,7 @@ fn login_path_has(shell: &Path, directory: &Path) -> bool {
             let _ = sender.send(output);
         }
     });
-    let output = receiver.recv_timeout(Duration::from_secs(5));
+    let output = receiver.recv_timeout(wait);
     let _ = child.kill();
     let _ = child.wait();
     let Ok(output) = output else {
@@ -1950,10 +1957,18 @@ mod tests {
         );
         let off = shell("off", "printf '\\ntakeaway-path=/usr/bin:/bin'");
         let silent = shell("silent", "exit 1");
-        assert!(login_path_has(&on, bin));
-        assert!(!login_path_has(&off, bin));
-        assert!(login_path_has(&silent, bin), "unknown counts as yes");
-        assert!(login_path_has(&root.path().join("missing"), bin));
+        let settled = std::time::Duration::from_secs(60);
+        assert!(login_path_has_within(&on, bin, settled));
+        assert!(!login_path_has_within(&off, bin, settled));
+        assert!(
+            login_path_has_within(&silent, bin, settled),
+            "unknown counts as yes"
+        );
+        assert!(login_path_has_within(
+            &root.path().join("missing"),
+            bin,
+            settled
+        ));
 
         let held = shell(
             "held",
