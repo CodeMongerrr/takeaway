@@ -2839,6 +2839,8 @@ mod tests {
             assert!(editor.shows_merge_external());
             // Starts merge capturing ancestor [Alpha, Beta, Gamma] before rev 1 commits.
             editor.merge_external(cx);
+            // Hold the queued rev 2 save until the stale merge has been rejected and retried.
+            editor.journal.as_ref().unwrap().hold_saves(true);
         });
 
         // Advance journal.base to [Alpha 1, Beta, Gamma] BEFORE apply_merge runs on the UI thread.
@@ -2887,6 +2889,12 @@ mod tests {
             })
         });
         editor.update(cx, |editor, cx| editor.merge_external(cx));
+        wait(cx, "retried merge applied", |cx| {
+            editor.read_with(cx, |editor, _| editor.message.contains("merged"))
+        });
+        editor.update(cx, |editor, _| {
+            editor.journal.as_ref().unwrap().hold_saves(false);
+        });
         wait(cx, "retried merge succeeds and saves", |cx| {
             editor.read_with(cx, |editor, _| !editor.is_dirty() && !editor.has_external())
         });
