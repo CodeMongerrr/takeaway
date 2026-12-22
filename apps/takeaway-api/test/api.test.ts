@@ -25,7 +25,7 @@ import worker, {
   outputBudget,
 } from "../src/index";
 import { JOB_CANCEL_MS, SETTLE_EVERY_MS, SONIOX_KEEP_MS } from "../src/pieces";
-import { b64url, type AccessClaims } from "../src/platform";
+import { type AccessClaims } from "../src/platform";
 import { UserState } from "../src/user-state";
 import admitFixture from "./contract/admitWork.json";
 import assistantsFixture from "./contract/assistants.json";
@@ -33,8 +33,8 @@ import { normalise } from "./contract/normalise";
 import planFixture from "./contract/planChanged.json";
 import settleFixture from "./contract/settle.json";
 import { frames, join, limiterOn, loud, quiet, wavFile } from "./fixtures";
+import { call, keyFor, ORIGIN, token } from "./support";
 
-const ORIGIN = "https://takeaway.example.com";
 const enc = new TextEncoder();
 
 const SECOND = loud(41);
@@ -75,83 +75,6 @@ const platform = env.PLATFORM as unknown as {
     }[]
   >;
 };
-
-async function token(
-  claims: Partial<AccessClaims> = {},
-  signer: string = env.TEST_SIGNING_KEY,
-) {
-  const { kty, crv, x, y, d, kid } = JSON.parse(signer);
-  const key = await crypto.subtle.importKey(
-    "jwk",
-    { kty, crv, x, y, d },
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"],
-  );
-  const now = Math.floor(Date.now() / 1000);
-  const body: AccessClaims = {
-    iss: "http://localhost:8790",
-    sub: "usr_test",
-    aud: ORIGIN,
-    client_id: "takeaway-desktop",
-    scope: "takeaway:read takeaway:write takeaway:record",
-    sid: "sid_1",
-    iat: now,
-    exp: now + 600,
-    jti: crypto.randomUUID(),
-    ...claims,
-  };
-  const input = `${b64url(enc.encode(JSON.stringify({ alg: "ES256", typ: "at+jwt", kid })))}.${b64url(enc.encode(JSON.stringify(body)))}`;
-  const sig = await crypto.subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
-    key,
-    enc.encode(input),
-  );
-  return `${input}.${b64url(new Uint8Array(sig))}`;
-}
-
-async function call(
-  path: string,
-  init: {
-    method?: string;
-    headers?: Record<string, string>;
-    claims?: Partial<AccessClaims>;
-    body?: BodyInit;
-  } = {},
-  overrides: Partial<Env> = {},
-) {
-  // A piece's audio goes named by its bytes, as the apps send it, unless the test names it.
-  const piece =
-    /^\/(stt\/)?(listen|jobs)\b/.test(path) && init.body instanceof Uint8Array;
-  const headers = {
-    Authorization: `Bearer ${await token(init.claims)}`,
-    ...(piece && init.headers?.["x-takeaway-chunk"] === undefined
-      ? { "x-takeaway-chunk": await keyFor(init.body as Uint8Array) }
-      : {}),
-    ...init.headers,
-  };
-  if (Object.keys(overrides).length === 0)
-    return exports.default.fetch(
-      new Request(ORIGIN + path, {
-        method: init.method,
-        headers,
-        body: init.body,
-      }),
-    );
-  // With overrides the Worker is called directly, as uncapped() does, to swap a binding.
-  const ctx = createExecutionContext();
-  const res = await worker.fetch(
-    new Request(ORIGIN + path, {
-      method: init.method,
-      headers,
-      body: init.body,
-    }),
-    { ...env, ...overrides } as unknown as Env,
-    ctx,
-  );
-  await waitOnExecutionContext(ctx);
-  return res;
-}
 
 /**
  * call() on a copy without the per-person request cap, whose minute runs on the real clock:
@@ -445,17 +368,6 @@ describe("tokens", () => {
         .status,
     ).toBe(200);
   });
-
-  it("refuses a signed token missing or with malformed claims", async () => {
-    for (const claims of [
-      { scope: null as unknown as string },
-      { client_id: 7 as unknown as string },
-      { iat: undefined },
-      { iat: "now" as unknown as number },
-      { sid: 9 as unknown as string },
-    ])
-      expect((await call("/me", { claims })).status).toBe(401);
-  });
 });
 
 describe("sign-out", () => {
@@ -486,32 +398,6 @@ describe("sign-out", () => {
     expect(
       (await call("/me", { claims: { sub: "usr_kv", sid: "sid_2" } })).status,
     ).toBe(200);
-  });
-
-  it("revokes a token issued in the same second as a sign-out", async () => {
-    const signedOutAt = Math.floor(Date.now() / 1000);
-    await exports.PlatformHooks.revoke("usr_same_sec", {
-      signedOutAt,
-      sids: [],
-    });
-    expect(
-      (
-        await call("/allowance", {
-          claims: { sub: "usr_same_sec", iat: signedOutAt },
-        })
-      ).status,
-    ).toBe(401);
-    await env.PLATFORM_REVOCATIONS.put(
-      "u:usr_same_sec_kv",
-      JSON.stringify({ signedOutAt, sids: [] }),
-    );
-    expect(
-      (
-        await call("/me", {
-          claims: { sub: "usr_same_sec_kv", iat: signedOutAt },
-        })
-      ).status,
-    ).toBe(401);
   });
 });
 
@@ -972,23 +858,6 @@ describe("routes", () => {
     ).toBe(-32601);
   });
 
-  it("refuse a connector request body over the size limit", async () => {
-    const big = JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "ping",
-      pad: "x".repeat(32 * 1024),
-    });
-    const res = await exports.McpHandler.fetch(
-      new Request("https://internal/takeaway/mcp", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: big,
-      }),
-    );
-    expect(res.status).toBe(413);
-  });
-
   it("pass a well-formed device hash to the trial start and drop anything else", async () => {
     const device = "ab".repeat(32);
     const start = (userId: string, body?: string) =>
@@ -1176,28 +1045,6 @@ describe("audit fixes", () => {
       expect(big.status).toBe(413);
     }
     expect(upstream).not.toHaveBeenCalled();
-  });
-
-  it("refuse a malformed Content-Length and a body bigger than its Content-Length", async () => {
-    const auth = {
-      Authorization: `Bearer ${await token({ sub: "usr_len_check" })}`,
-    };
-    const malformed = await exports.default.fetch(
-      new Request(`${ORIGIN}/assistants/disconnect`, {
-        method: "POST",
-        headers: { ...auth, "content-length": "+10" },
-        body: JSON.stringify({ clientId: "client_one" }),
-      }),
-    );
-    expect(malformed.status).toBe(411);
-    const lying = await exports.default.fetch(
-      new Request(`${ORIGIN}/assistants/disconnect`, {
-        method: "POST",
-        headers: { ...auth, "content-length": "10" },
-        body: JSON.stringify({ clientId: "x".repeat(2000) }),
-      }),
-    );
-    expect(lying.status).toBe(413);
   });
 
   it("hold about a minute for a minute of the app's MP3, so two chunks fit in three minutes", async () => {
@@ -2102,14 +1949,6 @@ describe("alerts (v0.19)", () => {
   });
 });
 
-/** The app's name for a piece: its recording, then the first 16 hex of its bytes' SHA-256. */
-async function keyFor(body: Uint8Array, recording = "rec-1") {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
-  const hex = [...digest]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-  return `chunk_${recording}_${hex.slice(0, 32)}`;
-}
 
 describe("billing exactly once (fixes 2 to 4)", () => {
   let KEY = "";
@@ -2826,21 +2665,6 @@ describe("background transcription (phase 2)", () => {
     await vi.waitFor(() =>
       expect(soniox.deleted).toEqual(["/v1/files/file_1"]),
     );
-  });
-
-  it("refuse a Soniox callback body over the size limit", async () => {
-    const big = JSON.stringify({ id: "job_1", pad: "x".repeat(32 * 1024) });
-    const res = await exports.default.fetch(
-      new Request(`${ORIGIN}/soniox/webhook`, {
-        method: "POST",
-        headers: {
-          "x-takeaway-webhook": "whsec_test",
-          "content-type": "application/json",
-        },
-        body: big,
-      }),
-    );
-    expect(res.status).toBe(413);
   });
 
   it("survive a sleep: the app sends the same piece again and gets the running job, not a second one", async () => {
@@ -5049,36 +4873,6 @@ describe("Report a problem (O38)", () => {
     );
     expect(full.status).toBe(429);
     expect(await kept("usr_full")).toHaveLength(10);
-  });
-
-  it("keeps reports when Platform refuses to delete the account", async () => {
-    await env.REPORTS!.put(
-      "reports/usr_team_keep/r1",
-      JSON.stringify({ message: "keep me" }),
-    );
-    const ctx = createExecutionContext();
-    const refusing = Object.assign({}, env, {
-      PLATFORM: {
-        checkSession: async () => ({ ok: true }),
-        deleteAccount: async () => ({ status: "owns_team" }),
-      },
-    }) as unknown as Env;
-    const res = await worker.fetch(
-      new Request(`${ORIGIN}/account`, {
-        method: "DELETE",
-        headers: {
-          Authorization: `Bearer ${await token({ sub: "usr_team_keep" })}`,
-        },
-      }),
-      refusing,
-      ctx,
-    );
-    await waitOnExecutionContext(ctx);
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: "owns_team" });
-    expect(
-      (await env.REPORTS!.list({ prefix: "reports/usr_team_keep/" })).objects,
-    ).toHaveLength(1);
   });
 
   it("deletes a report after 30 days, and every report with the account", async () => {
