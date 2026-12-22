@@ -161,6 +161,7 @@ async function call(
     claims?: Partial<AccessClaims>;
     body?: BodyInit;
   } = {},
+  overrides: Partial<Env> = {},
 ) {
   // A piece's audio goes named by its bytes, as the apps send it, unless the test names it.
   const piece =
@@ -172,13 +173,27 @@ async function call(
       : {}),
     ...init.headers,
   };
-  return exports.default.fetch(
+  if (Object.keys(overrides).length === 0)
+    return exports.default.fetch(
+      new Request(ORIGIN + path, {
+        method: init.method,
+        headers,
+        body: init.body,
+      }),
+    );
+  // With overrides the Worker is called directly, as uncapped() does, to swap a binding.
+  const ctx = createExecutionContext();
+  const res = await worker.fetch(
     new Request(ORIGIN + path, {
       method: init.method,
       headers,
       body: init.body,
     }),
+    { ...env, ...overrides } as unknown as Env,
+    ctx,
   );
+  await waitOnExecutionContext(ctx);
+  return res;
 }
 
 /**
@@ -2593,6 +2608,27 @@ describe("model budgets and caching", () => {
   });
 });
 
+/** The rate limit binding's fixed window, counted on a clock the test moves. */
+function limiterOn(
+  clock: { now: number },
+  limit = 120,
+  period = 60_000,
+): RateLimit {
+  let window = Math.floor(clock.now / period);
+  let count = 0;
+  return {
+    limit: async () => {
+      const current = Math.floor(clock.now / period);
+      if (current !== window) {
+        window = current;
+        count = 0;
+      }
+      count += 1;
+      return { success: count <= limit };
+    },
+  } as RateLimit;
+}
+
 describe("Platform v0.25", () => {
   it("drop the cached plan when Billing says it changed", async () => {
     const stub = env.USERS.get(env.USERS.idFromName("usr_plan")) as any;
@@ -2624,13 +2660,20 @@ describe("Platform v0.25", () => {
 
   it("rate-limit job status checks, which reach Soniox on the shared key", async () => {
     const upstream = vi.spyOn(globalThis, "fetch");
+    // A fixed window on a clock the test owns, so a real minute boundary cannot reset the
+    // count halfway through the loop. It starts just before a boundary, where the wall clock
+    // would reset it.
+    const clock = { now: 59_999 };
+    const limiter = limiterOn(clock);
     const statuses: number[] = [];
     for (let i = 0; i < 121; i++)
       statuses.push(
         (
-          await call("/stt/jobs/chunk_poll_0", {
-            claims: { sub: "usr_poll_loop" },
-          })
+          await call(
+            "/stt/jobs/chunk_poll_0",
+            { claims: { sub: "usr_poll_loop" } },
+            { POLL_LIMITER: limiter },
+          )
         ).status,
       );
     expect(statuses.slice(0, 120)).not.toContain(429);
