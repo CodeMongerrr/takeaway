@@ -61,6 +61,12 @@ jobs:
           PRODUCTION_DOWNLOADS: ${{ vars.TAKEAWAY_PRODUCTION_DOWNLOADS_URL || 'https://takeaway-downloads.theconveniencestore.ai' }}
           POSTHOG_API_KEY: phc_runner_window_placeholder
         run: apps/desktop-gpui/packaging/publish-production.sh build
+      - name: Report binary and bundle sizes (window measurement)
+        if: always()
+        run: |
+          ls -l apps/desktop-gpui/target/release/desktop-gpui 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
+          B=apps/desktop-gpui/target/packaging.noindex/aarch64-apple-darwin/release/bundle
+          ls -l "$B"/dmg/*.dmg "$B"/update/* 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Report peak memory
         if: always()
         run: echo "peak summed rustc/linker memory $(( $(cat /tmp/peak_rss_kb 2>/dev/null || echo 0) / 1024 )) MB" | tee -a "$GITHUB_STEP_SUMMARY"
