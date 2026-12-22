@@ -273,6 +273,11 @@ class DocsOnlyTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn(path, size)
 
+    def test_cache_save_replaces_its_own_older_caches(self):
+        yml = (Path(__file__).parent.parent / "workflows" / "ci.yml").read_text()
+        self.assertIn('-X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"', yml)
+        self.assertEqual(yml.count("actions: write # delete this job"), 2)
+
 
 class ProductionTagTests(unittest.TestCase):
     """Every published version is tagged on the commit it was built from, and only after a real publish."""

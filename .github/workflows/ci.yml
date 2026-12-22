@@ -229,7 +229,7 @@ jobs:
     name: crates-checks (${{ matrix.check }})
     needs: quick-crates
     permissions:
-      actions: read # the cache pool check before a save
+      actions: write # delete this job's older caches and check the pool before a save
       contents: read
     runs-on: macos-15
     timeout-minutes: 90
@@ -303,10 +303,16 @@ jobs:
           # Save only if the pool, with this job's older cache replaced by the new one (about a third of the target
           # once compressed, measured 1.7 GB for the largest), stays under 9.5 GB.
           used=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq .active_caches_size_in_bytes) || skip "cache usage unknown"
-          own=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=ci-deps-v2-${{ github.job }}-${{ matrix.check }}-&per_page=100" --jq '[.actions_caches[].size_in_bytes] | add // 0') || skip "cache listing unknown"
-          echo "cache pool $((used / 1048576)) MB, this job's own $((own / 1048576)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
-          new=$((own > 0 ? own : kb * 1024 / 3))
+          prefix="ci-deps-v2-${{ github.job }}-${{ matrix.check }}-"
+          own=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$prefix&per_page=100" --jq '[.actions_caches[].size_in_bytes] | add // 0') || skip "cache listing unknown"
+          # The new cache is about a third of the target once compressed; the job's older caches are deleted below,
+          # right before the save, so the pool never holds both.
+          new=$((kb * 1024 / 3))
+          echo "cache pool $((used / 1048576)) MB, this job's older caches $((own / 1048576)) MB, new about $((new / 1048576)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $((used - own + new)) -lt $((95 * 1024 * 1024 * 1024 / 10)) ]] || skip "the cache pool would pass 9.5 GB"
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$prefix&per_page=100" --jq '.actions_caches[].id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" > /dev/null || skip "could not delete an older cache"
+          done
       - name: Save dependencies
         if: ${{ !cancelled() && env.SAVE_DEPS == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -326,7 +332,7 @@ jobs:
     name: app-checks (${{ matrix.check }})
     needs: quick-app
     permissions:
-      actions: read # the cache pool check before a save
+      actions: write # delete this job's older caches and check the pool before a save
       contents: read
     runs-on: macos-15
     timeout-minutes: 120
