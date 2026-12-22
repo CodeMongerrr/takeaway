@@ -68,7 +68,7 @@ export const SCOPE = `You work only inside Takeaway, a meeting notes app. Help w
 export type Body = Record<string, unknown>;
 
 /** How long the provider may send nothing before it's given up on, which lets the hold go. */
-export const STALL = { ms: 120_000 };
+export const STALL = { ms: 45_000 };
 
 const SSE = {
   "content-type": "text/event-stream",

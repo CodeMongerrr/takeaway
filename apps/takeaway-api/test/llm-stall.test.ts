@@ -27,6 +27,10 @@ const aborted = (signal: AbortSignal, fail: (reason: unknown) => void) =>
   signal?.addEventListener("abort", () => fail(signal.reason));
 
 describe("a model provider that stops answering", () => {
+  it("is given up on before the app itself gives up, at 60 s", () => {
+    expect(real).toBeLessThan(60_000);
+  });
+
   it("is given up on before it replies, and the hold is let go", async () => {
     const { res, ctx, done } = await ask(
       (signal) => new Promise((_, reject) => aborted(signal, reject)),
