@@ -412,7 +412,7 @@ pub(crate) async fn save_summary(
     }
     let body: Arc<str> = document.to_string().into();
     let saved = runtime
-        .save_document(SaveDocument {
+        .replace_document(SaveDocument {
             base,
             body: body.clone(),
         })?
