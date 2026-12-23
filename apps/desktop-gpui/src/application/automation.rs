@@ -3,10 +3,7 @@ use gpui::{Context, Window};
 use super::ApplicationView;
 use crate::{
     contracts::{MeetingIntent, ProductRoute},
-    meeting::{
-        automation::{Observed, Request},
-        capture::Phase,
-    },
+    meeting::automation::{Observed, Request},
     workspace::navigation::Route,
 };
 

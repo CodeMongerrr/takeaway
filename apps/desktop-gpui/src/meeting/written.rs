@@ -53,7 +53,7 @@ impl Written {
 
     /// Whole minutes written and in all, for a recording long enough to count.
     pub fn minutes(self) -> Option<(u64, u64)> {
-        (self.total_ms >= COUNT_FROM_MS).then(|| (self.done_ms / 60_000, self.total_ms / 60_000))
+        (self.total_ms >= COUNT_FROM_MS).then_some((self.done_ms / 60_000, self.total_ms / 60_000))
     }
 }
 

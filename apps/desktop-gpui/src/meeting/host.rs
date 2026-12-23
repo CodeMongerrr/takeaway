@@ -17,6 +17,7 @@ use super::live::{LiveState, SessionMode};
 use super::playback;
 
 type Reply = oneshot::Receiver<Result<()>>;
+type BarStop = Rc<dyn Fn(SessionId, &mut App)>;
 
 struct SavedFloating {
     session: SessionId,
@@ -44,7 +45,7 @@ pub struct MeetingHost {
     recording: Option<SessionId>,
     floating: Option<(WindowHandle<FloatingBar>, Subscription)>,
     saved_floating: Option<SavedFloating>,
-    on_bar_stop: Option<Rc<dyn Fn(SessionId, &mut App)>>,
+    on_bar_stop: Option<BarStop>,
 }
 
 impl MeetingHost {

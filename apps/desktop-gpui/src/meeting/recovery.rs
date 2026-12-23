@@ -124,7 +124,7 @@ enum TargetReady {
 }
 
 #[derive(Clone)]
-pub(super) struct CaptureTarget {
+pub(crate) struct CaptureTarget {
     pub(super) transcript: Arc<str>,
     pub(super) started: i64,
     pub(super) provider: String,
