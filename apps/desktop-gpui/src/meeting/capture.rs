@@ -4430,8 +4430,7 @@ impl CaptureService {
         // Raw audio a crash left behind; nothing records yet, so every staged capture is an orphan.
         std::thread::spawn(move || drop(sweeper.sweep_staging()));
 
-        // Weak sender: the router is owned by the worker, so a strong sender would prevent the
-        // command channel from closing when the last `CaptureService` handle drops.
+        // Weak: the worker owns the router, so a strong sender would keep the channel open.
         let helper_stops = urgent_stops.downgrade();
         meeting_router.on_helper_end(move |capture, reason| {
             tracing::info!(?reason, "meeting_capture_ended_by_helper");
