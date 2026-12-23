@@ -20,6 +20,8 @@ import { user } from "./user-state";
 
 /** Reply budgets, as Platform's registry caps generate: a title is a few words. */
 const OUTPUT_BUDGET: Partial<Record<AiFeature, number>> = {
+  // Notes for a long meeting. Platform's registry cap has to allow it too.
+  meeting_summary: 8000,
   note_title: 64,
   // Platform's own cap for a pre-meeting brief (8007e73).
   meeting_brief: 512,

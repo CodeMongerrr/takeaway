@@ -2420,6 +2420,7 @@ describe("model budgets and caching", () => {
     expect(outputBudget("note_title", {})).toBe(64);
     expect(outputBudget("note_chat", { max_tokens: 16000 })).toBe(4000);
     expect(outputBudget("meeting_summary", { max_tokens: 500 })).toBe(500);
+    expect(outputBudget("meeting_summary", { max_tokens: 8192 })).toBe(8000);
     expect(outputBudget("clean_copy", { max_tokens: "lots" })).toBe(4000);
   });
 
