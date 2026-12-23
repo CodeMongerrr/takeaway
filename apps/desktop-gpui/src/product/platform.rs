@@ -13,11 +13,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use desktop_runtime::{Result, ServiceError};
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use takeaway_desktop_identity::Channel;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -202,6 +200,9 @@ pub struct Allowance {
     pub trial: Option<TrialTier>,
 }
 
+mod ids;
+use ids::{pkce, trial_device};
+
 /// When checkout opened and the plan and status then.
 type PendingCheckout = Option<(std::time::Instant, Option<(String, String)>)>;
 
@@ -222,31 +223,6 @@ fn refusal(body: &serde_json::Value) -> Option<&'static str> {
 pub struct Period {
     #[serde(default)]
     pub end: String,
-}
-
-/// Platform's fixed public salt for the one-trial-per-Mac key.
-const TRIAL_DEVICE_SALT: &str = "takeaway-trial-v1:";
-
-/// The Mac's trial key: lower-case hex sha256 of the salt and its IOPlatformUUID. The raw ID is
-/// never stored, logged or sent.
-fn trial_device(machine_uid: &str) -> Option<String> {
-    let machine_uid = machine_uid.trim();
-    (!machine_uid.is_empty()).then(|| {
-        Sha256::digest(format!("{TRIAL_DEVICE_SALT}{machine_uid}"))
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    })
-}
-
-/// The PKCE pair: a random verifier and its SHA-256 challenge, both base64url.
-fn pkce() -> (String, String) {
-    let mut bytes = [0u8; 32];
-    bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    let verifier = URL_SAFE_NO_PAD.encode(bytes);
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    (verifier, challenge)
 }
 
 /// What the browser brought back to the loopback listener.
@@ -1251,6 +1227,8 @@ async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use futures::future::BoxFuture;

@@ -253,6 +253,16 @@ struct Retry(mpsc::UnboundedSender<()>);
 impl Global for Retry {}
 
 /// A fresh retry kick channel for tests that press a visible Retry through the UI.
+impl crate::application::ApplicationView {
+    /// A session the server ended is not the person signing out: a recording goes on.
+    pub(super) fn session_refused(&self) -> bool {
+        self.native
+            .as_ref()
+            .and_then(|native| native.account.as_ref())
+            .is_some_and(|account| account.platform.session_refused())
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn kick_channel_for_test(cx: &mut App) -> mpsc::UnboundedReceiver<()> {
     let (sender, receiver) = mpsc::unbounded();

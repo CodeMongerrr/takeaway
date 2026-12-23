@@ -507,14 +507,7 @@ impl ApplicationView {
     pub(super) fn schedule_capture_phase(&mut self, cx: &mut Context<Self>) {
         if let Some(services) = &self.services {
             let viewer = self.viewer();
-            // A session the server ended is not the person signing out: keep recording.
-            let refused = viewer.is_none()
-                && self
-                    .native
-                    .as_ref()
-                    .and_then(|native| native.account.as_ref())
-                    .is_some_and(|account| account.platform.session_refused());
-            if !refused && self.schedule.account != viewer {
+            if self.schedule.account != viewer && !(viewer.is_none() && self.session_refused()) {
                 self.schedule.account = viewer.clone();
                 services
                     .capture
