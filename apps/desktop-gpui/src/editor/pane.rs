@@ -2472,14 +2472,7 @@ impl EditorPane {
         let request_id = id.clone();
         let cancel = self.attachment_cancel.clone();
         let job = cx.background_executor().spawn(async move {
-            let preview = service.resolve(session, request_id, cancel).await?;
-            if preview.mime.starts_with("image/")
-                && std::fs::read(preview.path.as_ref())
-                    .is_ok_and(|bytes| !super::attachments::drawable(&bytes))
-            {
-                return Err("This picture is damaged and cannot be shown".into());
-            }
-            Ok(preview)
+            super::attachments::shown(service.resolve(session, request_id, cancel).await?)
         });
         #[cfg(test)]
         {

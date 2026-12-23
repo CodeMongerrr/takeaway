@@ -253,6 +253,16 @@ pub struct AttachmentPreview {
     pub path: Arc<PathBuf>,
 }
 
+/// The preview, unless it is a picture that must not be drawn.
+pub(super) fn shown(preview: AttachmentPreview) -> Result<AttachmentPreview, String> {
+    if preview.mime.starts_with("image/")
+        && std::fs::read(preview.path.as_ref()).is_ok_and(|bytes| !drawable(&bytes))
+    {
+        return Err("This picture is damaged and cannot be shown".into());
+    }
+    Ok(preview)
+}
+
 /// False for a GIF that is cut off or ends wrongly: the picture loader never finishes one.
 pub(crate) fn drawable(bytes: &[u8]) -> bool {
     !bytes.starts_with(b"GIF8") || whole_gif(bytes).is_some()
