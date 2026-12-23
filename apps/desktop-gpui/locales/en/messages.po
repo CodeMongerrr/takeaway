@@ -5,6 +5,18 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Language: en\n"
 
+msgid "Still transcribing the rest of this meeting."
+msgstr "Still transcribing the rest of this meeting."
+
+msgid "The rest is waiting for more hours. It starts again on its own."
+msgstr "The rest is waiting for more hours. It starts again on its own."
+
+msgid "The rest is waiting. It starts again on its own."
+msgstr "The rest is waiting. It starts again on its own."
+
+msgid "We couldn't finish this transcript. Your audio is safe on this Mac."
+msgstr "We couldn't finish this transcript. Your audio is safe on this Mac."
+
 msgid "\"{title}\" is ready to read."
 msgstr "\"{title}\" is ready to read."
 

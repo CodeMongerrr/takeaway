@@ -29,6 +29,9 @@ use crate::{
     },
 };
 
+mod auto;
+use auto::{AutoSummary, auto_summary};
+
 /// Minimum transcript words and characters for a summary.
 const MIN_WORDS: usize = 5;
 const MIN_CHARACTERS: usize = 160;
@@ -151,65 +154,6 @@ async fn transcript_counts(
 async fn check_eligible(runtime: &RuntimeHandle, session: SessionId) -> Result<()> {
     let (_, words, characters) = transcript_counts(runtime, session).await?;
     eligible(words, characters).map_err(failure)
-}
-
-/// What an uploaded or imported transcript leads to.
-#[derive(Debug, PartialEq)]
-pub(super) enum AutoSummary {
-    Generate,
-    Skip,
-    /// The "No clean notes this time" warning, with its reason.
-    TooShort(String),
-}
-
-/// The enhancer after a transcript lands: only for an empty summary after audio
-/// (`if_empty`), and always after a subtitle import. Without a usable model, or (`if_empty`)
-/// with a summary that has content, nothing is generated.
-pub(super) async fn auto_summary(
-    runtime: &RuntimeHandle,
-    session: SessionId,
-    if_empty: bool,
-    hosted_access: bool,
-) -> Result<AutoSummary> {
-    let model = load_model(runtime)?.receive().await?;
-    if !model.configured || (model.hosted && !hosted_access) {
-        return Ok(AutoSummary::Skip);
-    }
-    if if_empty {
-        let id = session.clone();
-        let rows = runtime
-            .submit(move |services| async move {
-                services
-                    .executor
-                    .execute(
-                        "SELECT s.title, d.body FROM session_documents d JOIN sessions s ON s.id = d.session_id
-                         WHERE d.session_id = ?1 AND d.kind IN ('summary', 'template_output') AND d.deleted_at IS NULL \
-                         UNION ALL SELECT NULL, NULL FROM app_settings WHERE id = 'capture_lifecycle_pending:' || ?1"
-                            .into(),
-                        vec![json!(id)],
-                    )
-                    .await
-                    .map_err(failure)
-            })?
-            .receive()
-            .await?;
-        let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
-        if rows.iter().any(|row| {
-            row["title"].is_null()
-                || super::summary_has_content(&text(row, "body"), &text(row, "title"))
-        }) {
-            return Ok(AutoSummary::Skip);
-        }
-    }
-    let (transcripts, words, characters) = transcript_counts(runtime, session).await?;
-    // The skip reasons.
-    Ok(if transcripts == 0 || words == 0 {
-        AutoSummary::Skip
-    } else if words < MIN_WORDS || characters < MIN_CHARACTERS {
-        AutoSummary::TooShort("Not enough was said to write notes.".to_owned())
-    } else {
-        AutoSummary::Generate
-    })
 }
 
 /// The template's title, else a meaningful stored title.
@@ -500,7 +444,12 @@ pub enum SummaryEvent {
 #[derive(Clone, Copy)]
 enum SummaryTrigger {
     Manual,
-    Auto { if_empty: bool },
+    Auto {
+        if_empty: bool,
+    },
+    /// Notes for the part transcribed before the hours ran out, remembered so the whole
+    /// transcript can rewrite them.
+    Partial,
 }
 
 enum SummaryOutcome {
@@ -571,8 +520,11 @@ impl SummaryJobs {
             return;
         }
         cx.emit(SummaryEvent::Started(session.clone()));
-        let is_auto = matches!(trigger, SummaryTrigger::Auto { .. });
-        let if_empty = matches!(trigger, SummaryTrigger::Auto { if_empty: true });
+        let is_auto = !matches!(trigger, SummaryTrigger::Manual);
+        let if_empty = matches!(
+            trigger,
+            SummaryTrigger::Auto { if_empty: true } | SummaryTrigger::Partial
+        );
         let stream = Arc::new(Mutex::new((String::new(), String::new())));
         let cancellation = CancellationToken::new();
         let mut job = SummaryJob {
@@ -629,6 +581,9 @@ impl SummaryJobs {
                 &result,
             );
             let saved = result?;
+            if matches!(trigger, SummaryTrigger::Partial) {
+                auto::remember(&runtime, &id, &saved.id, &saved.body).await?;
+            }
             // An untitled note takes its name from the first heading of its clean notes.
             if let Some(heading) = first_heading(&saved.body) {
                 let named = id.clone();
@@ -1774,7 +1729,36 @@ mod tests {
             decide(session.clone(), true).await.unwrap(),
             AutoSummary::Skip
         );
-        assert_eq!(decide(session, false).await.unwrap(), AutoSummary::Generate);
+        assert_eq!(
+            decide(session.clone(), false).await.unwrap(),
+            AutoSummary::Generate
+        );
+        // Notes made from part of a transcript are rewritten only while nobody has edited them.
+        assert_eq!(
+            partial_notes(&runtime, session.clone()).await.unwrap(),
+            None
+        );
+        sql(
+            "INSERT INTO app_settings(id,value_json) VALUES ('partial_notes:s',?)",
+            vec![json!(
+                json!({"document": "d", "body": attachment_only}).to_string()
+            )],
+        )
+        .await;
+        let document = DocumentId("d".into());
+        assert_eq!(
+            partial_notes(&runtime, session.clone()).await.unwrap(),
+            Some((document.clone(), true))
+        );
+        sql(
+            "UPDATE session_documents SET body = 'Mine' WHERE id = 'd'",
+            vec![],
+        )
+        .await;
+        assert_eq!(
+            partial_notes(&runtime, session).await.unwrap(),
+            Some((document, false))
+        );
         runtime.shutdown().await.unwrap();
     }
 

@@ -733,6 +733,12 @@ pub(crate) fn is_refusal(error: &ServiceError) -> bool {
     }
 }
 
+/// The plan's hours are used up, as the service or the app's own plan check says it.
+pub(crate) fn is_out_of_hours(error: &ServiceError) -> bool {
+    error.transcription_kind() == Some(desktop_runtime::TranscriptionErrorKind::OutOfHours)
+        || error.to_string() == crate::product::account::PLAN_LIMIT
+}
+
 /// The service can't take it just now; nothing is wrong with the audio or the account.
 pub(crate) fn is_busy(error: &ServiceError) -> bool {
     use desktop_runtime::TranscriptionErrorKind as Kind;
