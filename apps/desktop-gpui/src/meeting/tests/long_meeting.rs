@@ -115,9 +115,17 @@ async fn transcribe(
     let started: i64 = 1_764_149_200_000;
     for index in 0..pieces {
         let start = index * 1_000;
-        let name = format!("{started}-{start}-{}-0.mp3", start + 1_000);
+        // The last number is where the piece's words are placed.
+        let name = format!("{started}-{start}-{}-{start}.mp3", start + 1_000);
         piece(&chunks.join(name), index);
     }
+    // As a real capture has it: the transcript starts when the recording did.
+    fixture
+        .sql(
+            "UPDATE transcripts SET started_at_ms = ? WHERE id = ?",
+            vec![json!(started), json!(fixture.transcript)],
+        )
+        .await;
     fixture
         .setting(
             &format!("capture_lifecycle_pending:{}", fixture.session.0),
