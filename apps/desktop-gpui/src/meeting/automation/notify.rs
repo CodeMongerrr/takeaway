@@ -396,6 +396,10 @@ pub fn respond(action: Action, context: &NotificationContext) -> (bool, Step) {
         return (true, Step::Resume(SessionId(session_id.as_str().into())));
     }
     match (action, context.action) {
+        // Only Yes records: a click on the "meeting detected" banner itself does nothing.
+        (Action::Confirm, _) if matches!(source, Some(NotificationSource::MicDetected { .. })) => {
+            (false, Step::Nothing)
+        }
         (Action::Accept | Action::Option(_), Some(chosen)) => {
             let step = match source {
                 Some(NotificationSource::CalendarEvent { event_id }) => match chosen {
@@ -621,6 +625,14 @@ mod tests {
         });
         assert_eq!(
             respond(Action::Confirm, &context("k", mic.clone(), None)),
+            (false, Step::Nothing)
+        );
+        assert_eq!(
+            respond(Action::Dismiss, &context("k", mic.clone(), None)),
+            (false, Step::Nothing)
+        );
+        assert_eq!(
+            respond(Action::Accept, &context("k", mic.clone(), None)),
             (
                 true,
                 Step::Listen {

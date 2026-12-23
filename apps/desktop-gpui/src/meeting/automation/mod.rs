@@ -149,6 +149,14 @@ pub trait Platform: Send + Sync {
     fn dismiss(&self, key: &str);
     fn clear(&self);
     fn do_not_disturb(&self) -> bool;
+    /// Whether the browser `app_id` shows a meeting page.
+    fn meeting_page(&self, _app_id: &str) -> bool {
+        false
+    }
+    /// Whether another Takeaway build is running and does the asking instead of this one.
+    fn leaves_asking_to_another(&self) -> bool {
+        false
+    }
     fn play(&self, sound: &'static str);
     /// Requests user attention informationally (a single Dock bounce).
     fn request_attention(&self);
@@ -457,7 +465,10 @@ impl MeetingAutomation {
             };
             let _ = this.update(cx, |this, cx| {
                 let policy = this.prefs().detection();
-                for app in this.detection.due(Instant::now(), &policy, || dnd) {
+                let mut due = this.detection.due(Instant::now(), &policy, || dnd);
+                // One prompt at a time, so a call app goes before a browser still to be checked.
+                due.sort_by_key(apps::is_browser);
+                for app in due {
                     this.mic_detected(uuid::Uuid::new_v4().to_string(), vec![app], cx);
                 }
                 this.schedule_detection(cx);
@@ -508,6 +519,8 @@ impl MeetingAutomation {
             return;
         }
         self.prompting = true;
+        let platform = self.platform.clone();
+        let policy = self.prefs().detection();
         let nearby = nearby_event(&self.runtime);
         cx.spawn(async move |this, cx| {
             let nearby = match async { nearby?.receive().await }.await {
@@ -519,19 +532,30 @@ impl MeetingAutomation {
             };
             let notification = cx
                 .background_spawn(async move {
-                    notify::mic_detected(
-                        key,
-                        &detected,
-                        nearby.as_ref(),
-                        apps::notification_icons().as_deref(),
-                    )
+                    platform
+                        .filter(|platform| {
+                            !platform.leaves_asking_to_another()
+                                && detected.iter().any(|app| {
+                                    detect::asks(app, &policy, nearby.as_ref(), || {
+                                        platform.meeting_page(&app.id)
+                                    })
+                                })
+                        })
+                        .map(|_| {
+                            notify::mic_detected(
+                                key,
+                                &detected,
+                                nearby.as_ref(),
+                                apps::notification_icons().as_deref(),
+                            )
+                        })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.prompting = false;
                 if this.capturing(cx) {
                     this.capture_triggers(&ignorable, cx);
-                } else {
+                } else if let Some(notification) = notification {
                     this.post(notification);
                 }
             });
@@ -888,7 +912,7 @@ fn reminder_events(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Vec
     })
 }
 
-/// Calendar events within 15 minutes of now, closest first.
+/// The calendar event going on now or starting within 15 minutes, closest start first.
 fn nearby_event(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Option<NearbyEvent>>> {
     runtime.read(CancellationToken::new(), move |services| async move {
         let now = Utc::now().timestamp_millis();
@@ -900,7 +924,9 @@ fn nearby_event(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Option
                     substr(participants_json,1,65536) AS participants_json
                  FROM events
                  WHERE deleted_at IS NULL AND is_all_day = 0 AND started_at <> ''
-                    AND abs(((julianday(started_at) - 2440587.5) * 86400000) - ?1) <= 900000
+                    AND (abs(((julianday(started_at) - 2440587.5) * 86400000) - ?1) <= 900000
+                        OR ?1 BETWEEN (julianday(started_at) - 2440587.5) * 86400000
+                            AND (julianday(ended_at) - 2440587.5) * 86400000)
                  ORDER BY abs(((julianday(started_at) - 2440587.5) * 86400000) - ?1), julianday(started_at), id
                  LIMIT 1"
                     .into(),
@@ -1055,6 +1081,21 @@ impl Platform for NativePlatform {
 
     fn do_not_disturb(&self) -> bool {
         crate::platform::notifications::do_not_disturb()
+    }
+
+    // Reads browser windows, which needs the Accessibility permission; without it only the
+    // calendar can tell.
+    fn meeting_page(&self, app_id: &str) -> bool {
+        takeaway_detect::inspect_meeting_accessibility()
+            .iter()
+            .any(|seen| {
+                seen.app.id == app_id && seen.platform != takeaway_detect::MeetingPlatform::Unknown
+            })
+    }
+
+    fn leaves_asking_to_another(&self) -> bool {
+        crate::platform::package::channel() == Some(takeaway_desktop_identity::Channel::Staging)
+            && takeaway_detect::app_running("ai.theconveniencestore.takeaway.stable")
     }
 
     fn play(&self, sound: &'static str) {
