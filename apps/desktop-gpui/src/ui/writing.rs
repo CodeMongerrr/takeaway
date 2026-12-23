@@ -101,7 +101,11 @@ pub fn writing(
         .line_height(px(20.))
         .text_color(colors.muted_foreground)
         .when(!motion::reduced(), |row| {
-            row.child(crate::chat::spinner(id, 14., colors.muted_foreground))
+            row.child(crate::meeting::widgets::spinner(
+                id,
+                14.,
+                colors.muted_foreground,
+            ))
         })
         .child(label);
     let view = div()
