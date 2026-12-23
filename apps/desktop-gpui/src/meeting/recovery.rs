@@ -774,14 +774,22 @@ pub async fn recover_startup_rows(
             .as_str()
             .and_then(|id| id.strip_prefix("capture_lifecycle_pending:"))
             .map(|id| SessionId(id.into()));
-        let _lease = match session.map(|session| activities.acquire(session)) {
+        let lease = match session.map(|session| activities.acquire_for_recovery(session)) {
             Some(Ok(lease)) => Some(lease),
             Some(Err(ServiceError::Busy)) => continue,
             Some(Err(error)) => return Err(error),
             None => None,
         };
-        if let Some(report) =
-            recover_marker_row(runtime, &vault, &activities, &resolver, row).await?
+        let stop = lease.as_ref().map(|(_, stop)| stop.clone());
+        if let Some(report) = recover_marker_row(
+            runtime,
+            &vault,
+            &activities,
+            &resolver,
+            row,
+            stop.unwrap_or_default(),
+        )
+        .await?
         {
             let refused = report.result.as_ref().is_err_and(is_refusal);
             reports.push(report);
@@ -803,7 +811,7 @@ pub async fn recover_session(
     resolver: RecoveryResolver,
     session: SessionId,
 ) -> Result<Option<InterruptedCapture>> {
-    let _lease = match activities.acquire(session.clone()) {
+    let (_lease, stop) = match activities.acquire_for_recovery(session.clone()) {
         Ok(lease) => lease,
         Err(ServiceError::Busy) => return Ok(None),
         Err(error) => return Err(error),
@@ -830,7 +838,7 @@ pub async fn recover_session(
     let Some(row) = rows.into_iter().next() else {
         return Ok(None);
     };
-    recover_marker_row(runtime, &vault, &activities, &resolver, row).await
+    recover_marker_row(runtime, &vault, &activities, &resolver, row, stop).await
 }
 
 /// Whether an interrupted capture's note is still there to recover into: the state of its primary
@@ -982,8 +990,12 @@ async fn transcribe_chunks(
     earliest: i64,
     prepared: &mut HashSet<Arc<str>>,
     deleted_targets: &mut HashSet<Arc<str>>,
+    stop: &CancellationToken,
 ) -> Result<()> {
-    let recovery = Recovery::default();
+    let recovery = Recovery {
+        cancellation: stop.clone(),
+        ..Default::default()
+    };
     let earliest_ms = earliest.max(0) as u64;
     let mut failed_chunks = HashSet::new();
     let mut deferred_error: Option<ServiceError> = None;
@@ -1295,6 +1307,7 @@ async fn recover_marker_row(
     activities: &Activities,
     resolver: &RecoveryResolver,
     row: serde_json::Value,
+    stop: CancellationToken,
 ) -> Result<Option<InterruptedCapture>> {
     let parsed = match parse_marker_row(&row) {
         Ok(parsed) => parsed,
@@ -1351,6 +1364,7 @@ async fn recover_marker_row(
             earliest,
             &mut prepared,
             &mut deleted_targets,
+            &stop,
         )
         .await?;
         settle_recovered(
@@ -1369,6 +1383,9 @@ async fn recover_marker_row(
         .await
     }
     .await;
+    if stop.is_cancelled() && result.is_err() {
+        return Ok(None);
+    }
     Ok(Some(InterruptedCapture {
         session,
         transcript,

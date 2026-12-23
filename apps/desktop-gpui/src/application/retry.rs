@@ -402,6 +402,11 @@ pub(crate) fn start(
                             cx.set_global(runs);
                         }
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
+                            crate::product::local::webhooks::dispatch(
+                                &runtime,
+                                crate::product::local::webhooks::Trigger::MeetingCompleted,
+                                report.session.clone(),
+                            );
                             super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
                             // A sleep-ended recording whose transcript only lands now.
                             let uploads = crate::meeting::upload::Uploads::global(cx);

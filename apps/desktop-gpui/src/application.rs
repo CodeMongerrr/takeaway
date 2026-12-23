@@ -556,6 +556,12 @@ impl ApplicationView {
                                 for capture in reports {
                                     if capture.result.is_err() {
                                         this.offer_discard(capture, vault.clone(), cx);
+                                    } else {
+                                        crate::product::local::webhooks::dispatch(
+                                            &this.runtime,
+                                            crate::product::local::webhooks::Trigger::MeetingCompleted,
+                                            capture.session,
+                                        );
                                     }
                                 }
                             }
@@ -779,6 +785,10 @@ impl ApplicationView {
                     // A new run in the note is the user's own, not the one sleep ended.
                     crate::meeting::upload::Uploads::global(cx)
                         .update(cx, |uploads, _| uploads.forget_auto_notes(session));
+                }
+                // A recording queued behind Stop can start before Idle is ever seen.
+                else if self.capture_session.is_some() && self.capture_session != update.session {
+                    retry::kick(cx);
                 }
                 self.capture_session = update.session
             }

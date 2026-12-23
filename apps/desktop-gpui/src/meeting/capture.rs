@@ -106,9 +106,6 @@ struct RepairContext {
 /// Recordings started without a signed-in library still need one consistent owner.
 const LOCAL_ACCOUNT: &str = "local";
 /// Hosted start makes at most a few 30-second requests; past this something is stuck.
-/// How long Stop spends on leftover chunks: the next recording waits behind it, and the retry
-/// loop finishes what is left.
-const FINAL_PASS_LIMIT: Duration = Duration::from_secs(10);
 const START_RESOLVE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Serializes tests that spawn `CaptureService` so `listener-core`'s process-global
@@ -961,8 +958,11 @@ fn finish_recorded(
     }
 }
 
+mod final_pass;
+use final_pass::{final_pass, inherited_chunks_remain};
+
 #[cfg(test)]
-mod callback_tests {
+pub(super) mod callback_tests {
     use super::*;
 
     struct Storage;
@@ -1019,7 +1019,7 @@ mod callback_tests {
         }
     }
 
-    async fn prepare_listening_state(
+    pub(super) async fn prepare_listening_state(
         runtime: &RuntimeHandle,
         session: &SessionId,
         directory: PathBuf,
@@ -3978,92 +3978,6 @@ mod callback_tests {
     }
 
     #[tokio::test]
-    async fn a_hung_provider_does_not_hold_up_stop() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        // Accepts and never answers.
-        tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((stream, _)) = listener.accept().await {
-                held.push(stream);
-            }
-        });
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("hung.sqlite"),
-        })
-        .unwrap();
-        ready.receive().await.unwrap();
-        let session = SessionId(format!("s-hung-{}", uuid::Uuid::new_v4()).into());
-        let session_dir = directory.path().join("sessions").join(&*session.0);
-        let chunks_dir = session_dir.join("audio-recovery");
-        std::fs::create_dir_all(&chunks_dir).unwrap();
-        let activities = Activities::default();
-        let state = prepare_listening_state(
-            &runtime,
-            &session,
-            session_dir.clone(),
-            "cap-hung",
-            &activities,
-            false,
-            0,
-        )
-        .await;
-        let resolver: RecoveryResolver = Arc::new(move |session, path| {
-            let base_url = base_url.clone();
-            Box::pin(async move {
-                Ok(takeaway_listener2_core::BatchParams {
-                    session_id: session.0.to_string(),
-                    provider: takeaway_listener2_core::BatchProvider::Deepgram,
-                    file_path: path.to_string_lossy().into_owned(),
-                    model: Some("nova-3".into()),
-                    base_url,
-                    api_key: "fixture-key".into(),
-                    languages: Vec::new(),
-                    keywords: Vec::new(),
-                    num_speakers: None,
-                    min_speakers: None,
-                    max_speakers: None,
-                    known_speakers: Vec::new(),
-                    trim_pauses: false,
-                })
-            })
-        });
-        let started = {
-            let mut guard = state.lock().unwrap();
-            let active = guard.lifecycle.active_mut().unwrap();
-            active.repair.resolver = Some(resolver);
-            active
-                .repair_progress
-                .record_incident(1_000, IncidentKind::Transcription);
-            active.repair.started
-        };
-        let chunk = chunks_dir.join(format!("{started}-0-1000-0.mp3"));
-        let mut writer = hound::WavWriter::create(
-            &chunk,
-            hound::WavSpec {
-                channels: 2,
-                sample_rate: 16_000,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-        )
-        .unwrap();
-        for _ in 0..3_200 {
-            writer.write_sample(0_i16).unwrap();
-        }
-        writer.finalize().unwrap();
-
-        let finished = tokio::time::timeout(Duration::from_secs(60), final_pass(&runtime, &state))
-            .await
-            .expect("the final pass gives up on a hung provider");
-
-        assert!(finished.is_err());
-        assert!(chunk.exists(), "left for the retry loop");
-        runtime.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
     async fn during_capture_repair_completion_does_not_hide_unfinalized_part_from_stop() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -5243,7 +5157,7 @@ async fn start(
         // Don't save keeps the recording only until it is transcribed after the meeting.
         config.params.retain_audio = Some(config.retention != Retention::Never);
         let transcript: Arc<str> = uuid::Uuid::new_v4().to_string().into();
-        let activity = match activities.acquire(session.clone()) {
+        let activity = match activities.take_from_recovery(session.clone()).await {
             Ok(activity) => activity,
             Err(error) => {
                 report_start_failure("capture_start", &error, Some(stt_provider.as_ref()));
@@ -6283,7 +6197,9 @@ async fn finish_inner(
         );
         return Err(failure(error));
     }
-    if let Err(error) = final_pass(runtime, shared).await {
+    let finished = final_pass(runtime, shared).await;
+    let timed_out = matches!(finished, Ok(false));
+    if let Err(error) = finished {
         if !matches!(error, ServiceError::Cancelled) {
             let stage = if snapshot.batch {
                 "provider"
@@ -6310,7 +6226,7 @@ async fn finish_inner(
             .filter(|active| active.capture.capture_id == snapshot.capture_id)
             .is_some_and(|active| active.repair_progress.is_incomplete())
     };
-    if incomplete {
+    if incomplete && !timed_out {
         let error =
             "Recording stopped with an incomplete transcript; its audio is kept for recovery.";
         emit_capture_finish_events(
@@ -6323,7 +6239,8 @@ async fn finish_inner(
         return Err(failure(error));
     }
     release_chunks(shared, true).await?;
-    let unresolved = inherited_chunks_remain(&snapshot.repair, &snapshot.transcript).await?;
+    let unresolved =
+        timed_out || inherited_chunks_remain(&snapshot.repair, &snapshot.transcript).await?;
     let inherited: Vec<Arc<str>> = snapshot
         .repair
         .inherited
@@ -6466,46 +6383,8 @@ async fn has_unfinalized_capture_parts(directory: PathBuf, started: u64) -> Resu
     .map_err(failure)?
 }
 
-async fn inherited_chunks_remain(repair: &RepairContext, transcript: &Arc<str>) -> Result<bool> {
-    if repair.inherited.is_empty() {
-        return Ok(false);
-    }
-    let primary = CaptureTarget {
-        transcript: transcript.clone(),
-        started: repair.started as i64,
-        provider: String::new(),
-        model: String::new(),
-        memo: String::new(),
-        created_at: None,
-        owner_user_id: String::new(),
-        retained: true,
-        exact_chunk_stamp: true,
-        allow_pre_start: false,
-    };
-    has_inherited_recovery_audio(
-        &repair.directory,
-        repair.earliest,
-        &primary,
-        &repair.inherited,
-    )
-    .await
-}
-
 /// Repairs only the active capture's chunks. Inherited targets run on a separate, cancellable
 /// background task so slow or failing inherited batch requests never delay current repair or Stop.
-async fn final_pass(runtime: &RuntimeHandle, shared: &Arc<Mutex<State>>) -> Result<()> {
-    tokio::time::timeout(
-        FINAL_PASS_LIMIT,
-        repair_current_once(runtime, shared, RepairPass::Finalizing),
-    )
-    .await
-    .unwrap_or_else(|_| {
-        Err(failure(
-            "Recording stopped with an incomplete transcript; its audio is kept for recovery.",
-        ))
-    })
-}
-
 async fn repair_current_once(
     runtime: &RuntimeHandle,
     shared: &Arc<Mutex<State>>,
