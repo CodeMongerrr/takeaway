@@ -483,10 +483,10 @@ impl ApplicationView {
                 .timer(Duration::from_millis(500))
                 .await;
             loop {
-                if let Some(error) = watch
-                    .terminal_error()
-                    .or_else(|| watch.errors.try_recv().ok())
-                {
+                while let Ok(error) = watch.errors.try_recv() {
+                    let _ = this.update(cx, |this, cx| this.status(&error.to_string(), cx));
+                }
+                if let Some(error) = watch.terminal_error() {
                     let _ = this.update(cx, |this, cx| this.status(&error.to_string(), cx));
                     break;
                 }
