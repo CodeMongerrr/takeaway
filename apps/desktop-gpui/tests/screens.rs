@@ -204,7 +204,6 @@ fn main() {
     }
 
     capture(&mut cx, window, &out, "main");
-    // The open-note dialog before any note was opened: fresh, filtered, and without a match.
     type_text(&mut cx, window, &["cmd-k"]);
     capture(&mut cx, window, &out, "search");
     type_text(&mut cx, window, &["s", "y", "n", "c"]);
@@ -212,7 +211,6 @@ fn main() {
     type_text(&mut cx, window, &["x"]);
     capture(&mut cx, window, &out, "search-none");
     type_text(&mut cx, window, &["escape"]);
-    // Home's sort menu and its Grouping submenu, by window position, then the sidebar toggle.
     let (x, y) = HOME_SORT;
     click(&mut cx, window, x, y);
     pointer(&mut cx, window, x + 82., y + 44.);
@@ -254,7 +252,6 @@ fn main() {
         chat.event(ChatEvent::Close, window, cx)
     });
     chat_composer(&mut cx, window, &runtime, &out);
-    // The note's more button and its tabs, by window position.
     open(&mut cx, window, Route::Session(SessionId("s-sync".into())));
     click(&mut cx, window, NOTE_MORE.0, NOTE_MORE.1);
     capture(&mut cx, window, &out, "note-menu");
