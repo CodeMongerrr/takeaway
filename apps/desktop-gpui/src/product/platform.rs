@@ -327,6 +327,8 @@ pub struct Platform {
     /// One refresh at a time: the platform may rotate the refresh token on use, so a second
     /// concurrent refresh would spend a dead token and sign the person out.
     refreshing: Mutex<()>,
+    /// The server ended the session: signed out, but not by the person.
+    refused: std::sync::atomic::AtomicBool,
     /// One sign-in at a time.
     signing_in: Mutex<()>,
     /// The waiting sign-in's page, without a provider, so a second click can open it again.
@@ -408,6 +410,7 @@ impl Platform {
                 .unwrap_or_default(),
             tokens: Mutex::new(tokens),
             refreshing: Mutex::new(()),
+            refused: Default::default(),
             signing_in: Mutex::new(()),
             sign_in_url: std::sync::Mutex::new(None),
             account: watch::channel(account).0,
@@ -558,6 +561,10 @@ impl Platform {
     }
 
     async fn keep(&self, tokens: Option<Tokens>) {
+        if tokens.is_some() {
+            self.refused
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         // Memory first: a refresh has already spent the old refresh token, so a failed Keychain
         // write must not lose the new one.
         let saved = tokens.as_ref().map(serde_json::to_string);
@@ -662,6 +669,11 @@ impl Platform {
         self.tokens.try_lock().is_ok_and(|tokens| tokens.is_none())
     }
 
+    /// Whether the last sign-out was the server ending the session.
+    pub fn session_refused(&self) -> bool {
+        self.refused.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// A token that is good for at least a minute, refreshed when it is about to run out.
     pub async fn access_token(&self) -> Result<String> {
         self.renewed_token(None).await
@@ -763,6 +775,8 @@ impl Platform {
                         current.refresh_token = issued;
                         continue;
                     }
+                    self.refused
+                        .store(true, std::sync::atomic::Ordering::Release);
                     self.forget().await;
                     // The account refused the session itself: the one sign-out.
                     return Err(ServiceError::SignedOut(error.to_string().into()));
@@ -1017,6 +1031,8 @@ impl Platform {
                 .send()
                 .await;
         }
+        self.refused
+            .store(false, std::sync::atomic::Ordering::Release);
         self.forget().await;
         Ok(())
     }
@@ -2270,6 +2286,10 @@ mod tests {
                 .is_err()
         );
         assert!(!platform.account().signed_in());
+        // Not the person's doing, so a recording in progress goes on.
+        assert!(platform.session_refused());
+        platform.sign_out().await.unwrap();
+        assert!(!platform.session_refused());
     }
 
     /// A refresh the account refuses while another process keeps rotating the session: each read
