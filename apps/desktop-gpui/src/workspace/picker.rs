@@ -1174,6 +1174,8 @@ mod tests {
                 picker.selected = Some(picker.rows.len() + 5);
                 let _ = picker.render(window, cx);
                 picker.select(Move::Previous);
+                picker.selected = Some(picker.rows.len() + 5);
+                picker.select(Move::PreviousGroup);
             })
         });
         futures::executor::block_on(runtime.shutdown()).unwrap();

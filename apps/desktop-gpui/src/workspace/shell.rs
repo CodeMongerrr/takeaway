@@ -283,7 +283,7 @@ impl WorkspaceView {
                 }
                 cx.notify();
             }
-            NoteEvent::RenameFailed => this.pending = None,
+            NoteEvent::RenameFailed => (this.pending, this.auto_start) = (None, None),
             NoteEvent::Request(request) => this.handle_note(request, cx),
             NoteEvent::OpenTemplates => this.navigate(Navigate::Open(Route::Templates, false), cx),
             NoteEvent::Open(route) => this.open_route(route.clone(), true, cx),
@@ -1515,6 +1515,14 @@ mod tests {
             workspace.pending = Some(Navigate::Open(Route::Session(meeting.clone()), false));
             workspace.set_session_dirty(SessionId("other".into()), true, cx);
             assert_eq!(workspace.auto_start, None, "cancelled for newer edits");
+            workspace.auto_start = Some(meeting.clone());
+            workspace
+                .note
+                .update(cx, |_, cx| cx.emit(NoteEvent::RenameFailed));
+        });
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert_eq!(workspace.auto_start, None, "rename failed");
             workspace.auto_start = Some(meeting.clone());
             workspace
                 .note
