@@ -1677,7 +1677,7 @@ impl Uploads {
             .remove(session)
             .is_some_and(|run| run.retranscribe);
         if retranscribe {
-            crate::application::retry::kick(cx);
+            crate::application::retry::kick("retranscribe_finished", cx);
         }
         match result {
             Ok(()) => {

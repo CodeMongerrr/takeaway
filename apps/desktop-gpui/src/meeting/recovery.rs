@@ -670,6 +670,8 @@ pub struct RetryPass {
     pub reports: Vec<InterruptedCapture>,
     /// Notes whose audio still waits to be transcribed.
     pub waiting: HashSet<SessionId>,
+    /// Of those, the ones this pass transcribed some of.
+    pub progressed: HashSet<SessionId>,
 }
 
 /// Retries every capture still waiting to be transcribed, as startup recovery does, then
@@ -689,9 +691,16 @@ pub async fn retry_pending(
             .and_then(|id| id.strip_prefix("capture_lifecycle_pending:"))
             .is_none_or(|id| !skip.contains(&SessionId(id.into())))
     });
-    let reports = recover_startup_rows(runtime, vault, activities, resolver, rows).await?;
-    let waiting = pending_marker_rows(runtime)
+    let before = pieces_left(&vault, &rows).await?;
+    let reports = recover_startup_rows(runtime, vault.clone(), activities, resolver, rows).await?;
+    let pending = pending_marker_rows(runtime).await?;
+    let progressed = pieces_left(&vault, &pending)
         .await?
+        .into_iter()
+        .filter(|(session, left)| before.get(session).is_some_and(|before| left < before))
+        .map(|(session, _)| session)
+        .collect();
+    let waiting = pending
         .iter()
         .filter_map(|row| {
             row["id"]
@@ -700,15 +709,26 @@ pub async fn retry_pending(
         })
         .map(|id| SessionId(id.into()))
         .collect();
-    Ok(RetryPass { reports, waiting })
+    Ok(RetryPass {
+        reports,
+        waiting,
+        progressed,
+    })
 }
 
-/// An answer every chunk would get, such as signed out, out of hours or paused. Sending more
-/// chunks in the same pass only spends uploads.
+/// An answer every chunk would get, such as signed out, out of hours, paused or busy. Sending
+/// more chunks in the same pass only spends uploads.
 pub(super) fn is_refusal(error: &ServiceError) -> bool {
     use desktop_runtime::TranscriptionErrorKind as Kind;
     match error.transcription_kind() {
-        Some(kind) => matches!(kind, Kind::SignedOut | Kind::OutOfHours | Kind::Paused),
+        Some(kind) => matches!(
+            kind,
+            Kind::SignedOut
+                | Kind::OutOfHours
+                | Kind::Paused
+                | Kind::ProviderDown
+                | Kind::RateLimited
+        ),
         // The app's own answers before any request: no session (typed), or no plan.
         None => {
             matches!(error, ServiceError::SignedOut(_))
@@ -745,8 +765,8 @@ impl Backoff {
     }
 }
 
-/// The service's known waits, by kind: a pause lasts until UTC midnight, and a busy, rate
-/// limited or unrouted service gets a minute. shortcut: the batch client drops response
+/// The service's known waits, by kind: a pause lasts until UTC midnight, and a rate limited or
+/// unrouted service gets a minute. shortcut: the batch client drops response
 /// headers, so Retry-After itself isn't read; carry it through speech-client if it ever varies.
 fn retry_after(error: &ServiceError) -> std::time::Duration {
     use desktop_runtime::TranscriptionErrorKind as Kind;
@@ -758,9 +778,7 @@ fn retry_after(error: &ServiceError) -> std::time::Duration {
                 .as_secs();
             std::time::Duration::from_secs(86_400 - now % 86_400)
         }
-        Some(Kind::ProviderDown | Kind::RateLimited | Kind::NoRoute) => {
-            std::time::Duration::from_secs(60)
-        }
+        Some(Kind::RateLimited | Kind::NoRoute) => std::time::Duration::from_secs(60),
         _ => std::time::Duration::ZERO,
     }
 }
@@ -2449,6 +2467,7 @@ impl Recovery {
 mod owner;
 pub(super) use owner::{keeps_account_ids, recorded_by, stamp_account};
 mod rows;
+use rows::pieces_left;
 pub use rows::{recover_session, recover_startup_rows};
 
 #[cfg(test)]

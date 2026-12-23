@@ -99,3 +99,39 @@ fn send_completed(runtime: &RuntimeHandle, report: &InterruptedCapture) {
         );
     }
 }
+
+/// Each note's pieces of audio still on disk.
+pub(super) async fn pieces_left(
+    vault: &Path,
+    rows: &[serde_json::Value],
+) -> Result<std::collections::HashMap<SessionId, usize>> {
+    let directories: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            row["id"]
+                .as_str()?
+                .strip_prefix("capture_lifecycle_pending:")
+        })
+        .filter_map(|id| {
+            let session = SessionId(id.into());
+            let directory = crate::meeting::retention::session_directory(vault, &session).ok()?;
+            Some((session, directory.join("audio-recovery")))
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        directories
+            .into_iter()
+            .map(|(session, directory)| {
+                let left = std::fs::read_dir(directory).map_or(0, |entries| {
+                    entries
+                        .flatten()
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                        .count()
+                });
+                (session, left)
+            })
+            .collect()
+    })
+    .await
+    .map_err(failure)
+}

@@ -111,18 +111,30 @@ const MAX_TRIES: u32 = 5;
 /// listen to one if the app ever gains it.
 const OFFLINE_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The longest wait while the service answers busy, so a note resumes soon after it recovers.
+const BUSY_POLL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The wait before the next pass: the backoff's, but never longer than a poll while offline
-/// (waking from sleep kicks it sooner).
-fn next_wait(
+/// (waking from sleep kicks it sooner) or busy.
+pub(crate) fn next_wait(
     backoff: &mut Backoff,
     error: Option<&desktop_runtime::ServiceError>,
 ) -> std::time::Duration {
     let wait = backoff.after(error);
     if error.is_some_and(offline) {
         wait.min(OFFLINE_POLL)
+    } else if error.is_some_and(busy) {
+        wait.min(BUSY_POLL)
     } else {
         wait
     }
+}
+
+fn busy(error: &desktop_runtime::ServiceError) -> bool {
+    matches!(
+        error.transcription_kind(),
+        Some(TranscriptionErrorKind::ProviderDown | TranscriptionErrorKind::RateLimited)
+    )
 }
 
 /// How long a service that answers busy (down, or too many requests) is waited out before the
@@ -143,10 +155,19 @@ struct Failing {
 /// Each waiting note's failed passes in a row. Offline passes don't count: nothing was sent.
 /// Busy answers don't either; they count by time instead (`BUSY_FOR`).
 #[derive(Default)]
-struct Tries(HashMap<SessionId, Failing>);
+pub(crate) struct Tries(HashMap<SessionId, Failing>);
 
 impl Tries {
-    fn record(&mut self, reports: &[recovery::InterruptedCapture], now: std::time::Instant) {
+    /// A note that got further starts over: its tries, and the hour a busy service is given.
+    pub(crate) fn progressed(&mut self, sessions: &HashSet<SessionId>) {
+        self.0.retain(|session, _| !sessions.contains(session));
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        reports: &[recovery::InterruptedCapture],
+        now: std::time::Instant,
+    ) {
         for report in reports {
             match &report.result {
                 Ok(()) => {
@@ -195,7 +216,7 @@ impl Tries {
 
     /// The notes that ran out of tries, or out of patience with a busy service, with their last
     /// error.
-    fn gave_up(&self, now: std::time::Instant) -> HashMap<SessionId, Arc<str>> {
+    pub(crate) fn gave_up(&self, now: std::time::Instant) -> HashMap<SessionId, Arc<str>> {
         self.0
             .iter()
             .filter(|(_, failing)| {
@@ -248,6 +269,29 @@ impl Tries {
     }
 }
 
+type Standing = Option<(Option<Arc<str>>, Option<(String, String)>, bool)>;
+
+/// The account is published on every reload, changed or not: only a new sign-in, plan or
+/// refilled allowance is worth another try.
+pub(super) fn standing_changed(
+    last: &mut Standing,
+    account: &crate::product::account::Account,
+) -> bool {
+    let standing = account.signed_in().then(|| {
+        (
+            account.user.as_ref().map(|user| user.id.clone()),
+            account
+                .claims
+                .as_ref()
+                .map(|claims| (claims.plan.clone(), claims.status.clone())),
+            account.has(crate::product::account::TRANSCRIPTION),
+        )
+    });
+    let changed = standing.is_some() && standing != *last;
+    *last = standing;
+    changed
+}
+
 struct Retry(mpsc::UnboundedSender<()>);
 
 impl Global for Retry {}
@@ -256,7 +300,7 @@ impl Global for Retry {}
 /// A recording queued behind Stop can start before Idle is ever seen.
 pub(super) fn kick_if_replaced(was: &Option<SessionId>, now: &Option<SessionId>, cx: &mut App) {
     if was.is_some() && was != now {
-        kick(cx);
+        kick("recording_replaced", cx);
     }
 }
 
@@ -319,7 +363,7 @@ pub fn retry_now(session: &SessionId, cx: &mut App) {
         cx.set_global(waiting);
         cx.refresh_windows();
     }
-    kick(cx);
+    kick("asked_to_retry", cx);
 }
 
 /// Retranscribe on a note that ran out of tries hands it its tries back instead of finding
@@ -355,7 +399,8 @@ pub(crate) fn take_paid_only(session: &SessionId, cx: &mut App) -> bool {
 
 /// Tries again now, gives every note its tries back, and starts the backoff over. Retry and
 /// Retranscribe come through here, so a note that ran out of tries is never stuck for good.
-pub(crate) fn kick(cx: &App) {
+pub(crate) fn kick(cause: &'static str, cx: &App) {
+    tracing::info!(cause, "transcription_retry_kicked");
     if let Some(retry) = cx.try_global::<Retry>() {
         let _ = retry.0.unbounded_send(());
     }
@@ -374,7 +419,7 @@ pub(crate) fn start(
     if let Some(automation) = crate::meeting::automation::MeetingAutomation::global(cx) {
         cx.subscribe(&automation, |_, observed, cx| {
             if matches!(observed, crate::meeting::automation::Observed::Sleep(false)) {
-                kick(cx);
+                kick("woke_from_sleep", cx);
             }
         })
         .detach();
@@ -412,6 +457,10 @@ pub(crate) fn start(
                         .find_map(|report| report.result.as_ref().err())
                         .cloned();
                     let now = std::time::Instant::now();
+                    if !pass.progressed.is_empty() {
+                        backoff.reset();
+                        tries.progressed(&pass.progressed);
+                    }
                     tries.record(&pass.reports, now);
                     let mut gave_up = tries.gave_up(now);
                     let mut sessions = pass.waiting;
@@ -516,7 +565,8 @@ mod tests {
         let waits: Vec<_> = (0..12)
             .map(|_| next_wait(&mut backoff, Some(&busy)))
             .collect();
-        assert_eq!(*waits.last().unwrap(), std::time::Duration::from_secs(600));
+        assert_eq!(*waits.last().unwrap(), BUSY_POLL);
+        assert_eq!(waits[0], std::time::Duration::from_secs(5));
     }
 
     #[test]
