@@ -1,4 +1,4 @@
-//! Settings › Ticket: the GitHub repository filter.
+//! Settings › Ticket: the GitHub repository filter and the Apple Reminders switch.
 
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ pub fn is_repository(value: &str) -> bool {
 }
 
 pub struct Ticket {
-    open: [bool; 1],
+    open: [bool; 2],
     adding: bool,
     input: Entity<TextInput>,
     suggestions: Vec<String>,
@@ -56,7 +56,7 @@ impl Ticket {
             cx.notify();
         });
         let ticket = Self {
-            open: [false; 1],
+            open: [false; 2],
             adding: false,
             input,
             suggestions: Vec::new(),
@@ -124,7 +124,7 @@ impl PreferencesView {
 
     pub(super) fn ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
-        let providers = [(
+        let mut providers = vec![(
             "GitHub",
             // Drawn as a mask in the text colour, so the mark reads in Paper and Night.
             gpui::svg()
@@ -134,6 +134,14 @@ impl PreferencesView {
                 .into_any_element(),
             self.github(&colors, cx).into_any_element(),
         )];
+        if cfg!(target_os = "macos") {
+            providers.push((
+                "Apple Reminders",
+                icon("product/CheckmarkCircle02Icon.svg", 20., colors.foreground)
+                    .into_any_element(),
+                self.apple_reminders(&colors, cx).into_any_element(),
+            ));
+        }
         let count = providers.len();
         let accent = colors.accent;
         let title = crate::i18n::t_resolved("Ticket", cx);
@@ -285,6 +293,31 @@ impl PreferencesView {
                     ))
                     .into_any_element()
             })
+    }
+
+    fn apple_reminders(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .text_xs()
+                    .line_height(px(16.))
+                    .text_color(colors.muted_foreground)
+                    .child(crate::i18n::t(
+                        "Each action item gets a Send to Reminders button. Reminders go to your default list.",
+                        cx,
+                    )),
+            )
+            .child(self.switch_row(
+                crate::workspace::reminders::SETTING,
+                crate::i18n::t_resolved("Send action items to Reminders", cx),
+                None,
+                true,
+                colors,
+                cx,
+            ))
     }
 
     fn repository_input(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
