@@ -94,12 +94,15 @@ fn needs_sign_in(error: &desktop_runtime::ServiceError) -> bool {
         || error.transcription_kind() == Some(TranscriptionErrorKind::SignedOut)
 }
 
-/// Whether a failed pass could not reach the network at all. A transcription failure says so by
-/// kind; anything else, such as reaching the account service first, by its transport's words.
+/// Whether a failed pass could not reach the network at all. A transcription failure and the
+/// account say so by type; anything else by its transport's words.
 fn offline(error: &desktop_runtime::ServiceError) -> bool {
     match error.transcription_kind() {
         Some(kind) => kind == TranscriptionErrorKind::Offline,
-        None => offline_text(&error.to_string()),
+        None => {
+            matches!(error, desktop_runtime::ServiceError::Offline(_))
+                || offline_text(&error.to_string())
+        }
     }
 }
 
@@ -111,8 +114,6 @@ fn offline_text(error: &str) -> bool {
         "connection refused",
         "network is unreachable",
         "not connected to the internet",
-        // The account's own words, once the hosted token has to be renewed first.
-        "takeaway couldn't reach",
     ];
     let error = error.to_lowercase();
     MARKERS.iter().any(|marker| error.contains(marker))
@@ -669,23 +670,20 @@ mod tests {
 
     /// Hosted tokens last minutes, so a Mac offline for longer fails at the account first.
     #[test]
-    fn a_token_that_cant_be_renewed_offline_keeps_the_note_waiting() {
-        for words in [
-            "Takeaway couldn't reach sign-in. Check your connection.",
-            "Takeaway couldn't reach its server. Check your connection.",
-        ] {
-            let error = ServiceError::Failed(words.into());
-            assert!(
-                Waiting::after(HashSet::new(), Some(&error)).offline,
-                "{words}"
-            );
-            let mut tries = Tries::default();
-            let now = std::time::Instant::now();
-            for _ in 0..=MAX_TRIES {
-                tries.record(&[report("s", Err(error.clone()))], now);
-            }
-            assert!(tries.gave_up(now).is_empty(), "{words}");
+    fn only_a_mac_with_no_network_waits_offline_at_the_account() {
+        let words = crate::product::account::NO_SIGN_IN;
+        let offline = ServiceError::Offline(words.into());
+        let down = ServiceError::Failed(words.into());
+        assert!(Waiting::after(HashSet::new(), Some(&offline)).offline);
+        // The same words with the Mac online: a failure like any other.
+        assert!(!Waiting::after(HashSet::new(), Some(&down)).offline);
+        let (mut waited, mut failed) = (Tries::default(), Tries::default());
+        for _ in 0..MAX_TRIES {
+            waited.record(&[report("s", Err(offline.clone()))]);
+            failed.record(&[report("s", Err(down.clone()))]);
         }
+        assert!(waited.gave_up().is_empty());
+        assert!(failed.gave_up().contains_key(&SessionId("s".into())));
     }
 
     #[test]

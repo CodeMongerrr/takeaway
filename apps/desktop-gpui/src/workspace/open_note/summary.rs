@@ -731,6 +731,10 @@ impl NoteView {
         trigger: SummaryTrigger,
         cx: &mut Context<Self>,
     ) {
+        // Offline, no click may start a run the network can't finish.
+        if self.waits_offline(cx) {
+            return;
+        }
         // A clean editor of the summary being replaced reopens on the generated revision.
         if let Some(target) = &target
             && self
@@ -1038,11 +1042,9 @@ impl NoteView {
                     ))
                     .flex_row_reverse()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let Some(session) = this
-                            .current
-                            .as_ref()
-                            .map(|session| session.summary.id.clone())
-                        else {
+                        // Checked first: taking the error's target forgets the failed run.
+                        let session = this.session_id().filter(|_| !this.waits_offline(cx));
+                        let Some(session) = session.cloned() else {
                             return;
                         };
                         let (target, trigger) = SummaryJobs::global(cx)
@@ -1220,7 +1222,7 @@ impl NoteView {
                         div()
                             .id("summary-regenerate")
                             .a11y_button(regenerate.text)
-                            .a11y_disabled(generating)
+                            .a11y_disabled(generating || self.waits_offline(cx))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -1233,7 +1235,7 @@ impl NoteView {
                             .font_weight(crate::ui::theme::MEDIUM)
                             .text_color(colors.muted_foreground)
                             .when_else(
-                                generating,
+                                generating || self.waits_offline(cx),
                                 |button| button.opacity(0.7).cursor_not_allowed(),
                                 |button| {
                                     button

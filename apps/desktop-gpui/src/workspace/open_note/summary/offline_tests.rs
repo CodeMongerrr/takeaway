@@ -67,5 +67,23 @@ fn a_note_waiting_offline_offers_no_generate_until_the_network_returns(
     };
     assert_eq!(offers(offline(), on_device), (false, true));
     assert_eq!(offers(Waiting::default(), READY), (true, true));
+
+    // Nor does a picker left open when the connection drops: not Regenerate, not a template.
+    let mut regenerates = |waiting: Waiting| {
+        note.update_in(cx, |note, window, cx| {
+            cx.set_global(waiting);
+            note.details.has_transcript = true;
+            note.open_picker(window, cx);
+            note.regenerate(cx);
+            let regenerated = SummaryJobs::global(cx).read(cx).has_job(&session);
+            note.choose_template(None, cx);
+            (
+                regenerated,
+                SummaryJobs::global(cx).read(cx).has_job(&session),
+            )
+        })
+    };
+    assert_eq!(regenerates(offline()), (false, false));
+    assert_eq!(regenerates(Waiting::default()), (true, true));
     futures::executor::block_on(runtime.shutdown()).unwrap();
 }
