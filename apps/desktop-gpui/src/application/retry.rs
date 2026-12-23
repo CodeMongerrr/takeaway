@@ -301,6 +301,8 @@ impl crate::application::ApplicationView {
         vault: std::path::PathBuf,
         cx: &mut gpui::Context<Self>,
     ) {
+        // A note finished here never reaches the retry loop, so it asks for its notes here.
+        land_notes(self.runtime.clone(), &capture, cx);
         if matches!(capture.result, Err(desktop_runtime::ServiceError::Busy)) {
             // Waits for its account or a free runtime; the retry loop has it.
         } else if capture.result.is_err() {
@@ -318,6 +320,26 @@ impl crate::application::ApplicationView {
                 .and_then(|native| native.account.as_ref())
                 .is_some_and(|account| account.platform.session_refused())
     }
+}
+
+/// Notes for a transcript that only lands now, or for the part that did before the hours ran
+/// out.
+pub(crate) fn land_notes(
+    runtime: desktop_runtime::RuntimeHandle,
+    report: &crate::meeting::recovery::InterruptedCapture,
+    cx: &mut App,
+) {
+    let complete = match &report.result {
+        Ok(()) => true,
+        Err(error) if crate::meeting::recovery::is_out_of_hours(error) => false,
+        Err(_) => return,
+    };
+    if complete {
+        super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
+    }
+    crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
+        jobs.transcript_landed(runtime, report.session.clone(), complete, cx)
+    });
 }
 
 #[cfg(test)]
@@ -506,25 +528,7 @@ pub(crate) fn start(
                             cx.set_global(runs);
                         }
                         for report in &pass.reports {
-                            // Notes for a transcript that only lands now, or for the part
-                            // that did before the hours ran out.
-                            let complete = match &report.result {
-                                Ok(()) => true,
-                                Err(error) if recovery::is_out_of_hours(error) => false,
-                                Err(_) => continue,
-                            };
-                            if complete {
-                                let id = super::recovery_toast_id(&report.session);
-                                super::toasts::dismiss(&id, cx);
-                            }
-                            crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
-                                jobs.transcript_landed(
-                                    runtime.clone(),
-                                    report.session.clone(),
-                                    complete,
-                                    cx,
-                                )
-                            });
+                            land_notes(runtime.clone(), report, cx);
                         }
                         if cx.try_global::<Waiting>() != Some(&waiting) {
                             cx.set_global(waiting);

@@ -268,13 +268,13 @@ mod tests {
             vec![],
         );
         sql(
-            "INSERT INTO sessions(id,title) VALUES ('whole','Call'), ('late','Call')",
+            "INSERT INTO sessions(id,title) VALUES ('whole','Call'), ('late','Call'), ('startup','Call')",
             vec![],
         );
         sql(
             "INSERT INTO transcripts(id,session_id,words_json) VALUES
-             ('t-1','whole',?), ('t-2','late',?)",
-            vec![json!(words), json!(words)],
+             ('t-1','whole',?), ('t-2','late',?), ('t-3','startup',?)",
+            vec![json!(words), json!(words), json!(words)],
         );
 
         let provider = Arc::new(Counted(AtomicUsize::new(0)));
@@ -357,6 +357,19 @@ mod tests {
         stop(cx, "whole");
         settle(cx, 5);
         assert_eq!(calls(), 2, "never twice");
+
+        cx.update(|cx| {
+            let finished_at_startup = crate::meeting::recovery::InterruptedCapture {
+                session: SessionId("startup".into()),
+                transcript: "t-3".into(),
+                title: "Call".into(),
+                retained: true,
+                result: Ok(()),
+            };
+            crate::application::retry::land_notes(runtime.clone(), &finished_at_startup, cx)
+        });
+        settle(cx, 6);
+        assert_eq!(calls(), 3, "written for a note finished at the next launch");
 
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
