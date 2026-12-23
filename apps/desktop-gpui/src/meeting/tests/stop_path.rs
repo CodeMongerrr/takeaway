@@ -84,23 +84,19 @@ async fn a_slow_first_meeting_and_an_immediate_second_are_both_complete_and_sent
         .unwrap()
         .unwrap();
     recorded(&capture).await;
+    // Record is pressed once, at once. The leftovers never answer, so only that press can end
+    // the wait.
     let stopping = capture.stop().unwrap();
-    // At once. Record is refused while the first meeting finishes, so press it again as a person
-    // would; the leftovers never answer, so only Stop's own time limit can end the wait.
     let pressed = std::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(120), async {
-        stopping.await.unwrap().expect("Stop failed");
-        loop {
-            match capture.start(notes[1].clone()).unwrap().await.unwrap() {
-                Ok(()) => break,
-                Err(ServiceError::Busy) => tokio::time::sleep(Duration::from_millis(100)).await,
-                Err(error) => panic!("the second meeting did not start: {error}"),
-            }
-        }
-    })
-    .await
-    .expect("slow leftovers held up the second meeting");
-    println!("second meeting started {:?} after Stop", pressed.elapsed());
+    let starting = capture.start(notes[1].clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(60), starting)
+        .await
+        .expect("slow leftovers held up the second meeting")
+        .unwrap()
+        .expect("the second meeting did not start");
+    let waited = pressed.elapsed();
+    assert!(waited < Duration::from_secs(1), "Record took {waited:?}");
+    stopping.await.unwrap().expect("Stop failed");
     recorded(&capture).await;
     capture.stop().unwrap().await.unwrap().unwrap();
     tokio::time::timeout(Duration::from_secs(60), async {

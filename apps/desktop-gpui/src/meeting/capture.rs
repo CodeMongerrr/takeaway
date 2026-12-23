@@ -677,6 +677,7 @@ impl std::ops::AddAssign<u64> for Revision {
 struct State {
     lifecycle: Lifecycle,
     revision: Revision,
+    starts_waiting: tokio::sync::watch::Sender<usize>,
     persistence_group: Option<PersistenceGroup>,
     pending_prepared_cleanups: Vec<PendingPreparedCleanup>,
     prepared_cleanup_task_running: bool,
@@ -959,7 +960,7 @@ fn finish_recorded(
 }
 
 mod final_pass;
-use final_pass::{inherited_chunks_remain, stop_pass};
+use final_pass::{accept_start, inherited_chunks_remain, stop_pass};
 
 #[cfg(test)]
 pub(super) mod callback_tests {
@@ -4518,6 +4519,7 @@ impl CaptureService {
                         }
                         command = commands.recv() => match command {
                             Some(Command::Start { session, account_id, extension_start, reply }) => {
+                                accept_start(&runtime, &shared, &thread_router, &adapter.storage, &mut lifecycle).await;
                                 let resolver = resolver.clone();
                                 let selected = microphone.clone();
                                 let resolve: StartResolver = Arc::new(move |id| {
@@ -4731,14 +4733,12 @@ impl CaptureService {
     pub fn start(&self, session: SessionId) -> Result<oneshot::Receiver<Result<()>>> {
         let account_id = self.effective_account();
         let (reply, receive) = oneshot::channel();
-        self.sender
-            .try_send(Command::Start {
-                session,
-                account_id,
-                extension_start: None,
-                reply,
-            })
-            .map_err(|_| ServiceError::Busy)?;
+        self.queue_start(Command::Start {
+            session,
+            account_id,
+            extension_start: None,
+            reply,
+        })?;
         Ok(receive)
     }
 
@@ -4749,14 +4749,12 @@ impl CaptureService {
         account_id: String,
     ) -> Result<oneshot::Receiver<Result<()>>> {
         let (reply, receive) = oneshot::channel();
-        self.sender
-            .try_send(Command::Start {
-                session,
-                account_id,
-                extension_start: Some(request_id),
-                reply,
-            })
-            .map_err(|_| ServiceError::Busy)?;
+        self.queue_start(Command::Start {
+            session,
+            account_id,
+            extension_start: Some(request_id),
+            reply,
+        })?;
         Ok(receive)
     }
 
