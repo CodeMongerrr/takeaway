@@ -7,6 +7,7 @@ pub mod lock;
 mod meeting_schedule;
 mod note_windows;
 mod notifications;
+mod recording_bar;
 mod release_notes;
 pub(crate) mod retry;
 mod startup;
@@ -1507,29 +1508,6 @@ impl ApplicationView {
         self.editor = Some(editor);
         self.meeting_open = false;
         cx.notify();
-    }
-
-    pub(super) fn sync_floating_bar(&mut self, cx: &mut Context<Self>) {
-        let active_session = self
-            .meeting_host
-            .live()
-            .read(cx)
-            .current()
-            .filter(|live| live.mode == crate::meeting::live::SessionMode::Active)
-            .map(|live| &live.session);
-        if active_session != self.floating_pinned_session.as_ref() {
-            self.floating_pinned_session = None;
-        }
-        let enabled = self.notifications.floating_bar_enabled()
-            && (!self.main_window_active
-                || (active_session.is_some()
-                    && active_session == self.floating_pinned_session.as_ref()));
-        if let Err(error) = self
-            .meeting_host
-            .sync_floating(enabled, self.services.as_ref(), cx)
-        {
-            self.status(&error.to_string(), cx);
-        }
     }
 
     /// Live recording markers and the floating bar follow the live meeting.
