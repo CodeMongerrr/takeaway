@@ -4,7 +4,6 @@ use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use desktop_runtime::{Profile, RuntimeHandle, SessionId};
 use futures::executor::block_on;
-use gpui::AppContext as _;
 
 use super::*;
 use crate::meeting::{

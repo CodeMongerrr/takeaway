@@ -118,7 +118,7 @@ mod tests {
     use std::time::Duration;
 
     use desktop_runtime::{RuntimeHandle, ServiceError};
-    use gpui::{TestAppContext, prelude::*};
+    use gpui::TestAppContext;
     use serde_json::{Value, json};
 
     use super::*;
