@@ -161,6 +161,13 @@ pub(crate) fn finalize(
         .map_err(failure)??;
         if clear_recovery_marker {
             purge(services.db.pool(), &id.0).await?;
+            // A recording that still waited for approval has no job row left to remove it.
+            takeaway_agent_access::cleanup_recording_imports(
+                services.db.pool(),
+                &services.vault.to_string_lossy(),
+            )
+            .await
+            .map_err(failure)?;
             services
                 .executor
                 .execute(

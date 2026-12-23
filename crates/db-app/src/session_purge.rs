@@ -43,6 +43,10 @@ pub async fn purge_local_session(
         "DELETE FROM chat_messages WHERE chat_group_id=?",
         "DELETE FROM chat_groups WHERE id=?",
         "DELETE FROM local_recording_import_jobs WHERE meeting_id=?",
+        // A note's and its summaries' tasks carry no `session_id`; before the summaries go.
+        "DELETE FROM action_items WHERE source_type='session_raw_note' AND source_id=?",
+        "DELETE FROM action_items WHERE source_type='enhanced_note'
+          AND source_id IN (SELECT id FROM session_documents WHERE session_id=?)",
     ] {
         sqlx::query(statement).bind(id).execute(&mut **tx).await?;
     }
@@ -81,4 +85,27 @@ pub async fn purge_local_session(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn tasks_copied_from_a_purged_note_go_with_it() {
+        let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
+        crate::prepare_schema(&db).await.unwrap();
+        for sql in [
+            "INSERT INTO session_documents (id, session_id) VALUES ('d', 'gone')",
+            "INSERT INTO action_items (id, source_type, source_id) VALUES ('a', 'session_raw_note', 'gone'), ('b', 'enhanced_note', 'd'), ('c', 'session_raw_note', 'kept')",
+        ] {
+            sqlx::query(sql).execute(db.pool()).await.unwrap();
+        }
+        let mut tx = db.pool().begin().await.unwrap();
+        super::purge_local_session(&mut tx, "gone").await.unwrap();
+        tx.commit().await.unwrap();
+        let left: Vec<String> = sqlx::query_scalar("SELECT id FROM action_items")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(left, ["c"]);
+    }
 }
