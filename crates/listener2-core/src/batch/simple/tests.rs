@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 
 use crate::batch::TARGET_SAMPLE_RATE;
 
-use super::super::BatchParams;
+use super::super::{BatchParams, BatchRunOutput};
 use super::*;
 
 #[derive(Clone, Default)]
