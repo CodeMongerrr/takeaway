@@ -19,27 +19,23 @@ pub(super) fn capture_rest(
     cx.run_until_parked();
     capture(cx, window, out, "transcript-rest");
     std::fs::remove_dir_all(waiting).unwrap();
-    capture_end_of_note(cx, window, out);
 }
 
-/// Clean notes scrolled to the end: the last line and the caret stay above the Ask box.
-fn capture_end_of_note(
+/// `TAKEAWAY_SCREENS_ONLY=note-end` captures only this: long clean notes scrolled to the end,
+/// their last line and the caret above the Ask box. `false` for any other run.
+pub(super) fn only_end_of_note(
     cx: &mut HeadlessAppContext,
     window: WindowHandle<ApplicationView>,
+    runtime: &RuntimeHandle,
     out: &std::path::Path,
-) {
-    // Coming from another note, this one opens on its notes.
-    open(
-        cx,
-        window,
-        Route::Session(SessionId("s-blank-upload".into())),
-    );
-    open(cx, window, Route::Session(SessionId("s-retro".into())));
+) -> bool {
+    if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() != Ok("note-end") {
+        return false;
+    }
+    script(runtime, include_str!("late/long-notes.sql"));
+    open(cx, window, Route::Session(SessionId("s-long".into())));
     click(cx, window, 600., 300.);
     type_text(cx, window, &["cmd-down"]);
-    let mut lines = ["enter"; 30].to_vec();
-    lines.extend(["l", "a", "s", "t"]);
-    type_text(cx, window, &lines);
     capture(cx, window, out, "note-end-above-ask");
-    type_text(cx, window, &["cmd-z"; 34]);
+    true
 }
