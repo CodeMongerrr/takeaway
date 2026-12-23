@@ -532,7 +532,7 @@ impl ApplicationView {
             .as_ref()
             .filter(|_| was_listening != listening)
         {
-            // A countdown for a recording that already ended has nothing left to stop.
+            chat_note::clear(cx); // Too late to tell the others now.
             auto_stop::withdraw(&mut self.schedule.prompts, ended, cx);
             self.schedule.scheduler.recording_ended(now_ms());
             self.schedule.capture = None;
