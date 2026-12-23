@@ -527,11 +527,6 @@ impl ApplicationView {
                                             .unwrap_or(true),
                                         cx,
                                     );
-                                    workspace.set_transcription_provider(
-                                        choice(&snapshot, "current_stt_provider"),
-                                        choice(&snapshot, "current_stt_model"),
-                                        cx,
-                                    );
                                     workspace.set_llm_provider(
                                         choice(&snapshot, "current_llm_provider"),
                                         choice(&snapshot, "current_llm_model"),
