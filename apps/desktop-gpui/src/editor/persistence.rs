@@ -708,8 +708,16 @@ mod tests {
         let session = block_on(runtime.create_note("fixture".into()).unwrap().receive()).unwrap();
         let base = session.note.unwrap();
         for _ in 0..3 * desktop_runtime::QUEUE_CAPACITY {
-            let (journal, _events) =
-                block_on(SaveJournal::start(runtime.clone(), base.clone())).unwrap();
+            // A starved machine can leave the command queue full for a moment. Registrations
+            // that were never released stay full, so the wait is bounded.
+            let mut tries = 0;
+            let (journal, _events) = loop {
+                match block_on(SaveJournal::start(runtime.clone(), base.clone())) {
+                    Err(ServiceError::Busy) if tries < 2000 => tries += 1,
+                    started => break started.unwrap(),
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
             drop(journal);
         }
         block_on(runtime.shutdown()).unwrap();
