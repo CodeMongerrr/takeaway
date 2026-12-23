@@ -34,14 +34,12 @@ pub async fn purge_local_session(
     // final transcript would leave the original words in this journal.
     sqlx::query("DELETE FROM transcript_live_state WHERE transcript_id IN (SELECT id FROM transcripts WHERE session_id=?)")
         .bind(id).execute(&mut **tx).await?;
+    crate::chat_purge::purge_from_chats(tx, id).await?;
     // Rows tied to the meeting by a key other than `session_id`. A meeting's chat group shares
     // the meeting's id.
     for statement in [
         "DELETE FROM voiceprint_exemplars WHERE source_session_id=?",
         "DELETE FROM voiceprint_candidates WHERE source_session_id=?",
-        // Any other chat that used the meeting goes too, with what it quoted.
-        "DELETE FROM chat_groups WHERE id IN (SELECT chat_group_id FROM chat_messages WHERE instr(metadata_json || parts_json, ?) > 0)",
-        "DELETE FROM chat_messages WHERE chat_group_id IN (SELECT chat_group_id FROM chat_messages WHERE instr(metadata_json || parts_json, ?) > 0)",
         "DELETE FROM chat_messages WHERE chat_group_id=?",
         "DELETE FROM chat_groups WHERE id=?",
         "DELETE FROM local_recording_import_jobs WHERE meeting_id=?",
