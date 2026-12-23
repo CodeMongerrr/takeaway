@@ -13,14 +13,19 @@ pub(super) async fn final_pass(
     runtime: &RuntimeHandle,
     shared: &Arc<Mutex<State>>,
 ) -> Result<bool> {
-    match tokio::time::timeout(
+    let mut waiting = lock(shared).starts_waiting.subscribe();
+    let pass = tokio::time::timeout(
         FINAL_PASS_LIMIT,
         repair_current_once(runtime, shared, RepairPass::Finalizing),
-    )
-    .await
-    {
-        Ok(result) => result.map(|()| true),
-        Err(_) => Ok(false),
+    );
+    // Recording comes first: a waiting press ends the pass, and the retry loop does the rest.
+    tokio::select! {
+        biased;
+        result = pass => match result {
+            Ok(result) => result.map(|()| true),
+            Err(_) => Ok(false),
+        },
+        _ = waiting.wait_for(|starts| *starts > 0) => Ok(false),
     }
 }
 
@@ -39,6 +44,7 @@ pub(super) async fn inherited_chunks_remain(
         memo: String::new(),
         created_at: None,
         owner_user_id: String::new(),
+        account_id: String::new(),
         retained: true,
         exact_chunk_stamp: true,
         allow_pre_start: false,
@@ -79,6 +85,50 @@ pub(super) async fn stop_pass(
             Err(error)
         }
     }
+}
+
+fn lock(shared: &Arc<Mutex<State>>) -> std::sync::MutexGuard<'_, State> {
+    shared.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+impl CaptureService {
+    /// Queues a start, counted first so the pass ahead of it in the queue gives way.
+    pub(super) fn queue_start(&self, start: Command) -> Result<()> {
+        lock(&self.state)
+            .starts_waiting
+            .send_modify(|starts| *starts += 1);
+        self.sender.try_send(start).map_err(|_| {
+            took_start(&self.state);
+            ServiceError::Busy
+        })
+    }
+}
+
+fn took_start(shared: &Arc<Mutex<State>>) {
+    lock(shared)
+        .starts_waiting
+        .send_modify(|starts| *starts = starts.saturating_sub(1));
+}
+
+/// Readies the worker for a queued start: a Stop still finalizing is finished first, not
+/// answered as busy.
+pub(super) async fn accept_start(
+    runtime: &RuntimeHandle,
+    shared: &Arc<Mutex<State>>,
+    meeting_router: &Arc<MeetingAudioRouter>,
+    storage: &Arc<dyn StorageRuntime>,
+    lifecycle: &mut mpsc::Receiver<(SessionLifecycleEvent, Option<String>)>,
+) {
+    while lock(shared).lifecycle.phase() == Phase::Finalizing {
+        let Ok(Some((event, capture_id))) =
+            tokio::time::timeout(Duration::from_secs(30), lifecycle.recv()).await
+        else {
+            break;
+        };
+        // A failed finish shows in the state; it doesn't stop the next recording.
+        let _ = handle_lifecycle(runtime, shared, meeting_router, storage, event, capture_id).await;
+    }
+    took_start(shared);
 }
 
 #[cfg(test)]

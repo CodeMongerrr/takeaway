@@ -34,6 +34,8 @@ pub async fn recover_startup_rows(
         )
         .await?
         {
+            // Sent as each settles: quitting mid-pass must not lose it.
+            send_completed(runtime, &report);
             let refused = report.result.as_ref().is_err_and(is_refusal);
             reports.push(report);
             if refused {
@@ -81,5 +83,19 @@ pub async fn recover_session(
     let Some(row) = rows.into_iter().next() else {
         return Ok(None);
     };
-    recover_marker_row(runtime, &vault, &activities, &resolver, row, stop).await
+    let report = recover_marker_row(runtime, &vault, &activities, &resolver, row, stop).await?;
+    if let Some(report) = &report {
+        send_completed(runtime, report);
+    }
+    Ok(report)
+}
+
+fn send_completed(runtime: &RuntimeHandle, report: &InterruptedCapture) {
+    if report.result.is_ok() {
+        crate::product::local::webhooks::dispatch(
+            runtime,
+            crate::product::local::webhooks::Trigger::MeetingCompleted,
+            report.session.clone(),
+        );
+    }
 }

@@ -104,7 +104,7 @@ struct RepairContext {
 }
 
 /// Recordings started without a signed-in library still need one consistent owner.
-const LOCAL_ACCOUNT: &str = "local";
+pub(super) const LOCAL_ACCOUNT: &str = "local";
 /// Hosted start makes at most a few 30-second requests; past this something is stuck.
 const START_RESOLVE_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -677,6 +677,7 @@ impl std::ops::AddAssign<u64> for Revision {
 struct State {
     lifecycle: Lifecycle,
     revision: Revision,
+    starts_waiting: tokio::sync::watch::Sender<usize>,
     persistence_group: Option<PersistenceGroup>,
     pending_prepared_cleanups: Vec<PendingPreparedCleanup>,
     prepared_cleanup_task_running: bool,
@@ -959,7 +960,7 @@ fn finish_recorded(
 }
 
 mod final_pass;
-use final_pass::{inherited_chunks_remain, stop_pass};
+use final_pass::{accept_start, inherited_chunks_remain, stop_pass};
 
 #[cfg(test)]
 pub(super) mod callback_tests {
@@ -4429,8 +4430,7 @@ impl CaptureService {
         // Raw audio a crash left behind; nothing records yet, so every staged capture is an orphan.
         std::thread::spawn(move || drop(sweeper.sweep_staging()));
 
-        // Weak sender: the router is owned by the worker, so a strong sender would prevent the
-        // command channel from closing when the last `CaptureService` handle drops.
+        // Weak: the worker owns the router, so a strong sender would keep the channel open.
         let helper_stops = urgent_stops.downgrade();
         meeting_router.on_helper_end(move |capture, reason| {
             tracing::info!(?reason, "meeting_capture_ended_by_helper");
@@ -4518,6 +4518,7 @@ impl CaptureService {
                         }
                         command = commands.recv() => match command {
                             Some(Command::Start { session, account_id, extension_start, reply }) => {
+                                accept_start(&runtime, &shared, &thread_router, &adapter.storage, &mut lifecycle).await;
                                 let resolver = resolver.clone();
                                 let selected = microphone.clone();
                                 let resolve: StartResolver = Arc::new(move |id| {
@@ -4731,14 +4732,12 @@ impl CaptureService {
     pub fn start(&self, session: SessionId) -> Result<oneshot::Receiver<Result<()>>> {
         let account_id = self.effective_account();
         let (reply, receive) = oneshot::channel();
-        self.sender
-            .try_send(Command::Start {
-                session,
-                account_id,
-                extension_start: None,
-                reply,
-            })
-            .map_err(|_| ServiceError::Busy)?;
+        self.queue_start(Command::Start {
+            session,
+            account_id,
+            extension_start: None,
+            reply,
+        })?;
         Ok(receive)
     }
 
@@ -4749,14 +4748,12 @@ impl CaptureService {
         account_id: String,
     ) -> Result<oneshot::Receiver<Result<()>>> {
         let (reply, receive) = oneshot::channel();
-        self.sender
-            .try_send(Command::Start {
-                session,
-                account_id,
-                extension_start: Some(request_id),
-                reply,
-            })
-            .map_err(|_| ServiceError::Busy)?;
+        self.queue_start(Command::Start {
+            session,
+            account_id,
+            extension_start: Some(request_id),
+            reply,
+        })?;
         Ok(receive)
     }
 
@@ -5131,8 +5128,7 @@ async fn start(
         state.revision += 1;
     }
     let outcome = async {
-        // A stalled sign-in or settings read must not hold the capture worker: Stop, and so Quit,
-        // waits behind it.
+        // A stalled sign-in or settings read must not hold the worker: Stop and Quit wait on it.
         let resolved = tokio::time::timeout(START_RESOLVE_TIMEOUT, resolver(session.clone()))
             .await
             .unwrap_or_else(|_| {
@@ -5252,12 +5248,12 @@ async fn start(
                 return Err(error);
             }
         };
+        super::recovery::stamp_account(runtime, &session, account_id).await?;
         let started = prepared.started;
         let has_calendar_event = prepared.has_calendar_event;
         let previous_marker = prepared.previous_marker;
         let preserve_existing_archive = prepared.preserve_existing_archive;
-        // The recorder stamps recovery chunks with the marker's start time so recovery can match a
-        // chunk to its attempt even when the wall clock moves between attempts.
+        // Chunks carry the marker's start time, so recovery matches them if the clock moves.
         config.params.capture_started_at_ms = Some(started);
         // Tell listener-core when an earlier retained recording owns the shared archive so a
         // "Don't save" retry never writes `.delete-audio-on-stop` or unlinks the archive at stop.
@@ -5466,6 +5462,7 @@ async fn start(
                         memo: String::new(),
                         created_at: None,
                         owner_user_id: String::new(),
+                        account_id: String::new(),
                         retained: config.retention != Retention::Never,
                         exact_chunk_stamp: true,
                         allow_pre_start: false,
@@ -6431,6 +6428,7 @@ async fn repair_current_once(
             memo: String::new(),
             created_at: None,
             owner_user_id: String::new(),
+            account_id: String::new(),
             retained: true,
             exact_chunk_stamp: true,
             allow_pre_start: false,
@@ -6681,6 +6679,7 @@ async fn release_chunks(shared: &Arc<Mutex<State>>, settled: bool) -> Result<()>
         memo: String::new(),
         created_at: None,
         owner_user_id: String::new(),
+        account_id: String::new(),
         retained: true,
         exact_chunk_stamp: true,
         allow_pre_start: false,

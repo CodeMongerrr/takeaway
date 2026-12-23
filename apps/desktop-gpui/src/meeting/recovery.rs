@@ -133,6 +133,8 @@ pub(super) struct CaptureTarget {
     pub(super) memo: String,
     pub(super) created_at: Option<String>,
     pub(super) owner_user_id: String,
+    /// The signed-in account that recorded it; empty for older audio and when signed out.
+    pub(super) account_id: String,
     pub(super) retained: bool,
     /// True when the recorder stamped this attempt's chunks with `started` verbatim, so
     /// approximate timestamp heuristics must never assign unrelated chunks to it.
@@ -181,6 +183,9 @@ pub(super) fn target_marker(target: &CaptureTarget) -> serde_json::Value {
     if target.exact_chunk_stamp {
         marker["exactChunkStamp"] = json!(true);
     }
+    if !target.account_id.is_empty() {
+        marker["accountId"] = json!(target.account_id);
+    }
     marker
 }
 
@@ -220,6 +225,7 @@ pub(super) fn parse_target(value: &serde_json::Value) -> Option<CaptureTarget> {
             .filter(|created| !created.is_empty())
             .map(str::to_owned),
         owner_user_id: value["ownerUserId"].as_str().unwrap_or("").to_owned(),
+        account_id: value["accountId"].as_str().unwrap_or("").to_owned(),
         retained: value["retainAudio"].as_bool().unwrap_or(true),
         exact_chunk_stamp: value["exactChunkStamp"].as_bool().unwrap_or(false),
         allow_pre_start: value["preStartWindow"].as_bool().unwrap_or(false),
@@ -1443,6 +1449,9 @@ fn recovery_marker(
     if preserve_existing_archive {
         marker["preserveExistingArchive"] = json!(true);
     }
+    if !target.account_id.is_empty() {
+        marker["accountId"] = json!(target.account_id);
+    }
     if target.exact_chunk_stamp {
         marker["exactChunkStamp"] = json!(true);
     }
@@ -2437,6 +2446,8 @@ impl Recovery {
     }
 }
 
+mod owner;
+pub(super) use owner::{keeps_account_ids, recorded_by, stamp_account};
 mod rows;
 pub use rows::{recover_session, recover_startup_rows};
 

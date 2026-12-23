@@ -554,8 +554,8 @@ impl ApplicationView {
         let enabled = self.auto_start_enabled();
         let live = match self.live_phase().0 {
             Phase::Listening => Live::Recording,
-            Phase::Loading | Phase::Finalizing => Live::Busy,
-            Phase::Idle | Phase::Failed => Live::Idle,
+            Phase::Loading => Live::Busy,
+            Phase::Idle | Phase::Finalizing | Phase::Failed => Live::Idle,
         };
         let step = self.schedule.scheduler.tick(enabled, live, now_ms());
         self.schedule_step(step, cx);
@@ -614,7 +614,7 @@ impl ApplicationView {
             }
             match this.live_phase().0 {
                 Phase::Listening => Some(Outcome::Ignored),
-                Phase::Loading | Phase::Finalizing => Some(Outcome::Blocked),
+                Phase::Loading => Some(Outcome::Blocked),
                 _ => None,
             }
         };
