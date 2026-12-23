@@ -817,6 +817,19 @@ impl MeetingAutomation {
     }
 }
 
+/// Posts the "tell everyone" notification. False when the app is in front or can't post one.
+pub fn chat_note_blocked(session: &SessionId, cx: &mut App) -> bool {
+    MeetingAutomation::global(cx).is_some_and(|automation| {
+        automation.update(cx, |automation, _| {
+            !automation.window_active
+                && !automation.prefs().flag("notification_disabled")
+                && automation
+                    .show(notify::chat_note_blocked(session))
+                    .unwrap_or(false)
+        })
+    })
+}
+
 /// Called when a summary finishes saving, from wherever it was generated.
 pub fn summary_ready(session: &SessionId, title: &str, cx: &mut App) {
     let title = crate::application::lock::title_outside_gate(title, cx);
