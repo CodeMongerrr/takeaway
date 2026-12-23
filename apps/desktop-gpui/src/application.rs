@@ -554,15 +554,7 @@ impl ApplicationView {
                         let _ = this.update(cx, |this, cx| match result {
                             Ok(reports) => {
                                 for capture in reports {
-                                    if capture.result.is_err() {
-                                        this.offer_discard(capture, vault.clone(), cx);
-                                    } else {
-                                        crate::product::local::webhooks::dispatch(
-                                            &this.runtime,
-                                            crate::product::local::webhooks::Trigger::MeetingCompleted,
-                                            capture.session,
-                                        );
-                                    }
+                                    this.recovered_at_startup(capture, vault.clone(), cx);
                                 }
                             }
                             Err(error) => {
@@ -786,10 +778,7 @@ impl ApplicationView {
                     crate::meeting::upload::Uploads::global(cx)
                         .update(cx, |uploads, _| uploads.forget_auto_notes(session));
                 }
-                // A recording queued behind Stop can start before Idle is ever seen.
-                else if self.capture_session.is_some() && self.capture_session != update.session {
-                    retry::kick(cx);
-                }
+                retry::kick_if_replaced(&self.capture_session, &update.session, cx);
                 self.capture_session = update.session
             }
             Phase::Idle => {

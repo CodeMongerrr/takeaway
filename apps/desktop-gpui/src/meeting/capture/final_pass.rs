@@ -52,6 +52,35 @@ pub(super) async fn inherited_chunks_remain(
     .await
 }
 
+/// The final pass of a Stop: `true` when it was left to finish later.
+pub(super) async fn stop_pass(
+    runtime: &RuntimeHandle,
+    shared: &Arc<Mutex<State>>,
+    snapshot: &FinishSnapshot,
+    transcription_requested: bool,
+) -> Result<bool> {
+    match final_pass(runtime, shared).await {
+        Ok(finished) => Ok(!finished),
+        Err(error) => {
+            if !matches!(error, ServiceError::Cancelled) {
+                let stage = if snapshot.batch {
+                    "provider"
+                } else {
+                    "batch_repair"
+                };
+                emit_capture_finish_events(
+                    snapshot.duration_seconds,
+                    transcription_requested,
+                    snapshot.provider.as_ref(),
+                    snapshot.batch,
+                    Some((stage, &error.to_string())),
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::callback_tests::prepare_listening_state;

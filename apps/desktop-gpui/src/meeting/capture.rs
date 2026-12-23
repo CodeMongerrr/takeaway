@@ -959,7 +959,7 @@ fn finish_recorded(
 }
 
 mod final_pass;
-use final_pass::{final_pass, inherited_chunks_remain};
+use final_pass::{inherited_chunks_remain, stop_pass};
 
 #[cfg(test)]
 pub(super) mod callback_tests {
@@ -6197,25 +6197,7 @@ async fn finish_inner(
         );
         return Err(failure(error));
     }
-    let finished = final_pass(runtime, shared).await;
-    let timed_out = matches!(finished, Ok(false));
-    if let Err(error) = finished {
-        if !matches!(error, ServiceError::Cancelled) {
-            let stage = if snapshot.batch {
-                "provider"
-            } else {
-                "batch_repair"
-            };
-            emit_capture_finish_events(
-                snapshot.duration_seconds,
-                transcription_requested,
-                snapshot.provider.as_ref(),
-                snapshot.batch,
-                Some((stage, &error.to_string())),
-            );
-        }
-        return Err(error);
-    }
+    let timed_out = stop_pass(runtime, shared, snapshot, transcription_requested).await?;
     snapshot.repair.inherited_recovery.stop().await;
     snapshot.repair.recovery.stop().await;
     let incomplete = {
