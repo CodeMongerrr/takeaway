@@ -6,7 +6,22 @@ use super::*;
 /// loop finishes what is left.
 // shortcut: a request in flight at the limit is sent again by the retry, so an own key can pay
 // for it twice; letting it finish under the note's lease would avoid that.
-const FINAL_PASS_LIMIT: Duration = Duration::from_secs(10);
+/// The transcript is due half a minute after the call, so the pass gets all of it.
+const FINAL_PASS_LIMIT: Duration = Duration::from_secs(30);
+
+/// The longest a call waits to try again when nothing needs the person.
+const LIVE_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the pass during a call waits after `error`. Pieces left waiting are work left at
+/// Stop, so only what the person has to fix, or a busy service, backs off further.
+pub(super) fn live_wait(backoff: &mut Backoff, error: &ServiceError) -> Duration {
+    let wait = crate::application::retry::next_wait(backoff, Some(error));
+    if is_refusal(error) {
+        wait
+    } else {
+        wait.min(LIVE_WAIT)
+    }
+}
 
 /// `false` when the limit hit: the recording is saved and the rest follows.
 pub(super) async fn final_pass(
@@ -135,6 +150,118 @@ pub(super) async fn accept_start(
 mod tests {
     use super::super::callback_tests::prepare_listening_state;
     use super::*;
+
+    #[test]
+    fn a_broken_network_is_tried_again_within_seconds() {
+        let mut backoff = Backoff::default();
+        let error = ServiceError::Failed("status: 500".into());
+        let waits: Vec<_> = (0..10).map(|_| live_wait(&mut backoff, &error)).collect();
+        assert!(waits.iter().all(|wait| *wait <= LIVE_WAIT), "{waits:?}");
+    }
+
+    /// Thirty minutes of a four hour call still waiting at Stop, half a second to each piece
+    /// here: one at a time would take fifteen seconds.
+    #[tokio::test]
+    async fn a_backlog_at_stop_is_sent_two_at_a_time_and_none_is_left() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        const PIECES: usize = 30;
+        let server = MockServer::start().await;
+        let words = serde_json::json!([{"word": "piece", "start": 0.0, "end": 0.3, "confidence": 1.0, "speaker": 0}]);
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(500))
+                    .set_body_json(serde_json::json!({"metadata": {}, "results": {"channels": [{"alternatives": [{"transcript": "piece", "confidence": 1.0, "words": words}]}]}})),
+            )
+            .mount(&server)
+            .await;
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("backlog.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let session = SessionId(format!("s-backlog-{}", uuid::Uuid::new_v4()).into());
+        let session_dir = directory.path().join("sessions").join(&*session.0);
+        let chunks_dir = session_dir.join("audio-recovery");
+        std::fs::create_dir_all(&chunks_dir).unwrap();
+        let state = prepare_listening_state(
+            &runtime,
+            &session,
+            session_dir,
+            "cap-backlog",
+            &Activities::default(),
+            false,
+            0,
+        )
+        .await;
+        let base_url = server.uri();
+        let resolver: RecoveryResolver = Arc::new(move |session, path| {
+            let base_url = base_url.clone();
+            Box::pin(async move {
+                Ok(takeaway_listener2_core::BatchParams {
+                    session_id: session.0.to_string(),
+                    provider: takeaway_listener2_core::BatchProvider::Deepgram,
+                    file_path: path.to_string_lossy().into_owned(),
+                    model: Some("nova-3".into()),
+                    base_url,
+                    api_key: "fixture-key".into(),
+                    languages: Vec::new(),
+                    keywords: Vec::new(),
+                    num_speakers: None,
+                    min_speakers: None,
+                    max_speakers: None,
+                    known_speakers: Vec::new(),
+                    trim_pauses: false,
+                })
+            })
+        });
+        let started = {
+            let mut guard = state.lock().unwrap();
+            let active = guard.lifecycle.active_mut().unwrap();
+            active.repair.resolver = Some(resolver);
+            active
+                .repair_progress
+                .record_incident(1_000, IncidentKind::Transcription);
+            active.repair.started
+        };
+        for piece in 0..PIECES {
+            let start = piece * 1_000;
+            let chunk = chunks_dir.join(format!("{started}-{start}-{}-{start}.mp3", start + 1_000));
+            let mut writer = hound::WavWriter::create(
+                &chunk,
+                hound::WavSpec {
+                    channels: 2,
+                    sample_rate: 16_000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            for sample in 0..32_000 {
+                writer
+                    .write_sample(if sample / 40 % 2 == 0 {
+                        8_000_i16
+                    } else {
+                        -8_000
+                    })
+                    .unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+
+        let clock = std::time::Instant::now();
+        assert!(final_pass(&runtime, &state).await.unwrap());
+
+        assert_eq!(std::fs::read_dir(&chunks_dir).unwrap().count(), 0);
+        assert!(
+            clock.elapsed() < Duration::from_secs(12),
+            "{:?}",
+            clock.elapsed()
+        );
+        runtime.shutdown().await.unwrap();
+    }
 
     #[tokio::test]
     async fn a_hung_provider_does_not_hold_up_stop() {

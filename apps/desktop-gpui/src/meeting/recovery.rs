@@ -12,7 +12,6 @@ use takeaway_listener_core::actors::recorder::{
     recover_interrupted_captures_protected, trim_silence, write_gap_audio,
 };
 use takeaway_listener2_core::{BatchEvent, BatchParams, BatchRuntime, run_batch};
-use tokio::sync::Mutex;
 
 use super::model::{Interval, MAX_TEXT, MAX_WORDS, Word, failure};
 use super::retention::{Activities, session_directory};
@@ -717,37 +716,6 @@ pub async fn retry_pending(
     })
 }
 
-/// An answer every chunk would get, such as signed out, out of hours, paused or busy. Sending
-/// more chunks in the same pass only spends uploads.
-pub(crate) fn is_refusal(error: &ServiceError) -> bool {
-    use desktop_runtime::TranscriptionErrorKind as Kind;
-    match error.transcription_kind() {
-        Some(kind) => {
-            matches!(kind, Kind::SignedOut | Kind::OutOfHours | Kind::Paused) || is_busy(error)
-        }
-        // The app's own answers before any request: no session (typed), or no plan.
-        None => {
-            matches!(error, ServiceError::SignedOut(_))
-                || error.to_string() == crate::product::account::PLAN_LIMIT
-        }
-    }
-}
-
-/// The plan's hours are used up, as the service or the app's own plan check says it.
-pub(crate) fn is_out_of_hours(error: &ServiceError) -> bool {
-    error.transcription_kind() == Some(desktop_runtime::TranscriptionErrorKind::OutOfHours)
-        || error.to_string() == crate::product::account::PLAN_LIMIT
-}
-
-/// The service can't take it just now; nothing is wrong with the audio or the account.
-pub(crate) fn is_busy(error: &ServiceError) -> bool {
-    use desktop_runtime::TranscriptionErrorKind as Kind;
-    matches!(
-        error.transcription_kind(),
-        Some(Kind::ProviderDown | Kind::RateLimited | Kind::NoRoute)
-    )
-}
-
 /// How long to wait before transcription that failed is tried again: 5 s, doubling to 10 min,
 /// and never sooner than the service asked.
 pub struct Backoff(std::time::Duration);
@@ -970,6 +938,8 @@ async fn transcribe_chunks(
                 .insert(session.clone(), at);
         }
     };
+    let each = (runtime, resolver, store, directory, session);
+    rows::catch_up(&recovery, each, primary, inherited, earliest_ms).await;
     'chunks: loop {
         if failures_in_a_row >= 3 {
             break;
@@ -2271,7 +2241,7 @@ impl BatchRuntime for BatchAdapter {
 pub struct Recovery {
     pub cancellation: CancellationToken,
     generation: Arc<AtomicU64>,
-    serial: Arc<Mutex<()>>,
+    serial: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl Default for Recovery {
@@ -2279,7 +2249,7 @@ impl Default for Recovery {
         Self {
             cancellation: CancellationToken::new(),
             generation: Arc::new(AtomicU64::new(0)),
-            serial: Arc::new(Mutex::new(())),
+            serial: Default::default(),
         }
     }
 }
@@ -2294,7 +2264,7 @@ impl Recovery {
 
     pub async fn stop(&self) {
         self.cancellation.cancel();
-        let _guard = self.serial.lock().await;
+        let _guard = self.serial.write().await;
     }
 
     /// The oldest page of recovery chunks strictly after `after` (a `(capture_started_at,
@@ -2319,7 +2289,7 @@ impl Recovery {
         gaps: Vec<Interval>,
         resolver: &RecoveryResolver,
     ) -> Result<()> {
-        let _guard = self.serial.lock().await;
+        let _guard = self.serial.read().await;
         let generation = self.generation.load(Ordering::Acquire);
         self.check(generation)?;
         let snapshot = store.snapshot(transcript.clone())?.receive().await?;
@@ -2499,6 +2469,7 @@ impl Recovery {
 mod owner;
 pub(super) use owner::{keeps_account_ids, recorded_by, stamp_account};
 mod rows;
+pub(crate) use rows::{at_once, is_busy, is_out_of_hours, is_refusal, send};
 use rows::{busy_note_last, pieces_left};
 pub use rows::{recover_session, recover_startup_rows};
 

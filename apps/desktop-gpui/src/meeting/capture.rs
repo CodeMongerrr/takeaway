@@ -23,10 +23,10 @@ use tokio::sync::{mpsc, oneshot};
 use super::model::{Retention, failure};
 use super::persistence::{PersistenceGroup, PersistenceLease, PersistenceRetirer};
 use super::recovery::{
-    Backoff, CaptureTarget, Recovery, RecoveryResolver, chunk_interval, delete_transcribed,
-    ensure_transcript_ready, has_inherited_recovery_audio, is_refusal, parse_chunk_name,
-    parse_inherited_target, protected_archive_sessions, release, remove_delete_on_stop,
-    resolve_chunk_target, target_marker,
+    Backoff, CaptureTarget, Recovery, RecoveryResolver, at_once, chunk_interval,
+    delete_transcribed, ensure_transcript_ready, has_inherited_recovery_audio, is_refusal,
+    parse_chunk_name, parse_inherited_target, protected_archive_sessions, release,
+    remove_delete_on_stop, resolve_chunk_target, send, target_marker,
 };
 use super::retention::{Activities, Activity, session_directory};
 use super::store::{TranscriptStore, statement, string};
@@ -5441,7 +5441,7 @@ async fn start(
                                 backoff.reset();
                                 Duration::from_secs(5)
                             }
-                            Err(error) => backoff.after(Some(error)),
+                            Err(error) => final_pass::live_wait(&mut backoff, error),
                         };
                         record_repair_result(&background_state, &capture, result, &mut shown);
                     }
@@ -6442,42 +6442,43 @@ async fn repair_current_once(
             if chunks.is_empty() {
                 break;
             }
+            let mut own = Vec::new();
             for chunk in chunks {
                 cursor = Some((chunk.capture_started_at, chunk.start_ms));
                 if chunk.capture_started_at < repair.earliest {
                     release(&repair.directory, chunk.id).await?;
                     continue;
                 }
-                let Some(target) = resolve_chunk_target(&chunk, &primary, &repair.inherited) else {
-                    continue;
-                };
-                if target.transcript != transcript {
-                    continue;
-                }
-                persistence.flush().await?;
-                let gap = chunk_interval(&chunk, target.started);
-                let end = gap.end.max(0) as u64;
-                // A failed chunk stays for the next pass; later chunks still get repaired.
-                match repair
-                    .recovery
-                    .repair(
-                        &store,
-                        session.clone(),
-                        target.transcript.clone(),
-                        chunk,
-                        vec![gap],
-                        &resolver,
-                    )
-                    .await
+                if resolve_chunk_target(&chunk, &primary, &repair.inherited)
+                    .is_some_and(|target| target.transcript == transcript)
                 {
-                    Ok(()) => {
-                        recovered_through = recovered_through.max(end);
-                        repaired_any = true;
-                    }
-                    Err(ServiceError::Cancelled) => return Err(ServiceError::Cancelled),
-                    Err(error) if is_refusal(&error) => return Err(error),
-                    Err(error) => {
-                        deferred_error.get_or_insert(error);
+                    own.push(chunk);
+                }
+            }
+            while !own.is_empty() {
+                let next = own.drain(..at_once(own.len())).collect();
+                persistence.flush().await?;
+                let sent = send(
+                    &repair.recovery,
+                    &store,
+                    &session,
+                    &primary,
+                    &resolver,
+                    next,
+                )
+                .await;
+                // A failed chunk stays for the next pass; later chunks still get repaired.
+                for (end, result) in sent {
+                    match result {
+                        Ok(()) => {
+                            recovered_through = recovered_through.max(end);
+                            repaired_any = true;
+                        }
+                        Err(ServiceError::Cancelled) => return Err(ServiceError::Cancelled),
+                        Err(error) if is_refusal(&error) => return Err(error),
+                        Err(error) => {
+                            deferred_error.get_or_insert(error);
+                        }
                     }
                 }
             }
