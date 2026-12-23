@@ -1284,6 +1284,9 @@ describe("invite emails", () => {
     expect(
       inviteEmails({ emails: Array(21).fill("a@example.net") }),
     ).toBeNull();
+    expect(
+      inviteEmails({ emails: [`${"a".repeat(250)}@b.co`] }),
+    ).toBeNull();
   });
 });
 
@@ -4555,5 +4558,38 @@ describe("Report a problem (O38)", () => {
     );
     await waitOnExecutionContext(ctx);
     expect(await kept("usr_gone")).toEqual([]);
+  });
+});
+
+describe("an unnamed piece sent again", () => {
+  // A lost reply makes an older app send the same audio again.
+  it("bill the same unnamed audio once, then again past three repeats", async () => {
+    fakeSoniox(60);
+    const userId = "usr_legacy_twice";
+    const send = async (body: Uint8Array) =>
+      expect(
+        (
+          await call("/stt/listen", {
+            method: "POST",
+            headers: {
+              "content-type": "audio/mpeg",
+              "x-takeaway-chunk": "",
+            },
+            claims: { sub: userId },
+            body,
+          })
+        ).status,
+      ).toBe(200);
+    const billed = async () =>
+      (await platform.sent(userId))
+        .filter((m) => m.kind === "usage")
+        .reduce((sum, m) => sum + (m.quantity ?? 0), 0);
+    await send(SECOND);
+    await send(SECOND);
+    await vi.waitFor(async () => expect(await billed()).toBe(60));
+    await send(loud(42));
+    await vi.waitFor(async () => expect(await billed()).toBe(120));
+    for (let i = 0; i < 4; i++) await send(SECOND);
+    await vi.waitFor(async () => expect(await billed()).toBe(240));
   });
 });
