@@ -768,16 +768,11 @@ impl ApplicationView {
         let update = services.capture.take_update();
         match update.phase {
             Phase::Loading | Phase::Listening | Phase::Finalizing => {
-                if self.capture_session.is_none()
-                    && let Some(session) = &update.session
-                {
+                if self.capture_session.is_none() && update.session.is_some() {
                     crate::telemetry::track(
                         "recording_started",
                         &[("provider", serde_json::json!(update.provider.as_ref()))],
                     );
-                    // A new run in the note is the user's own, not the one sleep ended.
-                    crate::meeting::upload::Uploads::global(cx)
-                        .update(cx, |uploads, _| uploads.forget_auto_notes(session));
                 }
                 retry::kick_if_replaced(&self.capture_session, &update.session, cx);
                 self.capture_session = update.session
@@ -789,22 +784,10 @@ impl ApplicationView {
                     lock::capture_ended(&session, cx);
                     crate::meeting::automation::capture_completed(cx);
                     if !self.closing && !self.shutdown_begun() {
-                        let auto_notes = crate::meeting::upload::Uploads::global(cx).update(
-                            cx,
-                            |uploads, cx| {
-                                uploads.capture_transcribed(session.clone(), cx);
-                                uploads.wants_auto_notes(&session)
-                            },
-                        );
-                        // Nobody chose to stop a recording sleep ended, so its clean notes
-                        // are not left waiting for a click. The mark stays for a retry when
-                        // the transcript is not in yet.
-                        if auto_notes {
-                            let runtime = self.runtime.clone();
-                            crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
-                                jobs.claim_auto_summary(runtime, session.clone(), cx)
-                            });
-                        }
+                        let runtime = self.runtime.clone();
+                        crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
+                            jobs.recording_stopped(runtime, session.clone(), cx)
+                        });
                     }
                     crate::product::local::webhooks::dispatch(
                         &self.runtime,

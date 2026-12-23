@@ -37,7 +37,7 @@ public final class AudioTrack {
     guard !closed else { throw CaptureError.invalid("Audio file is closed") }
     guard input.frameLength > 0 else { return }
     guard input.format.sampleRate > 0, input.frameLength <= 65_536,
-      hostTime.isFinite, abs(hostTime - timeline.origin) <= 43_200
+      hostTime.isFinite, abs(hostTime - timeline.origin) <= 172_800
     else { throw CaptureError.invalid("Unsupported audio buffer or timestamp") }
     origin = timeline.origin
     let ranges = try timeline.ranges(
@@ -150,7 +150,7 @@ public final class AudioTrack {
 
   public func pad(to target: Int64) throws {
     guard !closed else { throw CaptureError.invalid("Audio file is closed") }
-    guard target >= writtenFrames, target - writtenFrames <= Int64(Self.sampleRate * 43_200)
+    guard target >= writtenFrames, target - writtenFrames <= Int64(Self.sampleRate * 172_800)
     else { throw CaptureError.invalid("Invalid audio timeline gap") }
     while writtenFrames < target {
       let count = AVAudioFrameCount(min(4096, target - writtenFrames))
