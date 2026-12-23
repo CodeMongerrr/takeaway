@@ -332,7 +332,7 @@ struct ActiveCapture {
     repair_progress: RepairProgress,
     batch: bool,
     health: Health,
-    audio_interrupted: bool,
+    audio_interrupted: Interruption,
 }
 
 impl ActiveCapture {
@@ -363,7 +363,7 @@ impl ActiveCapture {
             repair_progress: RepairProgress::Complete,
             batch: false,
             health: Health::default(),
-            audio_interrupted: false,
+            audio_interrupted: Interruption::default(),
         }
     }
 
@@ -827,7 +827,7 @@ impl ListenerRuntime for Adapter {
             | Lifecycle::Finalizing(active)
                 if active.matches_session(&session) =>
             {
-                active.audio_interrupted |= !error.starts_with("audio_storage_");
+                active.audio_interrupted.lost(&error);
                 active.error = Some(failure(error));
                 active.record_incident(IncidentKind::AudioBoundary);
                 state.revision += 1;
@@ -855,6 +855,9 @@ impl ListenerRuntime for Adapter {
                     && active.matches_session(&session_id)
                 {
                     active.amplitude = (mic, speaker);
+                    if active.audio_interrupted.heard(mic, speaker) {
+                        state.revision += 1;
+                    }
                 }
             }
             SessionDataEvent::MicDropouts { session_id, .. } => {
@@ -871,37 +874,6 @@ impl ListenerRuntime for Adapter {
             SessionDataEvent::MicIsolated { .. } => {}
         }
     }
-}
-
-/// The listener reports channel health on the audio error channel; these update the capture health
-/// instead of being treated as errors. Returns whether
-/// the signal reports a lost channel, or `None` for anything else.
-fn update_health(health: &mut Health, error: &str) -> Option<bool> {
-    match error {
-        "audio_capture_ready" => health.unavailable = false,
-        "audio_capture_unavailable" => {
-            health.unavailable = true;
-            return Some(true);
-        }
-        "audio_mic_ready" => health.mic = Some(true),
-        "audio_speaker_ready" => health.speaker = Some(true),
-        "audio_disk_low" => health.disk_low = true,
-        "audio_disk_ok" => health.disk_low = false,
-        _ if error.contains("Disk is full") => {
-            health.disk_full = true;
-            return Some(true);
-        }
-        _ if error.starts_with("audio_mic_unavailable:") => {
-            health.mic = Some(false);
-            return Some(true);
-        }
-        _ if error.starts_with("audio_speaker_unavailable:") => {
-            health.speaker = Some(false);
-            return Some(true);
-        }
-        _ => return None,
-    }
-    Some(false)
 }
 
 impl Adapter {
@@ -960,7 +932,9 @@ fn finish_recorded(
 }
 
 mod final_pass;
+mod health;
 use final_pass::{accept_start, inherited_chunks_remain, stop_pass};
+use health::{Interruption, update_health};
 
 #[cfg(test)]
 pub(super) mod callback_tests {
@@ -1396,7 +1370,7 @@ pub(super) mod callback_tests {
             assert!(
                 active.repair_progress.is_incomplete()
                     && active.error.is_none()
-                    && !active.audio_interrupted
+                    && !active.audio_interrupted.warn
             );
         }
         // A nearly full disk is a warning that clears, with no raw error and no interruption.
@@ -1404,7 +1378,9 @@ pub(super) mod callback_tests {
         {
             let state = state.lock().unwrap();
             let active = state.lifecycle.active().unwrap();
-            assert!(active.health.disk_low && active.error.is_none() && !active.audio_interrupted);
+            assert!(
+                active.health.disk_low && active.error.is_none() && !active.audio_interrupted.warn
+            );
         }
         adapter.emit_error(audio("audio_disk_ok"));
         adapter.emit_error(audio(
@@ -1417,9 +1393,15 @@ pub(super) mod callback_tests {
             assert!(active.error.is_none());
         }
         adapter.emit_error(audio("audio_stream_failed"));
-        let state = state.lock().unwrap();
-        let active = state.lifecycle.active().unwrap();
-        assert!(active.audio_interrupted && active.error.is_some());
+        let mut state = state.lock().unwrap();
+        let active = state.lifecycle.active_mut().unwrap();
+        assert!(active.audio_interrupted.warn && active.error.is_some());
+        // The warning goes once sound has kept coming back; silence and one blip don't count.
+        let sound = &mut active.audio_interrupted;
+        assert!(!sound.heard(0, 0) && sound.sound_since.is_none());
+        assert!(!sound.heard(5, 0) && sound.warn);
+        sound.sound_since = Some(std::time::Instant::now() - health::SOUND_BACK);
+        assert!(sound.heard(0, 5) && !sound.warn);
     }
 
     #[tokio::test]
@@ -4956,7 +4938,7 @@ impl CaptureService {
                     amplitude: active.amplitude,
                     revision,
                     health: active.health,
-                    audio_interrupted: active.audio_interrupted,
+                    audio_interrupted: active.audio_interrupted.warn,
                     paused,
                     provider: active.provider.clone(),
                 }
