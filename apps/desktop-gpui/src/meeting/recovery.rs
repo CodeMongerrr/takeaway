@@ -2376,6 +2376,7 @@ impl Recovery {
                 fresh,
                 run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params),
             );
+            let run = takeaway_listener2_core::MEETING_PIECE.scope((), run);
             Some(tokio::select! {
                 _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
                 result = run => result.map_err(super::hosted::transcription_failure)?,

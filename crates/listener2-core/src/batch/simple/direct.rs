@@ -534,9 +534,7 @@ async fn transcribe_with_rate_limit_retry<A: BatchSttAdapter>(
             Ok(response) => return Ok(response),
             Err(error) => error,
         };
-        // The hosted service's own app waits out a refusal and keeps count; up to 105 s slept in
-        // here holds a meeting's transcript back.
-        if A::HOSTED || attempt >= RATE_LIMIT_MAX_RETRIES {
+        if attempt >= RATE_LIMIT_MAX_RETRIES || !hosted::waits_out_rate_limit::<A>() {
             return Err(error);
         }
         let Some(delay) = rate_limit_retry_delay(&error, attempt) else {
