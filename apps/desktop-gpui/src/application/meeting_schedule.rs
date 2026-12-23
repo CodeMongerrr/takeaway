@@ -1642,7 +1642,7 @@ mod tests {
             let result = if self.mic_fail {
                 Err("microphone enumeration unavailable".into())
             } else {
-                Ok(vec![MicApp::new("us.zoom.xos", "Zoom")])
+                Ok(vec![MicApp::new("com.tinyspeck.slackmacgap", "Slack")])
             };
             futures::future::ready(result).boxed()
         }
