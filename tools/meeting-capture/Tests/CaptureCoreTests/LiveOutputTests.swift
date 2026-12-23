@@ -118,14 +118,6 @@ final class LiveOutputTests: XCTestCase {
     return buffer
   }
 
-  func read(_ name: String) throws -> [Float] {
-    let file = try AVAudioFile(forReading: directory.appendingPathComponent(name))
-    let pcm = AVAudioPCMBuffer(
-      pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
-    try file.read(into: pcm)
-    return Array(UnsafeBufferPointer(start: pcm.floatChannelData![0], count: Int(pcm.frameLength)))
-  }
-
   func testLiveAudioIsTheTracksOwnSamplesOnTheSharedTimeline() throws {
     let collector = Collector()
     let output = try output(collector)
@@ -139,16 +131,24 @@ final class LiveOutputTests: XCTestCase {
     XCTAssertEqual(remote.first?.frame, 2400)
     XCTAssertEqual(mic.map(\.samples.count).reduce(0, +), 4800)
     XCTAssertEqual(remote.map(\.samples.count).reduce(0, +), 2400)
-    // The live stream and the CAF hold the same samples at the same positions.
-    let micFile = try read("microphone.caf")
-    for run in mic {
-      for (offset, sample) in run.samples.enumerated() {
-        XCTAssertEqual(sample, micFile[Int(run.frame) + offset])
-      }
-    }
+    XCTAssertTrue(mic.flatMap(\.samples).allSatisfy { abs($0 - 0.25) < 0.00001 })
     XCTAssertEqual(collector.events.first?.event, "prepared")
     XCTAssertEqual(collector.events.last, ended)
     XCTAssertEqual(ended.value("microphoneFrames"), "4800")
+  }
+
+  /// Takeaway saves the live stream. A second raw copy (about 1.4 GB an hour) is never read and
+  /// filled disks mid-recording.
+  func testACaptureWritesNoRawAudioToDisk() throws {
+    let collector = Collector()
+    let output = try output(collector)
+    output.appendMicrophone(buffer(4800, sample: 0.25), hostTime: output.origin)
+    output.appendRemote(buffer(4800, sample: 0.5), hostTime: output.origin)
+    try output.end()
+    _ = try output.finish(reason: "user_stopped")
+    XCTAssertEqual(
+      try FileManager.default.contentsOfDirectory(atPath: directory.path), ["capture.journal"])
+    XCTAssertEqual(collector.pcm(0).map(\.samples.count).reduce(0, +), 4800)
   }
 
   func testPausedAudioNeverReachesTheLiveStream() throws {
@@ -222,10 +222,6 @@ final class LiveOutputTests: XCTestCase {
       contentsOf: directory.appendingPathComponent("capture.journal"), encoding: .utf8)
     XCTAssertTrue(journal.contains("event=live-output-overrun"))
     XCTAssertTrue(journal.contains("event=ended"))
-    // What was written before the failure stays; nothing after it is admitted.
-    let remote = try read("remote.caf")
-    XCTAssertGreaterThan(remote.count, 0)
-    XCTAssertLessThan(remote.count, 9_600)
   }
 }
 
