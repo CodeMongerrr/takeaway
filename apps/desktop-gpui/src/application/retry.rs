@@ -62,11 +62,11 @@ impl Waiting {
         self.gave_up.remove(session).is_some()
     }
 
-    /// The words are on their way: nothing is holding the pass back.
-    pub(crate) fn coming(session: &SessionId, cx: &App) -> bool {
-        Self::of(session, cx)
-            .is_some_and(|waiting| !waiting.sign_in && !waiting.offline && !waiting.failing)
-            && gave_up(session, cx).is_none()
+    /// Something holds `session`'s words back: the waiting line says what.
+    pub(crate) fn blocked(session: &SessionId, cx: &App) -> bool {
+        let held = Self::of(session, cx)
+            .is_some_and(|waiting| waiting.sign_in || waiting.offline || waiting.failing);
+        held || gave_up(session, cx).is_some()
     }
 
     /// `Some` while `session` waits to be transcribed.
@@ -626,15 +626,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn words_are_coming_only_while_nothing_holds_the_pass(cx: &mut gpui::TestAppContext) {
+    fn words_are_blocked_only_by_something_holding_the_pass(cx: &mut gpui::TestAppContext) {
         let session = SessionId("s".into());
         cx.update(|cx| {
-            assert!(!Waiting::coming(&session, cx));
+            assert!(!Waiting::blocked(&session, cx));
             cx.set_global(Waiting::after([session.clone()].into(), None));
-            assert!(Waiting::coming(&session, cx));
+            assert!(!Waiting::blocked(&session, cx));
             let failed = ServiceError::Failed("refused".into());
             cx.set_global(Waiting::after([session.clone()].into(), Some(&failed)));
-            assert!(!Waiting::coming(&session, cx));
+            assert!(Waiting::blocked(&session, cx));
         });
     }
 

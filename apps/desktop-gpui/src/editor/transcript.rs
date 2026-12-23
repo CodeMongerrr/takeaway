@@ -5,6 +5,8 @@
 //! right-click menu, Space playback and segment selection (⌘⇧↑/↓).
 
 mod speakers;
+mod writing;
+use writing::{batching, being_written};
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -26,7 +28,6 @@ use takeaway_transcript::{
 };
 
 use super::find::FindOptions;
-use crate::application::retry::Waiting;
 use crate::ui::a11y::Accessible;
 use crate::{
     meeting::{
@@ -38,13 +39,13 @@ use crate::{
         store::TranscriptStore,
         upload::{Job, Phase, Uploads},
         widgets::dancing_sticks,
+        written::Written,
     },
     ui::{
         input::{InputEvent, TextInput},
         scroll::BottomAnchor,
         selectable_text::{self, SelectionRender, TextSelection},
         theme::{Theme, theme},
-        writing,
     },
     workspace::resource_list,
 };
@@ -125,6 +126,9 @@ pub struct TranscriptView {
     _watch: Task<()>,
     _live: Option<Subscription>,
     _uploads: Subscription,
+    /// What of the recording still waits to be transcribed, if anything does.
+    written: Option<Written>,
+    _written: Task<()>,
 }
 
 pub enum TranscriptEvent {
@@ -401,7 +405,7 @@ impl TranscriptView {
         });
         let uploads = Uploads::global(cx);
         let observe_uploads = cx.observe(&uploads, |_, _, cx| cx.notify());
-        cx.observe_global::<Waiting>(|_, cx| cx.notify()).detach();
+        let watch_written = Self::watch_written(&session, cx);
         Self {
             runtime,
             session,
@@ -446,6 +450,8 @@ impl TranscriptView {
             _watch: watch,
             _live: observe,
             _uploads: observe_uploads,
+            written: None,
+            _written: watch_written,
         }
     }
 
@@ -1651,48 +1657,6 @@ fn button(
         .child(label)
 }
 
-/// The transcript being written: placeholder lines, progress and, once audio is imported,
-/// Stop transcription.
-fn batching(
-    colors: Theme,
-    phase: Phase,
-    percentage: f64,
-    stop: Option<gpui::Stateful<gpui::Div>>,
-    cx: &App,
-) -> gpui::Div {
-    let label = match phase {
-        Phase::Importing => crate::i18n::t("Importing audio...", cx),
-        Phase::Transcribing => crate::i18n::t("Writing your transcript", cx),
-    };
-    let done = (percentage > 0.).then(|| {
-        let percent = format!("{}", (percentage * 100.).round());
-        div()
-            .text_sm()
-            .text_color(colors.muted_foreground)
-            .child(crate::i18n::tf("{0}% complete", &[("0", &percent)], cx))
-    });
-    being_written("transcript-batching", label, colors)
-        .children(done)
-        .children(stop.map(|stop| div().flex().child(stop)))
-}
-
-/// The shared "being written" state, placed as the transcript's own lines are.
-fn being_written(id: &'static str, label: &'static str, colors: Theme) -> gpui::Div {
-    div()
-        .w_full()
-        .px_3()
-        .pt_3()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(writing::writing(
-            id,
-            label,
-            writing::Shape::Transcript,
-            colors,
-        ))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabAction {
     Copy,
@@ -2671,10 +2635,10 @@ impl Render for TranscriptView {
                             .children(detached_panel)
                             .children(children)
                             // Words so far, and more on the way.
-                            .children(Waiting::coming(&self.session, cx).then(|| {
-                                let label = crate::i18n::t("Writing your transcript", cx);
-                                being_written("transcript-rest", label, colors)
-                            }))
+                            .children(
+                                self.coming(cx)
+                                    .then(|| self.being_written("transcript-rest", colors, cx)),
+                            )
                             .child(
                                 div()
                                     .id("note-transcript-scroll-anchor")
@@ -2706,8 +2670,7 @@ impl Render for TranscriptView {
                         batching(colors, phase, percentage, stop, cx).into_any_element()
                     }
                     Screen::Listening { finalizing } => if finalizing {
-                        let label = crate::i18n::t("Writing your transcript", cx);
-                        being_written("transcript-finalizing", label, colors)
+                        self.being_written("transcript-finalizing", colors, cx)
                     } else {
                         let listening = crate::i18n::t_resolved("Listening…", cx);
                         let title = if listening.locale == crate::i18n::SOURCE_LOCALE {
@@ -2836,10 +2799,9 @@ impl Render for TranscriptView {
                         )
                         .into_any_element()
                     }
-                    Screen::Empty { error: None, .. } if Waiting::coming(&self.session, cx) => {
-                        let label = crate::i18n::t("Writing your transcript", cx);
-                        being_written("transcript-coming", label, colors).into_any_element()
-                    }
+                    Screen::Empty { error: None, .. } if self.coming(cx) => self
+                        .being_written("transcript-coming", colors, cx)
+                        .into_any_element(),
                     Screen::Empty { audio, error: None } => status(
                         colors,
                         waveform(colors),

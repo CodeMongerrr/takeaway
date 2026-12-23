@@ -2049,7 +2049,7 @@ fn transcript_files(
     capture(cx, window, out, "transcript-selection");
     type_text(cx, window, &["escape"]);
     click(cx, window, TRANSCRIPT_TAB_AFTER.0, TRANSCRIPT_TAB_AFTER.1);
-    coming::capture_rest(cx, window, out);
+    coming::capture_rest(cx, window, profile, out);
 }
 
 type Pending = futures::future::BoxFuture<'static, desktop_runtime::Result<Transcription>>;

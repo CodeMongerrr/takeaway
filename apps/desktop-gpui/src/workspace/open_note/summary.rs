@@ -1096,6 +1096,7 @@ impl NoteView {
                     status,
                     Shape::Notes,
                     colors,
+                    None,
                 ))
                 .when_some(tip, |view, tip| {
                     view.child(

@@ -2913,3 +2913,6 @@ msgstr "Takeaway can't post the note in this meeting's chat."
 
 msgid "Writing your transcript"
 msgstr "Writing your transcript"
+
+msgid "{0} of {1} minutes written"
+msgstr "{0} of {1} minutes written"
