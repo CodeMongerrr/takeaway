@@ -268,7 +268,8 @@ export async function claim(
   const begin = (n: number, free: boolean, retryOf?: string) =>
     save(ctx, {
       retryOf,
-      proven: retryOf ? last?.proven : undefined,
+      // Tries stored before this mark have none, and keep their standing.
+      proven: retryOf ? last?.proven : false,
       user: input.user,
       key: input.key,
       n,
@@ -318,7 +319,7 @@ export async function claim(
             last.n + 1,
             false,
             // Wrong or cut-off audio proves nothing was let in: the next send is new work.
-            !last.proven
+            last.proven === false
               ? undefined
               : last.hold && !last.holdGuessed
                 ? id
@@ -430,7 +431,7 @@ export async function uploadFailed(
   if (record?.state === "uploading")
     await fail(
       ctx,
-      { ...record, proven: record.proven || proven || undefined },
+      { ...record, proven: proven || record.proven },
       refused,
     );
 }

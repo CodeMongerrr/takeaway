@@ -1555,7 +1555,7 @@ mod tests {
                             .await
                             .map_err(failure)?;
                         sqlx::query(
-                            "INSERT INTO chat_messages (id, chat_group_id, content) VALUES ('m1', ?, 'Private answer')",
+                            "INSERT INTO chat_messages (id, chat_group_id, content, parts_json) VALUES ('m1', ?1, 'Private answer', '[]'), ('m2', 'other-chat', '', json_array(?1))",
                         )
                         .bind(session_id.as_ref())
                         .execute(services.db.pool())
@@ -1668,7 +1668,7 @@ mod tests {
                         sqlx::query_scalar::<_, i64>(
                             "SELECT (SELECT count(*) FROM sessions WHERE id = ?1)
                                   + (SELECT count(*) FROM chat_groups WHERE id = ?1)
-                                  + (SELECT count(*) FROM chat_messages WHERE chat_group_id = ?1)",
+                                  + (SELECT count(*) FROM chat_messages WHERE chat_group_id IN (?1, 'other-chat'))",
                         )
                         .bind(session_id.as_ref())
                         .fetch_one(services.db.pool())
