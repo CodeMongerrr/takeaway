@@ -104,7 +104,7 @@ struct RepairContext {
 }
 
 /// Recordings started without a signed-in library still need one consistent owner.
-const LOCAL_ACCOUNT: &str = "local";
+pub(super) const LOCAL_ACCOUNT: &str = "local";
 /// Hosted start makes at most a few 30-second requests; past this something is stuck.
 const START_RESOLVE_TIMEOUT: Duration = Duration::from_secs(90);
 

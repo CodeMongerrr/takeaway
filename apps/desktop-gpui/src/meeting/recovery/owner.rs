@@ -1,6 +1,16 @@
 //! Which account recorded pending audio: only that one may send it to Takeaway.
 
 use super::*;
+use crate::meeting::capture::LOCAL_ACCOUNT;
+
+/// Only Takeaway's own servers keep an account's id for good. A self-run one may give a new id
+/// after a reset, and audio waiting for the old one would never go.
+pub(in crate::meeting) fn keeps_account_ids(api_url: &str) -> bool {
+    reqwest::Url::parse(api_url).is_ok_and(|url| {
+        url.host_str()
+            .is_some_and(|host| host.ends_with(".theconveniencestore.ai"))
+    })
+}
 
 /// The account that recorded `path`, a chunk or the whole file of `session`'s pending audio.
 pub(in crate::meeting) async fn recorded_by(
@@ -35,7 +45,8 @@ pub(in crate::meeting) async fn recorded_by(
         .into_iter()
         .find(|target| Some(target.started) == stamp)
         .unwrap_or(marker.primary);
-    Ok((!target.account_id.is_empty()).then_some(target.account_id))
+    let account = target.account_id;
+    Ok((!account.is_empty() && account != LOCAL_ACCOUNT).then_some(account))
 }
 
 /// Writes the recording account into a marker just prepared.

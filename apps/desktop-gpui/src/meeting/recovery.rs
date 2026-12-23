@@ -2447,7 +2447,7 @@ impl Recovery {
 }
 
 mod owner;
-pub(super) use owner::{recorded_by, stamp_account};
+pub(super) use owner::{keeps_account_ids, recorded_by, stamp_account};
 mod rows;
 pub use rows::{recover_session, recover_startup_rows};
 

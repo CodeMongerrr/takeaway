@@ -30,7 +30,7 @@ async fn waiting_audio_is_sent_only_under_the_account_that_recorded_it() {
             })
         })
     };
-    let mut services = fixture.providers("http://127.0.0.1:4321");
+    let mut services = fixture.providers("https://takeaway.theconveniencestore.ai");
     let chunk = PathBuf::from("5-0-1000-0.mp3");
 
     services.cloud = signed_in("account-b");
@@ -38,7 +38,23 @@ async fn waiting_audio_is_sent_only_under_the_account_that_recorded_it() {
     assert!(matches!(refused, Err(desktop_runtime::ServiceError::Busy)));
 
     services.cloud = signed_in("account-a");
-    assert!(services.batch(fixture.session.clone(), chunk).await.is_ok());
+    let session = &fixture.session;
+    assert!(services.batch(session.clone(), chunk.clone()).await.is_ok());
+
+    // A self-run server's ids change when it is reset, so nothing waits on them there.
+    services.cloud = signed_in("account-b");
+    services.api_url = "https://takeaway.example.com".into();
+    assert!(services.batch(session.clone(), chunk.clone()).await.is_ok());
+
+    // Recorded with no account: whoever signs in may send it.
+    services.api_url = "https://takeaway.theconveniencestore.ai".into();
+    fixture
+        .sql(
+            "UPDATE app_settings SET value_json = json_set(value_json, '$.accountId', 'local') WHERE id = ?",
+            vec![json!(format!("capture_lifecycle_pending:{}", session.0))],
+        )
+        .await;
+    assert!(services.batch(session.clone(), chunk).await.is_ok());
 }
 
 #[tokio::test]
