@@ -958,8 +958,11 @@ fn finish_recorded(
     }
 }
 
+mod final_pass;
+use final_pass::{inherited_chunks_remain, stop_pass};
+
 #[cfg(test)]
-mod callback_tests {
+pub(super) mod callback_tests {
     use super::*;
 
     struct Storage;
@@ -1016,7 +1019,7 @@ mod callback_tests {
         }
     }
 
-    async fn prepare_listening_state(
+    pub(super) async fn prepare_listening_state(
         runtime: &RuntimeHandle,
         session: &SessionId,
         directory: PathBuf,
@@ -5154,7 +5157,7 @@ async fn start(
         // Don't save keeps the recording only until it is transcribed after the meeting.
         config.params.retain_audio = Some(config.retention != Retention::Never);
         let transcript: Arc<str> = uuid::Uuid::new_v4().to_string().into();
-        let activity = match activities.acquire(session.clone()) {
+        let activity = match activities.take_from_recovery(session.clone()).await {
             Ok(activity) => activity,
             Err(error) => {
                 report_start_failure("capture_start", &error, Some(stt_provider.as_ref()));
@@ -6194,23 +6197,7 @@ async fn finish_inner(
         );
         return Err(failure(error));
     }
-    if let Err(error) = repair_current_once(runtime, shared, RepairPass::Finalizing).await {
-        if !matches!(error, ServiceError::Cancelled) {
-            let stage = if snapshot.batch {
-                "provider"
-            } else {
-                "batch_repair"
-            };
-            emit_capture_finish_events(
-                snapshot.duration_seconds,
-                transcription_requested,
-                snapshot.provider.as_ref(),
-                snapshot.batch,
-                Some((stage, &error.to_string())),
-            );
-        }
-        return Err(error);
-    }
+    let timed_out = stop_pass(runtime, shared, snapshot, transcription_requested).await?;
     snapshot.repair.inherited_recovery.stop().await;
     snapshot.repair.recovery.stop().await;
     let incomplete = {
@@ -6221,7 +6208,7 @@ async fn finish_inner(
             .filter(|active| active.capture.capture_id == snapshot.capture_id)
             .is_some_and(|active| active.repair_progress.is_incomplete())
     };
-    if incomplete {
+    if incomplete && !timed_out {
         let error =
             "Recording stopped with an incomplete transcript; its audio is kept for recovery.";
         emit_capture_finish_events(
@@ -6234,7 +6221,8 @@ async fn finish_inner(
         return Err(failure(error));
     }
     release_chunks(shared, true).await?;
-    let unresolved = inherited_chunks_remain(&snapshot.repair, &snapshot.transcript).await?;
+    let unresolved =
+        timed_out || inherited_chunks_remain(&snapshot.repair, &snapshot.transcript).await?;
     let inherited: Vec<Arc<str>> = snapshot
         .repair
         .inherited
@@ -6375,31 +6363,6 @@ async fn has_unfinalized_capture_parts(directory: PathBuf, started: u64) -> Resu
     )
     .await
     .map_err(failure)?
-}
-
-async fn inherited_chunks_remain(repair: &RepairContext, transcript: &Arc<str>) -> Result<bool> {
-    if repair.inherited.is_empty() {
-        return Ok(false);
-    }
-    let primary = CaptureTarget {
-        transcript: transcript.clone(),
-        started: repair.started as i64,
-        provider: String::new(),
-        model: String::new(),
-        memo: String::new(),
-        created_at: None,
-        owner_user_id: String::new(),
-        retained: true,
-        exact_chunk_stamp: true,
-        allow_pre_start: false,
-    };
-    has_inherited_recovery_audio(
-        &repair.directory,
-        repair.earliest,
-        &primary,
-        &repair.inherited,
-    )
-    .await
 }
 
 /// Repairs only the active capture's chunks. Inherited targets run on a separate, cancellable

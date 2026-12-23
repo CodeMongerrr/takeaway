@@ -759,80 +759,6 @@ fn retry_after(error: &ServiceError) -> std::time::Duration {
     }
 }
 
-/// Transcribes what each interrupted capture left behind, holding that note's activity lease so
-/// a recording or upload can't start in it meanwhile. A note already busy is left for later.
-pub async fn recover_startup_rows(
-    runtime: &RuntimeHandle,
-    vault: PathBuf,
-    activities: Activities,
-    resolver: RecoveryResolver,
-    rows: Vec<serde_json::Value>,
-) -> Result<Vec<InterruptedCapture>> {
-    let mut reports = Vec::new();
-    for row in rows {
-        let session = row["id"]
-            .as_str()
-            .and_then(|id| id.strip_prefix("capture_lifecycle_pending:"))
-            .map(|id| SessionId(id.into()));
-        let _lease = match session.map(|session| activities.acquire(session)) {
-            Some(Ok(lease)) => Some(lease),
-            Some(Err(ServiceError::Busy)) => continue,
-            Some(Err(error)) => return Err(error),
-            None => None,
-        };
-        if let Some(report) =
-            recover_marker_row(runtime, &vault, &activities, &resolver, row).await?
-        {
-            let refused = report.result.as_ref().is_err_and(is_refusal);
-            reports.push(report);
-            if refused {
-                break;
-            }
-        }
-    }
-    Ok(reports)
-}
-
-/// Resumes interrupted-capture recovery for one session after it becomes accessible (for example
-/// once a locked note is revealed). Returns `Ok(None)` if no marker exists, the note is still
-/// locked/orphaned, or another capture/upload/recovery activity already holds the session.
-pub async fn recover_session(
-    runtime: &RuntimeHandle,
-    vault: PathBuf,
-    activities: Activities,
-    resolver: RecoveryResolver,
-    session: SessionId,
-) -> Result<Option<InterruptedCapture>> {
-    let _lease = match activities.acquire(session.clone()) {
-        Ok(lease) => lease,
-        Err(ServiceError::Busy) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let key = format!("capture_lifecycle_pending:{}", session.0);
-    let rows = runtime
-        .submit(move |services| async move {
-            services
-                .executor
-                .execute(
-                    "SELECT a.id, a.value_json, COALESCE(s.title, '') AS title \
-                     FROM app_settings a \
-                     LEFT JOIN sessions s ON s.id = substr(a.id, 27) \
-                     WHERE a.id = ? \
-                     LIMIT 1"
-                        .into(),
-                    vec![json!(key)],
-                )
-                .await
-                .map_err(failure)
-        })?
-        .receive()
-        .await?;
-    let Some(row) = rows.into_iter().next() else {
-        return Ok(None);
-    };
-    recover_marker_row(runtime, &vault, &activities, &resolver, row).await
-}
-
 /// Whether an interrupted capture's note is still there to recover into: the state of its primary
 /// transcript, or the report (or nothing, to defer) to give instead.
 #[allow(clippy::too_many_arguments)]
@@ -982,8 +908,12 @@ async fn transcribe_chunks(
     earliest: i64,
     prepared: &mut HashSet<Arc<str>>,
     deleted_targets: &mut HashSet<Arc<str>>,
+    stop: &CancellationToken,
 ) -> Result<()> {
-    let recovery = Recovery::default();
+    let recovery = Recovery {
+        cancellation: stop.clone(),
+        ..Default::default()
+    };
     let earliest_ms = earliest.max(0) as u64;
     let mut failed_chunks = HashSet::new();
     let mut deferred_error: Option<ServiceError> = None;
@@ -1295,6 +1225,7 @@ async fn recover_marker_row(
     activities: &Activities,
     resolver: &RecoveryResolver,
     row: serde_json::Value,
+    stop: CancellationToken,
 ) -> Result<Option<InterruptedCapture>> {
     let parsed = match parse_marker_row(&row) {
         Ok(parsed) => parsed,
@@ -1351,6 +1282,7 @@ async fn recover_marker_row(
             earliest,
             &mut prepared,
             &mut deleted_targets,
+            &stop,
         )
         .await?;
         settle_recovered(
@@ -1369,6 +1301,9 @@ async fn recover_marker_row(
         .await
     }
     .await;
+    if stop.is_cancelled() && result.is_err() {
+        return Ok(None);
+    }
     Ok(Some(InterruptedCapture {
         session,
         transcript,
@@ -2501,6 +2436,9 @@ impl Recovery {
         }
     }
 }
+
+mod rows;
+pub use rows::{recover_session, recover_startup_rows};
 
 #[cfg(test)]
 mod tests {

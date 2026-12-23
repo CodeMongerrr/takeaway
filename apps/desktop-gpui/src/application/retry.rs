@@ -253,6 +253,33 @@ struct Retry(mpsc::UnboundedSender<()>);
 impl Global for Retry {}
 
 /// A fresh retry kick channel for tests that press a visible Retry through the UI.
+/// A recording queued behind Stop can start before Idle is ever seen.
+pub(super) fn kick_if_replaced(was: &Option<SessionId>, now: &Option<SessionId>, cx: &mut App) {
+    if was.is_some() && was != now {
+        kick(cx);
+    }
+}
+
+impl crate::application::ApplicationView {
+    /// Offers to discard what startup couldn't recover, and sends the webhook for what it could.
+    pub(super) fn recovered_at_startup(
+        &mut self,
+        capture: crate::meeting::recovery::InterruptedCapture,
+        vault: std::path::PathBuf,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if capture.result.is_err() {
+            self.offer_discard(capture, vault, cx);
+        } else {
+            crate::product::local::webhooks::dispatch(
+                &self.runtime,
+                crate::product::local::webhooks::Trigger::MeetingCompleted,
+                capture.session,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn kick_channel_for_test(cx: &mut App) -> mpsc::UnboundedReceiver<()> {
     let (sender, receiver) = mpsc::unbounded();
@@ -402,6 +429,11 @@ pub(crate) fn start(
                             cx.set_global(runs);
                         }
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
+                            crate::product::local::webhooks::dispatch(
+                                &runtime,
+                                crate::product::local::webhooks::Trigger::MeetingCompleted,
+                                report.session.clone(),
+                            );
                             super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
                             // A sleep-ended recording whose transcript only lands now.
                             let uploads = crate::meeting::upload::Uploads::global(cx);

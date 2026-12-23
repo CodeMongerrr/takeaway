@@ -554,9 +554,7 @@ impl ApplicationView {
                         let _ = this.update(cx, |this, cx| match result {
                             Ok(reports) => {
                                 for capture in reports {
-                                    if capture.result.is_err() {
-                                        this.offer_discard(capture, vault.clone(), cx);
-                                    }
+                                    this.recovered_at_startup(capture, vault.clone(), cx);
                                 }
                             }
                             Err(error) => {
@@ -780,6 +778,7 @@ impl ApplicationView {
                     crate::meeting::upload::Uploads::global(cx)
                         .update(cx, |uploads, _| uploads.forget_auto_notes(session));
                 }
+                retry::kick_if_replaced(&self.capture_session, &update.session, cx);
                 self.capture_session = update.session
             }
             Phase::Idle => {
