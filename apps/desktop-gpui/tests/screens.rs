@@ -1,15 +1,12 @@
 //! Renders the app's main screens to PNGs, without opening a window, for side-by-side
-//! comparison. The seeded library is copied next to the screenshots so other renderers can
-//! use the same data.
+//! comparison. The seeded library is copied beside them for other renderers.
 //!
 //! TAKEAWAY_SCREENS_DIR=/tmp/screens cargo test --test screens
 //!
 //! Set TAKEAWAY_SCREENS_DARK=1 as well to render the Night theme.
-//!
 //! Seed data is every `tests/screens/*.sql`, applied in name order.
 //!
-//! Without TAKEAWAY_SCREENS_DIR it does nothing, so `cargo test` and CI skip it. It runs as a
-//! plain `main` because the macOS platform must be created on the main thread.
+//! Without TAKEAWAY_SCREENS_DIR it does nothing. A plain `main`: macOS needs the main thread.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -32,6 +29,8 @@ use gpui::{
     ScrollSource, TouchPhase, WindowHandle, point, px, size,
 };
 
+#[path = "screens/coming.rs"]
+mod coming;
 const WINDOW: (f32, f32) = (1080., 720.);
 
 fn main() {
@@ -2050,6 +2049,7 @@ fn transcript_files(
     capture(cx, window, out, "transcript-selection");
     type_text(cx, window, &["escape"]);
     click(cx, window, TRANSCRIPT_TAB_AFTER.0, TRANSCRIPT_TAB_AFTER.1);
+    coming::capture_rest(cx, window, profile, out);
 }
 
 type Pending = futures::future::BoxFuture<'static, desktop_runtime::Result<Transcription>>;
