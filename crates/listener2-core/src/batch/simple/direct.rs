@@ -483,7 +483,12 @@ pub(super) async fn run_direct_batch_with_timeout<A: BatchSttAdapter>(
             Ok(Ok(response)) => response,
             Ok(Err(err)) => {
                 let raw_error = format!("{err:?}");
-                let kind = err.transcription_kind();
+                // An own key pays for every resend, so a cut one counts towards the retry limit.
+                let kind = if !A::HOSTED && err.cut_mid_send() {
+                    speech_client::TranscriptionErrorKind::Other
+                } else {
+                    err.transcription_kind()
+                };
                 let message = hosted::message::<A>(kind)
                     .map(String::from)
                     .unwrap_or_else(|| format_user_friendly_error(&raw_error));

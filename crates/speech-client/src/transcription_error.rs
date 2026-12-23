@@ -59,6 +59,18 @@ impl TranscriptionErrorKind {
 }
 
 impl Error {
+    /// The request broke after connecting, so the service may already have the audio.
+    pub fn cut_mid_send(&self) -> bool {
+        let cut = |error: &reqwest::Error| {
+            error.is_request() && !error.is_connect() && !error.is_timeout()
+        };
+        match self {
+            Self::Http(error) => cut(error),
+            Self::HttpMiddleware(reqwest_middleware::Error::Reqwest(error)) => cut(error),
+            _ => false,
+        }
+    }
+
     /// The contract's kind for this error.
     pub fn transcription_kind(&self) -> TranscriptionErrorKind {
         // A request that never got an answer: no connection, too slow, or cut mid-upload.

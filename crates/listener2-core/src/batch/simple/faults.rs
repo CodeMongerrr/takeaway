@@ -286,4 +286,20 @@ async fn a_connection_reset_mid_upload_reads_as_offline_so_retrying_never_gives_
         speech_client::TranscriptionErrorKind::Offline,
         "{error:?}"
     );
+
+    // An own key is billed per send, so the same drop there stays a counted failure.
+    let error = super::direct::run_direct_batch_with_timeout::<speech_client::DeepgramAdapter>(
+        "deepgram",
+        params(base, &audio),
+        speech_interface::ListenParams::default(),
+        Duration::from_secs(20),
+    )
+    .await
+    .map(|_| ())
+    .unwrap_err();
+    assert_eq!(
+        error.transcription_kind(),
+        speech_client::TranscriptionErrorKind::Other,
+        "{error:?}"
+    );
 }
