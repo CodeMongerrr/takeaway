@@ -575,10 +575,10 @@ describe("routes", () => {
   it("cap how many recordings one account sends a minute", async () => {
     fakeSoniox();
     const statuses: number[] = [];
-    for (let i = 0; i < 11; i++)
+    for (let i = 0; i < 61; i++)
       statuses.push((await transcribe("usr_flood")).status);
-    expect(statuses.slice(0, 10).every((s) => s === 200)).toBe(true);
-    expect(statuses[10]).toBe(429);
+    expect(statuses.slice(0, 60).every((s) => s === 200)).toBe(true);
+    expect(statuses[60]).toBe(429);
   });
 
   it("refuse a recording with no time left or no audio", async () => {
