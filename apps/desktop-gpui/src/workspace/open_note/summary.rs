@@ -22,6 +22,7 @@ use crate::{
     ui::{
         input::{InputEvent, TextInput},
         theme::{Theme, radius},
+        writing::{self, Shape},
     },
     workspace::{
         resource_list::Glyph,
@@ -317,55 +318,6 @@ fn inline_bold(text: &str) -> StyledText {
         }
     }
     StyledText::new(plain).with_highlights(highlights)
-}
-
-/// The shape of a note while it is written: a heading and a few lines, with a slow, quiet wave
-/// of light running down them. Still when the Mac asks for reduced motion.
-fn writing_lines(colors: Theme) -> impl IntoElement {
-    // Fractions of the column's width: a heading, a paragraph, a gap, a shorter paragraph.
-    const LINES: [(f32, f32); 7] = [
-        (0.42, 14.),
-        (0.94, 10.),
-        (0.88, 10.),
-        (0.71, 10.),
-        (0.0, 6.),
-        (0.9, 10.),
-        (0.58, 10.),
-    ];
-    let still = crate::ui::motion::reduced();
-    div()
-        .w_full()
-        .max_w(px(560.))
-        .flex()
-        .flex_col()
-        .gap(px(9.))
-        .children(
-            LINES
-                .iter()
-                .enumerate()
-                .map(move |(index, &(width, height))| {
-                    let line = div()
-                        .h(px(height))
-                        .w(gpui::relative(width))
-                        .rounded(px(height / 2.))
-                        .bg(colors
-                            .muted_foreground
-                            .opacity(if width == 0. { 0. } else { 0.16 }));
-                    if still || width == 0. {
-                        return line.into_any_element();
-                    }
-                    let offset = index as f32 * 0.11;
-                    line.with_animation(
-                        gpui::ElementId::NamedInteger("writing-line".into(), index as u64),
-                        Animation::new(Duration::from_millis(2200)).repeat(),
-                        move |line, delta| {
-                            let wave = ((delta - offset) * std::f32::consts::TAU).cos() * 0.5 + 0.5;
-                            line.opacity(0.55 + 0.45 * wave)
-                        },
-                    )
-                    .into_any_element()
-                }),
-        )
 }
 
 fn pulse(element: impl IntoElement + 'static, id: &'static str) -> impl IntoElement {
@@ -1139,14 +1091,12 @@ impl NoteView {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(
-                    div()
-                        .text_sm()
-                        .line_height(px(20.))
-                        .text_color(colors.muted_foreground)
-                        .child(status),
-                )
-                .child(writing_lines(colors))
+                .child(writing::writing(
+                    "summary-writing",
+                    status,
+                    Shape::Notes,
+                    colors,
+                ))
                 .when_some(tip, |view, tip| {
                     view.child(
                         div()
@@ -1214,6 +1164,8 @@ impl NoteView {
                             .child(inline_bold(&text))
                     }),
             )
+            // The rest of the notes, still being written.
+            .child(writing::lines(Shape::Notes, colors).mt_3())
             .into_any_element()
     }
 

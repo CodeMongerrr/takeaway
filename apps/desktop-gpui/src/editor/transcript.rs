@@ -26,6 +26,7 @@ use takeaway_transcript::{
 };
 
 use super::find::FindOptions;
+use crate::application::retry::Waiting;
 use crate::ui::a11y::Accessible;
 use crate::{
     meeting::{
@@ -36,13 +37,14 @@ use crate::{
         speaker::{self, SelfIdentity},
         store::TranscriptStore,
         upload::{Job, Phase, Uploads},
-        widgets::{dancing_sticks, spinner},
+        widgets::dancing_sticks,
     },
     ui::{
         input::{InputEvent, TextInput},
         scroll::BottomAnchor,
         selectable_text::{self, SelectionRender, TextSelection},
         theme::{Theme, theme},
+        writing,
     },
     workspace::resource_list,
 };
@@ -399,6 +401,7 @@ impl TranscriptView {
         });
         let uploads = Uploads::global(cx);
         let observe_uploads = cx.observe(&uploads, |_, _, cx| cx.notify());
+        cx.observe_global::<Waiting>(|_, cx| cx.notify()).detach();
         Self {
             runtime,
             session,
@@ -1648,8 +1651,8 @@ fn button(
         .child(label)
 }
 
-/// The batching empty state: spinner, phase, progress and, once audio is
-/// imported, Stop transcription.
+/// The transcript being written: placeholder lines, progress and, once audio is imported,
+/// Stop transcription.
 fn batching(
     colors: Theme,
     phase: Phase,
@@ -1657,48 +1660,37 @@ fn batching(
     stop: Option<gpui::Stateful<gpui::Div>>,
     cx: &App,
 ) -> gpui::Div {
+    let label = match phase {
+        Phase::Importing => crate::i18n::t("Importing audio...", cx),
+        Phase::Transcribing => crate::i18n::t("Writing your transcript", cx),
+    };
+    let done = (percentage > 0.).then(|| {
+        let percent = format!("{}", (percentage * 100.).round());
+        div()
+            .text_sm()
+            .text_color(colors.muted_foreground)
+            .child(crate::i18n::tf("{0}% complete", &[("0", &percent)], cx))
+    });
+    being_written("transcript-batching", label, colors)
+        .children(done)
+        .children(stop.map(|stop| div().flex().child(stop)))
+}
+
+/// The shared "being written" state, placed as the transcript's own lines are.
+fn being_written(id: &'static str, label: &'static str, colors: Theme) -> gpui::Div {
     div()
-        .size_full()
-        .min_h(px(400.))
-        .pt_2()
+        .w_full()
+        .px_3()
+        .pt_3()
         .flex()
         .flex_col()
-        .items_center()
-        .justify_center()
-        .px_6()
-        .text_center()
-        .child(div().mb_5().pb(px(6.5)).child(spinner(
-            "transcript-batching",
-            36.,
-            colors.muted_foreground,
-        )))
-        .child(
-            div()
-                .when(stop.is_some(), |view| view.mb_6())
-                .child(
-                    div()
-                        .text_base()
-                        .line_height(px(24.))
-                        .font_weight(crate::ui::theme::MEDIUM)
-                        .text_color(colors.foreground)
-                        .child(match phase {
-                            Phase::Importing => crate::i18n::t("Importing audio...", cx),
-                            Phase::Transcribing => crate::i18n::t("Generating transcript...", cx),
-                        }),
-                )
-                .when(percentage > 0., |view| {
-                    let pct = format!("{}", (percentage * 100.).round());
-                    view.child(
-                        div()
-                            .mt_2()
-                            .text_sm()
-                            .line_height(px(22.75))
-                            .text_color(colors.muted_foreground)
-                            .child(crate::i18n::tf("{0}% complete", &[("0", &pct)], cx)),
-                    )
-                }),
-        )
-        .children(stop)
+        .gap_3()
+        .child(writing::writing(
+            id,
+            label,
+            writing::Shape::Transcript,
+            colors,
+        ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2678,6 +2670,11 @@ impl Render for TranscriptView {
                             })
                             .children(detached_panel)
                             .children(children)
+                            // Words so far, and more on the way.
+                            .children(Waiting::coming(&self.session, cx).then(|| {
+                                let label = crate::i18n::t("Writing your transcript", cx);
+                                being_written("transcript-rest", label, colors)
+                            }))
                             .child(
                                 div()
                                     .id("note-transcript-scroll-anchor")
@@ -2709,20 +2706,8 @@ impl Render for TranscriptView {
                         batching(colors, phase, percentage, stop, cx).into_any_element()
                     }
                     Screen::Listening { finalizing } => if finalizing {
-                        status(
-                            colors,
-                            // The spinner is an inline-block, so the line adds its descent below.
-                            div()
-                                .pb(px(6.5))
-                                .child(spinner(
-                                    "transcript-finalizing",
-                                    36.,
-                                    colors.muted_foreground,
-                                ))
-                                .into_any_element(),
-                            "Almost done",
-                            "This takes a few seconds.",
-                        )
+                        let label = crate::i18n::t("Writing your transcript", cx);
+                        being_written("transcript-finalizing", label, colors)
                     } else {
                         let listening = crate::i18n::t_resolved("Listening…", cx);
                         let title = if listening.locale == crate::i18n::SOURCE_LOCALE {
@@ -2850,6 +2835,10 @@ impl Render for TranscriptView {
                                 .child(crate::i18n::t("Email support", cx)),
                         )
                         .into_any_element()
+                    }
+                    Screen::Empty { error: None, .. } if Waiting::coming(&self.session, cx) => {
+                        let label = crate::i18n::t("Writing your transcript", cx);
+                        being_written("transcript-coming", label, colors).into_any_element()
                     }
                     Screen::Empty { audio, error: None } => status(
                         colors,

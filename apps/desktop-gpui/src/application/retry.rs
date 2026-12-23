@@ -37,7 +37,10 @@ pub(crate) struct Waiting {
 impl Global for Waiting {}
 
 impl Waiting {
-    fn after(sessions: HashSet<SessionId>, error: Option<&desktop_runtime::ServiceError>) -> Self {
+    pub(crate) fn after(
+        sessions: HashSet<SessionId>,
+        error: Option<&desktop_runtime::ServiceError>,
+    ) -> Self {
         Self {
             sessions,
             gave_up: HashMap::new(),
@@ -57,6 +60,13 @@ impl Waiting {
     /// Hands a note its tries back, ahead of the pass the kick starts.
     fn retry(&mut self, session: &SessionId) -> bool {
         self.gave_up.remove(session).is_some()
+    }
+
+    /// The words are on their way: nothing is holding the pass back.
+    pub(crate) fn coming(session: &SessionId, cx: &App) -> bool {
+        Self::of(session, cx)
+            .is_some_and(|waiting| !waiting.sign_in && !waiting.offline && !waiting.failing)
+            && gave_up(session, cx).is_none()
     }
 
     /// `Some` while `session` waits to be transcribed.
@@ -613,6 +623,19 @@ mod tests {
             }
         }
         assert!(tries.gave_up().is_empty());
+    }
+
+    #[gpui::test]
+    fn words_are_coming_only_while_nothing_holds_the_pass(cx: &mut gpui::TestAppContext) {
+        let session = SessionId("s".into());
+        cx.update(|cx| {
+            assert!(!Waiting::coming(&session, cx));
+            cx.set_global(Waiting::after([session.clone()].into(), None));
+            assert!(Waiting::coming(&session, cx));
+            let failed = ServiceError::Failed("refused".into());
+            cx.set_global(Waiting::after([session.clone()].into(), Some(&failed)));
+            assert!(!Waiting::coming(&session, cx));
+        });
     }
 
     #[gpui::test]
