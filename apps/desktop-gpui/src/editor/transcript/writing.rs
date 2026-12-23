@@ -86,8 +86,8 @@ fn being_written(
     });
     div()
         .w_full()
-        .px_3()
-        .pt_3()
+        .px_2()
+        .pt_4()
         .flex()
         .flex_col()
         .gap_3()
