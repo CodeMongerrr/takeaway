@@ -1,6 +1,9 @@
 //! Delete with undo: a note is
 //! tombstoned at once, an Undo toast restores it for five seconds, then it is purged with its files.
 
+mod purge;
+use purge::purge;
+
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -172,32 +175,6 @@ pub(crate) fn finalize(
         }
         Ok(())
     })
-}
-
-async fn purge(pool: &sqlx::SqlitePool, id: &str) -> Result<()> {
-    use sqlx::Connection as _;
-    let mut connection = pool.acquire().await.map_err(failure)?;
-    sqlx::query("PRAGMA secure_delete=ON")
-        .execute(&mut *connection)
-        .await
-        .map_err(failure)?;
-    let mut tx = connection
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(failure)?;
-    let deleted: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ? AND deleted_at IS NOT NULL)",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(failure)?;
-    if deleted {
-        takeaway_db_app::purge_local_session(&mut tx, id)
-            .await
-            .map_err(failure)?;
-    }
-    tx.commit().await.map_err(failure)
 }
 
 /// Notes deleted together, restored together by one Undo.
@@ -1681,6 +1658,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(left, 0, "finalizing deletion purges the note and its chat");
+        for file in std::fs::read_dir(_directory.path()).unwrap().flatten() {
+            if file.file_type().unwrap().is_file() {
+                let bytes = std::fs::read(file.path()).unwrap();
+                assert!(!bytes.windows(14).any(|part| part == b"Private answer"));
+            }
+        }
         shut_down(&runtime, cx);
     }
 
