@@ -1,4 +1,5 @@
 pub(super) mod brief;
+mod details;
 mod event_contacts;
 mod export_modal;
 mod meeting_info;
@@ -111,6 +112,9 @@ pub struct NoteView {
     summaries_read_only: bool,
     transcript: Option<Entity<TranscriptView>>,
     details_task: Option<Task<()>>,
+    /// The note whose details watch started while it was locked, so it read no bodies; a
+    /// render after the reveal restarts it.
+    details_gated: Option<SessionId>,
     compact_folder: bool,
     model: Option<summary::ModelState>,
     picker: Option<summary::TemplatePicker>,
@@ -623,6 +627,7 @@ impl NoteView {
             summaries_read_only: false,
             transcript: None,
             details_task: None,
+            details_gated: None,
             compact_folder: false,
             model: None,
             picker: None,
@@ -1139,6 +1144,7 @@ impl NoteView {
 
     fn watch_details(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.details_task = None;
+        self.details_gated = details::gated(&id, cx);
         let reply = self.runtime.watch_query(
             "SELECT s.folder_path, s.event_json, s.metadata_json,
                EXISTS (SELECT 1 FROM transcripts t WHERE t.session_id = s.id AND t.deleted_at IS NULL
@@ -1146,23 +1152,23 @@ impl NoteView {
                ) AS has_transcript,
                (SELECT icon_json FROM folders f WHERE f.path = s.folder_path AND f.deleted_at IS NULL
                  LIMIT 1) AS folder_icon,
-               (SELECT json_object('body', m.body, 'body_format', m.body_format)
+               (SELECT json_object('body', COALESCE(CASE WHEN s.locked = 0 OR s.id IN (SELECT value FROM json_each(?2)) THEN m.body END, ''), 'body_format', m.body_format)
                 FROM session_documents m WHERE m.session_id = s.id AND m.kind = 'note'
                   AND m.deleted_at IS NULL
                 ORDER BY m.id = m.session_id DESC, m.created_at, m.id LIMIT 1
                ) AS memo,
                (SELECT json_group_array(json_object(
                   'id', d.id, 'session_id', d.session_id, 'kind', d.kind, 'title', d.title,
-                  'template_id', d.template_id, 'body_format', d.body_format, 'body', d.body,
+                  'template_id', d.template_id, 'body_format', d.body_format, 'body', COALESCE(CASE WHEN s.locked = 0 OR s.id IN (SELECT value FROM json_each(?2)) THEN d.body END, ''),
                   'created_at', d.created_at, 'updated_at', d.updated_at,
                   'generation_metadata_json', d.generation_metadata_json))
                 FROM (SELECT * FROM session_documents WHERE session_id = s.id
                   AND kind IN ('summary', 'template_output') AND deleted_at IS NULL
                   ORDER BY sort_order, id) d
                ) AS summaries
-             FROM sessions s WHERE s.id = ? AND s.deleted_at IS NULL"
+             FROM sessions s WHERE s.id = ?1 AND s.deleted_at IS NULL"
                 .into(),
-            vec![json!(id)],
+            vec![json!(id), crate::meeting::access::param()],
         );
         self.details_task = Some(cx.spawn(async move |this, cx| {
             let result = async { reply?.receive().await }.await;
@@ -1210,80 +1216,6 @@ impl NoteView {
             }
             let _ = watch.unsubscribe().await;
         }));
-    }
-
-    fn apply_details(&mut self, row: &Value) {
-        let summaries: Vec<Value> = row["summaries"]
-            .as_str()
-            .and_then(|json| serde_json::from_str(json).ok())
-            .unwrap_or_default();
-        // A deleted summary's editor has nothing left to show or save.
-        self.summary_editors.retain(|id, _| {
-            summaries
-                .iter()
-                .any(|row| row["id"].as_str() == Some(id.0.as_ref()))
-        });
-        let visible = summary_ids(&summaries, &SessionId("".into()), false);
-        let summary_meta = summaries
-            .iter()
-            .filter_map(|row| {
-                let text = |key: &str| Arc::<str>::from(row[key].as_str().unwrap_or_default());
-                Some((
-                    row["id"].as_str()?.into(),
-                    (text("title"), text("template_id")),
-                ))
-            })
-            .collect();
-        let event = row["event_json"]
-            .as_str()
-            .and_then(|event| serde_json::from_str::<Value>(event).ok())
-            .unwrap_or_default();
-        let memo = row["memo"]
-            .as_str()
-            .and_then(|memo| serde_json::from_str::<Value>(memo).ok())
-            .unwrap_or_default();
-        let folder_path: Arc<str> = row["folder_path"].as_str().unwrap_or_default().into();
-        self.details = Details {
-            folder_icon: (!folder_path.is_empty()).then(|| {
-                row["folder_icon"]
-                    .as_str()
-                    .map_or_else(Glyph::folder_default, Glyph::folder)
-            }),
-            folder_path,
-            memo: (
-                memo["body"].as_str().unwrap_or_default().to_owned(),
-                memo["body_format"].as_str().unwrap_or_default().to_owned(),
-            ),
-            summary_meta,
-            event_text: format!(
-                "{} {}",
-                event["title"].as_str().unwrap_or_default(),
-                event["description"].as_str().unwrap_or_default()
-            ),
-            participants: event["participants"].as_array().map_or(0, Vec::len),
-            is_welcome: Some(event["tracking_id"].as_str() == Some("takeaway-onboarding-demo-v1")),
-            lock_row: self.details.lock_row,
-            folder: folder_label(row["folder_path"].as_str().unwrap_or_default()),
-            event_ended: row["event_json"]
-                .as_str()
-                .and_then(|event| serde_json::from_str::<Value>(event).ok())
-                .and_then(|event| {
-                    chrono::DateTime::parse_from_rfc3339(event["ended_at"].as_str()?).ok()
-                })
-                .is_some_and(|ended| ended <= chrono::Utc::now()),
-            metadata_json: row["metadata_json"].as_str().unwrap_or_default().to_owned(),
-            has_transcript: row["has_transcript"].as_i64().unwrap_or(0) != 0
-                || row["has_transcript"].as_bool().unwrap_or(false),
-            summaries: summaries
-                .into_iter()
-                .filter(|row| {
-                    row["id"]
-                        .as_str()
-                        .is_some_and(|id| visible.iter().any(|visible| visible.as_ref() == id))
-                })
-                .filter_map(|row| serde_json::from_value(row).ok())
-                .collect(),
-        };
     }
 
     fn tabs(&self) -> Vec<NoteTab> {
@@ -3809,8 +3741,7 @@ impl Render for NoteView {
         if let Some(gate) = super::note_lock::gate(summary, window, cx) {
             return gate;
         }
-        self.details.lock_row =
-            summary.and_then(|summary| super::note_lock::menu_row(&summary.id, cx));
+        self.refresh_details_lock(cx);
         let colors = theme(window);
         let compact_folder = self.compact_folder;
         let entity = cx.entity().downgrade();
