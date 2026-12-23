@@ -47,12 +47,18 @@ pub(crate) async fn purge_from_chats(
         .await?;
         let mut first_question = None;
         let mut lost_a_turn = false;
+        // Set from a turn written from the meeting until one with a note of its own.
+        // shortcut: a later turn about another note that quotes the answer stays; its words
+        // can't be told apart from that note's.
+        let mut follows_it = false;
         // A turn is a question and everything answered to it.
         for turn in messages.chunk_by(|_, next| next.role != "user") {
             let mut kept = turn.to_vec();
-            if kept
-                .iter_mut()
-                .all(|message| drop_hits(message, turn, meeting))
+            follows_it &= !has_own_note(turn);
+            if !follows_it
+                && kept
+                    .iter_mut()
+                    .all(|message| drop_hits(message, turn, meeting))
             {
                 for message in &kept {
                     sqlx::query("UPDATE chat_messages SET parts_json = ? WHERE id = ?")
@@ -68,6 +74,7 @@ pub(crate) async fn purge_from_chats(
                 });
             } else {
                 lost_a_turn = true;
+                follows_it = true;
                 for message in turn {
                     sqlx::query("DELETE FROM chat_messages WHERE id = ?")
                         .bind(&message.id)
@@ -90,6 +97,18 @@ pub(crate) async fn purge_from_chats(
         }
     }
     Ok(())
+}
+
+/// The note open or attached when it was asked, or one a tool was pointed at.
+fn has_own_note(turn: &[Message]) -> bool {
+    turn.iter().any(|message| {
+        ["\"contextSession\"", "\"sessionId\""]
+            .iter()
+            .any(|key| message.metadata_json.contains(key))
+            || ["\"meeting_id\"", "\"session_id\""]
+                .iter()
+                .any(|key| message.parts_json.contains(key))
+    })
 }
 
 /// Removes the meeting's bare search hits from `message`. False when it names the meeting in any
@@ -171,6 +190,16 @@ mod tests {
                 "assistant",
                 "ZEBRA-SECRET",
                 r#"[{"type":"tool-get_meeting","input":{"meeting_id":"gone"},"output":{"id":"gone","summary":"ZEBRA-NOTE"}}]"#,
+                "{}",
+            ),
+            // A follow-up with no note of its own, repeating the answer.
+            ("q1b", "general", "user", "Say that again", "[]", "{}"),
+            (
+                "a1b",
+                "general",
+                "assistant",
+                "ZEBRA-SECRET again",
+                "[]",
                 "{}",
             ),
             // Open beside the question.
