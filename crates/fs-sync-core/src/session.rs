@@ -4,7 +4,11 @@ use crate::path::{is_safe_session_id, is_uuid};
 use crate::{Error, Result};
 
 pub fn find_session_dir(sessions_base: &Path, session_id: &str) -> Result<PathBuf> {
-    if !is_safe_session_id(session_id) {
+    // Only ids the app makes: any other name could match the person's own folder, which the
+    // sweep would delete whole.
+    if !(is_safe_session_id(session_id)
+        && (is_uuid(session_id) || session_id.starts_with("meeting-import:")))
+    {
         return Err(Error::Path("session_id_invalid".into()));
     }
 
@@ -129,6 +133,13 @@ mod tests {
     }
 
     /// Imported meetings keep non-UUID ids; refusing them left deleted imports unpurged.
+    #[test]
+    fn find_session_refuses_a_name_the_app_never_makes() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("Clients")).unwrap();
+        assert!(find_session_dir(temp.path(), "Clients").is_err());
+    }
+
     #[test]
     fn find_session_accepts_an_imported_meetings_id() {
         let temp = TempDir::new().unwrap();
