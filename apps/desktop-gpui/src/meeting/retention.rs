@@ -32,6 +32,10 @@ impl SessionAudioLocks {
 pub struct Activities {
     state: Arc<Mutex<ActivityState>>,
     audio_locks: SessionAudioLocks,
+    /// Where the service last answered busy, so the next pass starts somewhere else and one
+    /// piece that is always refused holds nothing else back.
+    pub(super) busy_pieces: Arc<Mutex<std::collections::HashMap<SessionId, (u64, u64)>>>,
+    pub(super) busy_note: Arc<Mutex<Option<SessionId>>>,
 }
 
 #[cfg(test)]

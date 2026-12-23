@@ -783,7 +783,7 @@ impl ApplicationView {
             }
             Phase::Idle => {
                 if let Some(session) = self.capture_session.take() {
-                    retry::kick(cx);
+                    retry::kick("recording_ended", cx);
                     crate::telemetry::track("recording_completed", &[]);
                     lock::capture_ended(&session, cx);
                     crate::meeting::automation::capture_completed(cx);
@@ -815,7 +815,7 @@ impl ApplicationView {
             }
             Phase::Failed => {
                 if let Some(session) = self.capture_session.take() {
-                    retry::kick(cx);
+                    retry::kick("recording_failed", cx);
                     crate::telemetry::track("recording_failed", &[]);
                     lock::capture_ended(&session, cx);
                     self.follow_account_gate(cx);
@@ -1194,14 +1194,15 @@ impl ApplicationView {
                     }
                 })
                 .detach();
+            let mut kicked_for = None;
             loop {
                 let current = accounts.borrow_and_update().clone();
                 if this
                     .update(cx, |this, cx| {
                         let viewer = current.user.as_ref().map(|user| user.id.clone());
                         // Signed in or the plan changed: audio waiting may go through now.
-                        if current.signed_in() {
-                            retry::kick(cx);
+                        if retry::standing_changed(&mut kicked_for, &current) {
+                            retry::kick("account_changed", cx);
                         }
                         crate::product::account::set(current, cx);
                         this.workspace

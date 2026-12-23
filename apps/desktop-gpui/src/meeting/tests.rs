@@ -206,6 +206,7 @@ async fn provider_fixture() -> NetworkFixture {
     NetworkFixture { url, task }
 }
 mod account_audio;
+mod long_meeting;
 mod stop_path;
 #[tokio::test]
 async fn canonical_provider_settings_cloud_admission_and_local_paths() {
@@ -3997,10 +3998,7 @@ fn transcription_retries_back_off_and_wait_as_long_as_the_service_asks() {
         message: "any words at all".into(),
     };
     use desktop_runtime::TranscriptionErrorKind as Kind;
-    assert_eq!(
-        backoff.after(Some(&typed(Kind::ProviderDown))).as_secs(),
-        60
-    );
+    assert_eq!(backoff.after(Some(&typed(Kind::RateLimited))).as_secs(), 60);
     let until_midnight = backoff.after(Some(&typed(Kind::Paused))).as_secs();
     assert!((1..=86_400).contains(&until_midnight));
 }
@@ -4014,10 +4012,16 @@ fn retries_are_decided_by_kind_whatever_the_words_say() {
     };
     // Words that once meant "stop" don't, and new words for a refusal still do.
     assert!(!super::recovery::is_refusal(&typed(
-        Kind::ProviderDown,
+        Kind::Other,
         "status: 402 paused limit_reached"
     )));
-    for kind in [Kind::SignedOut, Kind::OutOfHours, Kind::Paused] {
+    for kind in [
+        Kind::SignedOut,
+        Kind::OutOfHours,
+        Kind::Paused,
+        Kind::ProviderDown,
+        Kind::RateLimited,
+    ] {
         assert!(super::recovery::is_refusal(&typed(
             kind,
             "Reworded entirely."

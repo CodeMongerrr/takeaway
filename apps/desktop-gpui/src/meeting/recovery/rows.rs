@@ -37,6 +37,12 @@ pub async fn recover_startup_rows(
             // Sent as each settles: quitting mid-pass must not lose it.
             send_completed(runtime, &report);
             let refused = report.result.as_ref().is_err_and(is_refusal);
+            if report.result.as_ref().is_err_and(is_busy) {
+                *activities
+                    .busy_note
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(report.session.clone());
+            }
             reports.push(report);
             if refused {
                 break;
@@ -97,5 +103,59 @@ fn send_completed(runtime: &RuntimeHandle, report: &InterruptedCapture) {
             crate::product::local::webhooks::Trigger::MeetingCompleted,
             report.session.clone(),
         );
+    }
+}
+
+/// Each note's pieces of audio still on disk.
+pub(super) async fn pieces_left(
+    vault: &Path,
+    rows: &[serde_json::Value],
+) -> Result<std::collections::HashMap<SessionId, usize>> {
+    let directories: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            row["id"]
+                .as_str()?
+                .strip_prefix("capture_lifecycle_pending:")
+        })
+        .filter_map(|id| {
+            let session = SessionId(id.into());
+            let directory = crate::meeting::retention::session_directory(vault, &session).ok()?;
+            Some((session, directory.join("audio-recovery")))
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        directories
+            .into_iter()
+            .map(|(session, directory)| {
+                let left = std::fs::read_dir(directory).map_or(0, |entries| {
+                    entries
+                        .flatten()
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                        .count()
+                });
+                (session, left)
+            })
+            .collect()
+    })
+    .await
+    .map_err(failure)
+}
+
+/// The note that was refused as busy goes last this time.
+pub(super) fn busy_note_last(activities: &Activities, rows: &mut [serde_json::Value]) {
+    let busy = activities
+        .busy_note
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(busy) = busy
+        && let Some(at) = rows.iter().position(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(busy.0.as_ref()))
+        })
+    {
+        rows.rotate_left(at + 1);
     }
 }
