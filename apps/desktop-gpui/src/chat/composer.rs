@@ -212,7 +212,7 @@ impl Composer {
                 let bytes =
                     base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
                         .ok()?;
-                crate::editor::attachments::drawable(&bytes)
+                crate::editor::drawable(&bytes)
                     .then(|| Arc::new(gpui::Image::from_bytes(format, bytes)))
             });
             if let Some(thumbnail) = thumbnail {
@@ -777,7 +777,7 @@ impl Composer {
                 base64::engine::general_purpose::STANDARD.encode(&bytes)
             );
             if let Some(format) = gpui::ImageFormat::from_mime_type(&mime)
-                && crate::editor::attachments::drawable(&bytes)
+                && crate::editor::drawable(&bytes)
             {
                 self.thumbnails
                     .insert(id.clone(), Arc::new(gpui::Image::from_bytes(format, bytes)));

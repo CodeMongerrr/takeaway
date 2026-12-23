@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use desktop_runtime::{
     DocumentSnapshot, OpenSession, Result, RuntimeHandle, ServiceError, SessionId,
@@ -25,7 +25,7 @@ use crate::{
 pub struct NoteWindow {
     id: SessionId,
     /// The note's title; the window's name unless the app is locked.
-    title: String,
+    title: Arc<str>,
     window: gpui::AnyWindowHandle,
     app: Option<WeakEntity<crate::application::ApplicationView>>,
     runtime: RuntimeHandle,

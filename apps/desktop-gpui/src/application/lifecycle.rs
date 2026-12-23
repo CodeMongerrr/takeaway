@@ -406,8 +406,8 @@ impl ApplicationView {
             .recording_title
             .as_ref()
             .filter(|(id, _)| Some(id) == session.as_ref())
-            .and_then(|(_, title)| title.as_deref())
-            .map(|title| super::lock::title_outside_gate(title, cx).to_owned());
+            .filter(|_| !super::lock::is_gated(cx))
+            .and_then(|(_, title)| title.clone());
         let now_ms = Utc::now().timestamp_millis() as f64;
         TrayModel::new(
             &TrayState {
