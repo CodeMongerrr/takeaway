@@ -507,7 +507,7 @@ impl ApplicationView {
     pub(super) fn schedule_capture_phase(&mut self, cx: &mut Context<Self>) {
         if let Some(services) = &self.services {
             let viewer = self.viewer();
-            if self.schedule.account != viewer {
+            if self.schedule.account != viewer && !(viewer.is_none() && self.session_refused()) {
                 self.schedule.account = viewer.clone();
                 services
                     .capture
