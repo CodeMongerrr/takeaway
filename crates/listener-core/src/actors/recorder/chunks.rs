@@ -1529,6 +1529,35 @@ mod tests {
         assert!(list_recovery_chunks(dir.path()).unwrap().is_empty());
     }
 
+    static DISK_FILLED: AtomicBool = AtomicBool::new(false);
+
+    fn fills_up_sync(file: &File) -> std::io::Result<()> {
+        if DISK_FILLED.load(Ordering::SeqCst) {
+            return storage_full_sync(file);
+        }
+        file.sync_all()
+    }
+
+    #[test]
+    fn audio_saved_before_the_disk_fills_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config();
+        config.sync = fills_up_sync;
+        let mut sink = ChunkedSink::new(dir.path(), 123, 0, false, false, config).unwrap();
+        let samples = vec![0.1; SAMPLE_RATE as usize];
+        for _ in 0..61 {
+            sink.write(&samples, &samples).unwrap();
+        }
+        sink.barrier().unwrap();
+        let saved = list_recovery_chunks(dir.path()).unwrap().len();
+        assert_eq!(saved, 1);
+
+        DISK_FILLED.store(true, Ordering::SeqCst);
+        assert!((0..300).any(|_| sink.write(&samples, &samples).is_err()));
+        assert_eq!(sink.finish().unwrap_err().to_string(), DISK_FULL_ERROR);
+        assert_eq!(list_recovery_chunks(dir.path()).unwrap().len(), saved);
+    }
+
     #[test]
     fn storage_outage_buffers_audio_and_publishes_it_in_order_after_recovery() {
         OUTAGE.store(true, Ordering::SeqCst);
