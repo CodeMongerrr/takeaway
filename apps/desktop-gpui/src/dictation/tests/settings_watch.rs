@@ -74,7 +74,8 @@ fn a_failed_settings_read_does_not_stop_later_preference_changes(cx: &mut gpui::
     });
     let probe = std::cell::RefCell::new(probe);
     run(&runtime, "ALTER TABLE managed_app_settings RENAME TO gone");
-    run(&runtime, "UPDATE app_settings SET value_json = value_json");
+    // The row has to change: rewriting the same bytes writes nothing, so nothing is announced.
+    run(&runtime, "UPDATE app_settings SET value_json = value_json || ' '");
     settle_until(cx, "the settings read never failed", |_| {
         probe.borrow_mut().errors.try_recv().is_ok()
     });
