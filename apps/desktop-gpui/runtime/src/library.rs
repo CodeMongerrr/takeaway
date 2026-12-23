@@ -594,8 +594,12 @@ impl RuntimeHandle {
             }
             if keep {
                 services.executor.execute(
-                    "INSERT INTO session_document_versions (id, document_id, session_id, body_format, body, source) SELECT lower(hex(randomblob(16))), id, session_id, body_format, body, 'local' FROM session_documents WHERE id = ? AND body <> '' AND body <> ? AND NOT EXISTS (SELECT 1 FROM session_document_versions AS kept WHERE kept.document_id = session_documents.id AND kept.body = session_documents.body)".into(),
-                    vec![json!(input.base.id), json!(input.body)],
+                    "INSERT INTO session_document_versions (id, document_id, session_id, body_format, body, source) SELECT lower(hex(randomblob(16))), id, session_id, body_format, body, 'local' FROM session_documents WHERE id = ? AND session_id = ? AND body = ? AND body_format = ? AND updated_at = ? AND deleted_at IS NULL AND body <> '' AND body <> ? AND NOT EXISTS (SELECT 1 FROM session_document_versions AS kept WHERE kept.document_id = session_documents.id AND kept.body = session_documents.body)".into(),
+                    vec![json!(input.base.id), json!(input.base.session_id), json!(input.base.body), json!(input.base.body_format), json!(input.base.updated_at), json!(input.body)],
+                ).await.map_err(failure)?;
+                services.executor.execute(
+                    "DELETE FROM session_document_versions WHERE document_id = ?1 AND id NOT IN (SELECT id FROM session_document_versions WHERE document_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 50)".into(),
+                    vec![json!(input.base.id)],
                 ).await.map_err(failure)?;
             }
             let row = services.executor.execute(

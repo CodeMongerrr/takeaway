@@ -1036,4 +1036,50 @@ mod tests {
         assert!(kept("Regenerated").await, "apply lost the replaced text");
         runtime.shutdown().await.unwrap();
     }
+
+    #[tokio::test]
+    async fn an_ai_write_adds_nothing_when_it_fails_and_keeps_at_most_fifty() {
+        let (runtime, _directory) = start("kept-cap").await;
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        )
+        .await;
+        sql(&runtime, r#"INSERT INTO session_documents (id, session_id, kind, title, body, updated_at) VALUES ('d', 's', 'summary', 'Summary', '{"type":"doc","content":[{"type":"paragraph"}]}', '2026-11-01T00:00:00.000Z')"#).await;
+        sql(&runtime, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) INSERT INTO session_document_versions (id, document_id, session_id, body_format, body, source, created_at) SELECT 'v' || i, 'd', 's', 'prosemirror_json', 'old ' || i, 'local', '2026-01-01T00:00:00.000Z' FROM n").await;
+        let count = || async {
+            rows(
+                &runtime,
+                "SELECT id FROM session_document_versions".into(),
+                vec![],
+            )
+            .await
+            .unwrap()
+            .len()
+        };
+        let stale = summary_base(&runtime, "s", "d").await;
+        sql(
+            &runtime,
+            "UPDATE session_documents SET updated_at = '2026-11-02T00:00:00.000Z'",
+        )
+        .await;
+        sql(
+            &runtime,
+            "DELETE FROM session_document_versions WHERE id = 'v1'",
+        )
+        .await;
+        assert!(
+            crate::meeting::ai::save_summary(&runtime, stale, "Lost race")
+                .await
+                .is_err()
+        );
+        assert_eq!(count().await, 49, "a refused write kept a copy");
+        sql(&runtime, "INSERT INTO session_document_versions (id, document_id, session_id, body_format, body, source, created_at) VALUES ('v1', 'd', 's', 'prosemirror_json', 'old 1', 'local', '2026-01-01T00:00:00.000Z')").await;
+        let base = summary_base(&runtime, "s", "d").await;
+        crate::meeting::ai::save_summary(&runtime, base, "Regenerated")
+            .await
+            .unwrap();
+        assert_eq!(count().await, 50);
+        runtime.shutdown().await.unwrap();
+    }
 }
