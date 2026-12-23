@@ -314,8 +314,9 @@ fn task_node_mut<'a>(node: &'a mut Value, id: &str) -> Option<&'a mut Value> {
     if node["type"] == "taskItem" && node["attrs"]["taskId"].as_str() == Some(id) {
         return Some(node);
     }
-    node["content"]
-        .as_array_mut()
+    // `node["content"]` on a mutable value would add `"content": null` to every leaf it passes.
+    node.get_mut("content")
+        .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
         .find_map(|child| task_node_mut(child, id))
@@ -818,6 +819,19 @@ mod tests {
         }
         walk(doc, &mut found);
         found
+    }
+
+    #[test]
+    fn looking_for_a_task_leaves_the_rest_of_the_note_alone() {
+        let mut doc = list(vec![plain_task("a", "Send the deck", "todo", false)]);
+        doc["content"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"type": "horizontalRule"}));
+        let before = doc.clone();
+
+        assert!(task_node_mut(&mut doc, "a").is_some());
+        assert_eq!(doc, before);
     }
 
     #[test]
