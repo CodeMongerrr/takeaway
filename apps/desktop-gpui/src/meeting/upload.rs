@@ -64,8 +64,7 @@ enum Source {
     Missing,
 }
 
-/// `paid`: gave up on the free re-run limit, so no longer waiting, but its chunks are still there.
-/// A waiting note sends only what's missing: the whole file would bill it again.
+/// `paid`: past the free re-run limit, chunks kept. A waiting note sends only what's missing.
 fn source(audio: bool, paid: bool, waiting: bool) -> Source {
     match (audio, paid, waiting) {
         (_, false, true) => Source::Chunks { billed: false },
