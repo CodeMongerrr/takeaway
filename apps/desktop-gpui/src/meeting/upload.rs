@@ -182,7 +182,7 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     progress,
                 });
                 // Each hosted segment asks for its own token, as the first one only lives minutes.
-                let fresh = super::hosted::fresh_tokens(services.clone());
+                let fresh = super::hosted::fresh_tokens(services.clone()).await;
                 let run =
                     takeaway_listener2_core::FRESH_TOKEN.scope(fresh, run_batch(batch, params));
                 let output = tokio::select! {

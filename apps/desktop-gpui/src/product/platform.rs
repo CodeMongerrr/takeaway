@@ -201,6 +201,7 @@ pub struct Allowance {
 }
 
 mod ids;
+mod switch;
 use ids::{pkce, trial_device};
 
 /// When checkout opened and the plan and status then.
@@ -303,6 +304,8 @@ pub struct Platform {
     /// One refresh at a time: the platform may rotate the refresh token on use, so a second
     /// concurrent refresh would spend a dead token and sign the person out.
     refreshing: Mutex<()>,
+    /// Counts sign-ins and sign-outs: an answer asked for under an earlier one is dropped.
+    sessions: std::sync::atomic::AtomicU64,
     /// The server ended the session: signed out, but not by the person.
     refused: std::sync::atomic::AtomicBool,
     /// One sign-in at a time.
@@ -387,6 +390,7 @@ impl Platform {
             tokens: Mutex::new(tokens),
             refreshing: Mutex::new(()),
             refused: Default::default(),
+            sessions: Default::default(),
             signing_in: Mutex::new(()),
             sign_in_url: std::sync::Mutex::new(None),
             account: watch::channel(account).0,
@@ -470,12 +474,7 @@ impl Platform {
                 ("resource", &self.config.audience),
             ])
             .await?;
-        {
-            // A refresh still in flight for the old sign-in must not overwrite this one.
-            let _refreshing = self.refreshing.lock().await;
-            let _session = self.session_lock().await;
-            self.keep(Some(tokens)).await;
-        }
+        self.switched(tokens).await;
         self.refresh_account().await
     }
 
@@ -757,13 +756,6 @@ impl Platform {
         }
     }
 
-    async fn forget(&self) {
-        *self.google.lock().await = None;
-        *self.outlook.lock().await = None;
-        self.keep(None).await;
-        self.account.send_replace(Account::default());
-    }
-
     /// The person's referral link and what it has earned.
     pub async fn referral(&self) -> Result<Referral> {
         self.api(reqwest::Method::GET, "/referrals").await
@@ -861,6 +853,7 @@ impl Platform {
             });
             return Ok(());
         }
+        let asked = self.session_number();
         // Independent reads, fetched together; `/me`'s error still wins, as when they ran in turn.
         let (me, allowance) = tokio::join!(
             self.api::<Me>(reqwest::Method::GET, "/me"),
@@ -887,7 +880,7 @@ impl Platform {
         }
         // Held while publishing, so a sign-out during the load can't be undone by it.
         let tokens = self.tokens.lock().await;
-        if tokens.is_some() {
+        if tokens.is_some() && asked == self.session_number() {
             let account = account_from(&me, &allowance);
             if !account.claims.as_ref().is_some_and(Claims::small_trial) {
                 self.grow_pending
@@ -1038,54 +1031,6 @@ impl Platform {
             Err(StatusCode::NOT_FOUND) => Ok(OutlookCalendar::Unavailable),
             Err(_) => Err(failure("Outlook calendar didn't answer. Try again soon.")),
         }
-    }
-
-    /// The calendar token at `path`, cached in `slot`, or the platform's refusal. Not signed in
-    /// counts as a 401.
-    async fn calendar_token(
-        &self,
-        slot: &Mutex<Option<(String, u64)>>,
-        path: &str,
-    ) -> Result<std::result::Result<String, StatusCode>> {
-        if let Some((token, expires_at)) = slot.lock().await.as_ref()
-            && *expires_at > now() + 60
-        {
-            return Ok(Ok(token.clone()));
-        }
-        // The slot stays unlocked from here: a refused refresh forgets the sign-in, which clears
-        // this slot, and would wait forever on a lock held across it.
-        let Ok(access) = self.access_token().await else {
-            return Ok(Err(StatusCode::UNAUTHORIZED));
-        };
-        let url = self
-            .config
-            .issuer
-            .join(path)
-            .map_err(|_| failure("Invalid sign-in address"))?;
-        let response = self
-            .client
-            .post(url)
-            .bearer_auth(access)
-            .send()
-            .await
-            .map_err(|_| failure("Takeaway couldn't reach its server. Check your connection."))?;
-        if !response.status().is_success() {
-            return Ok(Err(response.status()));
-        }
-        #[derive(serde::Deserialize)]
-        struct Granted {
-            access_token: String,
-            expires_at: u64,
-        }
-        let granted: Granted = response
-            .json()
-            .await
-            .map_err(|_| failure("Takeaway's server sent an answer it couldn't read."))?;
-        // A sign-out that landed meanwhile must not leave this token cached.
-        if self.tokens.lock().await.is_some() {
-            *slot.lock().await = Some((granted.access_token.clone(), granted.expires_at));
-        }
-        Ok(Ok(granted.access_token))
     }
 
     /// Google rejected the token: it was revoked, so ask the platform again next time.
