@@ -5128,8 +5128,7 @@ async fn start(
         state.revision += 1;
     }
     let outcome = async {
-        // A stalled sign-in or settings read must not hold the capture worker: Stop, and so Quit,
-        // waits behind it.
+        // A stalled sign-in or settings read must not hold the worker: Stop and Quit wait on it.
         let resolved = tokio::time::timeout(START_RESOLVE_TIMEOUT, resolver(session.clone()))
             .await
             .unwrap_or_else(|_| {
@@ -5254,8 +5253,7 @@ async fn start(
         let has_calendar_event = prepared.has_calendar_event;
         let previous_marker = prepared.previous_marker;
         let preserve_existing_archive = prepared.preserve_existing_archive;
-        // The recorder stamps recovery chunks with the marker's start time so recovery can match a
-        // chunk to its attempt even when the wall clock moves between attempts.
+        // Chunks carry the marker's start time, so recovery matches them if the clock moves.
         config.params.capture_started_at_ms = Some(started);
         // Tell listener-core when an earlier retained recording owns the shared archive so a
         // "Don't save" retry never writes `.delete-audio-on-stop` or unlinks the archive at stop.
