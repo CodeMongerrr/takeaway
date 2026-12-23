@@ -1566,6 +1566,7 @@ mod tests {
         assert_eq!(super::first_heading("not json"), None);
     }
 
+    use super::auto::partial_notes;
     use super::*;
 
     fn template(id: &str, title: &str, pinned: bool, pin_order: Option<i64>) -> Template {
