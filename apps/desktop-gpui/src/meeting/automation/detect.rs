@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::apps::MicApp;
+use super::apps::{self, MicApp, NearbyEvent};
 
 const COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_THRESHOLD_SECS: u64 = 15;
@@ -96,6 +96,26 @@ impl Policy {
         !self.ignored.contains(app_id)
             && (self.included.contains(app_id) || !DEFAULT_IGNORED.contains(&app_id))
     }
+}
+
+/// Whether an app holding the microphone is worth asking about: a call app, a browser on a
+/// meeting page or during a calendar meeting, or one the user added. `meeting_page` reads the
+/// browser's windows, so it is only asked of browsers.
+pub fn asks(
+    app: &MicApp,
+    policy: &Policy,
+    event: Option<&NearbyEvent>,
+    meeting_page: impl FnOnce() -> bool,
+) -> bool {
+    if policy.included.contains(&app.id) || apps::is_call_app(app) {
+        return true;
+    }
+    apps::is_browser(app)
+        && (event.is_some_and(|event| {
+            !event.participant_names.is_empty()
+                || !event.meeting_link.is_empty()
+                || apps::browser_platform(std::slice::from_ref(app), Some(event)).is_some()
+        }) || meeting_page())
 }
 
 #[derive(Default)]
@@ -217,8 +237,8 @@ pub fn excludable(
         .collect()
 }
 
-/// Toggles an ignored app and returns the new `(ignored, included)` lists. Re-including a
-/// default-excluded app records it as included rather than editing the defaults.
+/// Toggles an ignored app and returns the new `(ignored, included)` lists. Re-including an
+/// app records it as included, so it is asked about even if it is not a known call app.
 pub fn toggle_excluded(
     id: &str,
     ignored: &[String],
@@ -229,9 +249,7 @@ pub fn toggle_excluded(
     let mut included = included.to_vec();
     if excluded(id, &ignored, &included) {
         ignored.retain(|known| known != id);
-        if default {
-            included.push(id.to_owned());
-        }
+        included.push(id.to_owned());
     } else {
         if !default {
             ignored.push(id.to_owned());
@@ -313,8 +331,45 @@ mod tests {
         assert!(policy.tracks(vscode));
         let (ignored, included) = toggle_excluded(vscode, &ignored, &included);
         assert!(ignored.is_empty() && included.is_empty());
-        let (ignored, _) = toggle_excluded("us.zoom.xos", &ignored, &included);
+        let (ignored, included) = toggle_excluded("us.zoom.xos", &ignored, &included);
         assert_eq!(ignored, vec!["us.zoom.xos".to_owned()]);
+        let (ignored, included) = toggle_excluded("us.zoom.xos", &ignored, &included);
+        assert!(ignored.is_empty());
+        assert_eq!(included, vec!["us.zoom.xos".to_owned()]);
+    }
+
+    #[test]
+    fn only_calls_meeting_pages_meetings_and_added_apps_are_asked_about() {
+        let policy = Policy::default();
+        let chrome = MicApp::new("com.google.Chrome", "Google Chrome");
+        let unknown = MicApp::new("com.apple.Terminal", "Terminal");
+        let meeting = NearbyEvent {
+            participant_names: vec!["Ana".into()],
+            ..NearbyEvent::default()
+        };
+        let focus = NearbyEvent {
+            title: "Focus time".into(),
+            ..NearbyEvent::default()
+        };
+        assert!(asks(&zoom(), &policy, None, || false));
+        assert!(asks(&chrome, &policy, None, || true));
+        assert!(asks(&chrome, &policy, Some(&meeting), || false));
+        assert!(!asks(&chrome, &policy, None, || false));
+        assert!(!asks(&chrome, &policy, Some(&focus), || false));
+        assert!(!asks(&unknown, &policy, Some(&meeting), || true));
+        for id in DEFAULT_IGNORED {
+            assert!(!asks(
+                &MicApp::new(*id, "app"),
+                &policy,
+                Some(&meeting),
+                || true
+            ));
+        }
+        let added = Policy {
+            included: HashSet::from([unknown.id.clone()]),
+            ..Policy::default()
+        };
+        assert!(asks(&unknown, &added, None, || false));
     }
 
     #[test]
