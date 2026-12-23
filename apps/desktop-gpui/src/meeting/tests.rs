@@ -205,7 +205,7 @@ async fn provider_fixture() -> NetworkFixture {
     });
     NetworkFixture { url, task }
 }
-
+mod stop_path;
 #[tokio::test]
 async fn canonical_provider_settings_cloud_admission_and_local_paths() {
     let fixture = Fixture::new().await;
