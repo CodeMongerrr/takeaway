@@ -64,11 +64,10 @@ enum Source {
     Missing,
 }
 
-/// `paid`: the note gave up on the free re-run limit, so it has left the waiting notes but its
-/// chunks are still there (an interrupted capture, which is what reaches the limit).
+/// `paid`: gave up on the free re-run limit, so no longer waiting, but its chunks are still there.
+/// A waiting note sends only what's missing: the whole file would bill it again.
 fn source(audio: bool, paid: bool, waiting: bool) -> Source {
     match (audio, paid, waiting) {
-        // A note still waiting sends only what's missing; the whole file would bill it again.
         (_, false, true) => Source::Chunks { billed: false },
         (true, _, _) => Source::Audio,
         (false, true, _) => Source::Chunks { billed: true },
@@ -2056,7 +2055,6 @@ mod tests {
         assert_eq!(source(false, true, false), Source::Chunks { billed: true });
         // A waiting note's chunks are a retry that reuses what came back.
         assert_eq!(source(false, false, true), Source::Chunks { billed: false });
-        // Still waiting for a few minutes: send those, don't bill the whole recording again.
         assert_eq!(source(true, false, true), Source::Chunks { billed: false });
         assert_eq!(source(true, true, false), Source::Audio);
         assert_eq!(source(false, false, false), Source::Missing);
