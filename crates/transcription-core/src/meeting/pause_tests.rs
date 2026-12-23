@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use futures_util::{FutureExt, StreamExt, stream};
+use futures_util::{FutureExt, stream};
 use takeaway_audio::meeting::*;
 use takeaway_audio::{
     AudioProvider, CaptureConfig, CaptureEvent, CaptureFrame, CaptureStream, Error,
@@ -143,7 +143,7 @@ async fn kept(mut stream: CaptureStream) -> bool {
             );
             false
         }
-        event => panic!("unexpected {event:?}"),
+        _ => panic!("a helper sends only sound"),
     }
 }
 
