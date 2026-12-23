@@ -7204,11 +7204,9 @@ mod tests {
                 .receive(),
         )
         .unwrap();
-
         let runtime_view = runtime.clone();
         let (view, cx) = cx
             .add_window_view(|_, cx| TranscriptView::new(runtime_view, SessionId("s".into()), cx));
-
         let wait_labels = |cx: &mut gpui::VisualTestContext, expected: &[&str]| {
             settle(cx, &|cx| {
                 view.read_with(cx, |view, _| {
@@ -7221,9 +7219,7 @@ mod tests {
                 })
             });
         };
-
         wait_labels(cx, &["Jane Doe", "Speaker 1"]);
-
         // A newly stored transcript on the same session resolves its own mic as Bob.
         sql(
             &runtime,
@@ -7231,7 +7227,10 @@ mod tests {
             VALUES ('t-bob', 's', 'live_capture', 2000, 3000, '[{"id":"w3","text":"Bob stored.","start_ms":0,"end_ms":200,"channel":0}]')"#,
         );
         wait_labels(cx, &["Jane Doe", "Speaker 1", "Bob Smith"]);
-
+        // Release the view and its reads first: shutdown gives the pool only 5 s to close.
+        cx.update(|window, _| window.remove_window());
+        drop(view);
+        cx.run_until_parked();
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

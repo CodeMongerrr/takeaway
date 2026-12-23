@@ -97,6 +97,8 @@ struct State {
     last_saved: Option<(u64, DocumentSnapshot)>,
     stopped: bool,
     waiters: Vec<FlushWaiter>,
+    #[cfg(test)]
+    hold_saves: bool,
 }
 
 impl State {
@@ -136,6 +138,8 @@ impl SaveJournal {
                 last_saved: None,
                 stopped: false,
                 waiters: Vec::new(),
+                #[cfg(test)]
+                hold_saves: false,
             }),
             wake: Condvar::new(),
         });
@@ -163,6 +167,13 @@ impl SaveJournal {
             .spawn(move || run(runtime, worker, events))
             .map_err(|error| failed(error.to_string()))?;
         Ok((Self { shared }, receiver))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_saves(&self, hold: bool) {
+        let mut state = self.shared.state.lock().expect("editor journal");
+        state.hold_saves = hold;
+        self.shared.wake.notify_all();
     }
 
     pub fn publish(&self, revision: u64, document: Document) {
@@ -534,6 +545,11 @@ fn run(runtime: RuntimeHandle, shared: Arc<Shared>, mut events: mpsc::Sender<Sav
                         immediate,
                         ..
                     } => {
+                        #[cfg(test)]
+                        if state.hold_saves && !state.stopped {
+                            state = shared.wake.wait(state).expect("editor wake");
+                            continue;
+                        }
                         let due = (*first_dirty + MAX_WAIT).min(*last_edit + DEBOUNCE);
                         let now = Instant::now();
                         if *immediate || state.stopped || now >= due {
@@ -863,14 +879,21 @@ mod tests {
             block_on(SaveJournal::start(runtime.clone(), session.note.unwrap())).unwrap();
         let start = Instant::now();
         let mut revision = 0;
-        while start.elapsed() < Duration::from_millis(11_000) {
-            revision += 1;
+        let publish = |revision| {
             let body = format!(
                 r#"{{"type":"doc","content":[{{"type":"paragraph","content":[{{"type":"text","text":"revision {revision}"}}]}}]}}"#
             );
             journal.publish(revision, Document::parse(body.into()).unwrap());
+        };
+        while start.elapsed() < Duration::from_millis(11_000) {
+            revision += 1;
+            publish(revision);
             std::thread::sleep(Duration::from_millis(100));
         }
+        // A newer draft that cannot be saved by the debounce while the checks below run.
+        journal.hold_saves(true);
+        revision += 1;
+        publish(revision);
         let reopened = block_on(
             runtime
                 .open_session(session.summary.id, CancellationToken::new())
@@ -883,6 +906,7 @@ mod tests {
             "continuous typing must save before debounce becomes idle"
         );
         assert!(journal.shared.state.lock().unwrap().has_unsaved());
+        journal.hold_saves(false);
         assert!(block_on(journal.flush(revision)).unwrap().is_ok());
         drop(journal);
         assert!(block_on(runtime.shutdown()).is_ok());
