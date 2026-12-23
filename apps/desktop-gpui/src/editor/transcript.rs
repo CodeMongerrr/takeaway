@@ -2036,7 +2036,7 @@ impl TranscriptView {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(60.))
+                .bottom(px(8.))
                 .flex()
                 .justify_center()
                 // Deferred so the bar paints over the app's notices instead of under them.
@@ -2622,7 +2622,7 @@ impl Render for TranscriptView {
                             }))
                             .px_1()
                             .pt_2()
-                            .pb(px(80.))
+                            .pb(px(16.))
                             .when_some(self.error.clone(), |view, error| {
                                 view.child(
                                     div()
