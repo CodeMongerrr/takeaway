@@ -2894,3 +2894,9 @@ msgstr "{amount} used"
 
 msgid "More information"
 msgstr "More information"
+
+msgid "Tell everyone you're recording"
+msgstr "Tell everyone you're recording"
+
+msgid "Takeaway can't post the note in this meeting's chat."
+msgstr "Takeaway can't post the note in this meeting's chat."

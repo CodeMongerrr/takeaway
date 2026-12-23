@@ -45,6 +45,8 @@ use crate::{
     workspace::navigation::Route,
 };
 
+mod chat_note;
+
 const MAX_DISCLOSED: usize = 256;
 const CALENDAR_SYNC_EVERY: Duration = Duration::from_secs(60);
 const READ_RETRY: Duration = Duration::from_millis(500);
@@ -1077,64 +1079,6 @@ impl ApplicationView {
             }
         })
     }
-
-    /// Up to 30 attempts a second apart while
-    /// the session keeps listening, each attempt recorded once and coordinated through
-    /// `local_meeting_notice_claims` so the browser extension and native sender never double-post.
-    fn post_disclosure(
-        &mut self,
-        session: SessionId,
-        apps: Arc<dyn MeetingApps>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let runtime = self.runtime.clone();
-        let notices = self.schedule.notices.clone();
-        let authority = self
-            .services
-            .as_ref()
-            .map(|services| services.capture.meeting_runtime().clone());
-        let capture = self
-            .services
-            .as_ref()
-            .and_then(|services| services.capture.active_capture())
-            .filter(|capture| capture.session_id == session.0.as_ref());
-        let this_listening = cx.weak_entity();
-        let listening_session = session.clone();
-        let this_sent = cx.weak_entity();
-        let sent_session = session.clone();
-        let this_failed = cx.weak_entity();
-        spawn_post_disclosure(
-            runtime,
-            notices,
-            authority,
-            capture,
-            session,
-            apps,
-            move |cx| {
-                this_listening
-                    .update(cx, |this, _| this.listening(&listening_session))
-                    .unwrap_or(false)
-            },
-            move |cx| {
-                let _ = this_sent.update(cx, |this, _| {
-                    this.schedule.disclosed.push_back(sent_session.clone());
-                    while this.schedule.disclosed.len() > MAX_DISCLOSED {
-                        this.schedule.disclosed.pop_front();
-                    }
-                });
-            },
-            move |cx| {
-                let _ = this_failed.update(cx, |_, cx| {
-                    warn(
-                        "meeting-disclosure-send-failed",
-                        capture::DISCLOSURE_FAILED,
-                        cx,
-                    )
-                });
-            },
-            cx,
-        )
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1147,7 +1091,7 @@ fn spawn_post_disclosure(
     apps: Arc<dyn MeetingApps>,
     is_listening: impl Fn(&mut gpui::AsyncApp) -> bool + 'static,
     on_sent: impl Fn(&mut gpui::AsyncApp) + 'static,
-    on_failed: impl Fn(&mut gpui::AsyncApp) + 'static,
+    on_failed: impl Fn(&mut gpui::AsyncApp, bool) + 'static,
     cx: &mut gpui::App,
 ) -> Task<()> {
     cx.spawn(async move |cx| {
@@ -1167,6 +1111,7 @@ fn spawn_post_disclosure(
         let mut reclaiming = false;
         let mut target = ("unknown", "unknown");
         let mut reason = "meeting chat disclosure was not sent".to_owned();
+        let mut slack = false;
         for attempt in 0..capture::DISCLOSURE_ATTEMPTS {
             if attempt > 0 {
                 let retry_wait = cx.background_executor().timer(capture::DISCLOSURE_RETRY);
@@ -1309,12 +1254,11 @@ fn spawn_post_disclosure(
                         .await;
                         return;
                     }
-                    let mut ids: Vec<String> = mic
-                        .into_iter()
-                        .map(|app| app.id.trim().to_owned())
-                        .filter(|id| !id.is_empty())
-                        .collect();
-                    ids.dedup();
+                    let ids = chat_note::mic_ids(mic, &mut slack);
+                    if chat_note::cannot_post(&ids) {
+                        reason = chat_note::ONLY_SLACK.into();
+                        break;
+                    }
                     if let Some(active_claim) = claim.as_mut() {
                         active_claim.begin_dispatch();
                     }
@@ -1345,7 +1289,7 @@ fn spawn_post_disclosure(
                                 .await;
                         }
                         tracing::warn!(%reason, platform = target.0, "meeting disclosure send unconfirmed");
-                        on_failed(cx);
+                        on_failed(cx, false);
                         return;
                     }
                     if let Some(active_claim) = claim.as_mut() {
@@ -1367,7 +1311,7 @@ fn spawn_post_disclosure(
                             .await;
                     }
                     tracing::warn!(reason = %error, "meeting disclosure send unconfirmed");
-                    on_failed(cx);
+                    on_failed(cx, false);
                     return;
                 }
             }
@@ -1393,7 +1337,7 @@ fn spawn_post_disclosure(
         // No meeting app on the call means no chat to post in, which isn't worth a warning.
         // shortcut: matches the detector's wording; give it a typed reason if it grows more cases.
         if !reason.to_string().contains("contain 0 recognized meeting app") {
-            on_failed(cx);
+            on_failed(cx, !slack);
         }
     })
 }
@@ -1871,7 +1815,7 @@ mod tests {
                 apps.clone(),
                 |_| true,
                 move |_| sent_flag.store(true, Ordering::SeqCst),
-                move |_| failed_flag.store(true, Ordering::SeqCst),
+                move |_, _| failed_flag.store(true, Ordering::SeqCst),
                 cx,
             );
             cx.spawn(async move |_| {
@@ -1930,7 +1874,7 @@ mod tests {
                 apps_held.clone(),
                 |_| true,
                 move |_| sent_flag.store(true, Ordering::SeqCst),
-                move |_| failed_flag.store(true, Ordering::SeqCst),
+                move |_, _| failed_flag.store(true, Ordering::SeqCst),
                 cx,
             );
             cx.spawn(async move |_| {
@@ -1976,7 +1920,7 @@ mod tests {
                 apps_unavail.clone(),
                 |_| true,
                 move |_| sent_flag.store(true, Ordering::SeqCst),
-                move |_| failed_flag.store(true, Ordering::SeqCst),
+                move |_, _| failed_flag.store(true, Ordering::SeqCst),
                 cx,
             );
             cx.spawn(async move |_| {
@@ -2302,7 +2246,7 @@ mod tests {
                 apps_a.clone(),
                 |_| true,
                 move |_| sent_flag.store(true, Ordering::SeqCst),
-                move |_| failed_flag.store(true, Ordering::SeqCst),
+                move |_, _| failed_flag.store(true, Ordering::SeqCst),
                 cx,
             );
             cx.spawn(async move |_| {
@@ -2381,7 +2325,7 @@ mod tests {
                 apps_b.clone(),
                 |_| true,
                 |_| {},
-                move |_| failed_flag.store(true, Ordering::SeqCst),
+                move |_, _| failed_flag.store(true, Ordering::SeqCst),
                 cx,
             );
             cx.spawn(async move |_| {
