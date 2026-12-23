@@ -130,8 +130,6 @@ pub struct NoteView {
     folder_chip_hovered: bool,
     clock: Clock,
     floating_bar_enabled: bool,
-    /// `Some(true)` when the chosen transcription provider is Takeaway's hosted one.
-    hosted_transcription: Option<bool>,
     /// A transcript position requested by a source citation before this note opened.
     pending_transcript_position: Option<(SessionId, i64)>,
     /// The window's Always on Top state, read when the menu opens; `None` when unknown.
@@ -584,18 +582,6 @@ impl NoteView {
                 }
             },
         );
-        let prefs_runtime = runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let Ok(prefs) = crate::meeting::config::preferences(&prefs_runtime).await else {
-                return;
-            };
-            let hosted = crate::meeting::config::hosted_stt(
-                &prefs.text("current_stt_provider"),
-                &prefs.text("current_stt_model"),
-            );
-            let _ = this.update(cx, |this, cx| this.set_hosted_transcription(hosted, cx));
-        })
-        .detach();
         Self {
             runtime,
             title,
@@ -642,7 +628,6 @@ impl NoteView {
             folder_chip_hovered: false,
             clock: Clock::default(),
             floating_bar_enabled: true,
-            hosted_transcription: None,
             pending_transcript_position: None,
             always_on_top: None,
             meeting_info: None,
@@ -1648,14 +1633,6 @@ impl NoteView {
     pub fn set_floating_bar_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.floating_bar_enabled != enabled {
             self.floating_bar_enabled = enabled;
-            cx.notify();
-        }
-    }
-
-    pub fn set_hosted_transcription(&mut self, hosted: bool, cx: &mut Context<Self>) {
-        let next = Some(hosted);
-        if self.hosted_transcription != next {
-            self.hosted_transcription = next;
             cx.notify();
         }
     }
@@ -3144,60 +3121,6 @@ impl NoteView {
             .into_any_element()
     }
 
-    /// A quiet line under the header while a note can be recorded with hosted transcription.
-    fn hosted_transcription_status(&self, colors: &Theme, cx: &gpui::App) -> Option<AnyElement> {
-        let show = self.hosted_transcription == Some(true)
-            && matches!(self.mode, SessionMode::Inactive | SessionMode::Active)
-            && !self.meeting_over();
-        if !show {
-            return None;
-        }
-        let label = crate::i18n::t_resolved("Hosted transcription", cx);
-        let detail = crate::i18n::t_resolved(crate::product::account::HOSTED_AUDIO_COPY, cx);
-        let privacy = crate::i18n::t_resolved("Privacy", cx);
-        let foreground = colors.foreground;
-        Some(
-            div()
-                .id("hosted-transcription-status")
-                .a11y_status(format!("{}: {}", label.text, detail.text), false)
-                .a11y_language(label.locale)
-                .flex_none()
-                .px_3()
-                .pt_1()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(colors.muted_foreground)
-                .child(icon(
-                    "product/ShieldCheckIcon.svg",
-                    13.,
-                    colors.muted_foreground,
-                ))
-                .child(
-                    div()
-                        .font_weight(crate::ui::theme::MEDIUM)
-                        .text_color(colors.foreground)
-                        .child(label.text),
-                )
-                .child(div().min_w_0().child(detail.text))
-                .child(
-                    div()
-                        .id("hosted-transcription-privacy")
-                        .a11y_link(privacy.text)
-                        .a11y_language(privacy.locale)
-                        .underline()
-                        .cursor_pointer()
-                        .hover(move |style| style.text_color(foreground))
-                        .on_click(|_, _, cx| cx.open_url("https://theconveniencestore.ai/privacy"))
-                        .child(privacy.text),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// The speech-model download line shown in the note until the model is ready.
     fn speech_model_status(&self, colors: &Theme, cx: &gpui::App) -> Option<AnyElement> {
         use crate::product::local::models::{
@@ -3328,9 +3251,8 @@ impl NoteView {
         };
         div()
             .flex()
-            .h(px(48.))
+            .h(px(crate::zoom::TOP_BAR))
             .flex_shrink_0()
-            .pb(px(2.))
             // A standalone window's header starts after the macOS traffic lights.
             .pl(if !cfg!(target_os = "macos") {
                 px(12.)
@@ -3797,9 +3719,6 @@ impl Render for NoteView {
             }
         }
         let ready = self.current.is_some() && !self.loading && !pending;
-        let hosted_status = ready
-            .then(|| self.hosted_transcription_status(&colors, cx))
-            .flatten();
         let tabs = self.tabs();
         let current = current_tab(self.view.as_ref(), self.mode == SessionMode::Active, &tabs);
         let body = match &current {
@@ -3911,7 +3830,6 @@ impl Render for NoteView {
                 }
             }))
             .when(ready, |view| view.child(self.header(window, cx)))
-            .when_some(hosted_status, |view, status| view.child(status))
             .when(ready, |view| view.child(self.pending_edits.clone()))
             .when(find_shown, |view| {
                 view.child(div().px_3().pt_1().child(self.find.clone()))

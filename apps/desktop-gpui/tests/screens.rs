@@ -105,7 +105,7 @@ fn main() {
     });
     seed(&runtime, &out);
     settle(&mut cx);
-    if coming::only_end_of_note(&mut cx, window, &runtime, &out) {
+    if coming::only_one_scene(&mut cx, window, &runtime, &out) {
         return;
     }
     if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("chat-edits") {
@@ -1416,7 +1416,7 @@ fn calendar_cell(day: chrono::NaiveDate) -> Option<(f32, f32)> {
 }
 
 const CALENDAR_LEFT: f32 = 249.;
-const CALENDAR_TOP: f32 = 81.;
+const CALENDAR_TOP: f32 = 89.;
 
 /// Where an anchored popover of `size` lands for a chip whose top-left is `chip`: below it,
 /// moved back inside the window's 16px margin.
@@ -1565,7 +1565,7 @@ fn settings_narrow(
     capture(cx, window, out, "narrow-settings-developers");
     resize(cx, WINDOW.0);
     // Reopens the sidebar the narrow window collapsed.
-    click(cx, window, 94., 23.);
+    click(cx, window, 94., 28.);
 }
 
 /// The memo's templates in a narrow window: short titles still show in full, and a long one
@@ -1599,7 +1599,7 @@ fn memo_templates_narrow(
     );
     resize(cx, WINDOW.0);
     // Reopens the sidebar the narrow window collapsed.
-    click(cx, window, 94., 23.);
+    click(cx, window, 94., 28.);
 }
 
 /// The note header's folder picker, Meeting info, Export modal and the summary tab's menu.
@@ -1772,7 +1772,7 @@ fn account_states(
         }),
     });
     used_up.user.as_mut().unwrap().id = "2b8e4c1d-6f7a-4b9c-8d0e-1f2a3b4c5d6e".into();
-    click(cx, window, 94., 23.);
+    click(cx, window, 94., 28.);
     open(cx, window, Route::Empty);
     cx.update(|cx| account::set(used_up, cx));
     settle(cx);
@@ -2919,7 +2919,7 @@ fn open(cx: &mut HeadlessAppContext, window: WindowHandle<ApplicationView>, rout
             .unwrap()
     });
     if matches!(current, Route::Settings(_)) && !matches!(route, Route::Settings(_)) {
-        click(cx, window, 94., 23.);
+        click(cx, window, 94., 28.);
     }
     cx.update(|cx| {
         window

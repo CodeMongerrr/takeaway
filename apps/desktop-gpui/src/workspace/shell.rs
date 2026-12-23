@@ -120,17 +120,6 @@ impl WorkspaceView {
             .update(cx, |note, cx| note.set_floating_bar_enabled(enabled, cx));
     }
 
-    pub fn set_transcription_provider(
-        &mut self,
-        provider: &str,
-        model: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let hosted = crate::meeting::config::hosted_stt(provider, model);
-        self.note
-            .update(cx, |note, cx| note.set_hosted_transcription(hosted, cx));
-    }
-
     pub fn set_llm_provider(&mut self, provider: &str, model: &str, cx: &mut Context<Self>) {
         self.chat
             .update(cx, |chat, cx| chat.set_llm_preference(provider, model, cx));
