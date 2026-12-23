@@ -98,6 +98,19 @@ impl Policy {
     }
 }
 
+/// Apple's speech services, and processes with no app behind them. These never ask, even if
+/// the user once ignored and restored one.
+fn never_asks(id: &str) -> bool {
+    let id_lower = id.to_lowercase();
+    let apple = id_lower.starts_with("com.apple.") || !id_lower.contains(['.', '/']);
+    let speech = ["speech", "siri", "dictation", "assistantd"]
+        .iter()
+        .any(|word| id_lower.contains(word));
+    // macOS reports a bare executable by its path; the iPhone call service is one.
+    let bare = cfg!(target_os = "macos") && id.starts_with('/') && !id.ends_with("/avconferenced");
+    apple && speech || bare || id.starts_with("pid:")
+}
+
 /// Whether an app holding the microphone is worth asking about: a call app, a browser on a
 /// meeting page or during a calendar meeting, or one the user added. `meeting_page` reads the
 /// browser's windows, so it is only asked of browsers.
@@ -107,6 +120,9 @@ pub fn asks(
     event: Option<&NearbyEvent>,
     meeting_page: impl FnOnce() -> bool,
 ) -> bool {
+    if never_asks(&app.id) {
+        return false;
+    }
     if policy.included.contains(&app.id) || apps::is_call_app(app) {
         return true;
     }
@@ -336,6 +352,37 @@ mod tests {
         let (ignored, included) = toggle_excluded("us.zoom.xos", &ignored, &included);
         assert!(ignored.is_empty());
         assert_eq!(included, vec!["us.zoom.xos".to_owned()]);
+    }
+
+    #[test]
+    fn speech_services_and_processes_without_an_app_never_ask() {
+        let mut ids = vec![
+            "corespeechd",
+            "com.apple.corespeechd",
+            "com.apple.CoreSpeech",
+            "com.apple.SpeechRecognitionCore.speechrecognitiond",
+            "localspeechrecognition",
+            "com.apple.assistantd",
+            "com.apple.Siri",
+            "com.apple.DictationIM",
+            "pid:42",
+        ];
+        if cfg!(target_os = "macos") {
+            ids.push("/opt/homebrew/bin/ffmpeg");
+        }
+        let policy = Policy {
+            included: ids.iter().map(|id| (*id).to_owned()).collect(),
+            ..Policy::default()
+        };
+        for id in ids {
+            // Even under a call app's name.
+            assert!(
+                !asks(&MicApp::new(id, "Zoom"), &policy, None, || true),
+                "{id}"
+            );
+        }
+        let phone = MicApp::new("/usr/libexec/avconferenced", "iPhone Call");
+        assert!(asks(&phone, &Policy::default(), None, || false));
     }
 
     #[test]
