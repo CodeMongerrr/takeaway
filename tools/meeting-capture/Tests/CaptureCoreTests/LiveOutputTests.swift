@@ -225,6 +225,84 @@ final class LiveOutputTests: XCTestCase {
   }
 }
 
+/// A busy Mac delays the writer and the reader; neither may end a healthy capture. The delay is a
+/// held semaphore, not a clock.
+final class StallTests: XCTestCase {
+  var directory: URL!
+
+  override func setUpWithError() throws {
+    directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+  }
+
+  override func tearDownWithError() throws {
+    try? FileManager.default.removeItem(at: directory)
+  }
+
+  func output(_ collector: LiveOutputTests.Collector) throws -> AudioOutput {
+    try AudioOutput(
+      directory: directory, captureID: "capture-1", processID: 0, bundleID: "",
+      microphoneID: nil, live: LiveOutput(write: collector.write))
+  }
+
+  func buffer() -> AVAudioPCMBuffer {
+    let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)!
+    buffer.frameLength = 480
+    buffer.floatChannelData![0].initialize(repeating: 0.25, count: 480)
+    return buffer
+  }
+
+  func append(_ output: AudioOutput, count: Int) {
+    for index in 0..<count {
+      let time = output.origin + Double(index) * 0.01
+      output.appendMicrophone(buffer(), hostTime: time)
+      output.appendRemote(buffer(), hostTime: time)
+    }
+  }
+
+  /// Stop arrives while the queue is still waiting; everything queued is sent before `ended`.
+  func testAStalledWriterKeepsEveryBufferThroughStop() throws {
+    let collector = LiveOutputTests.Collector()
+    let output = try output(collector)
+    let gate = DispatchSemaphore(value: 0)
+    output.holdWriter(until: gate)
+    append(output, count: 200)
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { gate.signal() }
+    try output.end()
+    let ended = try output.finish(reason: "user_stopped")
+    XCTAssertNil(output.error)
+    for track in [UInt8(0), 1] {
+      XCTAssertEqual(collector.pcm(track).map(\.samples.count).reduce(0, +), 200 * 480)
+    }
+    XCTAssertEqual(collector.events.last, ended)
+  }
+
+  func testAStalledReaderGetsEveryMessageInOrder() {
+    let gate = DispatchSemaphore(value: 0)
+    var written: [UInt8] = []
+    let live = LiveOutput(write: { data in
+      if written.isEmpty { gate.wait() }
+      written.append(data[0])
+    })
+    for index in 0..<800 { XCTAssertTrue(live.send(Data([UInt8(index % 251)]))) }
+    gate.signal()
+    live.flush()
+    XCTAssertEqual(written, (0..<800).map { UInt8($0 % 251) })
+  }
+
+  func testAStallPastTheLimitStillFailsLoudly() throws {
+    let output = try output(LiveOutputTests.Collector())
+    let gate = DispatchSemaphore(value: 0)
+    output.holdWriter(until: gate)
+    append(output, count: AudioOutput.writerSlots / 2 + 1)
+    XCTAssertEqual((output.error as? CaptureError)?.code, "writer_overrun")
+    gate.signal()
+    try output.end()
+    _ = try output.finish(reason: "capture_failed")
+  }
+}
+
 final class WireTests: XCTestCase {
   func testEventLinesRoundTripAnyValue() {
     let line = EventLine("started").with("callUrl", "https://meet.google.com/abc-defg-hij?x=1&y=2")
