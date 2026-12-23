@@ -135,6 +135,8 @@ async fn transcribe(
     let mut backoff = super::super::recovery::Backoff::default();
     let mut tries = Tries::default();
     let mut waiting = HashSet::new();
+    // Every wait belongs on the clock above, so a real one is a fault: fail, never hang.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     for _ in 0..passes {
         let pass = super::super::recovery::retry_pending(
             &fixture.runtime,
@@ -142,9 +144,11 @@ async fn transcribe(
             activities.clone(),
             services.recovery_resolver(),
             HashSet::new(),
-        )
-        .await
-        .unwrap();
+        );
+        let pass = tokio::time::timeout_at(deadline, pass)
+            .await
+            .expect("a real wait inside a pass")
+            .unwrap();
         if !pass.progressed.is_empty() {
             backoff.reset();
             tries.progressed(&pass.progressed);
