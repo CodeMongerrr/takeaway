@@ -537,10 +537,6 @@ impl Platform {
     }
 
     async fn keep(&self, tokens: Option<Tokens>) {
-        if tokens.is_some() {
-            self.refused
-                .store(false, std::sync::atomic::Ordering::Release);
-        }
         // Memory first: a refresh has already spent the old refresh token, so a failed Keychain
         // write must not lose the new one.
         let saved = tokens.as_ref().map(serde_json::to_string);
@@ -909,6 +905,8 @@ impl Platform {
             }
             drop(checkout);
             self.account.send_replace(account);
+            self.refused
+                .store(false, std::sync::atomic::Ordering::Release);
         }
         Ok(())
     }
@@ -1226,6 +1224,9 @@ async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
 }
 
 #[cfg(test)]
+mod refused_tests;
+
+#[cfg(test)]
 mod tests {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use sha2::{Digest, Sha256};
@@ -1240,7 +1241,7 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct MemoryStore(
+    pub(super) struct MemoryStore(
         std::sync::Mutex<Option<String>>,
         std::sync::atomic::AtomicBool,
         /// Set once the session is removed.
@@ -1275,7 +1276,7 @@ mod tests {
         })
     }
 
-    async fn platform(server: &MockServer, store: Arc<MemoryStore>) -> Arc<Platform> {
+    pub(super) async fn platform(server: &MockServer, store: Arc<MemoryStore>) -> Arc<Platform> {
         let config = Config::new(&server.uri(), &server.uri(), None).unwrap();
         Platform::new(config, store).await
     }

@@ -256,10 +256,13 @@ impl Global for Retry {}
 impl crate::application::ApplicationView {
     /// A session the server ended is not the person signing out: a recording goes on.
     pub(super) fn session_refused(&self) -> bool {
-        self.native
-            .as_ref()
-            .and_then(|native| native.account.as_ref())
-            .is_some_and(|account| account.platform.session_refused())
+        // Only while that recording runs: afterwards the runtime forgets the old id.
+        self.meeting_live()
+            && self
+                .native
+                .as_ref()
+                .and_then(|native| native.account.as_ref())
+                .is_some_and(|account| account.platform.session_refused())
     }
 }
 
