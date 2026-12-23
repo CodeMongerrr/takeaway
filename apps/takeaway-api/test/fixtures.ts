@@ -209,6 +209,8 @@ export function sonioxSim() {
     jobs: new Map<string, SimJob>(),
     next: 1,
     createFails: 0,
+    /** Creates refused as a bad request, as for a language Soniox does not know. */
+    createRefused: 0,
     statusFails: 0,
     created: 0,
     /** Every path a DELETE reached. */
@@ -242,6 +244,8 @@ export function sonioxSim() {
       return Response.json({ id: `file_${sim.next++}` });
     }
     if (method === "POST" && path === "/v1/transcriptions") {
+      if (sim.createRefused > 0)
+        return (sim.createRefused--, new Response("bad", { status: 400 }));
       if (sim.createFails > 0)
         return (sim.createFails--, new Response("down", { status: 503 }));
       await sim.onCreate?.();

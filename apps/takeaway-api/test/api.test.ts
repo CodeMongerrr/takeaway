@@ -2947,6 +2947,7 @@ let key = "";
     userId: string,
     headers: Record<string, string> = {},
     claims = {},
+    body: Uint8Array = SECOND,
   ) =>
     call("/stt/jobs?meeting_id=m-rules", {
       method: "POST",
@@ -2956,7 +2957,7 @@ let key = "";
         ...headers,
       },
       claims: { sub: userId, ...claims },
-      body: SECOND,
+      body,
     });
   const poll = (userId: string) =>
     call(`/stt/jobs/${key}`, { claims: { sub: userId } });
@@ -3143,6 +3144,21 @@ describe("the billing rules, one by one (review 3)", () => {
       [`${key}:0`, 0],
       [`${key}.r1`, 60],
     ]);
+  });
+
+  it("never count a try whose audio was not its name's as let in", async () => {
+    sonioxSim();
+    const wrong = await send("usr_rule_named", {}, {}, loud(42));
+    await platform.setLimit("usr_rule_named", 0);
+    expect((await send("usr_rule_named")).status).toBe(402);
+    expect(wrong.status).toBe(400);
+  });
+  it("never count a try Soniox refused as a bad request as let in", async () => {
+    const sim = sonioxSim();
+    sim.createRefused = 1;
+    expect((await send("usr_rule_language")).status).toBe(502);
+    await platform.setLimit("usr_rule_language", 0);
+    expect((await send("usr_rule_language")).status).toBe(402);
   });
 
   it("chain each new try to the failed one, and answer an 11th past the trial as out of hours", async () => {
