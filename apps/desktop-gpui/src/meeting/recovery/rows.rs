@@ -159,3 +159,118 @@ pub(super) fn busy_note_last(activities: &Activities, rows: &mut [serde_json::Va
         rows.rotate_left(at + 1);
     }
 }
+
+/// An answer every chunk would get, such as signed out, out of hours, paused or busy. Sending
+/// more chunks in the same pass only spends uploads.
+pub(crate) fn is_refusal(error: &ServiceError) -> bool {
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    match error.transcription_kind() {
+        Some(kind) => {
+            matches!(kind, Kind::SignedOut | Kind::OutOfHours | Kind::Paused) || is_busy(error)
+        }
+        // The app's own answers before any request: no session (typed), or no plan.
+        None => {
+            matches!(error, ServiceError::SignedOut(_))
+                || error.to_string() == crate::product::account::PLAN_LIMIT
+        }
+    }
+}
+
+/// The plan's hours are used up, as the service or the app's own plan check says it.
+pub(crate) fn is_out_of_hours(error: &ServiceError) -> bool {
+    error.transcription_kind() == Some(desktop_runtime::TranscriptionErrorKind::OutOfHours)
+        || error.to_string() == crate::product::account::PLAN_LIMIT
+}
+
+/// The service can't take it just now; nothing is wrong with the audio or the account.
+pub(crate) fn is_busy(error: &ServiceError) -> bool {
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    matches!(
+        error.transcription_kind(),
+        Some(Kind::ProviderDown | Kind::RateLimited | Kind::NoRoute)
+    )
+}
+
+/// How many pieces go up at once: two, as Platform allows, once a backlog has built up.
+pub(crate) fn at_once(waiting: usize) -> usize {
+    if waiting >= 4 { 2 } else { 1 }
+}
+
+/// Sends these pieces of one transcript side by side: where each ends, and how it went.
+pub(crate) async fn send(
+    recovery: &Recovery,
+    store: &TranscriptStore,
+    session: &SessionId,
+    target: &CaptureTarget,
+    resolver: &RecoveryResolver,
+    pieces: Vec<RecoveryAudioChunk>,
+) -> Vec<(u64, Result<()>)> {
+    futures::future::join_all(pieces.into_iter().map(|chunk| {
+        let gap = chunk_interval(&chunk, target.started);
+        async move {
+            let end = gap.end.max(0) as u64;
+            let sent = recovery
+                .repair(
+                    store,
+                    session.clone(),
+                    target.transcript.clone(),
+                    chunk,
+                    vec![gap],
+                    resolver,
+                )
+                .await;
+            (end, sent)
+        }
+    }))
+    .await
+}
+
+/// A backlog after a break goes up two at a time. The first failure leaves the rest to the
+/// pass that follows, which keeps count and knows what stops it.
+pub(super) async fn catch_up(
+    recovery: &Recovery,
+    (runtime, resolver, store, directory, session): (
+        &RuntimeHandle,
+        &RecoveryResolver,
+        &TranscriptStore,
+        &Path,
+        &SessionId,
+    ),
+    primary: &CaptureTarget,
+    inherited: &[CaptureTarget],
+    earliest_ms: u64,
+) {
+    let mut cursor = None;
+    loop {
+        let Ok(chunks) = Recovery::chunks_after(directory.to_path_buf(), cursor).await else {
+            return;
+        };
+        let Some(last) = chunks.last() else {
+            return;
+        };
+        cursor = Some((last.capture_started_at, last.start_ms));
+        let mut own: Vec<_> = chunks
+            .into_iter()
+            .filter(|chunk| {
+                chunk.capture_started_at >= earliest_ms
+                    && resolve_chunk_target(chunk, primary, inherited)
+                        .is_some_and(|target| target.transcript == primary.transcript)
+            })
+            .collect();
+        if at_once(own.len()) < 2
+            || !matches!(
+                ensure_recovery_transcript_ready(runtime, store, session, primary).await,
+                Ok(TargetReady::Ready)
+            )
+        {
+            continue;
+        }
+        while own.len() >= 2 {
+            let pair = own.drain(..2).collect();
+            let sent = send(recovery, store, session, primary, resolver, pair).await;
+            if sent.iter().any(|(_, result)| result.is_err()) {
+                return;
+            }
+        }
+    }
+}

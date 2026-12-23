@@ -135,6 +135,21 @@ pub(super) async fn partial_notes(
 }
 
 impl SummaryJobs {
+    /// Every Stop asks for notes, open note or not. A transcript still on its way skips here,
+    /// and `transcript_landed` asks again when it is whole.
+    pub(crate) fn recording_stopped(
+        &mut self,
+        runtime: RuntimeHandle,
+        session: SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        let uploads = crate::meeting::upload::Uploads::global(cx);
+        uploads.update(cx, |uploads, cx| {
+            uploads.capture_transcribed(session.clone(), cx)
+        });
+        self.claim_auto_summary(runtime, session, cx);
+    }
+
     /// Words arrived from a later pass. A complete transcript gets notes, or rewrites the ones
     /// made from part of it; an incomplete one (no hours left) gets notes once. Notes the
     /// person has changed are never touched.
@@ -176,5 +191,173 @@ impl SummaryJobs {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use futures::StreamExt;
+
+    use super::*;
+    use crate::meeting::ai::{AiServices, ProviderAdapter, ProviderEvent, Request};
+    use crate::meeting::ai_view::AiViewServices;
+
+    struct Counted(AtomicUsize);
+
+    impl ProviderAdapter for Counted {
+        fn stream(
+            &self,
+            _request: Request,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<futures::stream::BoxStream<'static, Result<ProviderEvent>>>,
+        > {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                let notes = ProviderEvent::Text("# Decisions\n\n- Shipped".into());
+                Ok(futures::stream::once(async { Ok(notes) }).boxed())
+            })
+        }
+    }
+
+    /// No window is ever opened here.
+    #[gpui::test]
+    fn notes_are_written_once_after_stop_with_no_window(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("stop_notes.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        let sql = |query: &'static str, params: Vec<Value>| {
+            let runtime = runtime.clone();
+            futures::executor::block_on(
+                runtime
+                    .submit(move |services| async move {
+                        services
+                            .executor
+                            .execute(query.into(), params)
+                            .await
+                            .map_err(failure)
+                    })
+                    .unwrap()
+                    .receive(),
+            )
+            .unwrap()
+        };
+        let words: Vec<_> = "We agreed to ship the update after reviewing all details. "
+            .repeat(8)
+            .split_whitespace()
+            .enumerate()
+            .map(|(index, word)| {
+                let start_ms = index as i64 * 100;
+                json!({"id": format!("w-{index}"), "text": word, "start_ms": start_ms,
+                       "end_ms": start_ms + 80, "channel": 0})
+            })
+            .collect();
+        let words = json!(words).to_string();
+        sql(
+            "INSERT INTO app_settings(id,value_json) VALUES
+             ('current_llm_provider','\"openai\"'), ('current_llm_model','\"gpt-5\"'),
+             ('capture_lifecycle_pending:late','{}')",
+            vec![],
+        );
+        sql(
+            "INSERT INTO sessions(id,title) VALUES ('whole','Call'), ('late','Call')",
+            vec![],
+        );
+        sql(
+            "INSERT INTO transcripts(id,session_id,words_json) VALUES
+             ('t-1','whole',?), ('t-2','late',?)",
+            vec![json!(words), json!(words)],
+        );
+
+        let provider = Arc::new(Counted(AtomicUsize::new(0)));
+        let adapter: Arc<dyn ProviderAdapter> = provider.clone();
+        let ai = Arc::new(
+            AiServices::new(
+                runtime.clone(),
+                Arc::new(move |_| {
+                    let adapter = adapter.clone();
+                    Box::pin(async move { Ok(adapter) })
+                }),
+                Arc::new(|_, _, _| Box::pin(async { Ok(Value::Null) })),
+                Arc::new(|_| false),
+            )
+            .unwrap(),
+        );
+        let finished = Arc::new(Mutex::new(0));
+        let count = finished.clone();
+        let (jobs, _events) = cx.update(|cx| {
+            cx.set_global(AiViewServices {
+                ai,
+                context: crate::meeting::context::resolver(runtime.clone()),
+                approvals: crate::meeting::tools::Approvals::default(),
+            });
+            crate::application::toasts::install(cx);
+            let jobs = SummaryJobs::global(cx);
+            let events = cx.subscribe(&jobs, move |_, event, _| {
+                if matches!(event, SummaryEvent::AutoFinished { .. }) {
+                    *count.lock().unwrap() += 1;
+                }
+            });
+            (jobs, events)
+        });
+        let settle = |cx: &mut gpui::TestAppContext, answers: usize| {
+            for _ in 0..12_000 {
+                cx.executor().advance_clock(Duration::from_millis(5));
+                cx.run_until_parked();
+                if *finished.lock().unwrap() >= answers {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no answer {answers}");
+        };
+        let stop = |cx: &mut gpui::TestAppContext, session: &str| {
+            let session = SessionId(session.into());
+            cx.update(|cx| {
+                jobs.update(cx, |jobs, cx| {
+                    jobs.recording_stopped(runtime.clone(), session, cx)
+                })
+            });
+        };
+        let land = |cx: &mut gpui::TestAppContext| {
+            let session = SessionId("late".into());
+            cx.update(|cx| {
+                jobs.update(cx, |jobs, cx| {
+                    jobs.transcript_landed(runtime.clone(), session, true, cx)
+                })
+            });
+        };
+        let calls = || provider.0.load(Ordering::SeqCst);
+
+        stop(cx, "whole");
+        settle(cx, 1);
+        assert_eq!(calls(), 1, "whole at Stop");
+
+        stop(cx, "late");
+        settle(cx, 2);
+        assert_eq!(calls(), 1, "not before the transcript is whole");
+        sql(
+            "DELETE FROM app_settings WHERE id = 'capture_lifecycle_pending:late'",
+            vec![],
+        );
+        land(cx);
+        settle(cx, 3);
+        assert_eq!(calls(), 2, "written when it lands");
+
+        land(cx);
+        settle(cx, 4);
+        stop(cx, "whole");
+        settle(cx, 5);
+        assert_eq!(calls(), 2, "never twice");
+
+        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

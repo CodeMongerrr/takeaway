@@ -30,8 +30,8 @@ pub(crate) struct Waiting {
     pub sign_in: bool,
     pub offline: bool,
     /// The last pass failed, and whether that was for want of hours.
-    failing: bool,
-    out_of_hours: bool,
+    pub(super) failing: bool,
+    pub(super) out_of_hours: bool,
 }
 
 impl Global for Waiting {}

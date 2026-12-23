@@ -2005,7 +2005,7 @@ mod tests {
                 apps_a.clone(),
                 |_| true,
                 |_| {},
-                |_| {},
+                |_, _| {},
                 cx,
             )
         });
@@ -2068,7 +2068,7 @@ mod tests {
                 apps_b.clone(),
                 |_| true,
                 |_| {},
-                |_| {},
+                |_, _| {},
                 cx,
             )
         });
@@ -2426,7 +2426,7 @@ mod tests {
                 apps_a.clone(),
                 move |_| listening_check.load(Ordering::SeqCst),
                 |_| {},
-                |_| {},
+                |_, _| {},
                 cx,
             );
             cx.spawn(async move |_| {
@@ -2496,7 +2496,7 @@ mod tests {
                 apps_b.clone(),
                 |_| true,
                 |_| {},
-                |_| {},
+                |_, _| {},
                 cx,
             )
         });
@@ -2956,7 +2956,7 @@ mod tests {
                 apps.clone(),
                 |_| true,
                 move |_| sent_flag.store(true, Ordering::SeqCst),
-                |_| {},
+                |_, _| {},
                 cx,
             );
             cx.spawn(async move |_| {
@@ -3048,7 +3048,7 @@ mod tests {
                 apps.clone(),
                 |_| true,
                 move |_| sent_flag.store(true, Ordering::SeqCst),
-                |_| {},
+                |_, _| {},
                 cx,
             );
             cx.spawn(async move |_| {

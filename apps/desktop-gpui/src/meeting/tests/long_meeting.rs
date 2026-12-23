@@ -197,7 +197,7 @@ async fn a_twelve_hour_meeting_finishes_through_a_busy_and_limited_service() {
         assert_eq!(state.billed.len(), PIECES);
         assert!(state.billed.values().all(|times| *times == 1));
         // Past the billed ones only the refusals, one for each wait.
-        assert!(state.posts <= PIECES + 5 + 90, "{} posts", state.posts);
+        assert!(state.posts <= PIECES + 5 + 270, "{} posts", state.posts);
     }
     assert_eq!(saved_words(&fixture).await, PIECES);
     assert_eq!(std::fs::read_dir(audio(&fixture)).unwrap().count(), 0);

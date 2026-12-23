@@ -118,7 +118,7 @@ pub fn asks(
     app: &MicApp,
     policy: &Policy,
     event: Option<&NearbyEvent>,
-    meeting_page: impl FnOnce() -> bool,
+    meeting_page: impl FnOnce() -> Option<bool>,
 ) -> bool {
     if never_asks(&app.id) {
         return false;
@@ -126,12 +126,14 @@ pub fn asks(
     if policy.included.contains(&app.id) || apps::is_call_app(app) {
         return true;
     }
+    // `None`: pages can't be read, so a calendar event with a link stands in.
     apps::is_browser(app)
-        && (event.is_some_and(|event| {
-            !event.participant_names.is_empty()
-                || !event.meeting_link.is_empty()
-                || apps::browser_platform(std::slice::from_ref(app), Some(event)).is_some()
-        }) || meeting_page())
+        && meeting_page().unwrap_or_else(|| {
+            event.is_some_and(|event| {
+                !event.meeting_link.is_empty()
+                    || apps::browser_platform(std::slice::from_ref(app), Some(event)).is_some()
+            })
+        })
 }
 
 #[derive(Default)]
@@ -377,12 +379,12 @@ mod tests {
         for id in ids {
             // Even under a call app's name.
             assert!(
-                !asks(&MicApp::new(id, "Zoom"), &policy, None, || true),
+                !asks(&MicApp::new(id, "Zoom"), &policy, None, || Some(true)),
                 "{id}"
             );
         }
         let phone = MicApp::new("/usr/libexec/avconferenced", "iPhone Call");
-        assert!(asks(&phone, &Policy::default(), None, || false));
+        assert!(asks(&phone, &Policy::default(), None, || Some(false)));
     }
 
     #[test]
@@ -398,25 +400,32 @@ mod tests {
             title: "Focus time".into(),
             ..NearbyEvent::default()
         };
-        assert!(asks(&zoom(), &policy, None, || false));
-        assert!(asks(&chrome, &policy, None, || true));
-        assert!(asks(&chrome, &policy, Some(&meeting), || false));
-        assert!(!asks(&chrome, &policy, None, || false));
-        assert!(!asks(&chrome, &policy, Some(&focus), || false));
-        assert!(!asks(&unknown, &policy, Some(&meeting), || true));
+        assert!(asks(&zoom(), &policy, None, || Some(false)));
+        assert!(asks(&chrome, &policy, None, || Some(true)));
+        assert!(!asks(&chrome, &policy, Some(&meeting), || Some(false)));
+        let linked = NearbyEvent {
+            meeting_link: "https://meet.google.com/abc-defg-hij".into(),
+            ..NearbyEvent::default()
+        };
+        assert!(!asks(&chrome, &policy, Some(&linked), || Some(false)));
+        assert!(asks(&chrome, &policy, Some(&linked), || None));
+        assert!(!asks(&chrome, &policy, Some(&meeting), || None));
+        assert!(!asks(&chrome, &policy, None, || Some(false)));
+        assert!(!asks(&chrome, &policy, Some(&focus), || Some(false)));
+        assert!(!asks(&unknown, &policy, Some(&meeting), || Some(true)));
         for id in DEFAULT_IGNORED {
             assert!(!asks(
                 &MicApp::new(*id, "app"),
                 &policy,
                 Some(&meeting),
-                || true
+                || Some(true)
             ));
         }
         let added = Policy {
             included: HashSet::from([unknown.id.clone()]),
             ..Policy::default()
         };
-        assert!(asks(&unknown, &added, None, || false));
+        assert!(asks(&unknown, &added, None, || Some(false)));
     }
 
     #[test]
@@ -427,8 +436,40 @@ mod tests {
             participant_names: vec!["Ana".into()],
             ..NearbyEvent::default()
         };
-        assert!(!asks(&app, &policy, None, || true));
-        assert!(!asks(&app, &policy, Some(&meeting), || true));
+        assert!(!asks(&app, &policy, None, || Some(true)));
+        assert!(!asks(&app, &policy, Some(&meeting), || Some(true)));
+    }
+
+    #[test]
+    fn dictation_apps_terminals_voice_memos_and_idle_browsers_never_ask() {
+        let policy = Policy::default();
+        let event = NearbyEvent {
+            participant_names: vec!["Ana".into()],
+            ..NearbyEvent::default()
+        };
+        for id in [
+            "com.anthropic.claudefordesktop",
+            "com.anthropic.claudefordesktop.helper",
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "dev.warp.Warp-Stable",
+            "com.mitchellh.ghostty",
+            "/usr/local/bin/claude",
+            "com.apple.VoiceMemos",
+        ] {
+            let app = MicApp::new(id, id);
+            assert!(!asks(&app, &policy, Some(&event), || Some(true)), "{id}");
+        }
+        for id in [
+            "com.google.Chrome",
+            "com.apple.Safari",
+            "org.mozilla.firefox",
+        ] {
+            let app = MicApp::new(id, id);
+            assert!(!asks(&app, &policy, None, || Some(false)), "{id}");
+            assert!(!asks(&app, &policy, Some(&event), || Some(false)), "{id}");
+            assert!(!asks(&app, &policy, None, || None), "{id}");
+        }
     }
 
     #[test]

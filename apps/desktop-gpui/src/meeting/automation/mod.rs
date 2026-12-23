@@ -150,8 +150,8 @@ pub trait Platform: Send + Sync {
     fn clear(&self);
     fn do_not_disturb(&self) -> bool;
     /// Whether the browser `app_id` shows a meeting page.
-    fn meeting_page(&self, _app_id: &str) -> bool {
-        false
+    fn meeting_page(&self, _app_id: &str) -> Option<bool> {
+        Some(false)
     }
     /// Whether another Takeaway build is running and does the asking instead of this one.
     fn leaves_asking_to_another(&self) -> bool {
@@ -1098,12 +1098,17 @@ impl Platform for NativePlatform {
 
     // Reads browser windows, which needs the Accessibility permission; without it only the
     // calendar can tell.
-    fn meeting_page(&self, app_id: &str) -> bool {
-        takeaway_detect::inspect_meeting_accessibility()
+    fn meeting_page(&self, app_id: &str) -> Option<bool> {
+        #[cfg(target_os = "macos")]
+        if !macos_accessibility_client::accessibility::application_is_trusted() {
+            return None;
+        }
+        let open = takeaway_detect::inspect_meeting_accessibility()
             .iter()
             .any(|seen| {
                 seen.app.id == app_id && seen.platform != takeaway_detect::MeetingPlatform::Unknown
-            })
+            });
+        Some(open)
     }
 
     fn leaves_asking_to_another(&self) -> bool {
