@@ -1839,6 +1839,36 @@ mod tests {
         );
     }
 
+    /// A real process death: the child records, then aborts with nothing closed.
+    #[test]
+    fn a_meeting_survives_the_app_being_killed_and_reopened() {
+        const CHILD: &str = "TAKEAWAY_TEST_KILLED_RECORDING";
+        const THIS: &str =
+            "actors::recorder::chunks::tests::a_meeting_survives_the_app_being_killed_and_reopened";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let mut sink = new_sink(Path::new(&dir), 123, 0, true).unwrap();
+            let samples = vec![0.1; SAMPLE_RATE as usize];
+            for _ in 0..70 {
+                sink.write(&samples, &samples).unwrap();
+            }
+            sink.barrier().unwrap();
+            std::process::abort();
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(uuid::Uuid::new_v4().to_string());
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", THIS])
+            .env(CHILD, &dir)
+            .status()
+            .unwrap();
+        assert!(!status.success(), "the child should have died mid-recording");
+
+        recover_interrupted_captures(root.path()).unwrap();
+        let chunks = list_recovery_chunks(&dir).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks[1].end_ms >= 69_000, "{}", chunks[1].end_ms);
+    }
+
     #[test]
     fn startup_recovers_a_playable_partial_chunk_with_its_overlap_offset() {
         let uuid = uuid::Uuid::new_v4().to_string();

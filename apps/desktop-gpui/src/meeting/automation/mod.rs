@@ -1077,6 +1077,9 @@ impl Platform for NativePlatform {
 }
 
 #[cfg(test)]
+mod survival_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
