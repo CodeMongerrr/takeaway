@@ -44,6 +44,7 @@ pub(super) async fn inherited_chunks_remain(
         memo: String::new(),
         created_at: None,
         owner_user_id: String::new(),
+        account_id: String::new(),
         retained: true,
         exact_chunk_stamp: true,
         allow_pre_start: false,

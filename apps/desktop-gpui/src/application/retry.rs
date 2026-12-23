@@ -268,7 +268,9 @@ impl crate::application::ApplicationView {
         vault: std::path::PathBuf,
         cx: &mut gpui::Context<Self>,
     ) {
-        if capture.result.is_err() {
+        if matches!(capture.result, Err(desktop_runtime::ServiceError::Busy)) {
+            // Waits for its account or a free runtime; the retry loop has it.
+        } else if capture.result.is_err() {
             self.offer_discard(capture, vault, cx);
         }
     }

@@ -5249,6 +5249,7 @@ async fn start(
                 return Err(error);
             }
         };
+        super::recovery::stamp_account(runtime, &session, account_id).await?;
         let started = prepared.started;
         let has_calendar_event = prepared.has_calendar_event;
         let previous_marker = prepared.previous_marker;
@@ -5463,6 +5464,7 @@ async fn start(
                         memo: String::new(),
                         created_at: None,
                         owner_user_id: String::new(),
+                        account_id: String::new(),
                         retained: config.retention != Retention::Never,
                         exact_chunk_stamp: true,
                         allow_pre_start: false,
@@ -6428,6 +6430,7 @@ async fn repair_current_once(
             memo: String::new(),
             created_at: None,
             owner_user_id: String::new(),
+            account_id: String::new(),
             retained: true,
             exact_chunk_stamp: true,
             allow_pre_start: false,
@@ -6678,6 +6681,7 @@ async fn release_chunks(shared: &Arc<Mutex<State>>, settled: bool) -> Result<()>
         memo: String::new(),
         created_at: None,
         owner_user_id: String::new(),
+        account_id: String::new(),
         retained: true,
         exact_chunk_stamp: true,
         allow_pre_start: false,
