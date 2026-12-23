@@ -331,8 +331,11 @@ public final class AudioOutput: @unchecked Sendable {
         .with("microphoneFrames", microphone.capturedFrames)
         .with("remoteFrames", remote.capturedFrames)
         .with("microphonePeak", microphone.peak).with("remotePeak", remote.peak)
-      try log(result)
-      return result
+      // Why it failed, for the journal: the app's log is not kept.
+      let failed = error.map { ($0 as? CaptureError)?.code ?? "capture_failed" }
+      let journaled = result.with("code", failed)
+      try log(journaled)
+      return journaled
     }
     livePCM.live?.flush()
     return result

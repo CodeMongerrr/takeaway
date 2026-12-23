@@ -276,6 +276,7 @@ final class StallTests: XCTestCase {
       XCTAssertEqual(collector.pcm(track).map(\.samples.count).reduce(0, +), 200 * 480)
     }
     XCTAssertEqual(collector.events.last, ended)
+    XCTAssertNil(ended.value("code"))
   }
 
   func testAStalledReaderGetsEveryMessageInOrder() {
@@ -299,7 +300,11 @@ final class StallTests: XCTestCase {
     XCTAssertEqual((output.error as? CaptureError)?.code, "writer_overrun")
     gate.signal()
     try output.end()
-    _ = try output.finish(reason: "capture_failed")
+    let ended = try output.finish(reason: "capture_failed")
+    XCTAssertEqual(ended.value("code"), "writer_overrun")
+    let journal = try String(
+      contentsOf: directory.appendingPathComponent("capture.journal"), encoding: .utf8)
+    XCTAssertTrue(journal.contains("code=writer_overrun"))
   }
 }
 
