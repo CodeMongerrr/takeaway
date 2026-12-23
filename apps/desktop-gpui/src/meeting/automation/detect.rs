@@ -420,6 +420,18 @@ mod tests {
     }
 
     #[test]
+    fn dictating_in_an_ordinary_app_never_asks() {
+        let policy = Policy::default();
+        let app = MicApp::new("com.example.assistant", "Assistant");
+        let meeting = NearbyEvent {
+            participant_names: vec!["Ana".into()],
+            ..NearbyEvent::default()
+        };
+        assert!(!asks(&app, &policy, None, || true));
+        assert!(!asks(&app, &policy, Some(&meeting), || true));
+    }
+
+    #[test]
     fn sleep_forgets_cooldowns_so_a_rejoin_is_detected() {
         let policy = Policy::default();
         let start = Instant::now();
