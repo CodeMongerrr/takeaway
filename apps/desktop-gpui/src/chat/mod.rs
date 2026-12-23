@@ -5,7 +5,6 @@ mod access;
 pub mod assets;
 pub mod composer;
 pub mod markdown;
-mod room;
 pub mod search;
 pub mod state;
 pub mod store;
@@ -36,7 +35,6 @@ use crate::{
     workspace::{WorkspaceView, navigation::Route},
 };
 use composer::{Composer, ComposerEvent, ContextRef};
-pub use room::above_ask_box;
 use search::MentionKind;
 use state::{ChatEvent, ChatMode, SentHistory};
 use store::{ChatGroup, ChatMessage, Display, ToolPart};

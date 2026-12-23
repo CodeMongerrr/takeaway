@@ -1,16 +1,21 @@
 //! Keeps a note's page clear of the Ask box that floats over it.
 
-use gpui::{App, Entity, IntoElement, div, prelude::*, px};
+use gpui::{App, Entity, IntoElement, Window, div, prelude::*, px};
 
-use super::{ChatMode, ChatView};
+use crate::chat::{ChatView, reserved_width};
 
 /// The box's 12px offset and 40px height, and 12px of air above it.
 const ASK_BOX_ROOM: f32 = 64.;
 
 /// `page` stopping above the box while it floats, so every tab's last line, the line under the
 /// note and the caret clear it. Docked in the right panel, the box covers nothing.
-pub fn above_ask_box(chat: &Entity<ChatView>, page: impl IntoElement, cx: &App) -> gpui::Div {
-    let floats = chat.read(cx).mode != ChatMode::RightPanelOpen;
+pub fn above_ask_box(
+    chat: &Entity<ChatView>,
+    page: impl IntoElement,
+    window: &Window,
+    cx: &App,
+) -> gpui::Div {
+    let floats = reserved_width(chat, window, cx) == 0.;
     div()
         .size_full()
         .flex()
@@ -22,7 +27,7 @@ pub fn above_ask_box(chat: &Entity<ChatView>, page: impl IntoElement, cx: &App) 
 #[cfg(test)]
 mod tests {
     use desktop_runtime::{Profile, RuntimeHandle, SessionId};
-    use gpui::{Context, Render, TestAppContext, WeakEntity, Window, size};
+    use gpui::{Context, Render, TestAppContext, WeakEntity, size};
 
     use super::*;
     use crate::workspace::navigation::Route;
@@ -31,14 +36,14 @@ mod tests {
     struct LongNote(Entity<ChatView>);
 
     impl Render for LongNote {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let notes = div()
                 .id("long-notes")
                 .debug_selector(|| "notes-viewport".into())
                 .size_full()
                 .overflow_y_scroll()
                 .child(div().h(px(4000.)));
-            above_ask_box(&self.0, notes, cx)
+            above_ask_box(&self.0, notes, window, cx)
         }
     }
 

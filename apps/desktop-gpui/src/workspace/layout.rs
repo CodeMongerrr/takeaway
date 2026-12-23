@@ -5,6 +5,7 @@ use super::{
     shell::{WorkspaceAction, WorkspaceView},
 };
 use crate::ui::a11y::Accessible;
+use crate::ui::ask_room::above_ask_box as note_page;
 use crate::ui::theme::{system_font, theme};
 
 impl WorkspaceView {
@@ -219,8 +220,7 @@ impl Render for WorkspaceView {
                             let expanded = self.sidebar.expanded;
                             self.note
                                 .update(cx, |note, _| note.set_sidebar_expanded(expanded));
-                            let note = self.note.clone();
-                            view.child(crate::chat::above_ask_box(&self.chat, note, cx))
+                            view.child(note_page(&self.chat, self.note.clone(), window, cx))
                         }
                         Route::Calendar => view.child(self.calendar.clone()),
                         Route::ActionItems => view.child(self.action_items.clone()),
