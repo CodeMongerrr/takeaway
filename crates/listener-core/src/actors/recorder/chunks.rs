@@ -1861,7 +1861,10 @@ mod tests {
             .env(CHILD, &dir)
             .status()
             .unwrap();
-        assert!(!status.success(), "the child should have died mid-recording");
+        assert!(
+            !status.success(),
+            "the child should have died mid-recording"
+        );
 
         recover_interrupted_captures(root.path()).unwrap();
         let chunks = list_recovery_chunks(&dir).unwrap();
