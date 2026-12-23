@@ -35,7 +35,13 @@ pub(crate) fn is_local_provider(provider: &str, base_url: &str) -> bool {
 }
 
 fn request_timeout(provider: &str, base_url: &str) -> Duration {
-    if is_local_provider(provider, base_url) {
+    // A Takeaway server someone runs themselves may sit in front of their own slow model.
+    let own_server = provider == "takeaway"
+        && !reqwest::Url::parse(base_url.trim()).is_ok_and(|url| {
+            url.host_str()
+                .is_some_and(|host| host.ends_with("theconveniencestore.ai"))
+        });
+    if own_server || is_local_provider(provider, base_url) {
         LOCAL_TIMEOUT
     } else {
         CLOUD_TIMEOUT
@@ -1438,6 +1444,12 @@ mod tests {
             ("anthropic", "https://api.anthropic.com/v1", CLOUD_TIMEOUT),
             ("openrouter", "https://openrouter.ai/api/v1", CLOUD_TIMEOUT),
             ("custom", "https://api.example.com/v1", CLOUD_TIMEOUT),
+            (
+                "takeaway",
+                "https://takeaway.theconveniencestore.ai",
+                CLOUD_TIMEOUT,
+            ),
+            ("takeaway", "https://takeaway.example.com", LOCAL_TIMEOUT),
         ] {
             assert_eq!(
                 connection(provider, base_url),
