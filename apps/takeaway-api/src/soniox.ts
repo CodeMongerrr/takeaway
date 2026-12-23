@@ -236,6 +236,10 @@ export async function startAtSoniox(
   if (!created?.ok) {
     console.error("soniox transcription refused", created?.status);
     ctx.waitUntil(removeAtSoniox(env, `files/${file}`));
+    // The request picks the languages and words: one Soniox rejects was never let in.
+    const status = created?.status ?? 500;
+    if (status < 500 && status !== 408 && status !== 429)
+      piece.badRequest = true;
     return fail("soniox_failed", { step: "create", status: created?.status });
   }
   return { job: (await created.json<{ id: string }>()).id, file };

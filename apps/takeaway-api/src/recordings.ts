@@ -103,6 +103,8 @@ export function badUpload(req: Request): Response | null {
 
 /** One piece of a recording, read far enough to know what it is and admitted for its real length. */
 export interface Piece {
+  /** Soniox rejected the job for what the request asked. */
+  badRequest?: boolean;
   /** The body as it streams on to Soniox, the bytes read so far first. */
   body: ReadableStream<Uint8Array>;
   size: number;
@@ -562,7 +564,12 @@ async function runTry(
       : {}),
   });
   if (started instanceof Response) {
-    await me.uploadFailed(claim.id);
+    // digest() is also set when the name didn't match, so refused() must be empty too.
+    await me.uploadFailed(
+      claim.id,
+      false,
+      !!piece.digest() && !piece.refused() && !piece.badRequest,
+    );
     return started;
   }
   // The try ended meanwhile, its lease run out: nobody will bill this job, so it goes.

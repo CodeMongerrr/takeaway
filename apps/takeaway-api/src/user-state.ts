@@ -88,8 +88,8 @@ export class UserState extends DurableObject<Env> {
   notCovered(id: string, why?: "forgotten" | "ceiling") {
     return pieces.notCovered(this.pieces, id, why);
   }
-  uploadFailed(id: string, refused = false) {
-    return pieces.uploadFailed(this.pieces, id, refused);
+  uploadFailed(id: string, refused = false, proven = false) {
+    return pieces.uploadFailed(this.pieces, id, refused, proven);
   }
   abandon(id: string, hold?: string) {
     return pieces.abandon(this.pieces, id, hold);
