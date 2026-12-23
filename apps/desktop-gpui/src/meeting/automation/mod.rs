@@ -795,6 +795,7 @@ impl MeetingAutomation {
 
 /// Called when a summary finishes saving, from wherever it was generated.
 pub fn summary_ready(session: &SessionId, title: &str, cx: &mut App) {
+    let title = crate::application::lock::title_outside_gate(title, cx);
     if let Some(automation) = MeetingAutomation::global(cx) {
         automation.update(cx, |automation, _| automation.summary_ready(session, title));
     }

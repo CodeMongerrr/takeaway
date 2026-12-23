@@ -32,7 +32,8 @@ pub async fn list_local_hold_sessions(
     }
     sources.push("SELECT json_extract(value_json,'$.sessionId') AS id FROM app_settings WHERE CASE WHEN json_valid(value_json) THEN id='capture_usage:'||json_extract(value_json,'$.sessionId')||':'||json_extract(value_json,'$.transcriptId') ELSE 0 END".into());
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT DISTINCT id FROM ({}) WHERE id<>'' AND id>? ORDER BY id COLLATE BINARY LIMIT ?",
+        // A locked meeting is left out whichever row names it.
+        "SELECT DISTINCT id FROM ({}) WHERE id<>'' AND id>? AND id NOT IN (SELECT id FROM sessions WHERE locked<>0) ORDER BY id COLLATE BINARY LIMIT ?",
         sources.join(" UNION ")
     )))
     .bind(after)

@@ -398,14 +398,14 @@ impl ApplicationView {
         }
     }
 
-    pub fn tray_model(&self) -> TrayModel {
+    pub fn tray_model(&self, cx: &gpui::App) -> TrayModel {
         let (phase, session) = self.capture_phase().unwrap_or((Phase::Idle, None));
         let recording = matches!(phase, Phase::Loading | Phase::Listening);
         let recording_title = self
             .lifecycle
             .recording_title
             .as_ref()
-            .filter(|(id, _)| Some(id) == session.as_ref())
+            .filter(|(id, _)| Some(id) == session.as_ref() && !super::lock::is_gated(cx))
             .and_then(|(_, title)| title.clone());
         let now_ms = Utc::now().timestamp_millis() as f64;
         TrayModel::new(
