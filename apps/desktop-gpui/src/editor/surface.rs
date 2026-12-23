@@ -1,7 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
 use gpui::{
-    Bounds, Context, FontStyle, FontWeight, IntoElement, Pixels, Point, SharedString,
+    App, Bounds, Context, FontStyle, FontWeight, IntoElement, Pixels, Point, SharedString,
     StrikethroughStyle, StyledText, TextLayout, TextRun, UnderlineStyle, Window, canvas, div, fill,
     point, prelude::*, px, size,
 };
@@ -20,7 +20,7 @@ use crate::ui::{
         position_in_wrapped_line, range_rects_in_wrapped_line, visual_row_for_index, visual_row_x,
         wrapped_visual_rows,
     },
-    theme::{radius, theme},
+    theme::{Theme, radius, theme},
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -722,17 +722,8 @@ pub enum RowPlace {
     Title,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn render_row(
-    row: Arc<Row>,
-    block_start: usize,
-    current: bool,
-    place: RowPlace,
-    placeholder: Option<SharedString>,
-    marked: Option<Range<usize>>,
-    window: &mut Window,
-    cx: &mut Context<EditorPane>,
-) -> gpui::AnyElement {
+/// A row's plain text run, its font size and whether it is a horizontal rule.
+fn row_base_style(row: &Row, place: RowPlace, window: &Window, cx: &App) -> (TextRun, f32, bool) {
     let colors = theme(window);
     let title = place == RowPlace::Title;
     let mut base = window.text_style().to_run(0);
@@ -774,7 +765,19 @@ pub fn render_row(
     } else {
         16.
     };
-    let (row, chips) = super::app_link::reserve(row, &base, px(font_size), colors, window, cx);
+    (base, font_size, rule)
+}
+
+/// One run per span, with its marks and the row's own font on top of `base`.
+fn styled_runs(
+    row: &Row,
+    base: &TextRun,
+    chips: &[super::app_link::Chip],
+    place: RowPlace,
+    colors: Theme,
+    cx: &App,
+) -> Vec<TextRun> {
+    let title = place == RowPlace::Title;
     let mut runs = Vec::new();
     for span in &row.spans {
         // A chip's reserved space keeps the plain font it was measured in.
@@ -837,6 +840,25 @@ pub fn render_row(
         }
         runs.push(run);
     }
+    runs
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_row(
+    row: Arc<Row>,
+    block_start: usize,
+    current: bool,
+    place: RowPlace,
+    placeholder: Option<SharedString>,
+    marked: Option<Range<usize>>,
+    window: &mut Window,
+    cx: &mut Context<EditorPane>,
+) -> gpui::AnyElement {
+    let colors = theme(window);
+    let title = place == RowPlace::Title;
+    let (base, font_size, rule) = row_base_style(&row, place, window, cx);
+    let (row, chips) = super::app_link::reserve(row, &base, px(font_size), colors, window, cx);
+    let mut runs = styled_runs(&row, &base, &chips, place, colors, cx);
     let text = if row.text.is_empty() {
         " ".into()
     } else {
