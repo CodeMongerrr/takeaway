@@ -61,7 +61,8 @@ impl TranscriptionErrorKind {
 impl Error {
     /// The contract's kind for this error.
     pub fn transcription_kind(&self) -> TranscriptionErrorKind {
-        let unreached = |error: &reqwest::Error| error.is_connect() || error.is_timeout();
+        // A request that never got an answer: no connection, too slow, or cut mid-upload.
+        let unreached = |error: &reqwest::Error| error.is_request() || error.is_timeout();
         match self {
             Self::UnexpectedStatus { status, body } => {
                 TranscriptionErrorKind::from_response(status.as_u16(), body)
