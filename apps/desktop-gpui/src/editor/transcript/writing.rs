@@ -68,7 +68,7 @@ fn label(cx: &App) -> &'static str {
 }
 
 /// The shared "being written" state, placed as the transcript's own lines are.
-pub(super) fn being_written(
+fn being_written(
     id: &'static str,
     label: &'static str,
     colors: Theme,
@@ -76,7 +76,7 @@ pub(super) fn being_written(
     cx: &App,
 ) -> gpui::Div {
     let count = count.map(|(done, total)| {
-        let (done_text, total) = (done.to_string(), total);
+        let done_text = done.to_string();
         let text = crate::i18n::tf(
             "{0} of {1} minutes written",
             &[("0", &done_text), ("1", &total.to_string())],

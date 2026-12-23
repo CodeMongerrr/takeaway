@@ -6,7 +6,7 @@
 
 mod speakers;
 mod writing;
-use writing::{batching, being_written};
+use writing::batching;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
