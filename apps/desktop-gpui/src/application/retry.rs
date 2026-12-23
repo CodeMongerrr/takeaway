@@ -29,6 +29,9 @@ pub(crate) struct Waiting {
     pub paid_only: HashSet<SessionId>,
     pub sign_in: bool,
     pub offline: bool,
+    /// The last pass failed, and whether that was for want of hours.
+    failing: bool,
+    out_of_hours: bool,
 }
 
 impl Global for Waiting {}
@@ -41,6 +44,8 @@ impl Waiting {
             paid_only: HashSet::new(),
             sign_in: error.is_some_and(needs_sign_in),
             offline: error.is_some_and(offline),
+            failing: error.is_some(),
+            out_of_hours: error.is_some_and(recovery::is_out_of_hours),
         }
     }
 
@@ -312,6 +317,39 @@ pub(crate) fn kick_channel_for_test(cx: &mut App) -> mpsc::UnboundedReceiver<()>
     receiver
 }
 
+/// What a note's waiting line offers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Offer {
+    SignIn,
+    TryAgain,
+}
+
+/// The line under a note whose recording isn't all transcribed. With words already on screen
+/// nothing else would say so, a stopped one included.
+pub(crate) fn banner(
+    session: &SessionId,
+    has_words: bool,
+    cx: &App,
+) -> Option<(Option<Offer>, &'static str)> {
+    if has_words && gave_up(session, cx).is_some() {
+        return Some((
+            Some(Offer::TryAgain),
+            "We couldn't finish this transcript. Your audio is safe on this Mac.",
+        ));
+    }
+    let waiting = Waiting::of(session, cx)?;
+    let note = if !has_words || waiting.sign_in || waiting.offline {
+        waiting.note()
+    } else if waiting.out_of_hours {
+        "The rest is waiting for more hours. It starts again on its own."
+    } else if waiting.failing {
+        "The rest is waiting. It starts again on its own."
+    } else {
+        "Still transcribing the rest of this meeting."
+    };
+    Some((waiting.sign_in.then_some(Offer::SignIn), note))
+}
+
 /// The error a note stopped on after running out of tries, or None while it still retries.
 // The transcript pane's failed screen shows it; its Retry revives the note.
 pub(crate) fn gave_up(session: &SessionId, cx: &App) -> Option<Arc<str>> {
@@ -457,13 +495,25 @@ pub(crate) fn start(
                             runs.keep_waiting(&still_waiting);
                             cx.set_global(runs);
                         }
-                        for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
-                            super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
-                            // A transcript that only lands now.
-                            let uploads = crate::meeting::upload::Uploads::global(cx);
-                            uploads.update(cx, |uploads, cx| uploads.retried(&report.session, cx));
+                        for report in &pass.reports {
+                            // Notes for a transcript that only lands now, or for the part
+                            // that did before the hours ran out.
+                            let complete = match &report.result {
+                                Ok(()) => true,
+                                Err(error) if recovery::is_out_of_hours(error) => false,
+                                Err(_) => continue,
+                            };
+                            if complete {
+                                let id = super::recovery_toast_id(&report.session);
+                                super::toasts::dismiss(&id, cx);
+                            }
                             crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
-                                jobs.claim_auto_summary(runtime.clone(), report.session.clone(), cx)
+                                jobs.transcript_landed(
+                                    runtime.clone(),
+                                    report.session.clone(),
+                                    complete,
+                                    cx,
+                                )
                             });
                         }
                         if cx.try_global::<Waiting>() != Some(&waiting) {
@@ -563,6 +613,29 @@ mod tests {
             }
         }
         assert!(tries.gave_up().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_note_with_words_says_why_the_rest_is_missing(cx: &mut gpui::TestAppContext) {
+        let session = SessionId("s".into());
+        cx.update(|cx| {
+            let out = ServiceError::Transcription {
+                kind: TranscriptionErrorKind::OutOfHours,
+                message: "no hours".into(),
+            };
+            cx.set_global(Waiting::after([session.clone()].into(), Some(&out)));
+            let line = banner(&session, true, cx).map(|(_, note)| note);
+            assert!(line.is_some_and(|note| note.contains("more hours")));
+            let mut stopped = Waiting::default();
+            stopped.gave_up.insert(session.clone(), "refused".into());
+            cx.set_global(stopped);
+            assert_eq!(
+                banner(&session, true, cx).and_then(|(offer, _)| offer),
+                Some(Offer::TryAgain)
+            );
+            // Without words the failed screen says it.
+            assert_eq!(banner(&session, false, cx), None);
+        });
     }
 
     #[test]

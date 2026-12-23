@@ -39,6 +39,7 @@ use super::{
     resource_list::{self, Glyph},
     templates::{self, Library, Template},
 };
+use crate::application::retry::{self, Offer};
 use crate::ui::a11y::Accessible;
 use crate::{
     application::toasts,
@@ -516,7 +517,7 @@ impl NoteView {
             }),
             cx.observe_global::<MeetingServices>(|this, cx| this.load_audio(cx)),
             cx.observe_global::<NoteHolds>(|this, cx| this.hold_title(cx)),
-            cx.observe_global::<crate::application::retry::Waiting>(|_, cx| cx.notify()),
+            cx.observe_global::<retry::Waiting>(|_, cx| cx.notify()),
             cx.observe(&uploads, |this, _, cx| this.sync_batch(cx)),
             cx.subscribe(&uploads, |this, _, event, cx| match event {
                 UploadEvent::AudioChanged(session) => {
@@ -1248,12 +1249,53 @@ impl NoteView {
         self.current.as_ref().map(|session| &session.summary.id)
     }
 
-    /// `Some((sign_in, note))` while this note's recording waits to be transcribed.
-    fn waiting_to_transcribe(&self, cx: &gpui::App) -> Option<(bool, &'static str)> {
+    /// The line for this note while its recording isn't all transcribed, and what it offers.
+    fn waiting_to_transcribe(&self, cx: &gpui::App) -> Option<(Option<Offer>, &'static str)> {
         self.session_id()
             .filter(|_| self.mode == SessionMode::Inactive)
-            .and_then(|session| crate::application::retry::Waiting::of(session, cx))
-            .map(|waiting| (waiting.sign_in, waiting.note()))
+            .and_then(|session| retry::banner(session, self.details.has_transcript, cx))
+    }
+
+    /// What `waiting_to_transcribe` says, under the note.
+    fn waiting_line(&self, colors: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (offer, note) = self
+            .waiting_to_transcribe(cx)
+            .filter(|_| self.message.is_empty())?;
+        let text = crate::i18n::t(note, cx);
+        let action = offer.map(|offer| {
+            let (id, label) = match offer {
+                Offer::SignIn => ("sign-in-to-transcribe", "Sign in"),
+                Offer::TryAgain => ("finish-transcript", "Try again"),
+            };
+            let label = crate::i18n::t_resolved(label, cx);
+            div()
+                .id(id)
+                .a11y_button(label.text)
+                .a11y_language(label.locale)
+                .cursor_pointer()
+                .text_color(colors.foreground)
+                .child(label.text)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    match (offer, this.session_id().cloned()) {
+                        (Offer::SignIn, _) => this.sign_in(cx),
+                        (Offer::TryAgain, Some(session)) => retry::retry_now(&session, cx),
+                        (Offer::TryAgain, None) => {}
+                    }
+                }))
+        });
+        Some(
+            div()
+                .id("note-waiting")
+                .a11y_status(text, false)
+                .px_3()
+                .py_1()
+                .flex()
+                .gap_3()
+                .text_sm()
+                .text_color(colors.muted_foreground)
+                .child(text)
+                .children(action),
+        )
     }
 
     /// The shown note's memo and summary editors.
@@ -3897,38 +3939,7 @@ impl Render for NoteView {
                 .absolute()
                 .size_full(),
             )
-            .when_some(
-                self.waiting_to_transcribe(cx)
-                    .filter(|_| self.message.is_empty()),
-                |view, (sign_in, note)| {
-                    let text = crate::i18n::t(note, cx);
-                    view.child(
-                        div()
-                            .id("note-waiting")
-                            .a11y_status(text, false)
-                            .px_3()
-                            .py_1()
-                            .flex()
-                            .gap_3()
-                            .text_sm()
-                            .text_color(colors.muted_foreground)
-                            .child(text)
-                            .when(sign_in, |view| {
-                                let sign_in = crate::i18n::t_resolved("Sign in", cx);
-                                view.child(
-                                    div()
-                                        .id("sign-in-to-transcribe")
-                                        .a11y_button(sign_in.text)
-                                        .a11y_language(sign_in.locale)
-                                        .cursor_pointer()
-                                        .text_color(colors.foreground)
-                                        .child(sign_in.text)
-                                        .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
-                                )
-                            }),
-                    )
-                },
-            )
+            .children(self.waiting_line(colors, cx))
             .when_some(self.speech_model_status(&colors, cx), |view, status| {
                 view.child(status)
             })
