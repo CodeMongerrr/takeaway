@@ -231,6 +231,85 @@ class IdenticalTreeTests(unittest.TestCase):
                 require_ci.require_ci("staging", self.STAGING)
 
 
+class PullRequestProofTests(unittest.TestCase):
+    """A staging push may skip the Mac lanes only when its pull request passed them on the identical tree."""
+
+    MERGE, BASE, HEAD = "m" * 40, "b" * 40, "h" * 40
+
+    def setUp(self):
+        env = patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.commits = {
+            self.MERGE: {"commit": {"tree": {"sha": "T"}}, "parents": [{"sha": self.BASE}, {"sha": self.HEAD}]},
+            self.HEAD: {"commit": {"tree": {"sha": "T"}}, "parents": []},
+        }
+        self.compared = {"status": "ahead", "behind_by": 0, "files": [{"filename": "crates/audio/src/lib.rs"}]}
+        self.run_ = dict(id=5, event="pull_request", head_sha=self.HEAD, status="completed", conclusion="success",
+                         head_repository={"full_name": "o/r"})
+        self.push = dict(id=6, event="push", head_branch="staging", head_sha=self.MERGE, status="completed",
+                         conclusion="success")
+        self.jobs = {5: set(require_ci.MAC), 6: require_ci.REQUIRED - require_ci.MAC}
+
+    def gh(self, path):
+        return self.compared if path.startswith("compare/") else self.commits[path.rsplit("/", 1)[1]]
+
+    def api(self, path):
+        if "event=pull_request" in path:
+            return {"workflow_runs": [self.run_] if self.run_ else []}
+        if path.startswith("workflows/ci.yml/runs"):
+            return {"workflow_runs": [self.push]}
+        jobs = [dict(name=n, conclusion="success") for n in self.jobs[int(re.search(r"runs/(\d+)/jobs", path).group(1))]]
+        return {"jobs": jobs, "total_count": len(jobs)}
+
+    def proven(self):
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            return require_ci.passed_in_pull_request(self.MERGE)
+
+    def test_the_identical_tree_skips_and_still_deploys(self):
+        self.assertTrue(self.proven())
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            require_ci.require_ci("staging", self.MERGE)
+            self.jobs[6] -= {"repo-guard"}
+            with self.assertRaises(SystemExit):
+                require_ci.require_ci("staging", self.MERGE)
+
+    def test_any_doubt_runs_the_checks(self):
+        good = dict(self.run_)
+        for change in (dict(conclusion="cancelled"), dict(conclusion="failure"), dict(status="in_progress"),
+                       dict(head_sha="z" * 40), dict(event="push"), dict(head_repository={"full_name": "fork/r"})):
+            with self.subTest(change=change):
+                self.run_ = {**good, **change}
+                self.assertFalse(self.proven())
+        self.run_ = None
+        self.assertFalse(self.proven())
+        self.run_ = good
+        for job in require_ci.MAC:
+            with self.subTest(missing=job):
+                self.jobs[5] = require_ci.MAC - {job}
+                self.assertFalse(self.proven())
+        self.jobs[5] = set(require_ci.MAC)
+        kept = self.compared
+        for path in (".github/workflows/ci.yml", "tools/repo-guard/guard.test.ts", "Cargo.lock",
+                     "crates/audio/Cargo.toml", "apps/desktop-gpui/.cargo/config.toml", "rust-toolchain.toml"):
+            for key in ("filename", "previous_filename"):
+                with self.subTest(changed=path, key=key):
+                    self.compared = {**kept, "files": [{"filename": "a", key: path}]}
+                    self.assertFalse(self.proven())
+        for change in (dict(status="diverged"), dict(behind_by=1), dict(files=[{"filename": "a"}] * 300)):
+            with self.subTest(change=list(change)):
+                self.compared = {**kept, **change}
+                self.assertFalse(self.proven())
+        self.compared = kept
+        self.commits[self.HEAD]["commit"]["tree"]["sha"] = "other"
+        self.assertFalse(self.proven())
+        self.commits[self.HEAD]["commit"]["tree"]["sha"] = "T"
+        self.commits[self.MERGE]["parents"] = [{"sha": self.BASE}]
+        self.assertFalse(self.proven())
+        del self.commits[self.MERGE]
+        self.assertFalse(self.proven())
+
+
 class DocsOnlyTests(unittest.TestCase):
     """Runs the workflow's own classifier, so a path list that skips Rust checks is tested as written."""
 
