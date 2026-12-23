@@ -55,8 +55,10 @@ public final class AudioOutput: @unchecked Sendable {
   /// deliver within it; anything later still reaches the CAF track but not the live stream.
   public static let liveLatency = 0.5
   private let writer = DispatchQueue(
-    label: "ai.theconveniencestore.takeaway.meeting-capture.writer")
-  private let slots = DispatchSemaphore(value: 32)
+    label: "ai.theconveniencestore.takeaway.meeting-capture.writer", qos: .userInitiated)
+  /// Buffers waiting for the writer: about 5 s of both tracks, so a busy Mac can catch up.
+  static let writerSlots = 512
+  private let slots = DispatchSemaphore(value: writerSlots)
   private let errorLock = NSLock()
   private var failure: Error?
   private var timeline: CaptureTimeline
@@ -155,13 +157,20 @@ public final class AudioOutput: @unchecked Sendable {
   }
 
   private func tick() {
-    guard !closed, let live = livePCM.live, !livePCM.overrun else { return }
     let frame = Int64(
       ((captureHostTime() - origin - Self.liveLatency) * AudioTrack.sampleRate).rounded(.down))
-    guard frame > watermark else { return }
-    watermark = frame
-    if !live.send(EventLine("tick").with("frame", frame)) { livePCM.refuse() }
-    reportOverrun()
+    // Queued behind the audio already waiting: after a stall the watermark must not pass it.
+    writer.async { [self] in
+      guard !closed, let live = livePCM.live, !livePCM.overrun, frame > watermark else { return }
+      watermark = frame
+      if !live.send(EventLine("tick").with("frame", frame)) { livePCM.refuse() }
+      reportOverrun()
+    }
+  }
+
+  /// Tests only: stands in for a Mac too busy to run the writer.
+  func holdWriter(until gate: DispatchSemaphore) {
+    writer.async { gate.wait() }
   }
 
   func microphoneConfigured(
@@ -322,8 +331,11 @@ public final class AudioOutput: @unchecked Sendable {
         .with("microphoneFrames", microphone.capturedFrames)
         .with("remoteFrames", remote.capturedFrames)
         .with("microphonePeak", microphone.peak).with("remotePeak", remote.peak)
-      try log(result)
-      return result
+      // Why it failed, for the journal: the app's log is not kept.
+      let failed = error.map { ($0 as? CaptureError)?.code ?? "capture_failed" }
+      let journaled = result.with("code", failed)
+      try log(journaled)
+      return journaled
     }
     livePCM.live?.flush()
     return result
@@ -358,12 +370,14 @@ public final class AudioOutput: @unchecked Sendable {
           code: "writer_overrun", message: "Audio writer could not keep up; recording stopped"))
       return
     }
+    // Checked on arrival: time spent waiting for the writer is not a wrong timestamp.
+    let onHostClock = hostTime.isFinite && abs(hostTime - captureHostTime()) < 10
     writer.async { [self] in
       defer { slots.signal() }
       guard !closed, error == nil else { return }
       let track = isRemote ? remote : microphone
       do {
-        guard hostTime.isFinite, abs(hostTime - captureHostTime()) < 10 else {
+        guard onHostClock else {
           throw CaptureError.invalid("Audio timestamp is not on the host clock")
         }
         try track.append(buffer, hostTime: hostTime, timeline: timeline)
