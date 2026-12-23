@@ -323,9 +323,9 @@ impl TraySettings {
 
     /// Blocks on the file system.
     pub(crate) fn set_show_events(&self, show: bool) -> std::io::Result<()> {
-        std::fs::write(
+        takeaway_storage::fs::atomic_write(
             &self.0,
-            json!({ SHOW_EVENTS_IN_MENU_BAR: show }).to_string(),
+            &json!({ SHOW_EVENTS_IN_MENU_BAR: show }).to_string(),
         )
     }
 }
