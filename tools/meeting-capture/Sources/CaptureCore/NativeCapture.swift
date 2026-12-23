@@ -90,12 +90,9 @@ public final class AudioOutput: @unchecked Sendable {
     timeline = try CaptureTimeline(origin: origin)
     let livePCM = LivePCM(live)
     self.livePCM = livePCM
-    microphone = try AudioTrack(url: directory.appendingPathComponent("microphone.caf")) {
-      pcm, frame in livePCM.send(track: 0, pcm, frame: frame)
-    }
-    remote = try AudioTrack(url: directory.appendingPathComponent("remote.caf")) { pcm, frame in
-      livePCM.send(track: 1, pcm, frame: frame)
-    }
+    // Takeaway saves the live stream, so the helper keeps no audio of its own.
+    microphone = try AudioTrack { pcm, frame in livePCM.send(track: 0, pcm, frame: frame) }
+    remote = try AudioTrack { pcm, frame in livePCM.send(track: 1, pcm, frame: frame) }
     let url = directory.appendingPathComponent("capture.journal")
     guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
       throw CaptureError.invalid("Cannot create recording journal")
@@ -372,9 +369,6 @@ public final class AudioOutput: @unchecked Sendable {
         try track.append(buffer, hostTime: hostTime, timeline: timeline)
         if isRemote { droppingRemote = false } else { droppingMicrophone = false }
         reportOverrun()
-      } catch let error as AudioWriteError {
-        // The disk, not the device: every later buffer would be lost too.
-        fail(error)
       } catch {
         // A buffer from a device mid-change can be unusable. Its time stays silence on the
         // track; the recording goes on. Note only the first of a run.
