@@ -1,7 +1,8 @@
 """Only a completed full push run for this deployment revision can authorize release.
 
-A main commit may also be released on the strength of staging's full run, but only when its tree is byte for byte
-the tree of a parent commit that passed there. Everything else, and any doubt, needs main's own full run.
+A main commit may also be released on the strength of staging's run, but only when its tree is byte for byte the
+tree of a parent commit that passed there, in full or with its Mac lanes proven by its pull request on that same
+tree. Everything else, and any doubt, needs main's own full run.
 """
 
 import json
@@ -87,8 +88,17 @@ def protected_paths_unchanged(sha):
             raise SystemExit(f"{path} changed since the last production release; main needs its own full run")
 
 
+def staging_passed(sha, run):
+    """Every required job passed in staging's run of `sha`, or all but Mac lanes its pull request proves."""
+    missing = REQUIRED - successful_jobs(run)
+    if missing and missing <= MAC:
+        passed_pull_request_run(sha)
+        return True
+    return not missing
+
+
 def identical_staging_run(sha):
-    """The full green staging push run of a parent of `sha` whose tree equals sha's, else SystemExit. Any error is a refusal."""
+    """The green staging push run of a parent of `sha` whose tree equals sha's, else SystemExit. Any error is a refusal."""
     try:
         protected_paths_unchanged(sha)
         commit = gh(f"commits/{sha}")
@@ -100,7 +110,7 @@ def identical_staging_run(sha):
             if (
                 completed_ok(run, "staging", parent)
                 and run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
-                and not REQUIRED - successful_jobs(run)
+                and staging_passed(parent, run)
             ):
                 return run
     except SystemExit:

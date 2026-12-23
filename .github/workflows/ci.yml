@@ -25,7 +25,7 @@ env:
 jobs:
   # On a push to staging: did the merged pull request already pass the five Mac lanes on this very tree? Then they
   # skip (mac-proven). The staging deploy checks this again itself. Release builds are separate and always full.
-  # On a push to main: is main's tree exactly the tree of a parent commit whose full run is green on staging?
+  # On a push to main: is main's tree exactly the tree of a parent commit whose staging run passed, in full or proven?
   # If so the heavy lanes skip and the repo guard (history, commit messages, secrets) still runs. Any doubt says
   # no. The production deploy checks this again itself and trusts nothing printed here.
   identical:
