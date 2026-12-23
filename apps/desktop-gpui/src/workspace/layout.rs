@@ -219,7 +219,8 @@ impl Render for WorkspaceView {
                             let expanded = self.sidebar.expanded;
                             self.note
                                 .update(cx, |note, _| note.set_sidebar_expanded(expanded));
-                            view.child(self.note.clone())
+                            let note = self.note.clone();
+                            view.child(crate::chat::above_ask_box(&self.chat, note, cx))
                         }
                         Route::Calendar => view.child(self.calendar.clone()),
                         Route::ActionItems => view.child(self.action_items.clone()),

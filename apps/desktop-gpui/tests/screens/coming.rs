@@ -19,4 +19,27 @@ pub(super) fn capture_rest(
     cx.run_until_parked();
     capture(cx, window, out, "transcript-rest");
     std::fs::remove_dir_all(waiting).unwrap();
+    capture_end_of_note(cx, window, out);
+}
+
+/// Clean notes scrolled to the end: the last line and the caret stay above the Ask box.
+fn capture_end_of_note(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<ApplicationView>,
+    out: &std::path::Path,
+) {
+    // Coming from another note, this one opens on its notes.
+    open(
+        cx,
+        window,
+        Route::Session(SessionId("s-blank-upload".into())),
+    );
+    open(cx, window, Route::Session(SessionId("s-retro".into())));
+    click(cx, window, 600., 300.);
+    type_text(cx, window, &["cmd-down"]);
+    let mut lines = ["enter"; 30].to_vec();
+    lines.extend(["l", "a", "s", "t"]);
+    type_text(cx, window, &lines);
+    capture(cx, window, out, "note-end-above-ask");
+    type_text(cx, window, &["cmd-z"; 34]);
 }

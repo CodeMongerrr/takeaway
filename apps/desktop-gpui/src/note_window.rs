@@ -483,7 +483,11 @@ impl Render for NoteWindow {
                                 .bg(colors.card)
                                 .border_1()
                                 .border_color(colors.border)
-                                .child(div().flex_1().min_h_0().child(self.note.clone()))
+                                .child(div().flex_1().min_h_0().child(crate::chat::above_ask_box(
+                                    &self.chat,
+                                    self.note.clone(),
+                                    cx,
+                                )))
                                 .when(!self.status.is_empty(), |card| {
                                     card.child(
                                         div()
