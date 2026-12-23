@@ -37,6 +37,12 @@ pub async fn recover_startup_rows(
             // Sent as each settles: quitting mid-pass must not lose it.
             send_completed(runtime, &report);
             let refused = report.result.as_ref().is_err_and(is_refusal);
+            if report.result.as_ref().is_err_and(is_busy) {
+                *activities
+                    .busy_note
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(report.session.clone());
+            }
             reports.push(report);
             if refused {
                 break;
@@ -134,4 +140,22 @@ pub(super) async fn pieces_left(
     })
     .await
     .map_err(failure)
+}
+
+/// The note that was refused as busy goes last this time.
+pub(super) fn busy_note_last(activities: &Activities, rows: &mut [serde_json::Value]) {
+    let busy = activities
+        .busy_note
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(busy) = busy
+        && let Some(at) = rows.iter().position(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(busy.0.as_ref()))
+        })
+    {
+        rows.rotate_left(at + 1);
+    }
 }

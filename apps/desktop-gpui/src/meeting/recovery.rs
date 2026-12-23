@@ -691,6 +691,7 @@ pub async fn retry_pending(
             .and_then(|id| id.strip_prefix("capture_lifecycle_pending:"))
             .is_none_or(|id| !skip.contains(&SessionId(id.into())))
     });
+    busy_note_last(&activities, &mut rows);
     let before = pieces_left(&vault, &rows).await?;
     let reports = recover_startup_rows(runtime, vault.clone(), activities, resolver, rows).await?;
     let pending = pending_marker_rows(runtime).await?;
@@ -718,23 +719,27 @@ pub async fn retry_pending(
 
 /// An answer every chunk would get, such as signed out, out of hours, paused or busy. Sending
 /// more chunks in the same pass only spends uploads.
-pub(super) fn is_refusal(error: &ServiceError) -> bool {
+pub(crate) fn is_refusal(error: &ServiceError) -> bool {
     use desktop_runtime::TranscriptionErrorKind as Kind;
     match error.transcription_kind() {
-        Some(kind) => matches!(
-            kind,
-            Kind::SignedOut
-                | Kind::OutOfHours
-                | Kind::Paused
-                | Kind::ProviderDown
-                | Kind::RateLimited
-        ),
+        Some(kind) => {
+            matches!(kind, Kind::SignedOut | Kind::OutOfHours | Kind::Paused) || is_busy(error)
+        }
         // The app's own answers before any request: no session (typed), or no plan.
         None => {
             matches!(error, ServiceError::SignedOut(_))
                 || error.to_string() == crate::product::account::PLAN_LIMIT
         }
     }
+}
+
+/// The service can't take it just now; nothing is wrong with the audio or the account.
+pub(crate) fn is_busy(error: &ServiceError) -> bool {
+    use desktop_runtime::TranscriptionErrorKind as Kind;
+    matches!(
+        error.transcription_kind(),
+        Some(Kind::ProviderDown | Kind::RateLimited | Kind::NoRoute)
+    )
 }
 
 /// How long to wait before transcription that failed is tried again: 5 s, doubling to 10 min,
@@ -933,6 +938,7 @@ async fn transcribe_chunks(
     prepared: &mut HashSet<Arc<str>>,
     deleted_targets: &mut HashSet<Arc<str>>,
     stop: &CancellationToken,
+    busy_pieces: &std::sync::Mutex<std::collections::HashMap<SessionId, (u64, u64)>>,
 ) -> Result<()> {
     let recovery = Recovery {
         cancellation: stop.clone(),
@@ -944,14 +950,31 @@ async fn transcribe_chunks(
     // shortcut: failures in a row stand in for an account or network error, which fails every
     // chunk; classify provider errors if bad chunks ever cluster.
     let mut failures_in_a_row = 0;
-    let mut cursor: Option<(u64, u64)> = None;
+    let from = busy_pieces
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(session);
+    let mut cursor: Option<(u64, u64)> = from;
+    let mut wrapped = from.is_none();
+    let remember = |at: Option<(u64, u64)>, error: &ServiceError| {
+        if let Some(at) = at.filter(|_| is_busy(error)) {
+            busy_pieces
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(session.clone(), at);
+        }
+    };
     'chunks: loop {
         if failures_in_a_row >= 3 {
             break;
         }
         let chunks = Recovery::chunks_after(directory.to_path_buf(), cursor).await?;
         if chunks.is_empty() {
-            break;
+            if wrapped {
+                break;
+            }
+            (cursor, wrapped) = (None, true);
+            continue;
         }
         for chunk in chunks {
             if failures_in_a_row >= 3 {
@@ -999,6 +1022,7 @@ async fn transcribe_chunks(
                         .await
                     {
                         let refused = is_refusal(&error);
+                        remember(cursor, &error);
                         deferred_error.get_or_insert(error);
                         if refused {
                             break 'chunks;
@@ -1045,6 +1069,7 @@ async fn transcribe_chunks(
                     }
                     if let Err(error) = outcome {
                         let refused = is_refusal(&error);
+                        remember(cursor, &error);
                         deferred_error.get_or_insert(error);
                         if refused {
                             break 'chunks;
@@ -1307,6 +1332,7 @@ async fn recover_marker_row(
             &mut prepared,
             &mut deleted_targets,
             &stop,
+            &activities.busy_pieces,
         )
         .await?;
         settle_recovered(
@@ -2467,7 +2493,7 @@ impl Recovery {
 mod owner;
 pub(super) use owner::{keeps_account_ids, recorded_by, stamp_account};
 mod rows;
-use rows::pieces_left;
+use rows::{busy_note_last, pieces_left};
 pub use rows::{recover_session, recover_startup_rows};
 
 #[cfg(test)]

@@ -123,37 +123,25 @@ pub(crate) fn next_wait(
     let wait = backoff.after(error);
     if error.is_some_and(offline) {
         wait.min(OFFLINE_POLL)
-    } else if error.is_some_and(busy) {
+    } else if error.is_some_and(recovery::is_busy) {
         wait.min(BUSY_POLL)
     } else {
         wait
     }
 }
 
-fn busy(error: &desktop_runtime::ServiceError) -> bool {
-    matches!(
-        error.transcription_kind(),
-        Some(TranscriptionErrorKind::ProviderDown | TranscriptionErrorKind::RateLimited)
-    )
-}
-
-/// How long a service that answers busy (down, or too many requests) is waited out before the
-/// note shows its error: a passing outage never fails a note, a lasting one still surfaces.
-const BUSY_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
-
-/// A note's run of failed passes: how many, the last error, and since when the service has only
-/// answered busy.
+/// A note's run of failed passes: how many, and the last error.
 #[derive(Default)]
 struct Failing {
     tries: u32,
     error: Arc<str>,
-    busy_since: Option<std::time::Instant>,
     /// Refused as sent (bad_request): a plain retry gets the same answer.
     paid_only: bool,
 }
 
 /// Each waiting note's failed passes in a row. Offline passes don't count: nothing was sent.
-/// Busy answers don't either; they count by time instead (`BUSY_FOR`).
+/// Nor do refusals that pass by themselves or wait on the person (`recovery::is_refusal`): busy,
+/// signed out, out of hours or paused. Those notes keep waiting, however long it takes.
 #[derive(Default)]
 pub(crate) struct Tries(HashMap<SessionId, Failing>);
 
@@ -163,11 +151,7 @@ impl Tries {
         self.0.retain(|session, _| !sessions.contains(session));
     }
 
-    pub(crate) fn record(
-        &mut self,
-        reports: &[recovery::InterruptedCapture],
-        now: std::time::Instant,
-    ) {
+    pub(crate) fn record(&mut self, reports: &[recovery::InterruptedCapture]) {
         for report in reports {
             match &report.result {
                 Ok(()) => {
@@ -175,7 +159,9 @@ impl Tries {
                 }
                 // Busy (the app or its Keychain not ready yet) sent nothing: not a failed try.
                 Err(error)
-                    if !offline(error) && !matches!(error, desktop_runtime::ServiceError::Busy) =>
+                    if !offline(error)
+                        && !recovery::is_refusal(error)
+                        && !matches!(error, desktop_runtime::ServiceError::Busy) =>
                 {
                     let failing = self.0.entry(report.session.clone()).or_default();
                     failing.error = crate::meeting::upload::message(error).into();
@@ -183,12 +169,6 @@ impl Tries {
                     failing.paid_only =
                         error.transcription_kind() == Some(TranscriptionErrorKind::RerunLimit);
                     match error.transcription_kind() {
-                        Some(
-                            TranscriptionErrorKind::ProviderDown
-                            | TranscriptionErrorKind::RateLimited,
-                        ) => {
-                            failing.busy_since.get_or_insert(now);
-                        }
                         // A format, length or request the service refuses won't change by trying
                         // again, so the note says why on the first pass.
                         Some(
@@ -214,17 +194,11 @@ impl Tries {
             .collect()
     }
 
-    /// The notes that ran out of tries, or out of patience with a busy service, with their last
-    /// error.
-    pub(crate) fn gave_up(&self, now: std::time::Instant) -> HashMap<SessionId, Arc<str>> {
+    /// The notes that ran out of tries, with their last error.
+    pub(crate) fn gave_up(&self) -> HashMap<SessionId, Arc<str>> {
         self.0
             .iter()
-            .filter(|(_, failing)| {
-                failing.tries >= MAX_TRIES
-                    || failing
-                        .busy_since
-                        .is_some_and(|since| now.duration_since(since) >= BUSY_FOR)
-            })
+            .filter(|(_, failing)| failing.tries >= MAX_TRIES)
             .map(|(session, failing)| (session.clone(), failing.error.clone()))
             .collect()
     }
@@ -433,7 +407,7 @@ pub(crate) fn start(
                 .unwrap_or_default();
             tries.leave_to(&paid);
             let skip: HashSet<SessionId> = tries
-                .gave_up(std::time::Instant::now())
+                .gave_up()
                 .into_keys()
                 .chain(paid.iter().cloned())
                 .collect();
@@ -456,13 +430,12 @@ pub(crate) fn start(
                         .iter()
                         .find_map(|report| report.result.as_ref().err())
                         .cloned();
-                    let now = std::time::Instant::now();
                     if !pass.progressed.is_empty() {
                         backoff.reset();
                         tries.progressed(&pass.progressed);
                     }
-                    tries.record(&pass.reports, now);
-                    let mut gave_up = tries.gave_up(now);
+                    tries.record(&pass.reports);
+                    let mut gave_up = tries.gave_up();
                     let mut sessions = pass.waiting;
                     let still_waiting = sessions.clone();
                     sessions.retain(|session| {
@@ -486,19 +459,12 @@ pub(crate) fn start(
                         }
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
                             super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
-                            // A sleep-ended recording whose transcript only lands now.
+                            // A transcript that only lands now.
                             let uploads = crate::meeting::upload::Uploads::global(cx);
-                            if uploads
-                                .update(cx, |uploads, cx| uploads.retried(&report.session, cx))
-                            {
-                                crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
-                                    jobs.claim_auto_summary(
-                                        runtime.clone(),
-                                        report.session.clone(),
-                                        cx,
-                                    )
-                                });
-                            }
+                            uploads.update(cx, |uploads, cx| uploads.retried(&report.session, cx));
+                            crate::workspace::SummaryJobs::global(cx).update(cx, |jobs, cx| {
+                                jobs.claim_auto_summary(runtime.clone(), report.session.clone(), cx)
+                            });
                         }
                         if cx.try_global::<Waiting>() != Some(&waiting) {
                             cx.set_global(waiting);
@@ -576,40 +542,27 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_service_is_waited_out_for_an_hour_not_counted_as_tries() {
-        let start = std::time::Instant::now();
-        let busy = |kind| {
-            report(
-                "s",
-                Err(ServiceError::Transcription {
-                    kind,
-                    message: "busy, try again shortly".into(),
-                }),
-            )
-        };
+    fn busy_signed_out_and_out_of_hours_never_give_up() {
         let mut tries = Tries::default();
-        for minute in 0..59 {
-            let kind = if minute % 2 == 0 {
-                TranscriptionErrorKind::ProviderDown
-            } else {
-                TranscriptionErrorKind::RateLimited
-            };
-            tries.record(
-                &[busy(kind)],
-                start + std::time::Duration::from_secs(minute * 60),
-            );
+        for kind in [
+            TranscriptionErrorKind::ProviderDown,
+            TranscriptionErrorKind::RateLimited,
+            TranscriptionErrorKind::NoRoute,
+            TranscriptionErrorKind::SignedOut,
+            TranscriptionErrorKind::OutOfHours,
+            TranscriptionErrorKind::Paused,
+        ] {
+            for _ in 0..1000 {
+                tries.record(&[report(
+                    "s",
+                    Err(ServiceError::Transcription {
+                        kind,
+                        message: "any words".into(),
+                    }),
+                )]);
+            }
         }
-        assert!(
-            tries
-                .gave_up(start + std::time::Duration::from_secs(59 * 60))
-                .is_empty()
-        );
-        // Busy for an hour: the note shows its error.
-        assert!(
-            tries
-                .gave_up(start + BUSY_FOR)
-                .contains_key(&SessionId("s".into()))
-        );
+        assert!(tries.gave_up().is_empty());
     }
 
     #[test]
@@ -741,31 +694,27 @@ mod tests {
             "This recording can't be transcribed again for free. Retranscribe runs it again.",
         );
         let mut tries = Tries::default();
-        let now = std::time::Instant::now();
-        tries.record(&[report("s", Err(ceiling))], now);
+        tries.record(&[report("s", Err(ceiling))]);
         assert!(tries.paid_only().contains(&SessionId("s".into())));
         // Once the person starts the paid run, a pass rebuilds no limit error for it.
         let mut owned = Tries::default();
-        owned.record(
-            &[report(
-                "s",
-                Err(refusal(410, r#"{"kind":"rerun_limit"}"#, "limit")),
-            )],
-            now,
-        );
+        owned.record(&[report(
+            "s",
+            Err(refusal(410, r#"{"kind":"rerun_limit"}"#, "limit")),
+        )]);
         owned.leave_to(&[SessionId("s".into())].into());
-        assert!(owned.gave_up(now).is_empty());
+        assert!(owned.gave_up().is_empty());
         assert!(owned.paid_only().is_empty());
         // Any other refusal (a missing body or chunk name) gives up too, but never starts a
         // billed run: Retranscribe on it is a plain retry.
         for (status, body) in [(400, r#"{"kind":"bad_request"}"#), (411, ""), (400, "")] {
             let mut other = Tries::default();
-            other.record(&[report("t", Err(refusal(status, body, "refused")))], now);
+            other.record(&[report("t", Err(refusal(status, body, "refused")))]);
             assert!(other.paid_only().is_empty(), "{status} {body}");
-            assert!(other.gave_up(now).contains_key(&SessionId("t".into())));
+            assert!(other.gave_up().contains_key(&SessionId("t".into())));
         }
         assert_eq!(
-            tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
+            tries.gave_up().get(&SessionId("s".into())).map(|e| &**e),
             Some("This recording can't be transcribed again for free. Retranscribe runs it again.")
         );
     }
@@ -773,20 +722,16 @@ mod tests {
     #[test]
     fn a_gave_up_key_problem_is_worded_for_people() {
         let mut tries = Tries::default();
-        let now = std::time::Instant::now();
         for _ in 0..MAX_TRIES {
-            tries.record(
-                &[report(
-                    "s",
-                    Err(ServiceError::Failed(
-                        "Deepgram rejected the API key (401).".into(),
-                    )),
-                )],
-                now,
-            );
+            tries.record(&[report(
+                "s",
+                Err(ServiceError::Failed(
+                    "Deepgram rejected the API key (401).".into(),
+                )),
+            )]);
         }
         assert_eq!(
-            tries.gave_up(now).get(&SessionId("s".into())).map(|e| &**e),
+            tries.gave_up().get(&SessionId("s".into())).map(|e| &**e),
             Some("Deepgram didn't accept your API key.")
         );
     }
@@ -795,19 +740,15 @@ mod tests {
     fn busy_is_never_a_failed_try() {
         // O63: the app or its Keychain not ready yet sends nothing, however often it happens.
         let mut tries = Tries::default();
-        let now = std::time::Instant::now();
         for _ in 0..MAX_TRIES * 2 {
-            tries.record(&[report("s", Err(ServiceError::Busy))], now);
+            tries.record(&[report("s", Err(ServiceError::Busy))]);
         }
-        assert!(tries.gave_up(now).is_empty());
+        assert!(tries.gave_up().is_empty());
         // A real failure still counts.
         for _ in 0..MAX_TRIES {
-            tries.record(
-                &[report("s", Err(ServiceError::Failed("boom".into())))],
-                now,
-            );
+            tries.record(&[report("s", Err(ServiceError::Failed("boom".into())))]);
         }
-        assert!(tries.gave_up(now).contains_key(&SessionId("s".into())));
+        assert!(tries.gave_up().contains_key(&SessionId("s".into())));
     }
 
     #[test]
@@ -825,12 +766,9 @@ mod tests {
             kind: TranscriptionErrorKind::RejectedFormat,
             message: "Send MP3 or WAV.".into(),
         };
-        tries.record(&[report("s", Err(refused))], std::time::Instant::now());
+        tries.record(&[report("s", Err(refused))]);
         assert_eq!(
-            tries
-                .gave_up(std::time::Instant::now())
-                .get(&SessionId("s".into()))
-                .map(|e| &**e),
+            tries.gave_up().get(&SessionId("s".into())).map(|e| &**e),
             Some("Send MP3 or WAV.")
         );
     }
@@ -853,12 +791,9 @@ mod tests {
         assert!(sign_in.sign_in && !sign_in.offline);
         let mut tries = Tries::default();
         for _ in 0..10 {
-            tries.record(
-                &[report("s", Err(typed(TranscriptionErrorKind::Offline)))],
-                std::time::Instant::now(),
-            );
+            tries.record(&[report("s", Err(typed(TranscriptionErrorKind::Offline)))]);
         }
-        assert!(tries.gave_up(std::time::Instant::now()).is_empty());
+        assert!(tries.gave_up().is_empty());
     }
 
     fn report(session: &str, result: desktop_runtime::Result<()>) -> recovery::InterruptedCapture {
@@ -876,15 +811,12 @@ mod tests {
         let mut tries = Tries::default();
         let failed = || report("s", Err(ServiceError::Failed("status: 500".into())));
         for _ in 0..MAX_TRIES - 1 {
-            tries.record(&[failed()], std::time::Instant::now());
+            tries.record(&[failed()]);
         }
-        assert!(tries.gave_up(std::time::Instant::now()).is_empty());
-        tries.record(&[failed()], std::time::Instant::now());
+        assert!(tries.gave_up().is_empty());
+        tries.record(&[failed()]);
         assert_eq!(
-            tries
-                .gave_up(std::time::Instant::now())
-                .get(&SessionId("s".into()))
-                .map(|e| &**e),
+            tries.gave_up().get(&SessionId("s".into())).map(|e| &**e),
             Some("status: 500")
         );
     }
@@ -897,16 +829,16 @@ mod tests {
             Err(ServiceError::Failed("error sending request".into())),
         );
         for _ in 0..10 {
-            tries.record(std::slice::from_ref(&offline), std::time::Instant::now());
+            tries.record(std::slice::from_ref(&offline));
         }
-        assert!(tries.gave_up(std::time::Instant::now()).is_empty());
+        assert!(tries.gave_up().is_empty());
         let failed = || report("s", Err(ServiceError::Failed("status: 500".into())));
         for _ in 0..MAX_TRIES - 1 {
-            tries.record(&[failed()], std::time::Instant::now());
+            tries.record(&[failed()]);
         }
-        tries.record(&[report("s", Ok(()))], std::time::Instant::now());
-        tries.record(&[failed()], std::time::Instant::now());
-        assert!(tries.gave_up(std::time::Instant::now()).is_empty());
+        tries.record(&[report("s", Ok(()))]);
+        tries.record(&[failed()]);
+        assert!(tries.gave_up().is_empty());
     }
 
     #[test]
