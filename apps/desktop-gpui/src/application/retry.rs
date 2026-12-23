@@ -261,7 +261,7 @@ pub(super) fn kick_if_replaced(was: &Option<SessionId>, now: &Option<SessionId>,
 }
 
 impl crate::application::ApplicationView {
-    /// Offers to discard what startup couldn't recover, and sends the webhook for what it could.
+    /// Offers to discard what startup couldn't recover.
     pub(super) fn recovered_at_startup(
         &mut self,
         capture: crate::meeting::recovery::InterruptedCapture,
@@ -270,12 +270,6 @@ impl crate::application::ApplicationView {
     ) {
         if capture.result.is_err() {
             self.offer_discard(capture, vault, cx);
-        } else {
-            crate::product::local::webhooks::dispatch(
-                &self.runtime,
-                crate::product::local::webhooks::Trigger::MeetingCompleted,
-                capture.session,
-            );
         }
     }
 }
@@ -429,11 +423,6 @@ pub(crate) fn start(
                             cx.set_global(runs);
                         }
                         for report in pass.reports.iter().filter(|report| report.result.is_ok()) {
-                            crate::product::local::webhooks::dispatch(
-                                &runtime,
-                                crate::product::local::webhooks::Trigger::MeetingCompleted,
-                                report.session.clone(),
-                            );
                             super::toasts::dismiss(&super::recovery_toast_id(&report.session), cx);
                             // A sleep-ended recording whose transcript only lands now.
                             let uploads = crate::meeting::upload::Uploads::global(cx);

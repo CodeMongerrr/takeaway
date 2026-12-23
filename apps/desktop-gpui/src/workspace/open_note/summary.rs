@@ -183,7 +183,8 @@ pub(super) async fn auto_summary(
                     .executor
                     .execute(
                         "SELECT s.title, d.body FROM session_documents d JOIN sessions s ON s.id = d.session_id
-                         WHERE d.session_id = ? AND d.kind IN ('summary', 'template_output') AND d.deleted_at IS NULL"
+                         WHERE d.session_id = ?1 AND d.kind IN ('summary', 'template_output') AND d.deleted_at IS NULL \
+                         UNION ALL SELECT NULL, NULL FROM app_settings WHERE id = 'capture_lifecycle_pending:' || ?1"
                             .into(),
                         vec![json!(id)],
                     )
@@ -193,10 +194,10 @@ pub(super) async fn auto_summary(
             .receive()
             .await?;
         let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
-        if rows
-            .iter()
-            .any(|row| super::summary_has_content(&text(row, "body"), &text(row, "title")))
-        {
+        if rows.iter().any(|row| {
+            row["title"].is_null()
+                || super::summary_has_content(&text(row, "body"), &text(row, "title"))
+        }) {
             return Ok(AutoSummary::Skip);
         }
     }
@@ -1595,6 +1596,9 @@ fn first_heading(body: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod markdown_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn an_untitled_note_is_named_after_its_first_heading() {
@@ -1727,6 +1731,21 @@ mod tests {
             decide(session.clone(), true).await.unwrap(),
             AutoSummary::Generate
         );
+        // Notes wait for the whole transcript.
+        sql(
+            "INSERT INTO app_settings(id,value_json) VALUES ('capture_lifecycle_pending:s','{}')",
+            vec![],
+        )
+        .await;
+        assert_eq!(
+            decide(session.clone(), true).await.unwrap(),
+            AutoSummary::Skip
+        );
+        sql(
+            "DELETE FROM app_settings WHERE id = 'capture_lifecycle_pending:s'",
+            vec![],
+        )
+        .await;
         assert_eq!(
             decide(SessionId("short".into()), true).await.unwrap(),
             AutoSummary::TooShort("Not enough was said to write notes.".into())
@@ -1757,25 +1776,6 @@ mod tests {
         );
         assert_eq!(decide(session, false).await.unwrap(), AutoSummary::Generate);
         runtime.shutdown().await.unwrap();
-    }
-
-    #[test]
-    fn streamed_markdown_reads_as_headings_bullets_and_paragraphs() {
-        assert_eq!(
-            markdown_blocks(
-                "# Decisions\n## Pricing\n- Ship it\n  - Soon\n\nDone.\n## Next steps\n- Call legal"
-            ),
-            [
-                (1, 0, "Decisions".into()),
-                (2, 0, "Pricing".into()),
-                (0, 1, "Ship it".into()),
-                (0, 2, "Soon".into()),
-                (0, 0, "Done.".into()),
-                (0, 0, String::new()),
-                (2, 0, "Next steps".into()),
-                (0, 1, "Call legal".into())
-            ]
-        );
     }
 
     #[gpui::test]
