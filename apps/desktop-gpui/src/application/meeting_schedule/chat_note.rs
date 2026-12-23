@@ -54,6 +54,12 @@ fn tell(session: &SessionId, cx: &mut gpui::App) {
     }
 }
 
+/// The warnings are for telling the others, so they end with the recording.
+pub(super) fn clear(cx: &mut gpui::App) {
+    crate::application::toasts::dismiss("meeting-chat-note", cx);
+    crate::application::toasts::dismiss("meeting-disclosure-send-failed", cx);
+}
+
 impl ApplicationView {
     /// Up to 30 attempts a second apart while
     /// the session keeps listening, each attempt recorded once and coordinated through
@@ -120,6 +126,19 @@ impl ApplicationView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_chat_warnings_end_with_the_recording(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::application::toasts::install(cx);
+            warn("meeting-disclosure-send-failed", "Not posted", cx);
+            let toast = crate::application::toasts::Toast::warning(notify::CHAT_NOTE_TITLE);
+            crate::application::toasts::show(toast.id("meeting-chat-note").sticky(), cx);
+            warn("something-else", "Stays", cx);
+            clear(cx);
+            assert_eq!(crate::application::toasts::active(cx).len(), 1);
+        });
+    }
 
     #[test]
     fn only_a_slack_huddle_can_be_posted_in() {
