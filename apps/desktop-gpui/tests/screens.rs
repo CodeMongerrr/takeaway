@@ -105,7 +105,7 @@ fn main() {
     });
     seed(&runtime, &out);
     settle(&mut cx);
-    if coming::only_end_of_note(&mut cx, window, &runtime, &out) {
+    if coming::only_one_scene(&mut cx, window, &runtime, &out) {
         return;
     }
     if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() == Ok("chat-edits") {

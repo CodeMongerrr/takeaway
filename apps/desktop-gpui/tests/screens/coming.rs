@@ -21,16 +21,21 @@ pub(super) fn capture_rest(
     std::fs::remove_dir_all(waiting).unwrap();
 }
 
-/// `TAKEAWAY_SCREENS_ONLY=note-end` captures only this: long clean notes scrolled to the end,
+/// `TAKEAWAY_SCREENS_ONLY=note-end` captures only this (`top-bar`: see [`top_bar`]): long clean notes scrolled to the end,
 /// their last line and the caret above the Ask box. `false` for any other run.
-pub(super) fn only_end_of_note(
+pub(super) fn only_one_scene(
     cx: &mut HeadlessAppContext,
     window: WindowHandle<ApplicationView>,
     runtime: &RuntimeHandle,
     out: &std::path::Path,
 ) -> bool {
-    if std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() != Ok("note-end") {
-        return false;
+    match std::env::var("TAKEAWAY_SCREENS_ONLY").as_deref() {
+        Ok("top-bar") => {
+            top_bar(cx, window, runtime, out);
+            return true;
+        }
+        Ok("note-end") => {}
+        _ => return false,
     }
     script(runtime, include_str!("late/long-notes.sql"));
     open(cx, window, Route::Session(SessionId("s-long".into())));
@@ -38,4 +43,39 @@ pub(super) fn only_end_of_note(
     type_text(cx, window, &["cmd-down"]);
     capture(cx, window, out, "note-end-above-ask");
     true
+}
+
+/// Every screen with a top bar, a hosted note while recording, and that note at the smallest window.
+fn top_bar(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<ApplicationView>,
+    runtime: &RuntimeHandle,
+    out: &std::path::Path,
+) {
+    sql(
+        runtime,
+        "INSERT OR REPLACE INTO app_settings (id, value_json) VALUES
+            ('current_stt_provider', '\"takeaway\"'), ('current_stt_model', '\"cloud\"')",
+    );
+    for (route, name) in [
+        (Route::Empty, "top-bar-home"),
+        (Route::Calendar, "top-bar-calendar"),
+        (Route::Folders, "top-bar-folders"),
+        (Route::Templates, "top-bar-templates"),
+        (Route::Settings("app".into()), "top-bar-settings"),
+    ] {
+        open(cx, window, route);
+        capture(cx, window, out, name);
+    }
+    let standup = SessionId("s-standup".into());
+    set_live(cx, Some(recording(standup.clone(), SessionMode::Active)));
+    open(cx, window, Route::Session(standup));
+    capture(cx, window, out, "top-bar-recording");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.resize(size(px(500.), px(500.)));
+        window.bounds_changed(cx);
+    })
+    .unwrap();
+    settle(cx);
+    capture(cx, window, out, "top-bar-smallest");
 }
