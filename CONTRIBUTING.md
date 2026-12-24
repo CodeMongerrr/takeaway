@@ -121,7 +121,7 @@ pnpm check:clean
 - A maintainer reviews it, usually with a few comments.
 - Small, focused changes land fastest.
 
-Nothing merges into `staging` without Aayush's own approval on GitHub. Only Aayush merges `staging` into `main`. Agents never merge, approve, or push straight to either branch: open a pull request and ask Aayush.
+Nothing merges into `staging` without Aayush's own approval on GitHub. Only Aayush merges `staging` into `main`. Agents never approve, never merge without that approval, and never push straight to either branch: open a pull request and ask Aayush.
 
 ## Secrets and private data
 

@@ -93,7 +93,7 @@ Build it yourself with the [Mac app README](apps/desktop-gpui/README.md).
 
 Pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md); contributors sign the [CLA](CLA.md) on their first pull request. To report a security problem, see [SECURITY.md](SECURITY.md).
 
-Nothing merges into `staging` without Aayush's own approval on GitHub. Only Aayush merges `staging` into `main`. Agents never merge, approve, or push straight to either branch: open a pull request and ask Aayush.
+Nothing merges into `staging` without Aayush's own approval on GitHub. Only Aayush merges `staging` into `main`. Agents never approve, never merge without that approval, and never push straight to either branch: open a pull request and ask Aayush.
 
 ## Licence
 
