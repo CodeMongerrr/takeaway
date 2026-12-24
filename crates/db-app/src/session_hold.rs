@@ -113,6 +113,7 @@ pub async fn local_hold_tables(
                 "({CAPTURE_USAGE_SESSION_PREDICATE}) OR ({})
                  OR id IN ('capture_lifecycle_pending:'||?1,'capture_audio_saved:'||?1,
                            'auto_enhance_pending:'||?1,'session_audio_retention_exempt:'||?1,
+                           'partial_notes:'||?1,
                            'capture_incomplete:'||?1||':audio-recovery',
                            'capture_incomplete:'||?1||':audio-cleanup')
                  OR id IN (SELECT 'capture_incomplete:'||?1||':'||id FROM transcripts WHERE session_id=?1)
