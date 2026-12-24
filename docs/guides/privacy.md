@@ -39,7 +39,7 @@ That depends on how you transcribe and summarise. See [Models and keys](models.m
 
 - With an on-device model, audio stays on your Mac.
 - With your own provider key, Takeaway works with that provider and does not need our servers.
-- With your free trial or a plan, we run the transcripts and summaries for you. After the meeting, the recording and the names of the people in it go through our servers on Cloudflare to Soniox, which writes the transcript. We delete the recording at Soniox as soon as the transcript is written, and the transcript once Takeaway has it, usually within minutes. Nothing stays there longer than about two and a half hours. Our servers then send the transcript to an AI model we run through trusted cloud providers, with zero data retention. It writes the summary.
+- With your free trial or a plan, we run the transcripts and summaries for you. While you record, the audio goes in short pieces, with the meeting's title, the names of the people in it and your dictionary words, through our servers on Cloudflare to Soniox, which writes the transcript. Anything not sent by the time you stop follows afterwards. We delete the recording at Soniox as soon as the transcript is written, and the transcript once Takeaway has it, usually within minutes. Nothing stays there longer than about two and a half hours. Our servers then send the transcript to an AI model we run through trusted cloud providers, with zero data retention. It writes the summary.
 - A problem report you send, through our servers on Cloudflare.
 - Error reports and usage data, only if you turn them on. They go to PostHog in the European Union.
 
