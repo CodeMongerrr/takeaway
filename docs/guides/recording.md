@@ -57,11 +57,11 @@ When your Mac wakes, a notification says **Recording stopped**. Choose **Resume 
 
 Once you've signed in, you can record with no internet. Takeaway records as usual.
 
-With Takeaway's own transcription, the note says **Waiting to transcribe. You're offline, so it starts when you're back online.** Takeaway tries again by itself while the app is open. The audio stays on your Mac until it's transcribed, even with **Don't save** chosen. An on-device model doesn't need the internet at all.
+With Takeaway's own transcription, the note says **Waiting to transcribe. You're offline, so it starts when you're back online.** Takeaway tries again by itself while the app is open. Your Mac keeps the audio until it's transcribed, even with **Don't save** chosen. An on-device model doesn't need the internet at all.
 
 ## The transcript arrives when the meeting ends
 
-Takeaway records during the call and transcribes the recording as soon as you stop, with who said what. The note opens on **My notes** so you can type your own notes while you talk.
+Takeaway transcribes in short pieces while you record, with who said what, and finishes the rest when you stop. The note opens on **My notes** so you can type your own notes while you talk.
 
 With **Show the recording bar** turned on in **Settings** under **Meetings**, a small bar stays on screen so you can see Takeaway is recording and pause, resume or stop it in one click.
 
