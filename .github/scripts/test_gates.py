@@ -113,6 +113,7 @@ class IdenticalTreeTests(unittest.TestCase):
         }
         self.jobs = {10: set(require_ci.REQUIRED), 20: set(require_ci.MAIN_WHEN_IDENTICAL)}
         self.broken = False
+        self.pull = None
         # The last production release: a commit whose workflows, scripts and repo guard are the same objects as main's.
         self.REL = "r" * 40
         self.commits[self.REL] = {"commit": {"tree": {"sha": "TR"}}, "parents": []}
@@ -128,6 +129,8 @@ class IdenticalTreeTests(unittest.TestCase):
     def gh(self, path):
         if self.broken:
             raise subprocess.CalledProcessError(1, "gh")
+        if path.startswith("compare/"):
+            return self.compared
         kind, name = path.split("/", 1)[0], path.rsplit("/", 1)[1]
         return self.trees[name] if kind == "git" else self.commits[name]
 
@@ -136,6 +139,8 @@ class IdenticalTreeTests(unittest.TestCase):
             raise subprocess.CalledProcessError(1, "gh")
         if path.startswith("workflows/deploy-production.yml/runs"):
             return {"workflow_runs": self.release_runs}
+        if "event=pull_request" in path:
+            return {"workflow_runs": [self.pull] if self.pull else []}
         if path.startswith("workflows/ci.yml/runs"):
             branch = re.search(r"branch=(\w+)", path).group(1)
             sha = re.search(r"head_sha=(\w+)", path).group(1)
@@ -177,6 +182,39 @@ class IdenticalTreeTests(unittest.TestCase):
             with self.subTest(missing=job):
                 self.jobs[10] = require_ci.REQUIRED - {job}
                 self.refused()
+
+    def prove_staging(self):
+        """Staging's run skipped the Mac lanes, and its pull request passed them on the same tree."""
+        base, head = "b" * 40, "h" * 40
+        self.commits[self.STAGING]["parents"] = [{"sha": base}, {"sha": head}]
+        self.commits[head] = {"commit": {"tree": {"sha": "T"}}, "parents": []}
+        self.compared = {"status": "ahead", "behind_by": 0, "files": [{"filename": "src/a.rs"}]}
+        self.pull = dict(id=5, event="pull_request", head_sha=head, status="completed", conclusion="success",
+                         head_repository={"full_name": "o/r"})
+        self.jobs[5] = set(require_ci.MAC)
+        self.jobs[10] = require_ci.REQUIRED - require_ci.MAC
+
+    def same(self):
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            return require_ci.same_as_staging(self.MAIN)
+
+    def test_main_skips_on_a_proven_staging_run(self):
+        self.prove_staging()
+        self.assertTrue(self.same())
+        self.ok()
+
+    def test_main_runs_in_full_when_the_proof_fails_or_protected_paths_changed(self):
+        self.prove_staging()
+        self.jobs[5] = require_ci.MAC - {"mac-native"}
+        self.assertFalse(self.same())
+        self.refused()  # the deploy gate reads the proof again, whatever main's run showed
+        self.jobs[5] = set(require_ci.MAC)
+        self.jobs[10] -= {"repo-guard"}
+        self.assertFalse(self.same())
+        self.jobs[10] |= {"repo-guard"}
+        self.trees["T"]["tree"][0]["sha"] = "G2"
+        self.assertFalse(self.same())
+        self.refused()
 
     def test_a_commit_that_is_not_a_parent_is_refused(self):
         self.commits[self.MAIN]["parents"] = [{"sha": self.OLD}]
@@ -229,6 +267,85 @@ class IdenticalTreeTests(unittest.TestCase):
             self.jobs[10] = {"changes"}
             with self.assertRaises(SystemExit):
                 require_ci.require_ci("staging", self.STAGING)
+
+
+class PullRequestProofTests(unittest.TestCase):
+    """A staging push may skip the Mac lanes only when its pull request passed them on the identical tree."""
+
+    MERGE, BASE, HEAD = "m" * 40, "b" * 40, "h" * 40
+
+    def setUp(self):
+        env = patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.commits = {
+            self.MERGE: {"commit": {"tree": {"sha": "T"}}, "parents": [{"sha": self.BASE}, {"sha": self.HEAD}]},
+            self.HEAD: {"commit": {"tree": {"sha": "T"}}, "parents": []},
+        }
+        self.compared = {"status": "ahead", "behind_by": 0, "files": [{"filename": "crates/audio/src/lib.rs"}]}
+        self.run_ = dict(id=5, event="pull_request", head_sha=self.HEAD, status="completed", conclusion="success",
+                         head_repository={"full_name": "o/r"})
+        self.push = dict(id=6, event="push", head_branch="staging", head_sha=self.MERGE, status="completed",
+                         conclusion="success")
+        self.jobs = {5: set(require_ci.MAC), 6: require_ci.REQUIRED - require_ci.MAC}
+
+    def gh(self, path):
+        return self.compared if path.startswith("compare/") else self.commits[path.rsplit("/", 1)[1]]
+
+    def api(self, path):
+        if "event=pull_request" in path:
+            return {"workflow_runs": [self.run_] if self.run_ else []}
+        if path.startswith("workflows/ci.yml/runs"):
+            return {"workflow_runs": [self.push]}
+        jobs = [dict(name=n, conclusion="success") for n in self.jobs[int(re.search(r"runs/(\d+)/jobs", path).group(1))]]
+        return {"jobs": jobs, "total_count": len(jobs)}
+
+    def proven(self):
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            return require_ci.passed_in_pull_request(self.MERGE)
+
+    def test_the_identical_tree_skips_and_still_deploys(self):
+        self.assertTrue(self.proven())
+        with patch.object(require_ci, "gh", self.gh), patch.object(require_ci, "api", self.api):
+            require_ci.require_ci("staging", self.MERGE)
+            self.jobs[6] -= {"repo-guard"}
+            with self.assertRaises(SystemExit):
+                require_ci.require_ci("staging", self.MERGE)
+
+    def test_any_doubt_runs_the_checks(self):
+        good = dict(self.run_)
+        for change in (dict(conclusion="cancelled"), dict(conclusion="failure"), dict(status="in_progress"),
+                       dict(head_sha="z" * 40), dict(event="push"), dict(head_repository={"full_name": "fork/r"})):
+            with self.subTest(change=change):
+                self.run_ = {**good, **change}
+                self.assertFalse(self.proven())
+        self.run_ = None
+        self.assertFalse(self.proven())
+        self.run_ = good
+        for job in require_ci.MAC:
+            with self.subTest(missing=job):
+                self.jobs[5] = require_ci.MAC - {job}
+                self.assertFalse(self.proven())
+        self.jobs[5] = set(require_ci.MAC)
+        kept = self.compared
+        for path in (".github/workflows/ci.yml", "tools/repo-guard/guard.test.ts", "Cargo.lock",
+                     "crates/audio/Cargo.toml", "apps/desktop-gpui/.cargo/config.toml", "rust-toolchain.toml"):
+            for key in ("filename", "previous_filename"):
+                with self.subTest(changed=path, key=key):
+                    self.compared = {**kept, "files": [{"filename": "a", key: path}]}
+                    self.assertFalse(self.proven())
+        for change in (dict(status="diverged"), dict(behind_by=1), dict(files=[{"filename": "a"}] * 300)):
+            with self.subTest(change=list(change)):
+                self.compared = {**kept, **change}
+                self.assertFalse(self.proven())
+        self.compared = kept
+        self.commits[self.HEAD]["commit"]["tree"]["sha"] = "other"
+        self.assertFalse(self.proven())
+        self.commits[self.HEAD]["commit"]["tree"]["sha"] = "T"
+        self.commits[self.MERGE]["parents"] = [{"sha": self.BASE}]
+        self.assertFalse(self.proven())
+        del self.commits[self.MERGE]
+        self.assertFalse(self.proven())
 
 
 class DocsOnlyTests(unittest.TestCase):
