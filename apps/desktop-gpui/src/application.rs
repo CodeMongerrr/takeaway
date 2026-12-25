@@ -178,6 +178,7 @@ impl ApplicationView {
         // Created here so uploads exist before any note asks for them.
         let _ = crate::meeting::upload::Uploads::global(cx);
         let summary_jobs = crate::workspace::SummaryJobs::global(cx);
+        summary_jobs.update(cx, |jobs, cx| jobs.follow_uploads(runtime.clone(), cx));
         crate::meeting::recording_import::start(runtime.clone(), cx);
         let mut subscriptions = vec![
             cx.observe(&live, |this, _, cx| this.live_changed(cx)),

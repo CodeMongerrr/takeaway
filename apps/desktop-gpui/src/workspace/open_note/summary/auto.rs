@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::{MIN_CHARACTERS, MIN_WORDS};
 use super::{SummaryEvent, SummaryJobs, SummaryTrigger, load_model, transcript_counts};
 use crate::meeting::model::failure;
+use crate::meeting::upload::UploadEvent;
 
 /// What an uploaded or imported transcript leads to.
 #[derive(Debug, PartialEq)]
@@ -135,6 +136,19 @@ pub(super) async fn partial_notes(
 }
 
 impl SummaryJobs {
+    /// An import asks for no notes itself: they start here. Stop and late passes claim theirs
+    /// first, so nothing is left for this to do.
+    pub(crate) fn follow_uploads(&mut self, runtime: RuntimeHandle, cx: &mut Context<Self>) {
+        let uploads = crate::meeting::upload::Uploads::global(cx);
+        cx.subscribe(&uploads, move |this, _, event, cx| {
+            let UploadEvent::Transcribed(session) = event else {
+                return;
+            };
+            this.claim_auto_summary(runtime.clone(), session.clone(), cx);
+        })
+        .detach();
+    }
+
     /// Every Stop asks for notes, open note or not. A transcript still on its way skips here,
     /// and `transcript_landed` asks again when it is whole.
     pub(crate) fn recording_stopped(
@@ -268,13 +282,13 @@ mod tests {
             vec![],
         );
         sql(
-            "INSERT INTO sessions(id,title) VALUES ('whole','Call'), ('late','Call'), ('startup','Call')",
+            "INSERT INTO sessions(id,title) VALUES ('whole','Call'), ('late','Call'), ('startup','Call'), ('imported','Call')",
             vec![],
         );
         sql(
             "INSERT INTO transcripts(id,session_id,words_json) VALUES
-             ('t-1','whole',?), ('t-2','late',?), ('t-3','startup',?)",
-            vec![json!(words), json!(words), json!(words)],
+             ('t-1','whole',?), ('t-2','late',?), ('t-3','startup',?), ('t-4','imported',?)",
+            vec![json!(words), json!(words), json!(words), json!(words)],
         );
 
         let provider = Arc::new(Counted(AtomicUsize::new(0)));
@@ -306,6 +320,7 @@ mod tests {
                     *count.lock().unwrap() += 1;
                 }
             });
+            jobs.update(cx, |jobs, cx| jobs.follow_uploads(runtime.clone(), cx));
             (jobs, events)
         });
         let settle = |cx: &mut gpui::TestAppContext, answers: usize| {
@@ -370,6 +385,15 @@ mod tests {
         });
         settle(cx, 6);
         assert_eq!(calls(), 3, "written for a note finished at the next launch");
+
+        // All an import does when its words are in.
+        cx.update(|cx| {
+            crate::meeting::upload::Uploads::global(cx).update(cx, |uploads, cx| {
+                uploads.capture_transcribed(SessionId("imported".into()), cx)
+            })
+        });
+        settle(cx, 7);
+        assert_eq!(calls(), 4, "written after an import");
 
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }

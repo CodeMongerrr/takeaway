@@ -1195,7 +1195,7 @@ pub enum Job {
 pub enum UploadEvent {
     /// The session's saved recording appeared or went away.
     AudioChanged(SessionId),
-    /// A transcript landed from an upload, re-transcription or import; a note view claims
+    /// A transcript landed from an upload, re-transcription or import; `SummaryJobs` claims
     /// its summary with [`Uploads::claim_summary`].
     Transcribed(SessionId),
 }
