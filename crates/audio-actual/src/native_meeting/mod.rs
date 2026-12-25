@@ -261,6 +261,7 @@ impl MeetingCaptureEngine for NativeMeetingEngine {
                 events_rx,
             )),
             control: Arc::new(NativeControl { shared }),
+            clock_origin: started.clock_origin,
         })
     }
 }

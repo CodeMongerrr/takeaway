@@ -105,6 +105,19 @@ pub fn list_mic_using_apps() -> Result<Vec<InstalledApp>, crate::Error> {
     Ok(apps)
 }
 
+/// Apps with sound output open, silent or not. `None` when Core Audio can't say.
+#[cfg(target_os = "macos")]
+pub fn list_sound_playing_apps() -> Option<Vec<InstalledApp>> {
+    let processes = ca::System::processes().ok()?;
+    Some(
+        processes
+            .into_iter()
+            .filter(|process| process.is_running_output().unwrap_or(false))
+            .filter_map(|process| resolve_to_app(process.pid().ok()?))
+            .collect(),
+    )
+}
+
 fn detected_apple_call_app_name() -> Option<&'static str> {
     let face_time = apple_call_app_state("com.apple.FaceTime");
     let phone = apple_call_app_state("com.apple.mobilephone");

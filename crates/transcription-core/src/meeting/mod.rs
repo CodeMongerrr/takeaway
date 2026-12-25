@@ -3,6 +3,8 @@
 //! acts asynchronously for a recording asks this runtime before acting.
 
 #[cfg(test)]
+mod clock_tests;
+#[cfg(test)]
 mod pause_tests;
 mod router;
 mod staging;

@@ -500,6 +500,7 @@ impl MeetingCaptureEngine for FakeEngine {
                     .chain(self.events.clone()),
             )),
             control,
+            clock_origin: None,
         })
     }
 }

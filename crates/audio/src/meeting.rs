@@ -369,6 +369,8 @@ pub struct MeetingCapture {
     pub provenance: CaptureProvenance,
     pub events: MeetingEventStream,
     pub control: Arc<dyn MeetingCaptureControl>,
+    /// Host-clock seconds at the engine's frame 0, to place a restarted engine's audio.
+    pub clock_origin: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

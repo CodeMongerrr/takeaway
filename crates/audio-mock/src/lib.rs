@@ -141,6 +141,44 @@ impl AudioProvider for MockAudio {
     }
 }
 
+/// Opens, and never sends a frame: for tests where nothing may be recorded.
+pub struct NoAudio;
+
+impl AudioProvider for NoAudio {
+    fn open_capture(&self, _: CaptureConfig) -> Result<CaptureStream, Error> {
+        Ok(CaptureStream::new(futures_util::stream::pending()))
+    }
+    fn open_speaker_capture(&self, _: u32, _: usize) -> Result<CaptureStream, Error> {
+        Ok(CaptureStream::new(futures_util::stream::pending()))
+    }
+    fn open_mic_capture(
+        &self,
+        _: Option<String>,
+        _: u32,
+        _: usize,
+    ) -> Result<CaptureStream, Error> {
+        Ok(CaptureStream::new(futures_util::stream::pending()))
+    }
+    fn default_device_name(&self) -> String {
+        MOCK_MIC_DEVICE_NAME.to_string()
+    }
+    fn list_mic_devices(&self) -> Vec<String> {
+        vec![MOCK_MIC_DEVICE_NAME.to_string()]
+    }
+    fn play_silence(&self) -> std::sync::mpsc::Sender<()> {
+        std::sync::mpsc::channel().0
+    }
+    fn play_bytes(&self, _: &'static [u8]) -> std::sync::mpsc::Sender<()> {
+        std::sync::mpsc::channel().0
+    }
+    fn probe_mic(&self, _: Option<String>) -> Result<(), Error> {
+        Ok(())
+    }
+    fn probe_speaker(&self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 struct MockAudioData {
     samples: Arc<[f32]>,

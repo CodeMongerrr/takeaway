@@ -307,7 +307,7 @@ fn actor_error(error: impl Into<String>) -> ActorProcessingErr {
 }
 
 pub fn find_session_dir(sessions_base: &Path, session_id: &str) -> PathBuf {
-    if let Some(found) = find_session_dir_recursive(sessions_base, session_id) {
+    if let Some(found) = find_session_dir_recursive(sessions_base, session_id, MAX_FOLDER_DEPTH) {
         return found;
     }
     sessions_base.join(session_id)
@@ -333,7 +333,10 @@ pub fn resolve_final_audio_path(sessions_base: &Path, session_id: &str) -> Optio
     None
 }
 
-fn find_session_dir_recursive(dir: &Path, session_id: &str) -> Option<PathBuf> {
+/// Folders nest a few deep; the limit ends a symlink that points back up the tree.
+const MAX_FOLDER_DEPTH: usize = 8;
+
+fn find_session_dir_recursive(dir: &Path, session_id: &str, depth: usize) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
 
     for entry in entries.flatten() {
@@ -342,14 +345,17 @@ fn find_session_dir_recursive(dir: &Path, session_id: &str) -> Option<PathBuf> {
             continue;
         }
 
-        let name = path.file_name()?.to_str()?;
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
 
         if name == session_id {
             return Some(path);
         }
 
-        if uuid::Uuid::try_parse(name).is_err()
-            && let Some(found) = find_session_dir_recursive(&path, session_id)
+        if depth > 0
+            && uuid::Uuid::try_parse(name).is_err()
+            && let Some(found) = find_session_dir_recursive(&path, session_id, depth - 1)
         {
             return Some(found);
         }
@@ -368,6 +374,23 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn session_lookup_survives_a_symlink_loop_and_an_unreadable_name() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Clients");
+        std::fs::create_dir_all(folder.join("note")).unwrap();
+        symlink(root.path(), folder.join("loop")).unwrap();
+        // Some file systems refuse such a name; the rest of the test still holds there.
+        let _ = std::fs::create_dir(folder.join(std::ffi::OsStr::from_bytes(b"\xff")));
+        assert_eq!(find_session_dir(root.path(), "note"), folder.join("note"));
+        assert_eq!(
+            find_session_dir(root.path(), "missing"),
+            root.path().join("missing")
+        );
+    }
 
     #[test]
     fn writer_admission_rejects_jobs_above_capacity() {
