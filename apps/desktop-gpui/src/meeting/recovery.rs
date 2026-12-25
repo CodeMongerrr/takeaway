@@ -237,6 +237,63 @@ pub(super) fn parse_inherited_target(value: &serde_json::Value) -> Option<Captur
     Some(target)
 }
 
+/// The provider's words and speaker hints, placed on the meeting's clock.
+fn recovered_words(
+    response: Option<speech_interface::batch::Response>,
+    speech: &Speech,
+    offset: i64,
+) -> Result<(Vec<Word>, Vec<serde_json::Value>)> {
+    let mut words = Vec::new();
+    let mut hints = Vec::new();
+    let mut text_bytes = 0;
+    let channels = response.map(|response| response.results.channels);
+    for channel in channels.into_iter().flatten() {
+        let Some(alternative) = channel.alternatives.into_iter().next() else {
+            continue;
+        };
+        for word in alternative.words {
+            if !word.start.is_finite()
+                || !word.end.is_finite()
+                || word.start < 0.
+                || word.end < word.start
+            {
+                return Err(failure("Provider returned invalid recovery timestamps."));
+            }
+            let text = format!("{} ", word.punctuated_word.unwrap_or(word.word));
+            text_bytes += text.len();
+            if words.len() >= MAX_WORDS || text_bytes > MAX_TEXT {
+                return Err(failure(
+                    "Recovery transcript exceeds safe bounds; chunk retained.",
+                ));
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            if let Some(speaker) = word.speaker {
+                hints.push(json!({
+                    "id": format!("{id}:provider_speaker_index"), "word_id": id,
+                    "type": "provider_speaker_index",
+                    "value": json!({"channel": word.channel, "speaker_index": speaker}).to_string(),
+                }));
+            }
+            let (start, end) = match speech {
+                Speech::Trimmed(map) => (
+                    map.original_seconds(word.start),
+                    map.original_seconds(word.end),
+                ),
+                _ => (word.start, word.end),
+            };
+            words.push(Word {
+                id,
+                text,
+                start_ms: (start * 1000.) as i64 + offset,
+                end_ms: (end * 1000.) as i64 + offset,
+                channel: word.channel,
+                extra: BTreeMap::new(),
+            });
+        }
+    }
+    Ok((words, hints))
+}
+
 fn parse_marker_row(row: &serde_json::Value) -> Result<ParsedMarker> {
     let marker: serde_json::Value =
         serde_json::from_str(string(row, "value_json")?).map_err(failure)?;
@@ -2405,54 +2462,7 @@ impl Recovery {
             }
             _ => None,
         };
-        let mut words = Vec::new();
-        let mut hints = Vec::new();
-        let mut text_bytes = 0;
-        let channels = response.map(|response| response.results.channels);
-        for channel in channels.into_iter().flatten() {
-            let Some(alternative) = channel.alternatives.into_iter().next() else {
-                continue;
-            };
-            for word in alternative.words {
-                if !word.start.is_finite()
-                    || !word.end.is_finite()
-                    || word.start < 0.
-                    || word.end < word.start
-                {
-                    return Err(failure("Provider returned invalid recovery timestamps."));
-                }
-                let text = format!("{} ", word.punctuated_word.unwrap_or(word.word));
-                text_bytes += text.len();
-                if words.len() >= MAX_WORDS || text_bytes > MAX_TEXT {
-                    return Err(failure(
-                        "Recovery transcript exceeds safe bounds; chunk retained.",
-                    ));
-                }
-                let id = uuid::Uuid::new_v4().to_string();
-                if let Some(speaker) = word.speaker {
-                    hints.push(json!({
-                        "id": format!("{id}:provider_speaker_index"), "word_id": id,
-                        "type": "provider_speaker_index",
-                        "value": json!({"channel": word.channel, "speaker_index": speaker}).to_string(),
-                    }));
-                }
-                let (start, end) = match &speech {
-                    Speech::Trimmed(map) => (
-                        map.original_seconds(word.start),
-                        map.original_seconds(word.end),
-                    ),
-                    _ => (word.start, word.end),
-                };
-                words.push(Word {
-                    id,
-                    text,
-                    start_ms: (start * 1000.) as i64 + offset,
-                    end_ms: (end * 1000.) as i64 + offset,
-                    channel: word.channel,
-                    extra: BTreeMap::new(),
-                });
-            }
-        }
+        let (words, hints) = recovered_words(response, &speech, offset)?;
         // No words, from a successful call or a chunk nobody spoke in, means silence: the chunk is
         // done, not failed.
         self.stopped()?;
