@@ -50,6 +50,7 @@ async fn migrations_apply_cleanly() {
             "migration_import_runs",
             "migration_import_targets",
             "organizations",
+            "permanent_deletes",
             "search_index_dirty",
             "search_index_state",
             "session_attachments",
@@ -91,7 +92,8 @@ async fn migrations_apply_cleanly() {
             20261206000000,
             20261206000100,
             20261212000000,
-            20261212000100
+            20261212000100,
+            20261224000000
         ]
     );
 }

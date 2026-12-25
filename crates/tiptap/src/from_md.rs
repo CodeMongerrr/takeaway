@@ -8,8 +8,11 @@ const TOO_DEEP: &str = "This text is nested too deeply to open";
 /// The quote and list markers a line opens with, counted before parsing.
 fn marker_depth(mut line: &str) -> usize {
     let mut depth = 0;
-    loop {
+    while depth <= MAX_NESTING {
         line = line.trim_start_matches([' ', '\t']);
+        if is_thematic_break(line) {
+            break;
+        }
         let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
         let rest = if let Some(rest) = line.strip_prefix('>') {
             rest
@@ -21,12 +24,60 @@ fn marker_depth(mut line: &str) -> usize {
             };
             match marker {
                 Some(rest) if rest.starts_with([' ', '\t']) => rest,
-                _ => return depth,
+                _ => break,
             }
         };
         line = rest;
         depth += 1;
     }
+    depth
+}
+
+/// "- - -" or "***": a rule across the page, not three nested lists.
+fn is_thematic_break(line: &str) -> bool {
+    let mut marks = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
+    let Some(first @ ('-' | '*' | '_')) = marks.next() else {
+        return false;
+    };
+    let mut count = 1;
+    marks.all(|c| {
+        count += 1;
+        c == first
+    }) && count >= 3
+}
+
+/// Whether a line outside code opens too many quotes and lists. Only a fence in the first
+/// column is skipped, and none after raw HTML: an indented or HTML-held "```" may not be a fence
+/// to the parser, and trusting it would let deep lines through.
+fn markers_too_deep(md: &str) -> bool {
+    let mut fence: Option<(char, usize)> = None;
+    let mut html = false;
+    for line in md.lines() {
+        let mark = line.chars().next().unwrap_or(' ');
+        let run = line.chars().take_while(|c| *c == mark).count();
+        if let Some((open, length)) = fence {
+            let closing = line.trim_start_matches(' ');
+            let ticks = closing.len() - closing.trim_start_matches(open).len();
+            if line.len() - closing.len() <= 3
+                && ticks >= length
+                && closing[ticks..].trim().is_empty()
+            {
+                fence = None;
+            }
+        } else if !html
+            && matches!(mark, '`' | '~')
+            && run >= 3
+            && !(mark == '`' && line[run..].contains('`'))
+        {
+            fence = Some((mark, run));
+        } else {
+            html |= line.trim_start().starts_with('<');
+            if marker_depth(line) > MAX_NESTING {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Emphasis and indented lists nest too. A tree past the limit is taken apart level by level,
@@ -51,7 +102,7 @@ fn check_nesting(root: mdast::Node) -> Result<mdast::Node, String> {
 }
 
 pub fn md_to_tiptap_json(md: &str) -> Result<Value, String> {
-    if md.lines().any(|line| marker_depth(line) > MAX_NESTING) {
+    if markers_too_deep(md) {
         return Err(TOO_DEEP.into());
     }
     let mdast = markdown::to_mdast(md, &markdown::ParseOptions::gfm())
@@ -459,4 +510,32 @@ fn extract_attr(html: &str, attr_name: &str) -> String {
     let rest = &html[value_start..];
     let end = rest.find('"').unwrap_or(rest.len());
     rest[..end].to_string()
+}
+
+#[cfg(test)]
+mod nesting_tests {
+    use super::*;
+
+    #[test]
+    fn code_and_rules_are_not_nesting_and_deep_quotes_still_are() {
+        let deep = "> ".repeat(MAX_NESTING + 1);
+        let rule = "- ".repeat(MAX_NESTING + 1);
+        for fine in [
+            format!("```\n{deep}\n```"),
+            format!("~~~~\n~~~\n{deep}\n~~~~"),
+            rule.clone(),
+            format!("> {rule}"),
+        ] {
+            assert!(!markers_too_deep(&fine), "{fine}");
+        }
+        for refused in [
+            deep.clone(),
+            format!("```\ncode\n```\n{deep}"),
+            format!("- a\n  ```\n{deep}"),
+            format!("<!--\n```\n-->\n{deep}"),
+            format!("{rule}text"),
+        ] {
+            assert!(markers_too_deep(&refused), "{refused}");
+        }
+    }
 }

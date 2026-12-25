@@ -69,6 +69,9 @@ pub enum Error {
     ValidationError(ValidationError),
 }
 
+/// Every prompt that reads meeting text carries this.
+pub const MEETING_TEXT_RULE: &str = include_str!("../assets/_rule.md.jinja");
+
 pub fn render(t: Template) -> Result<String, Error> {
     match t {
         Template::EnhanceSystem(t) => render_enhance_system(&t),
@@ -94,5 +97,32 @@ pub fn template_source(template: EditableTemplate) -> &'static str {
         EditableTemplate::EnhanceFormat => include_str!("../assets/enhance.format.md.jinja"),
         EditableTemplate::EnhanceUser => include_str!("../assets/enhance.user.md.jinja"),
         EditableTemplate::TitleUser => include_str!("../assets/title.user.md.jinja"),
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    #[test]
+    fn every_system_prompt_carries_the_meeting_text_rule() {
+        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(assets).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_str().unwrap().ends_with(".system.md.jinja") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    source.contains(r#"{% include "_rule.md.jinja" %}"#),
+                    "{path:?}"
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen >= 7);
+        // The summary prompt is rendered by another engine.
+        let summary = super::render_enhance_system(&super::EnhanceSystem {
+            language: None,
+            format_override: String::new(),
+        });
+        assert!(summary.unwrap().contains(super::MEETING_TEXT_RULE.trim()));
     }
 }

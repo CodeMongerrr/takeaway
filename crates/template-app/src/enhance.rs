@@ -43,6 +43,7 @@ pub fn render_enhance_system(input: &EnhanceSystem) -> Result<String, Error> {
         current_date => current_date,
         language => language,
     })?;
+    env.add_template("_rule.md.jinja", crate::MEETING_TEXT_RULE)?;
     let system_template =
         env.template_from_str(include_str!("../assets/enhance.system.md.jinja"))?;
 

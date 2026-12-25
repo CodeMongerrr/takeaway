@@ -112,6 +112,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_permanent_delete_of_a_meeting_or_template_is_remembered() {
+        let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
+        crate::prepare_schema(&db).await.unwrap();
+        for sql in [
+            "INSERT INTO sessions (id) VALUES ('gone'), ('kept')",
+            "INSERT INTO templates (id, title) VALUES ('mine', 'Mine')",
+        ] {
+            sqlx::query(sql).execute(db.pool()).await.unwrap();
+        }
+        let mut tx = db.pool().begin().await.unwrap();
+        super::purge_local_session(&mut tx, "gone").await.unwrap();
+        tx.commit().await.unwrap();
+        crate::delete_template(db.pool(), "mine").await.unwrap();
+        let left: Vec<(String, String)> =
+            sqlx::query_as("SELECT kind, id FROM permanent_deletes ORDER BY kind")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            left,
+            [
+                ("session".into(), "gone".into()),
+                ("template".into(), "mine".into())
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_purged_meeting_leaves_no_copy_of_its_notes_in_settings() {
         let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();
         crate::prepare_schema(&db).await.unwrap();

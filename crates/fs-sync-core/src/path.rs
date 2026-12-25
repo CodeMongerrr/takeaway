@@ -29,33 +29,8 @@ pub fn get_parent_folder_path(path: &str) -> Option<String> {
 }
 
 pub fn normalize_folder_path(path: &str) -> Result<String> {
-    let path = path.replace('\\', "/");
-
-    if path.starts_with('/') {
-        return Err(crate::Error::Path(
-            "folder_path_absolute_not_allowed".into(),
-        ));
-    }
-
-    let path = path.trim_matches('/');
-    if path.is_empty() {
-        return Ok(String::new());
-    }
-
-    let mut normalized = Vec::new();
-    for segment in path.split('/') {
-        if segment.is_empty() {
-            return Err(crate::Error::Path("folder_path_empty_segment".into()));
-        }
-        if matches!(segment, "." | "..") {
-            return Err(crate::Error::Path(
-                "folder_path_traversal_not_allowed".into(),
-            ));
-        }
-        normalized.push(segment);
-    }
-
-    Ok(normalized.join("/"))
+    takeaway_fs_format::normalize_folder_path(path)
+        .map_err(|error| crate::Error::Path(error.into()))
 }
 
 pub fn resolve_path_inside_base(base: &Path, path: &Path) -> Result<PathBuf> {
