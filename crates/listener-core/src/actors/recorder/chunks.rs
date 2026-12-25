@@ -155,14 +155,14 @@ impl TargetState {
 
     fn open(&mut self) -> std::io::Result<&mut File> {
         if self.file.is_none() {
-            let file = OpenOptions::new()
+            // Not append mode: Windows then refuses `set_len`, which a retry needs.
+            let mut file = OpenOptions::new()
                 .create(true)
                 .write(true)
-                .append(self.append)
                 .truncate(!self.append)
                 .open(&self.path)?;
             if self.append {
-                self.synced_len = file.metadata()?.len();
+                self.synced_len = file.seek(SeekFrom::End(0))?;
             }
             self.file = Some(file);
         }
@@ -1875,8 +1875,10 @@ mod tests {
     #[test]
     fn startup_recovers_a_playable_partial_chunk_with_its_overlap_offset() {
         let uuid = uuid::Uuid::new_v4().to_string();
-        for name in [uuid.as_str(), "Clients/meeting-import:abc"] {
-            recovers_a_partial_chunk(name);
+        recovers_a_partial_chunk(&uuid);
+        // Windows allows no ':' in a folder name, so an imported note's id can't be one there yet.
+        if cfg!(not(windows)) {
+            recovers_a_partial_chunk("Clients/meeting-import:abc");
         }
     }
 
