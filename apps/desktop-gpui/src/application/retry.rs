@@ -111,8 +111,6 @@ fn offline_text(error: &str) -> bool {
         "connection refused",
         "network is unreachable",
         "not connected to the internet",
-        // The account's own words, once the hosted token has to be renewed first.
-        "takeaway couldn't reach",
     ];
     let error = error.to_lowercase();
     MARKERS.iter().any(|marker| error.contains(marker))
@@ -665,26 +663,6 @@ mod tests {
             // Without words the failed screen says it.
             assert_eq!(banner(&session, false, cx), None);
         });
-    }
-
-    /// Hosted tokens last minutes, so a Mac offline for longer fails at the account first.
-    #[test]
-    fn a_token_that_cant_be_renewed_offline_keeps_the_note_waiting() {
-        for words in [
-            "Takeaway couldn't reach sign-in. Check your connection.",
-            "Takeaway couldn't reach its server. Check your connection.",
-        ] {
-            let error = ServiceError::Failed(words.into());
-            assert!(
-                Waiting::after(HashSet::new(), Some(&error)).offline,
-                "{words}"
-            );
-            let mut tries = Tries::default();
-            for _ in 0..=MAX_TRIES {
-                tries.record(&[report("s", Err(error.clone()))]);
-            }
-            assert!(tries.gave_up().is_empty(), "{words}");
-        }
     }
 
     #[test]
