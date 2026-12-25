@@ -303,14 +303,15 @@ class BuildStageSecretTests(unittest.TestCase):
                 packaging = root / "apps/desktop-gpui/packaging"
                 packaging.mkdir(parents=True)
                 script = f"publish-{channel}.sh"
-                shutil.copy(Path(__file__).parent / script, packaging / script)
+                for name in (script, "check-api.sh"):
+                    shutil.copy(Path(__file__).parent / name, packaging / name)
                 stubs = root / "stubs"
                 stubs.mkdir()
                 log = root / "calls.log"
                 # cargo records the secrets it can see, then fails, which ends the stage there.
                 seen = " ".join(f"${{{name}+{name}}}" for name in secrets)
                 for tool, body in (
-                    ("curl", 'case "$*" in *-sSI*) printf 404;; *%{http_code}*) printf \'\\n404\';; *) echo \'{"version":"1.0.0"}\';; esac'),
+                    ("curl", 'case "$*" in */me) printf 401;; *-sSI*) printf 404;; *%{http_code}*) printf \'\\n404\';; *) echo \'{"version":"1.0.0"}\';; esac'),
                     ("cargo", f'echo "cargo {seen}" >> "{log}"; exit 1'),
                 ):
                     (stubs / tool).write_text(f"#!/bin/sh\n{body}\n")
