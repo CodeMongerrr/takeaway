@@ -1687,7 +1687,7 @@ impl Uploads {
         cx.notify();
     }
 
-    fn import_transcript(
+    pub(crate) fn import_transcript(
         &mut self,
         runtime: &RuntimeHandle,
         session: SessionId,
@@ -1718,7 +1718,7 @@ impl Uploads {
                         ("token_count", json!(cues)),
                     ],
                 );
-                let _ = this.update(cx, |this, cx| this.transcribed(session, false, cx));
+                let _ = this.update(cx, |this, cx| this.transcribed(session, true, cx));
             }
         })
         .detach();
