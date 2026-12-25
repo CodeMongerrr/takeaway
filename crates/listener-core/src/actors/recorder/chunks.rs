@@ -1261,6 +1261,7 @@ pub(crate) fn recover_interrupted_captures_except(
 
 #[cfg(test)]
 mod tests {
+    mod second_take;
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
