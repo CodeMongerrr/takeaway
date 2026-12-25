@@ -1502,6 +1502,8 @@ mod markdown_tests;
 mod offline;
 #[cfg(test)]
 mod offline_tests;
+#[cfg(test)]
+mod setup_tests;
 
 #[cfg(test)]
 mod tests {
