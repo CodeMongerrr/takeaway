@@ -4,7 +4,7 @@
 //! (the user's mic) or channel 1 (the far end of a call), so labels and the
 //! bleed pass work as they do for channel-split captures.
 
-use speech_interface::batch::Response;
+use speech_interface::batch::{Response, Word};
 use takeaway_audio_utils::Source;
 
 use super::BatchParams;
@@ -17,6 +17,14 @@ const FRAME_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / FRAMES_PER_SECOND;
 /// both sides; a word only moves to the system side when it is clearly louder
 /// there, and anything closer stays on the mic.
 const MARGIN_DB: f64 = 6.0;
+/// A mic quieter than this holds nobody's voice, so it never wins a word of a call.
+const SILENT_DB: f64 = -60.0;
+/// The user's own voice; echo left after cancellation mostly stays under it.
+const SPEECH_DB: f64 = -45.0;
+/// The longest pause between two words of one sentence.
+const SENTENCE_GAP_SECS: f64 = 1.0;
+/// A word this close behind the one before it was said in the same breath.
+const TRAILING_GAP_SECS: f64 = 0.3;
 const MIC_CHANNEL: i32 = 0;
 const SYSTEM_CHANNEL: i32 = 1;
 
@@ -94,28 +102,54 @@ fn attribute_words(
         let to = ((end.max(start) * FRAMES_PER_SECOND as f64).ceil() as usize)
             .max(from + 1)
             .min(values.len());
-        values[from..to].iter().sum::<f64>()
+        let frames = &values[from..to];
+        frames.iter().sum::<f64>() / (frames.len().max(1) * FRAME_SAMPLES) as f64
     };
+    let db = |power: f64| 10.0 * (power + 1e-12).log10();
     let words = response
         .results
         .channels
         .iter_mut()
         .flat_map(|channel| channel.alternatives.iter_mut())
         .flat_map(|alternative| alternative.words.iter_mut());
-    let sides: Vec<_> = words
+    let mut sides: Vec<_> = words
         .map(|word| {
-            let mic = window(&energy[0], word.start, word.end);
-            let system = window(&energy[1], word.start, word.end);
-            let louder_system = 10.0 * ((system + 1e-12) / (mic + 1e-12)).log10() >= MARGIN_DB;
-            (word, louder_system)
+            let mic = db(window(&energy[0], word.start, word.end));
+            let system = db(window(&energy[1], word.start, word.end));
+            let louder_system = system - mic >= MARGIN_DB;
+            let clearly_mic = mic >= SPEECH_DB && mic - system >= MARGIN_DB;
+            (
+                word,
+                louder_system,
+                mic < SILENT_DB,
+                clearly_mic,
+                mic >= SPEECH_DB,
+            )
         })
         .collect();
     // A silent system side with several people expected is a room sharing the
     // mic; the provider's own speaker split is the better answer there.
-    if several_participants && !sides.iter().any(|(_, louder_system)| *louder_system) {
+    let a_call = sides.iter().any(|side| side.1);
+    if several_participants && !a_call {
         return false;
     }
-    for (word, louder_system) in sides {
+    if a_call {
+        for side in &mut sides {
+            side.1 |= side.2;
+        }
+        // A word the mic does not clearly own stays in the other side's sentence
+        // beside it: forwards for sentence ends, backwards for sentence starts.
+        for i in 1..sides.len() {
+            join_sentence(&mut sides, i, i - 1);
+        }
+        for i in (1..sides.len()).rev() {
+            join_sentence(&mut sides, i - 1, i);
+        }
+        for i in 1..sides.len() {
+            keep_trailing_word(&mut sides, i);
+        }
+    }
+    for (word, louder_system, ..) in sides {
         word.channel = if louder_system {
             SYSTEM_CHANNEL
         } else {
@@ -123,6 +157,44 @@ fn attribute_words(
         };
     }
     true
+}
+
+/// `(word, on the system side, silent mic, clearly the mic, the mic is speaking)`
+type Side<'a> = (&'a mut Word, bool, bool, bool, bool);
+
+fn join_sentence(sides: &mut [Side<'_>], word: usize, neighbour: usize) {
+    let (this, other) = (&sides[word], &sides[neighbour]);
+    let gap = (this.0.start - other.0.end).max(other.0.start - this.0.end);
+    if !this.3 && other.1 && this.0.speaker == other.0.speaker && gap <= SENTENCE_GAP_SECS {
+        sides[word].1 = true;
+    }
+}
+
+/// The other side starting up over the user's last word is louder for that word alone, and the
+/// word is still the end of the user's sentence. One the provider gave another voice, one after a
+/// finished sentence, and one that carries on into the other side's words all stay over there.
+fn keep_trailing_word(sides: &mut [Side<'_>], word: usize) {
+    let (before, this) = (&sides[word - 1], &sides[word]);
+    let speaker = this.0.speaker;
+    let carries_on = sides.get(word + 1).is_some_and(|next| {
+        next.1 && next.0.speaker == speaker && next.0.start - this.0.end <= SENTENCE_GAP_SECS
+    });
+    let finished = before
+        .0
+        .punctuated_word
+        .as_deref()
+        .is_some_and(|text| text.ends_with(['.', '?', '!', '।', '—']));
+    if this.1
+        && this.4
+        && !before.1
+        && before.3
+        && before.0.speaker == speaker
+        && this.0.start - before.0.end <= TRAILING_GAP_SECS
+        && !finished
+        && !carries_on
+    {
+        sides[word].1 = false;
+    }
 }
 
 #[cfg(test)]
@@ -199,7 +271,10 @@ mod tests {
         let mut hosted = response(vec![
             word("mine", 0.1, 0.9),
             word("theirs", 1.1, 1.9),
-            word("both", 2.1, 2.9),
+            Word {
+                speaker: Some(1),
+                ..word("both", 2.1, 2.9)
+            },
         ]);
 
         assert!(attribute_words(&mut hosted, &energy, true));
@@ -244,5 +319,168 @@ mod tests {
             .map(|word| (word.word.as_str(), word.channel))
             .collect();
         assert_eq!(kept, [("Sorry", 1), ("for", 1), ("the", 1), ("delay", 1)]);
+    }
+
+    /// Frame energy of a level in dBFS.
+    fn level(db: f64) -> f64 {
+        10f64.powf(db / 10.0) * FRAME_SAMPLES as f64
+    }
+
+    /// The guest talks from 1 s to 3 s; `mic` sets levels for spans of seconds.
+    fn call(mic: &[(f64, f64, f64)]) -> [Vec<f64>; 2] {
+        let mut energy = [vec![0.0; 500], vec![0.0; 500]];
+        energy[1][100..300].fill(level(-28.0));
+        for &(from, to, db) in mic {
+            energy[0][(from * 100.0) as usize..(to * 100.0) as usize].fill(level(db));
+        }
+        energy
+    }
+
+    fn said(text: &str, start: f64, speaker: usize) -> Word {
+        Word {
+            speaker: Some(speaker),
+            ..word(text, start, start + 0.3)
+        }
+    }
+
+    #[test]
+    fn echo_in_the_other_sides_sentence_stays_with_it() {
+        // Echo as loud as the system side on the first, a middle and the last word,
+        // then a word where both sides are silent.
+        let energy = call(&[(1.0, 1.3, -30.0), (1.8, 2.1, -30.0), (2.6, 2.9, -30.0)]);
+        let mut hosted = response(vec![
+            said("The", 1.0, 0),
+            said("notes", 1.4, 0),
+            said("are", 1.8, 0),
+            said("all", 2.2, 0),
+            said("done", 2.6, 0),
+            said("about", 4.0, 0),
+        ]);
+        assert!(attribute_words(&mut hosted, &energy, true));
+        assert_eq!(channels(&hosted), [1; 6]);
+    }
+
+    #[test]
+    fn a_far_sentence_is_not_cut_by_its_echo_on_the_mic() {
+        // Two words inside one sentence, and then the last word of a Hindi one.
+        let shapes: [(&[&str], (f64, f64)); 2] = [
+            (&["Pack", "the", "van.", "Red", "boxes."], (1.8, 2.5)),
+            (&["अच्छा,", "चाय", "ठंडी", "हो", "गई।"], (2.6, 2.9)),
+        ];
+        for (sentence, (from, to)) in shapes {
+            let energy = call(&[(from, to, -29.0)]);
+            let mut hosted = response(
+                sentence
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| said(text, 1.0 + i as f64 * 0.4, 0))
+                    .collect(),
+            );
+            assert!(attribute_words(&mut hosted, &energy, true));
+            assert_eq!(channels(&hosted), [SYSTEM_CHANNEL; 5]);
+        }
+    }
+
+    #[test]
+    fn the_users_own_yes_and_okay_stay_theirs() {
+        // Speakers: "yes" over the guest, another voice. Headphones: "okay" in a pause.
+        let energy = call(&[(1.8, 2.1, -20.0), (3.5, 3.8, -50.0)]);
+        let mut hosted = response(vec![
+            said("The", 1.0, 0),
+            said("yes", 1.8, 1),
+            said("notes", 2.2, 0),
+            said("okay", 3.5, 1),
+        ]);
+        assert!(attribute_words(&mut hosted, &energy, true));
+        assert_eq!(channels(&hosted), [1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn headphones_with_a_silent_mic_give_it_no_word() {
+        // A far side too faint to be 6 dB over the mic's noise floor.
+        let mut energy = call(&[(4.0, 4.5, -62.0)]);
+        energy[1][400..450].fill(level(-58.0));
+        let mut hosted = response(vec![said("The", 1.0, 0), said("bye", 4.1, 1)]);
+        assert!(attribute_words(&mut hosted, &energy, true));
+        assert_eq!(channels(&hosted), [1, 1]);
+    }
+
+    #[test]
+    fn both_talking_at_once_keeps_each_voice() {
+        // The user talks over the guest at about the same level.
+        let energy = call(&[(1.5, 2.2, -28.0)]);
+        let mut hosted = response(vec![
+            said("The", 1.0, 0),
+            said("wait", 1.5, 1),
+            said("sorry", 1.9, 1),
+            said("notes", 2.3, 0),
+        ]);
+        assert!(attribute_words(&mut hosted, &energy, true));
+        assert_eq!(channels(&hosted), [1, 0, 0, 1]);
+    }
+
+    #[test]
+    fn a_recording_with_no_call_sound_loses_no_word() {
+        let mut energy = call(&[(1.0, 1.3, -30.0), (2.0, 2.3, -50.0)]);
+        energy[1].fill(0.0);
+        let words = || {
+            response(vec![
+                said("one", 1.0, 0),
+                said("two", 2.0, 1),
+                said("three", 4.0, 0),
+            ])
+        };
+        // A solo memo: every word is the user's.
+        let mut memo = words();
+        assert!(attribute_words(&mut memo, &energy, false));
+        super::super::bleed::suppress_cross_channel_bleed(&mut memo);
+        assert_eq!(channels(&memo), [0, 0, 0]);
+        // A room sharing the mic keeps the provider's speaker split.
+        let mut room = words();
+        assert!(!attribute_words(&mut room, &energy, true));
+        super::super::bleed::suppress_cross_channel_bleed(&mut room);
+        assert_eq!(channels(&room), [2, 2, 2]);
+    }
+
+    /// The user says "Just as we planned"; on "planned" the other side starts up, louder.
+    fn talked_over_at_the_end() -> [Vec<f64>; 2] {
+        let mut energy = [vec![level(-90.0); 300], vec![level(-90.0); 300]];
+        energy[0][..100].fill(level(-30.0));
+        energy[0][100..130].fill(level(-32.0));
+        energy[1][100..230].fill(level(-22.0));
+        energy
+    }
+
+    #[test]
+    fn a_sentence_the_user_began_keeps_its_last_word() {
+        let mut heard = response(vec![
+            word("Just", 0.0, 0.3),
+            word("as", 0.3, 0.6),
+            word("we", 0.6, 1.0),
+            word("planned", 1.0, 1.3),
+        ]);
+        assert!(attribute_words(
+            &mut heard,
+            &talked_over_at_the_end(),
+            false
+        ));
+        assert_eq!(channels(&heard), [MIC_CHANNEL; 4]);
+    }
+
+    #[test]
+    fn a_real_interruption_still_goes_to_the_other_side() {
+        let heard = |next: Word| {
+            let mut heard = response(vec![word("we", 0.6, 1.0), next, word("door", 1.3, 1.6)]);
+            assert!(attribute_words(
+                &mut heard,
+                &talked_over_at_the_end(),
+                false
+            ));
+            channels(&heard)
+        };
+        // Another voice.
+        assert_eq!(heard(said("wait", 1.0, 1))[1], SYSTEM_CHANNEL);
+        // The start of what the other side goes on to say.
+        assert_eq!(heard(word("so", 1.0, 1.3))[1..], [SYSTEM_CHANNEL; 2]);
     }
 }

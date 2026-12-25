@@ -111,6 +111,23 @@ async fn do_transcribe_file(
     }
 }
 
+/// Tells the hosted API this piece's transcript is on disk, so it keeps it no longer. Best
+/// effort: unheard, the server drops it on its own a few minutes later.
+pub async fn saved(api_base: &str, api_key: &str, name: &str) {
+    let Ok(mut url) = api_base.parse::<url::Url>() else {
+        return;
+    };
+    append_path_if_missing(&mut url, "jobs");
+    url.set_query(None);
+    append_path_if_missing(&mut url, name);
+    let _ = crate::http_client::create_client()
+        .delete(url.as_str())
+        .header("Authorization", format!("Bearer {api_key}"))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+}
+
 /// What to do after a 401.
 enum Next {
     Retry(String),
@@ -302,6 +319,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response.metadata["duration"], 1);
+    }
+
+    #[tokio::test]
+    async fn says_a_piece_is_saved_by_its_name() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/jobs/chunk_rec_1"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        saved(&server.uri(), "test-key", "chunk_rec_1").await;
     }
 
     /// Answers with `status`, noting when each request arrived.

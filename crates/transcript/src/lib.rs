@@ -8,6 +8,7 @@ mod postprocessor;
 mod processor;
 mod render;
 mod segments;
+mod session_render;
 mod speaker_context;
 mod synthetic_render;
 pub use meeting_speakers::{
@@ -29,7 +30,7 @@ pub use batch_refine::{
     parse_stored_speaker_hints, parse_stored_transcript_words, reconcile_refined_speaker_clusters,
     refine_batch_transcript, render_input_from_stored,
 };
-pub use fillers::{reads_as_english, remove_filler_text, remove_filler_words};
+pub use fillers::{clean_paragraphs, reads_as_english, remove_filler_text, remove_filler_words};
 pub use label::{SpeakerLabelContext, SpeakerLabeler, render_speaker_label};
 pub use live_materialize::{
     StoredLiveTranscriptDelta, apply_live_transcript_delta, coalesce_live_transcript_deltas,
@@ -47,6 +48,11 @@ pub use render::{
     normalize_rendered_segment_words, render_transcript_segments, stable_segment_id,
 };
 pub use segments::build_segments;
+pub use session_render::{
+    DEFAULT_SELF_LABEL, RenderTranscriptEntry, SELF_HUMAN_ID_SETTING_KEY, TranscriptSelfOverride,
+    is_imported_source, parse_metadata_self_override, parse_self_human_id, parse_speaker_context,
+    render_meeting_transcript_segments, render_session_transcript_segments,
+};
 pub use types::{
     ChannelProfile, FinalizedWord, IdentityAssignment, IdentityScope, PartialWord, RawWord,
     Segment, SegmentBuilderOptions, SegmentKey, SegmentWord, TranscriptDelta, WordState,

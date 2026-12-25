@@ -8,6 +8,7 @@ mod simple;
 #[cfg(test)]
 mod test_fixtures;
 mod upload;
+mod voices;
 
 use std::sync::Arc;
 
@@ -23,8 +24,9 @@ use consolidate::consolidate_hosted_speakers;
 pub use diarize::KnownSpeaker;
 use diarize::apply_local_diarization;
 use progressive::run_progressive_batch_session;
-pub use simple::{FRESH_TOKEN, MEETING_PIECE, RETRANSCRIBE, TokenSource};
+pub use simple::{FRESH_TOKEN, MEETING_PIECE, RETRANSCRIBE, TokenSource, saved};
 use simple::{run_apple_speech_batch, run_direct_batch_for_adapter_kind, run_soniqo_batch};
+pub use voices::match_meeting_voices;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, strum::Display, strum::EnumString)]
 #[serde(rename_all = "lowercase")]

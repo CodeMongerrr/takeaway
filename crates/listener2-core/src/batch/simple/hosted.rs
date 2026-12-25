@@ -147,6 +147,21 @@ pub(super) async fn name<A: BatchSttAdapter>(session_id: &str, file_path: &str) 
         .flatten()
 }
 
+/// Says the piece sent with `params` is on disk now. Its name is read from the file at once, so
+/// the caller may delete the file afterwards; the request itself isn't waited for.
+pub async fn saved(params: &crate::BatchParams) {
+    if !matches!(params.provider, crate::BatchProvider::Takeaway) {
+        return;
+    }
+    let named = name::<speech_client::TakeawayAdapter>(&params.session_id, &params.file_path);
+    if let Some(piece) = named.await {
+        let (base, key) = (params.base_url.clone(), params.api_key.clone());
+        tokio::spawn(
+            async move { speech_client::takeaway_transcript_saved(&base, &key, &piece).await },
+        );
+    }
+}
+
 /// Whether the hosted API accepts this file as it is: it refuses anything but MP3 and WAV.
 pub(super) fn takes_as_is(file_path: &str) -> bool {
     std::path::Path::new(file_path)

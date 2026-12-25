@@ -79,6 +79,7 @@ pub use siliconflow::*;
 pub use smallestai::*;
 pub use soniox::*;
 pub use speechmatics::*;
+pub use takeaway::saved as takeaway_transcript_saved;
 pub use takeaway::*;
 pub use together::*;
 pub use whispercpp::*;
