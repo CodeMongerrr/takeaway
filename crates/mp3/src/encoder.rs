@@ -186,4 +186,38 @@ mod tests {
         assert_eq!(int_to_i16(i32::MIN, 32), -i16::MAX);
         assert_eq!(int_to_i16(1, 1), 0);
     }
+
+    /// The player shows this length while it reads a recording through.
+    #[test]
+    fn a_streamed_recording_states_its_length() {
+        use takeaway_audio_utils::{Source, source_from_path};
+
+        let mut encoder = StereoStreamEncoder::new(16_000).unwrap();
+        let mut bytes = Vec::new();
+        // A minute, loud and then silent, a tenth of a second at a time.
+        for block in 0..600 {
+            let samples: Vec<f32> = (0..1_600)
+                .map(|i| {
+                    if block < 300 {
+                        (i % 100) as f32 / 100.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            encoder.encode_f32(&samples, &samples, &mut bytes).unwrap();
+        }
+        encoder.flush(&mut bytes).unwrap();
+        let file = tempfile::NamedTempFile::with_suffix(".mp3").unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+
+        let stated = source_from_path(file.path())
+            .unwrap()
+            .total_duration()
+            .expect("a length");
+        assert!(
+            stated.abs_diff(std::time::Duration::from_secs(60)) < std::time::Duration::from_secs(1),
+            "{stated:?}"
+        );
+    }
 }
