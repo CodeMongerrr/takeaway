@@ -228,7 +228,7 @@ jobs:
         run: |
           python -I .github/scripts/portable_crates.py check
           packages=$(python -I .github/scripts/portable_crates.py package | tr -d '\r')
-          cargo test --config .github/ci-rust.toml --locked $packages
+          cargo test --config .github/ci-rust.toml --locked --no-fail-fast $packages
 
   quick-app:
     needs: [changes, identical]
