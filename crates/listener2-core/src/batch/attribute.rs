@@ -21,6 +21,8 @@ const MARGIN_DB: f64 = 6.0;
 const SILENT_DB: f64 = -60.0;
 /// The user's own voice; echo left after cancellation mostly stays under it.
 const SPEECH_DB: f64 = -45.0;
+/// Echo is judged only after the other side has talked for this many frames (5 s).
+const ECHO_FRAMES: usize = 5 * FRAMES_PER_SECOND;
 /// The longest pause between two words of one sentence.
 const SENTENCE_GAP_SECS: f64 = 1.0;
 /// A word this close behind the one before it was said in the same breath.
@@ -92,6 +94,25 @@ fn side_energy(path: &str) -> Result<[Vec<f64>; 2], String> {
     Ok(energy)
 }
 
+/// How much louder than the call's own sound its echo is on the mic, in dB: the middle value
+/// while the other side talks. `None` until there is enough of that to tell.
+// shortcut: a user who talks over most of what the other side says raises this; a lower
+// percentile is the fix if real recordings show it.
+fn echo_gain(energy: &[Vec<f64>; 2]) -> Option<f64> {
+    let speech = FRAME_SAMPLES as f64 * 10f64.powf(SPEECH_DB / 10.0);
+    let mut gains: Vec<f64> = energy[0]
+        .iter()
+        .zip(&energy[1])
+        .filter(|(_, system)| **system >= speech)
+        .map(|(mic, system)| 10.0 * ((mic + 1e-12) / system).log10())
+        .collect();
+    if gains.len() < ECHO_FRAMES {
+        return None;
+    }
+    let middle = gains.len() / 2;
+    Some(*gains.select_nth_unstable_by(middle, f64::total_cmp).1)
+}
+
 fn attribute_words(
     response: &mut Response,
     energy: &[Vec<f64>; 2],
@@ -106,6 +127,7 @@ fn attribute_words(
         frames.iter().sum::<f64>() / (frames.len().max(1) * FRAME_SAMPLES) as f64
     };
     let db = |power: f64| 10.0 * (power + 1e-12).log10();
+    let echo_gain = echo_gain(energy);
     let words = response
         .results
         .channels
@@ -116,8 +138,11 @@ fn attribute_words(
         .map(|word| {
             let mic = db(window(&energy[0], word.start, word.end));
             let system = db(window(&energy[1], word.start, word.end));
-            let louder_system = system - mic >= MARGIN_DB;
-            let clearly_mic = mic >= SPEECH_DB && mic - system >= MARGIN_DB;
+            // Speakers: a mic no louder than the usual echo holds only the other side.
+            let echo = system >= SPEECH_DB
+                && echo_gain.is_some_and(|gain| mic - system < gain + MARGIN_DB);
+            let louder_system = echo || system - mic >= MARGIN_DB;
+            let clearly_mic = !echo && mic >= SPEECH_DB && mic - system >= MARGIN_DB;
             (
                 word,
                 louder_system,
@@ -393,6 +418,24 @@ mod tests {
         ]);
         assert!(attribute_words(&mut hosted, &energy, true));
         assert_eq!(channels(&hosted), [1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn speaker_echo_closer_than_the_margin_is_still_the_other_side() {
+        // The call talks for 10 s and its echo reaches the mic only 2 dB under it. The user
+        // talks well over the echo at 5 s, and alone at 12 s.
+        let mut energy = [vec![0.0; 1500], vec![0.0; 1500]];
+        energy[1][0..1000].fill(level(-28.0));
+        energy[0][0..1000].fill(level(-30.0));
+        energy[0][500..530].fill(level(-18.0));
+        energy[0][1200..1230].fill(level(-30.0));
+        let mut hosted = response(vec![
+            said("budget", 2.0, 0),
+            said("wait", 5.0, 1),
+            said("sorry", 12.0, 1),
+        ]);
+        assert!(attribute_words(&mut hosted, &energy, true));
+        assert_eq!(channels(&hosted), [1, 0, 0]);
     }
 
     #[test]
