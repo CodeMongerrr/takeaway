@@ -36,6 +36,8 @@
     { "name": "POLL_LIMITER", "namespace_id": "4003", "simple": { "limit": 120, "period": 60 } },
     // Report a problem: a few a minute; the Worker also caps reports kept per account.
     { "name": "REPORT_LIMITER", "namespace_id": "4004", "simple": { "limit": 3, "period": 60 } },
+    // "Add to Slack": starting, claiming and Slack's redirect.
+    { "name": "SLACK_LIMITER", "namespace_id": "4005", "simple": { "limit": 10, "period": 60 } },
   ],
   // Runs next to Platform's D1 and Durable Objects, which each hosted admit calls 4 to 6 times in a row.
   "placement": { "mode": "smart" },

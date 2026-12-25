@@ -143,6 +143,10 @@ export const transcribeWait = (seconds: number) =>
     Math.max(TRANSCRIBE_TIMEOUT_MS, seconds * 250),
   );
 
+/** A full limit refuses every piece at once, so it is told once in this long, not per piece. */
+export const FULL_ALERT_MS = 5 * 60_000;
+let toldFull = 0;
+
 /**
  * Streams a piece, already read by readPiece, to Soniox and starts its job, with speaker labels
  * and the meeting's own words. The body is never held whole, so a long recording fits in memory.
@@ -160,6 +164,12 @@ export async function startAtSoniox(
   const fail = (kind: AlertKind, detail?: Record<string, unknown>) => {
     ctx.waitUntil(alert(env, kind, detail));
     return unavailable();
+  };
+  // Soniox answers 429 when a limit is full. The app waits and retries, as for any 502.
+  const full = (step: string) => {
+    if (Date.now() - toldFull < FULL_ALERT_MS) return unavailable();
+    toldFull = Date.now();
+    return fail("soniox_full", { step });
   };
   // A multipart body by hand around the stream, since FormData would read it all into memory.
   const type = req.headers.get("content-type") ?? "";
@@ -197,6 +207,7 @@ export async function startAtSoniox(
   if (!uploaded) return unavailable();
   if (!uploaded.ok) {
     console.error("soniox upload failed", uploaded.status);
+    if (uploaded.status === 429) return full("upload");
     return fail("soniox_failed", { step: "upload", status: uploaded.status });
   }
   const file = (await uploaded.json<{ id: string }>()).id;
@@ -239,6 +250,7 @@ export async function startAtSoniox(
     // The request picks the languages and words: one Soniox rejects was never let in.
     const status = created?.status ?? 500;
     if (status === 400 || status === 422) piece.badRequest = true;
+    if (status === 429) return full("create");
     return fail("soniox_failed", { step: "create", status: created?.status });
   }
   return { job: (await created.json<{ id: string }>()).id, file };

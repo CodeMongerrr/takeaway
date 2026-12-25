@@ -66,6 +66,7 @@ jobs:
           WRANGLER_PRODUCTION: ${{ secrets.TAKEAWAY_API_PRODUCTION_WRANGLER }}
         run: |
           printf '%s' "$WRANGLER_PRODUCTION" > wrangler.production.local.jsonc
+          node scripts/limits.mjs wrangler.production.local.jsonc wrangler.production.example.jsonc
           # Its output names the account; errors still reach the log.
           pnpm exec wrangler deploy -c wrangler.production.local.jsonc --var ZERO_RETENTION:1 > /dev/null
 

@@ -74,6 +74,7 @@ jobs:
           WRANGLER_STAGING: ${{ secrets.TAKEAWAY_API_STAGING_WRANGLER }}
         run: |
           printf '%s' "$WRANGLER_STAGING" > wrangler.staging.local.jsonc
+          node scripts/limits.mjs wrangler.staging.local.jsonc wrangler.staging.example.jsonc
           # Its output names the account and the workers.dev host; errors still reach the log.
           pnpm exec wrangler deploy -c wrangler.staging.local.jsonc --var ZERO_RETENTION:1 > /dev/null
 

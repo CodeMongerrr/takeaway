@@ -1412,5 +1412,18 @@ class StripTests(unittest.TestCase):
                     executables.strip_symbols(copy)
 
 
+class CheckApiTest(unittest.TestCase):
+    def test_only_a_401_from_me_passes(self):
+        script = Path(__file__).with_name("check-api.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            curl = Path(tmp) / "curl"
+            for code, ok in (("401", True), ("302", False), ("200", False), ("000", False)):
+                curl.write_text(f"#!/bin/sh\nprintf {code}\n")
+                curl.chmod(0o755)
+                env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"}
+                run = subprocess.run([script, "https://api.invalid"], env=env, capture_output=True)
+                self.assertEqual(run.returncode == 0, ok, code)
+
+
 if __name__ == "__main__":
     unittest.main()

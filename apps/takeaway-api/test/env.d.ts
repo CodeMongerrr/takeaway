@@ -7,3 +7,8 @@ declare namespace Cloudflare {
     GEN_PLATFORM: Fetcher;
   }
 }
+
+declare module "*?raw" {
+  const text: string;
+  export default text;
+}
