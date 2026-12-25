@@ -127,10 +127,14 @@ fn seam_additions(
             .flat_map(char::to_lowercase)
             .collect::<String>()
     };
-    // The same stretch of one voice. A piece can put an echoed word on the other side.
+    // The same stretch of one voice. A piece can put an echoed word on the other side, and
+    // time a short word far enough off that only its edges touch the other copy.
     let meets = |a: &Word, b: &Word| {
-        ((b.start_ms..=b.end_ms).contains(&mid(a)) || (a.start_ms..=a.end_ms).contains(&mid(b)))
-            && (a.channel == b.channel || a.channel == 2 || b.channel == 2 || plain(a) == plain(b))
+        let touch = a.start_ms <= b.end_ms && b.start_ms <= a.end_ms;
+        let inside = (b.start_ms..=b.end_ms).contains(&mid(a))
+            || (a.start_ms..=a.end_ms).contains(&mid(b));
+        let one_side = a.channel == b.channel || a.channel == 2 || b.channel == 2;
+        touch && (plain(a) == plain(b) || inside && one_side)
     };
     // Saved by the piece before, at its cut end, and untouched since.
     let cut_off = |saved: &Word| {
@@ -249,6 +253,24 @@ mod tests {
         }
         // The later piece heard nothing there, so nothing is taken away.
         assert_eq!(stitched(&[("yes", 59_500, 59_900)], &[]), ["yes"]);
+    }
+
+    #[test]
+    fn a_short_word_timed_apart_by_the_two_pieces_is_kept_once() {
+        // Neither copy's middle lies inside the other.
+        for (text, saved, heard) in [
+            ("sentence", (59_310, 59_550), (59_490, 59_730)),
+            ("sam", (59_610, 59_670), (59_670, 59_730)),
+            ("before", (58_750, 58_990), (58_930, 59_170)),
+        ] {
+            assert_eq!(
+                stitched(&[(text, saved.0, saved.1)], &[(text, heard.0, heard.1)]),
+                [text]
+            );
+        }
+        // Said twice, and heard twice by both pieces.
+        let twice = [("no", 59_100, 59_300), ("no", 59_400, 59_600)];
+        assert_eq!(stitched(&twice, &twice), ["no", "no"]);
     }
 
     #[test]
