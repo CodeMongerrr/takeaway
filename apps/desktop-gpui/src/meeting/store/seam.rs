@@ -271,6 +271,9 @@ mod tests {
         // Said twice, and heard twice by both pieces.
         let twice = [("no", 59_100, 59_300), ("no", 59_400, 59_600)];
         assert_eq!(stitched(&twice, &twice), ["no", "no"]);
+        // Said twice, the first before the seam.
+        let twice = [("no", 58_700, 58_950), ("no", 59_100, 59_300)];
+        assert_eq!(stitched(&twice, &twice), ["no", "no"]);
     }
 
     #[test]
