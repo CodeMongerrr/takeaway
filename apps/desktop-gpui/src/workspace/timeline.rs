@@ -10,84 +10,12 @@ use desktop_runtime::{
     CancellationToken, QueryWatch, Reply, Result, RuntimeHandle, SessionId, SessionSummary,
 };
 use serde_json::Value;
-use takeaway_fs_sync_core::normalize_folder_path;
+pub use takeaway_db_app::folder_label;
+use takeaway_db_app::{COMING_EVENTS_SQL, CURRENT_EVENTS_SQL, LATER_EVENTS_SQL};
 
 use super::mutations::failure;
 
 const UPCOMING_WINDOW_MS: i64 = 5 * 60 * 1000;
-
-/// An event is a meeting with a call link or someone besides you: `participants_json` holds
-/// the organizer and the other attendees.
-macro_rules! is_meeting {
-    ($e:literal) => {
-        concat!(
-            "(",
-            $e,
-            ".meeting_link <> ''
-            OR (json_valid(",
-            $e,
-            ".participants_json) AND json_array_length(",
-            $e,
-            ".participants_json) >= 2))"
-        )
-    };
-}
-pub(super) use is_meeting;
-
-/// With `calendar_meetings_only` on (the default), only meetings.
-macro_rules! meetings_only {
-    ($e:literal) => {
-        concat!(
-            "(COALESCE((SELECT value_json FROM app_settings WHERE id = 'calendar_meetings_only'),'true') <> 'true'
-            OR ", is_meeting!($e), ")"
-        )
-    };
-}
-pub(super) use meetings_only;
-
-macro_rules! event_filter {
-    () => {
-        concat!("e.deleted_at IS NULL
-        AND ", meetings_only!("e"), "
-        AND COALESCE(CASE WHEN json_valid(e.attendance_json) THEN json_extract(e.attendance_json,'$.self_status') END,'')
-            NOT IN ('pending','tentative','declined')
-        AND NOT EXISTS(
-            SELECT 1 FROM app_settings a,
-                json_each(CASE WHEN json_valid(a.value_json) AND json_type(a.value_json) = 'array' THEN a.value_json ELSE '[]' END) ignored
-            WHERE e.tracking_id_event <> '' AND ignored.type = 'object' AND (
-                (a.id = 'ignored_events' AND json_extract(ignored.value,'$.tracking_id') = e.tracking_id_event)
-                OR (a.id = 'ignored_recurring_series' AND e.recurrence_series_id <> ''
-                    AND json_extract(ignored.value,'$.id') = e.recurrence_series_id)))")
-    };
-}
-
-/// Events Home's Coming up can show: not over yet and starting within a week, including those
-/// that already have a note (opening one opens its note).
-const EVENT_QUERY: &str = concat!(
-    "SELECT e.id, substr(e.title,1,4096) AS title, e.started_at, e.ended_at, e.is_all_day,
-        e.tracking_id_event AS tracking, e.recurrence_series_id AS series
-    FROM events e WHERE ",
-    event_filter!(),
-    " AND julianday(COALESCE(NULLIF(e.ended_at,''), e.started_at)) > julianday('now','-1 day')
-    AND julianday(e.started_at) < julianday('now','+7 days')
-    ORDER BY julianday(e.started_at), e.id LIMIT 200"
-);
-
-const LATER_QUERY: &str = concat!(
-    "SELECT EXISTS(SELECT 1 FROM events e WHERE ",
-    event_filter!(),
-    " AND julianday(e.started_at) >= julianday('now','+7 days')) AS later"
-);
-
-/// Timed meetings running now or starting within five minutes.
-const CURRENT_QUERY: &str = concat!(
-    "SELECT e.id FROM events e WHERE ",
-    event_filter!(),
-    " AND e.is_all_day = 0
-    AND julianday(e.started_at) <= julianday('now','+5 minutes')
-    AND julianday(COALESCE(NULLIF(e.ended_at,''), e.started_at)) > julianday('now')
-    LIMIT 2"
-);
 
 /// The one meeting happening now, for a recording started without picking it. Two overlapping
 /// meetings give `None` rather than a guess.
@@ -95,7 +23,7 @@ pub fn current_meeting(runtime: &RuntimeHandle) -> Result<Reply<Option<Arc<str>>
     runtime.read(CancellationToken::new(), |services| async move {
         let rows = services
             .executor
-            .execute(CURRENT_QUERY.into(), vec![])
+            .execute(CURRENT_EVENTS_SQL.into(), vec![])
             .await
             .map_err(failure)?;
         Ok(match rows.as_slice() {
@@ -132,12 +60,12 @@ pub fn load_events(
     runtime.read(cancel, move |services| async move {
         let rows = services
             .executor
-            .execute(EVENT_QUERY.into(), vec![])
+            .execute(COMING_EVENTS_SQL.into(), vec![])
             .await
             .map_err(failure)?;
         let later = services
             .executor
-            .execute(LATER_QUERY.into(), vec![])
+            .execute(LATER_EVENTS_SQL.into(), vec![])
             .await
             .map_err(failure)?;
         Ok(EventWindow {
@@ -152,7 +80,7 @@ pub fn load_events(
 
 /// Fires whenever events or the settings that filter them change.
 pub fn watch_events(runtime: &RuntimeHandle) -> Result<Reply<QueryWatch>> {
-    runtime.watch_query(EVENT_QUERY.into(), vec![])
+    runtime.watch_query(COMING_EVENTS_SQL.into(), vec![])
 }
 
 fn event_row(row: &Value) -> Option<TimelineEvent> {
@@ -210,19 +138,6 @@ pub fn local_time(date: DateTime<Utc>, timezone: Option<Tz>) -> DateTime<FixedOf
     match timezone {
         Some(timezone) => date.with_timezone(&timezone).fixed_offset(),
         None => date.with_timezone(&Local).fixed_offset(),
-    }
-}
-
-pub fn folder_label(path: &str) -> String {
-    let normalized = normalize_folder_path(path.trim()).unwrap_or_default();
-    if normalized.encode_utf16().count() > 200
-        || normalized
-            .split('/')
-            .any(|segment| segment.encode_utf16().count() > 80)
-    {
-        String::new()
-    } else {
-        normalized
     }
 }
 

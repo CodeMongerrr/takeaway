@@ -182,7 +182,7 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     progress,
                 });
                 // Each hosted segment asks for its own token, as the first one only lives minutes.
-                let fresh = super::hosted::fresh_tokens(services.clone()).await;
+                let fresh = super::hosted::fresh_tokens(services.clone(), &params.provider).await;
                 let run =
                     takeaway_listener2_core::FRESH_TOKEN.scope(fresh, run_batch(batch, params));
                 let output = tokio::select! {
@@ -215,7 +215,7 @@ pub(super) async fn upload_params(
         warn(replaced.clone());
     }
     let (_, participants, mut keywords) = services.session_hints(session.clone()).await?;
-    keywords.extend(request.keywords());
+    keywords.splice(0..0, request.keywords());
     normalize_keywords(&mut keywords);
     let speakers = participants.iter().collect::<HashSet<_>>().len() as u32;
     let provider = target.provider.to_string();
@@ -1504,7 +1504,7 @@ impl Uploads {
                                         ),
                                     )
                                     .await?;
-                                recovered.map_or(Ok(()), |capture| capture.result)
+                                super::recovery::recovered_result(recovered)
                             })
                         },
                     );
@@ -1720,47 +1720,6 @@ impl Uploads {
                 );
                 let _ = this.update(cx, |this, cx| this.transcribed(session, false, cx));
             }
-        })
-        .detach();
-    }
-
-    /// Deletes the recording from the audio player: stops playback, then deletes once the session's
-    /// audio is idle.
-    pub fn delete_recording(
-        &mut self,
-        runtime: &RuntimeHandle,
-        session: SessionId,
-        cx: &mut Context<Self>,
-    ) {
-        if self.deleting(&session) || self.running(&session) {
-            return;
-        }
-        let Ok(host) = Host::new(runtime, &session, cx) else {
-            return;
-        };
-        if let Some(services) = cx.try_global::<MeetingServices>() {
-            let playing = services.playback.snapshot().path;
-            if playing.as_ref().and_then(|path| path.parent()) == Some(host.directory.as_path()) {
-                let _ = services.playback.send(Command::Stop);
-            }
-        }
-        self.deleting.insert(session.clone());
-        cx.notify();
-        let id = session.clone();
-        let reply = runtime.service(move |_| async move {
-            let _lease = host.activities.acquire(id.clone())?;
-            let _audio_guard = host.activities.lock_session_audio(id.0.as_ref()).await;
-            delete_audio(&host.runtime, host.directory, id).await
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(reply) = reply {
-                let _ = reply.receive().await;
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.deleting.remove(&session);
-                cx.emit(UploadEvent::AudioChanged(session));
-                cx.notify();
-            });
         })
         .detach();
     }
@@ -2024,6 +1983,8 @@ pub(crate) fn message(error: &ServiceError) -> String {
 pub fn needs_settings(message: &str) -> bool {
     message == NO_PROVIDER || message.ends_with(KEY_REJECTED)
 }
+
+mod delete;
 
 #[cfg(test)]
 mod tests {

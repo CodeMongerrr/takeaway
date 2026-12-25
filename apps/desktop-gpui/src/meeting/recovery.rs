@@ -1171,20 +1171,7 @@ async fn settle_recovered(
                     None
                 }
             };
-            if let Some(validated_path) = validated_audio
-                && let Err(catalog_error) = super::upload::catalog_session_audio_file(
-                    runtime,
-                    validated_path,
-                    session.clone(),
-                )
-                .await
-            {
-                tracing::warn!(
-                    session_id = %session.0,
-                    %catalog_error,
-                    "failed to catalog recovered audio"
-                );
-            }
+            catalog_recorded(runtime, validated_audio, session.clone()).await?;
             // Settle any existing `processing` primary audio catalog row even when the local
             // recording is absent or ignored, so completed transcript recovery never leaves a
             // previously cataloged row stuck in `processing`.
@@ -2296,6 +2283,22 @@ impl Recovery {
         let offset =
             chunk.capture_started_at as i64 - snapshot.started_at + chunk.audio_start_ms as i64;
         let before = snapshot.words;
+        // The first speaker number this meeting has not used on the far side: an earlier
+        // recording's are in its own transcript.
+        let meeting = store.next_speaker(session.clone())?.receive().await?;
+        let floor = snapshot
+            .hints
+            .iter()
+            .filter(|hint| hint["type"] == "provider_speaker_index")
+            .filter_map(|hint| {
+                serde_json::from_str::<serde_json::Value>(hint["value"].as_str()?).ok()
+            })
+            .filter(|value| value["channel"] == 1)
+            .filter_map(|value| value["speaker_index"].as_u64())
+            .map(|index| index as usize + 1)
+            .max()
+            .unwrap_or(0)
+            .max(meeting);
         let source = PathBuf::from(&chunk.path);
         // A gap stands for audio only the main recording holds; transcribe a copy of that stretch.
         // Copies, and the speech-only copy below, stay inside the recovery folder so deleting the
@@ -2350,6 +2353,7 @@ impl Recovery {
         .await
         .map_err(failure)?
         .map_err(failure)?;
+        let mut sent = None;
         let output = if matches!(speech, Speech::Silent) {
             None
         } else {
@@ -2372,6 +2376,7 @@ impl Recovery {
                     })
                 })
             };
+            sent = Some(params.clone());
             let run = takeaway_listener2_core::FRESH_TOKEN.scope(
                 fresh,
                 run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params),
@@ -2385,10 +2390,25 @@ impl Recovery {
         // From here the words are paid for: an audio incident meanwhile (a headset dropping out)
         // never throws them away, or the chunk would be sent, and billed, again. Only a stop does.
         self.stopped()?;
+        let response = match (output, &sent) {
+            (Some(output), Some(sent)) => {
+                let matching = takeaway_listener2_core::match_meeting_voices(
+                    session.0.to_string(),
+                    sent.file_path.clone(),
+                    output.response,
+                    floor,
+                );
+                Some(tokio::select! {
+                    _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
+                    response = matching => response,
+                })
+            }
+            _ => None,
+        };
         let mut words = Vec::new();
         let mut hints = Vec::new();
         let mut text_bytes = 0;
-        let channels = output.map(|output| output.response.results.channels);
+        let channels = response.map(|response| response.results.channels);
         for channel in channels.into_iter().flatten() {
             let Some(alternative) = channel.alternatives.into_iter().next() else {
                 continue;
@@ -2437,9 +2457,13 @@ impl Recovery {
         // done, not failed.
         self.stopped()?;
         store
-            .repair(transcript, before, words, hints, gaps)?
+            .repair_piece(transcript, before, words, hints, gaps, &chunk)?
             .receive()
             .await?;
+        // Saved: the server needn't keep its copy of the transcript.
+        if let Some(sent) = &sent {
+            takeaway_listener2_core::saved(sent).await;
+        }
         self.stopped()?;
         drop(copy);
         let directory = source
@@ -2470,132 +2494,17 @@ impl Recovery {
 mod owner;
 pub(super) use owner::{keeps_account_ids, recorded_by, stamp_account};
 mod rows;
+pub(crate) use rows::catalog_recorded;
 pub(crate) use rows::{at_once, is_busy, is_out_of_hours, is_refusal, send};
 use rows::{busy_note_last, pieces_left};
-pub use rows::{recover_session, recover_startup_rows};
+pub use rows::{recover_session, recover_startup_rows, recovered_result};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A transcription service that answers one word, and bumps the recording's incident counter
-    /// while it does, as a headset dropping out mid-upload would.
-    struct Glitching(Recovery);
-
-    impl wiremock::Respond for Glitching {
-        fn respond(&self, _: &wiremock::Request) -> wiremock::ResponseTemplate {
-            self.0.incident();
-            wiremock::ResponseTemplate::new(200).set_body_json(json!({
-                "metadata": {},
-                "results": { "channels": [{ "alternatives": [{
-                    "transcript": "recovered",
-                    "confidence": 1.0,
-                    "words": [{
-                        "word": "recovered", "start": 0.0, "end": 0.2,
-                        "confidence": 1.0, "speaker": 0
-                    }]
-                }] }] }
-            }))
-        }
-    }
-
-    /// A note with one transcript and one second of speech-like recovery audio.
-    async fn one_chunk(dir: &Path) -> (TranscriptStore, SessionId, Arc<str>, RecoveryAudioChunk) {
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: dir.join("db.sqlite"),
-        })
-        .unwrap();
-        ready.receive().await.unwrap();
-        let session = runtime
-            .create_note("Meeting".into())
-            .unwrap()
-            .receive()
-            .await
-            .unwrap()
-            .summary
-            .id;
-        let transcript: Arc<str> = "transcript-switch".into();
-        let (row, owner) = (transcript.clone(), session.clone());
-        runtime
-            .submit(move |services| async move {
-                services
-                    .executor
-                    .execute(
-                        "INSERT INTO transcripts (id, session_id, started_at_ms) VALUES (?, ?, 1000)"
-                            .into(),
-                        vec![json!(row), json!(owner)],
-                    )
-                    .await
-                    .map_err(failure)?;
-                Ok(())
-            })
-            .unwrap()
-            .receive()
-            .await
-            .unwrap();
-        let session_dir = dir.join("session");
-        std::fs::create_dir_all(session_dir.join("audio-recovery")).unwrap();
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let path = session_dir.join("audio-recovery").join("1000-0-1000-0.mp3");
-        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
-        for i in 0..16_000 {
-            let t = i as f32 / 16_000.0;
-            writer
-                .write_sample((8000.0 * (t * 220.0 * std::f32::consts::TAU).sin()) as i16)
-                .unwrap();
-        }
-        writer.finalize().unwrap();
-        let chunk = list_recovery_chunks_after(&session_dir, None)
-            .unwrap()
-            .remove(0);
-        (TranscriptStore(runtime), session, transcript, chunk)
-    }
-
-    fn params(
-        session: SessionId,
-        path: PathBuf,
-        provider: takeaway_listener2_core::BatchProvider,
-        base_url: String,
-        api_key: String,
-    ) -> BatchParams {
-        BatchParams {
-            trim_pauses: false,
-            session_id: session.0.to_string(),
-            provider,
-            file_path: path.to_string_lossy().into_owned(),
-            model: Some("nova-3".into()),
-            base_url,
-            api_key,
-            languages: Vec::new(),
-            keywords: Vec::new(),
-            num_speakers: None,
-            min_speakers: None,
-            max_speakers: None,
-            known_speakers: Vec::new(),
-        }
-    }
-
-    /// Every Authorization header a server was sent.
-    async fn auths(server: &wiremock::MockServer) -> Vec<String> {
-        server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter_map(|r| {
-                r.headers
-                    .get("authorization")?
-                    .to_str()
-                    .ok()
-                    .map(str::to_owned)
-            })
-            .collect()
-    }
+    mod saved;
+    use saved::{Glitching, auths, one_chunk, params};
 
     #[tokio::test]
     async fn a_switch_to_an_own_key_mid_hosted_run_never_sends_that_key_to_takeaway() {

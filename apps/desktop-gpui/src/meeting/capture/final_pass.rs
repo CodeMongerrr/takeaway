@@ -166,14 +166,19 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
         const PIECES: usize = 30;
+        const DELAY: Duration = Duration::from_millis(500);
         let server = MockServer::start().await;
         let words = serde_json::json!([{"word": "piece", "start": 0.0, "end": 0.3, "confidence": 1.0, "speaker": 0}]);
+        let arrivals = Arc::new(Mutex::new(Vec::new()));
+        let seen = arrivals.clone();
+        let answer = ResponseTemplate::new(200)
+            .set_delay(DELAY)
+            .set_body_json(serde_json::json!({"metadata": {}, "results": {"channels": [{"alternatives": [{"transcript": "piece", "confidence": 1.0, "words": words}]}]}}));
         Mock::given(method("POST"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_delay(Duration::from_millis(500))
-                    .set_body_json(serde_json::json!({"metadata": {}, "results": {"channels": [{"alternatives": [{"transcript": "piece", "confidence": 1.0, "words": words}]}]}})),
-            )
+            .respond_with(move |_: &wiremock::Request| {
+                seen.lock().unwrap().push(std::time::Instant::now());
+                answer.clone()
+            })
             .mount(&server)
             .await;
         let directory = tempfile::tempdir().unwrap();
@@ -251,15 +256,16 @@ mod tests {
             writer.finalize().unwrap();
         }
 
-        let clock = std::time::Instant::now();
         assert!(final_pass(&runtime, &state).await.unwrap());
 
         assert_eq!(std::fs::read_dir(&chunks_dir).unwrap().count(), 0);
-        assert!(
-            clock.elapsed() < Duration::from_secs(12),
-            "{:?}",
-            clock.elapsed()
-        );
+        // Judged by how the requests overlap, which a busy Mac doesn't change, not by a
+        // stopwatch: many start before the one ahead was answered, and never three at once.
+        let arrivals = arrivals.lock().unwrap().clone();
+        assert_eq!(arrivals.len(), PIECES);
+        let paired = arrivals.windows(2).filter(|w| w[1] - w[0] < DELAY).count();
+        assert!(paired >= PIECES / 3, "{paired} of {PIECES}");
+        assert!(arrivals.windows(3).all(|w| w[2] - w[0] >= DELAY));
         runtime.shutdown().await.unwrap();
     }
 

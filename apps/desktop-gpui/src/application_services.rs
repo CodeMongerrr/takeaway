@@ -173,6 +173,23 @@ impl PlatformAccount {
         Box::pin(async move { read.await.map_err(|_| ServiceError::Closed)? })
     }
 
+    /// Runs "Add to Slack" until it is done or `cancel`'s sender is dropped. Off the service
+    /// lane: the person may take minutes on Slack's page.
+    pub fn add_to_slack(
+        &self,
+        cancel: tokio::sync::oneshot::Receiver<()>,
+    ) -> BoxFuture<'static, Result<()>> {
+        let platform = self.platform.clone();
+        let host = self.host.clone();
+        let task = self.tokio.spawn(async move {
+            tokio::select! {
+                result = platform.add_to_slack(|url| host.open_url(url)) => result,
+                _ = cancel => Ok(()),
+            }
+        });
+        Box::pin(async move { task.await.map_err(|_| ServiceError::Closed)? })
+    }
+
     /// Opens the page that adds a work or school email. The next return to the app reads the
     /// plan again, so a grown trial shows.
     pub fn grow_trial(&self) -> BoxFuture<'static, Result<()>> {
@@ -395,7 +412,7 @@ impl NativeServices {
         // The store is process-wide; in tests the webhook tests install an in-memory one, and the
         // real Keychain must never be reached from a test run.
         #[cfg(not(test))]
-        crate::product::local::webhooks::use_secure_store(store.clone());
+        crate::product::local::use_secure_store(store.clone());
         let platform_account = match platform::Config::from_env(storage.channel) {
             Some(mut config) => {
                 // Every process of the channel shares this folder and its stored session.

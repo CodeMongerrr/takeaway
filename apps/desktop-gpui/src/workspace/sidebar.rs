@@ -432,6 +432,8 @@ impl WorkspaceView {
             .min_h(px(36.))
             .flex_shrink_0()
             .pt(crate::zoom::window_controls_top(cx))
+            // The brand below stays where it was, 6 window points above the row's new foot.
+            .mb(px(-6. / crate::zoom::factor(cx)))
             .pl(crate::zoom::window_controls_gutter(cx))
             .pr_1()
             .flex()
@@ -685,11 +687,10 @@ impl WorkspaceView {
     ) -> gpui::Div {
         let colors = theme(window);
         let show_sidebar = crate::i18n::t_resolved("Show sidebar", cx);
-        div()
+        crate::zoom::top_bar(div(), cx)
             .absolute()
             .top_0()
             .left_1()
-            .h(px(crate::zoom::TOP_BAR))
             .pt(crate::zoom::window_controls_top(cx))
             .pl(crate::zoom::window_controls_gutter(cx))
             .child(

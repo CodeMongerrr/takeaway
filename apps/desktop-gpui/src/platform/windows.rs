@@ -228,7 +228,7 @@ impl WindowIdentity {
                     appears_transparent: cfg!(target_os = "macos"),
                     // Centred on the top bar's middle line (`zoom::TOP_BAR`).
                     traffic_light_position: matches!(self, Self::Main | Self::Note(_))
-                        .then(|| point(px(12.), px(21.))),
+                        .then(|| point(px(12.), px(27.))),
                     ..Default::default()
                 })
             },

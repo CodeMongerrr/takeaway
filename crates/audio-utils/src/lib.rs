@@ -141,6 +141,23 @@ pub fn source_from_path(
     Ok(decoder)
 }
 
+/// For a file brought in from outside, which may not state its length: an MP3 without one is
+/// guessed from its first frames, and [`source_from_path`] would stop there. Not for the pieces
+/// of a recording, whose joins need the padding trimmed.
+pub fn whole_source_from_path(
+    path: impl AsRef<std::path::Path>,
+) -> Result<rodio::Decoder<std::io::BufReader<std::fs::File>>, crate::Error> {
+    let file = std::fs::File::open(path.as_ref())?;
+    let length = file.metadata()?.len();
+    let decoder = rodio::Decoder::builder()
+        .with_data(std::io::BufReader::new(file))
+        .with_byte_len(length)
+        .with_seekable(true)
+        .with_gapless(false)
+        .build()?;
+    Ok(decoder)
+}
+
 fn metadata_from_source<S>(source: &S) -> Result<AudioMetadata, crate::Error>
 where
     S: Source,

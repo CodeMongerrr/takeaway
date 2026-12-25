@@ -749,7 +749,9 @@ Rules:
 - Three bullets total. Never a second list.
 - Do not write a recap and then a preview. Each topic appears once.
 - Do not restate the calendar title, time, location, or attendee list.
-- Every name and fact must come from the notes. If it is not there, omit it."
+- Every name and fact must come from the notes. If it is not there, omit it.
+{rule}",
+        rule = takeaway_template_app::MEETING_TEXT_RULE.trim()
     )
 }
 
@@ -1453,6 +1455,12 @@ fn brief_editor(editor: &Entity<EditorPane>, generating: bool, cx: &mut gpui::Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_brief_prompt_carries_the_meeting_text_rule() {
+        let rule = takeaway_template_app::MEETING_TEXT_RULE.trim();
+        assert!(super::system_prompt("English").ends_with(rule));
+    }
 
     #[test]
     fn streamed_json_reads_as_a_growing_brief_and_markdown_replies_need_three_bullets() {

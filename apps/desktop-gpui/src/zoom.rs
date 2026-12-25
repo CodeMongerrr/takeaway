@@ -19,7 +19,7 @@ use std::{
     },
 };
 
-use gpui::{AnyWindowHandle, App, Application, Global, Pixels, Size, Window, px, size};
+use gpui::{AnyWindowHandle, App, Application, Global, Pixels, Size, Styled, Window, px, size};
 
 pub use input::ZoomedInput;
 
@@ -231,8 +231,30 @@ pub fn sidebar_min_width(cx: &App) -> Pixels {
     }
 }
 
-/// The height of every screen's top bar. The traffic lights sit on its middle line.
-pub const TOP_BAR: f32 = 56.;
+/// The height of every screen's top bar, in window points. The traffic lights sit on its middle
+/// line, so its controls have the same room above and below them.
+pub const TOP_BAR: f32 = 68.;
+
+/// Where what follows a top bar starts, in content points: the bar's foot lies over its padding.
+const BELOW_TOP_BAR: f32 = 56.;
+
+/// The bar's height and bottom margin at `factor`: the two always add up to `BELOW_TOP_BAR`.
+fn top_bar_metrics(factor: f32) -> (f32, f32) {
+    let height = TOP_BAR / factor;
+    (height, BELOW_TOP_BAR - height)
+}
+
+/// Sizes a top bar so that its middle stays on the traffic lights' line at any zoom, and nothing
+/// below it moves.
+pub fn top_bar(bar: gpui::Div, cx: &App) -> gpui::Div {
+    let (height, margin) = top_bar_metrics(factor(cx));
+    bar.h(px(height)).mb(px(margin))
+}
+
+/// A bar with a border under it keeps what follows below the border.
+pub fn top_bar_height(cx: &App) -> Pixels {
+    px(top_bar_metrics(factor(cx)).0)
+}
 
 /// Top padding that centers a 28px control row on the traffic lights' line.
 pub fn window_controls_top(cx: &App) -> Pixels {
@@ -244,6 +266,15 @@ mod tests {
     use gpui::{Context, IntoElement, Render, TestAppContext, div};
 
     use super::*;
+
+    #[test]
+    fn a_top_bar_centres_on_the_traffic_lights_and_moves_nothing_below() {
+        for factor in [0.8, 1., 1.25, 2.] {
+            let (height, margin) = top_bar_metrics(factor);
+            assert!((height * factor / 2. - 34.).abs() < 0.01, "{factor}");
+            assert!((height + margin - 56.).abs() < 0.01, "{factor}");
+        }
+    }
 
     #[test]
     fn steps_through_factors_and_holds_at_the_ends() {

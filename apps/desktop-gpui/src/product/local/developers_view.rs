@@ -36,6 +36,15 @@ pub struct Developers {
 
 impl Global for Developers {}
 
+/// Installs the global the Developers and Connections pages read.
+pub fn install(local: &super::LocalServices, cx: &mut gpui::App) {
+    cx.set_global(Developers {
+        runtime: local.runtime.clone(),
+        tools: local.developers.clone(),
+    });
+    super::connections::refresh(cx);
+}
+
 impl Developers {
     fn blocking<T: Send + 'static>(
         &self,

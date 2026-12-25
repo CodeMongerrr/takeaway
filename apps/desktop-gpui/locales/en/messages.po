@@ -914,9 +914,6 @@ msgstr "Waiting for your browser. Press Allow there to finish. If we email you a
 msgid "Browser didn't open? <0>Open sign-in</0>"
 msgstr "Browser didn't open? <0>Open sign-in</0>"
 
-msgid "Write my notes"
-msgstr "Write my notes"
-
 msgid "Generating title..."
 msgstr "Generating title..."
 
@@ -2916,3 +2913,97 @@ msgstr "Writing your transcript"
 
 msgid "{0} of {1} minutes written"
 msgstr "{0} of {1} minutes written"
+
+msgid "Clean"
+msgstr "Clean"
+
+msgid "Share"
+msgstr "Share"
+
+msgid "Email follow-up"
+msgstr "Email follow-up"
+
+msgid "Next steps"
+msgstr "Next steps"
+
+msgid "Paste the notes here."
+msgstr "Paste the notes here."
+
+msgid "Notes copied. Paste them into the email."
+msgstr "Notes copied. Paste them into the email."
+
+msgid "Couldn't open the email draft"
+msgstr "Couldn't open the email draft"
+
+msgid "Send to Slack"
+msgstr "Send to Slack"
+
+msgid "Connect Slack"
+msgstr "Connect Slack"
+
+msgid "The transcript is never sent."
+msgstr "The transcript is never sent."
+
+msgid "Connections"
+msgstr "Connections"
+
+msgid "Paste your Slack channel link"
+msgstr "Paste your Slack channel link"
+
+msgid "Connected to your channel link"
+msgstr "Connected to your channel link"
+
+msgid "Send notes and next steps straight from your Mac. Nothing is sent until you press Send."
+msgstr "Send notes and next steps straight from your Mac. Nothing is sent until you press Send."
+
+msgid "Sent to Slack"
+msgstr "Sent to Slack"
+
+msgid "Couldn't send to Slack. Try again."
+msgstr "Couldn't send to Slack. Try again."
+
+msgid "That isn't a Slack channel link."
+msgstr "That isn't a Slack channel link."
+
+msgid "Slack may have it. Check the channel before sending again."
+msgstr "Slack may have it. Check the channel before sending again."
+
+#: src/product/local/connections_view.rs
+msgid "Add to Slack"
+msgstr "Add to Slack"
+
+#: src/product/local/connections_view.rs
+msgid "Paste a link instead"
+msgstr "Paste a link instead"
+
+#: src/product/local/connections_view.rs
+msgid "How to get the link"
+msgstr "How to get the link"
+
+#: src/product/local/connections_view.rs
+msgid "Finish in your browser"
+msgstr "Finish in your browser"
+
+#: src/product/local/connections_view.rs
+msgid "Posting to"
+msgstr "Posting to"
+
+#: src/product/local/connections_view.rs
+msgid "Disconnect forgets it on this Mac. To turn the link off, remove Takeaway in Slack."
+msgstr "Disconnect forgets it on this Mac. To turn the link off, remove Takeaway in Slack."
+
+#: src/product/local/connections_view.rs
+msgid "Paste your Zapier hook link"
+msgstr "Paste your Zapier hook link"
+
+#: src/product/local/connections_view.rs
+msgid "Connected to your hook link"
+msgstr "Connected to your hook link"
+
+#: src/workspace/open_note/follow_up.rs
+msgid "Connect Zapier"
+msgstr "Connect Zapier"
+
+#: src/workspace/open_note/slack_preview.rs
+msgid "Send to Zapier"
+msgstr "Send to Zapier"

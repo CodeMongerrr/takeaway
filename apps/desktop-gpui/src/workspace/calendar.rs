@@ -21,13 +21,13 @@ use super::{
     calendar_accounts::{CalendarSync, SyncStatus},
     calendar_rules::{self, RuleChange, SeriesRules, TemplateRuleChange},
     folder_picker::{FolderPicker, FolderPickerEvent},
-    mutations::{failure, statement, transaction},
+    mutations::failure,
     picker::{has_related_content, note_document},
     series_template_picker::{
         SeriesTemplatePicker, SeriesTemplatePickerEvent, resolve_series_template,
     },
     templates::{self, Library as TemplateLibrary},
-    timeline::{SessionActivity, is_empty_past_session_fields, is_meeting, meetings_only},
+    timeline::{SessionActivity, is_empty_past_session_fields},
 };
 use crate::ui::a11y::Accessible;
 use crate::ui::theme::{Theme, radius, theme};
@@ -362,11 +362,11 @@ const ITEM_QUERY: &str = concat!("WITH visible_events AS MATERIALIZED (
         ve.location, ve.meeting_link, ve.description,
         ve.resolved_session_id AS session_id,
         COALESCE(linked.folder_path, '') AS folder,
-        ve.series, ve.tracking_id_event AS tracking, ", is_meeting!("ve"), " AS meeting,
+        ve.series, ve.tracking_id_event AS tracking, ", takeaway_db_app::is_meeting!("ve"), " AS meeting,
         1 AS has_event, 1 AS has_related_content, '' AS note_body, '' AS note_format
     FROM visible_events ve
     LEFT JOIN sessions linked ON linked.id = ve.resolved_session_id
-    WHERE ve.resolved_session_id IS NOT NULL OR ", meetings_only!("ve"), "
+    WHERE ve.resolved_session_id IS NOT NULL OR ", takeaway_db_app::meetings_only!("ve"), "
     UNION ALL
     SELECT n.*,
         CASE WHEN n.has_related_content = 0 THEN ", note_document!("n", "body"), " ELSE '' END,
@@ -492,305 +492,22 @@ pub fn load_calendar(
 
 pub struct CalendarOpen(pub SessionId);
 
-async fn resolve_event_session(
-    executor: &takeaway_db_execute::DbExecutor,
-    event_id: &str,
-    tracking: &str,
-    provider: &str,
-    calendar_id: &str,
-    calendar_tracking_id: &str,
-) -> Result<Option<SessionId>> {
-    let rows = executor
-        .execute(
-            "SELECT id FROM (
-                SELECT s.id, 0 AS priority, s.created_at FROM sessions s
-                WHERE s.deleted_at IS NULL AND s.event_id = ?1
-                UNION ALL
-                SELECT s.id, 1 AS priority, s.created_at FROM sessions s
-                LEFT JOIN events linked_event ON linked_event.id = s.event_id
-                LEFT JOIN calendars linked_cal ON linked_cal.id = COALESCE(
-                    NULLIF(linked_event.calendar_id, ''),
-                    CASE WHEN json_valid(s.event_json)
-                        THEN NULLIF(json_extract(s.event_json, '$.calendar_id'), '')
-                    END,
-                    ''
-                )
-                WHERE s.deleted_at IS NULL
-                    AND s.external_event_id <> ''
-                    AND ?2 <> ''
-                    AND s.external_event_id = ?2
-                    AND s.external_provider = ?3
-                    AND (
-                        (?4 <> '' AND COALESCE(
-                            NULLIF(linked_event.calendar_id, ''),
-                            CASE WHEN json_valid(s.event_json)
-                                THEN NULLIF(json_extract(s.event_json, '$.calendar_id'), '')
-                            END,
-                            ''
-                        ) = ?4)
-                        OR (
-                            ?5 <> ''
-                            AND COALESCE(
-                                CASE WHEN json_valid(s.event_json)
-                                    THEN NULLIF(json_extract(s.event_json, '$.tracking_id_calendar'), '')
-                                END,
-                                CASE WHEN linked_cal.provider = ?3
-                                    THEN NULLIF(linked_cal.tracking_id_calendar, '')
-                                END,
-                                ''
-                            ) = ?5
-                        )
-                    )
-            ) ORDER BY priority, created_at, id LIMIT 1"
-                .into(),
-            vec![
-                json!(event_id),
-                json!(tracking),
-                json!(provider),
-                json!(calendar_id),
-                json!(calendar_tracking_id),
-            ],
-        )
-        .await
-        .map_err(failure)?;
-    Ok(rows
-        .first()
-        .and_then(|row| row["id"].as_str())
-        .map(|id| SessionId(id.into())))
-}
-
-fn build_event_json(
-    event: &Value,
-    tracking: &str,
-    calendar_id: &str,
-    calendar_tracking_id: &str,
-) -> Value {
-    json!({
-        "tracking_id": tracking,
-        "calendar_id": calendar_id,
-        "tracking_id_calendar": calendar_tracking_id,
-        "title": event["title"],
-        "started_at": event["started_at"],
-        "ended_at": event["ended_at"],
-        "is_all_day": event["is_all_day"] == 1,
-        "has_recurrence_rules": event["has_recurrence_rules"] == 1,
-        "location": event["location"],
-        "meeting_link": event["meeting_link"],
-        "description": event["description"],
-        "recurrence_series_id": event["recurrence_series_id"]
-    })
-}
-
-pub(super) const LIVE_NOW_MS_SQL: &str = "CAST(unixepoch('now', 'subsec') * 1000 AS INTEGER)";
-
-#[allow(clippy::too_many_arguments)]
-fn event_session_insert_statement(
-    id: &str,
-    event_json: &Value,
-    event_id: &str,
-    tracking: &str,
-    provider: &str,
-    viewer: Option<&str>,
-    calendar_id: &str,
-    calendar_tracking_id: &str,
-    schedule_guard: Option<(&str, i64)>,
-    expected_rows: Option<u64>,
-) -> takeaway_db_execute::TransactionStatement {
-    let mut params = vec![
-        json!(id),
-        json!(event_json.to_string()),
-        json!(event_id),
-        json!(tracking),
-        json!(provider),
-        json!(viewer),
-        json!(calendar_id),
-        json!(calendar_tracking_id),
-    ];
-    let schedule_guard = if let Some((started_at, deadline_ms)) = schedule_guard {
-        params.push(json!(started_at));
-        params.push(json!(deadline_ms));
-        format!(" AND is_all_day = 0 AND started_at = ?9 AND {LIVE_NOW_MS_SQL} <= ?10")
-    } else {
-        String::new()
-    };
-    statement(
-        format!(
-            "INSERT INTO sessions(id,owner_user_id,title,started_at,ended_at,event_id,external_event_id,external_provider,series_id,event_json)
-                SELECT ?1,COALESCE(NULLIF(?6,''),'00000000-0000-0000-0000-000000000000'),
-                    title,started_at,ended_at,id,tracking_id_event,provider,recurrence_series_id,?2
-                FROM events WHERE id=?3 AND deleted_at IS NULL{schedule_guard}
-                    AND NOT EXISTS(SELECT 1 FROM sessions WHERE deleted_at IS NULL AND event_id=?3)
-                    AND (?4='' OR NOT EXISTS(
-                        SELECT 1 FROM sessions s
-                        LEFT JOIN events linked_event ON linked_event.id = s.event_id
-                        LEFT JOIN calendars linked_cal ON linked_cal.id = COALESCE(
-                            NULLIF(linked_event.calendar_id, ''),
-                            CASE WHEN json_valid(s.event_json)
-                                THEN NULLIF(json_extract(s.event_json, '$.calendar_id'), '')
-                            END,
-                            ''
-                        )
-                        WHERE s.deleted_at IS NULL
-                            AND s.external_event_id <> ''
-                            AND s.external_event_id = ?4
-                            AND s.external_provider = ?5
-                            AND (
-                                (?7 <> '' AND COALESCE(
-                                    NULLIF(linked_event.calendar_id, ''),
-                                    CASE WHEN json_valid(s.event_json)
-                                        THEN NULLIF(json_extract(s.event_json, '$.calendar_id'), '')
-                                    END,
-                                    ''
-                                ) = ?7)
-                                OR (
-                                    ?8 <> ''
-                                    AND COALESCE(
-                                        CASE WHEN json_valid(s.event_json)
-                                            THEN NULLIF(json_extract(s.event_json, '$.tracking_id_calendar'), '')
-                                        END,
-                                        CASE WHEN linked_cal.provider = ?5
-                                            THEN NULLIF(linked_cal.tracking_id_calendar, '')
-                                        END,
-                                        ''
-                                    ) = ?8
-                                )
-                            )
-                    ))"
-        ),
-        params,
-        expected_rows,
-    )
-}
-
-async fn event_session_follow_up_statements(
-    executor: &takeaway_db_execute::DbExecutor,
-    session_id: &str,
-    event: &Value,
-    participants: &[Value],
-    apply_series_folder: bool,
-) -> Result<Vec<takeaway_db_execute::TransactionStatement>> {
-    let mut statements = Vec::new();
-    let series = event["recurrence_series_id"].as_str().unwrap_or("");
-    if apply_series_folder && !series.is_empty() {
-        let rules = executor
-            .execute(calendar_rules::QUERY.into(), vec![])
-            .await
-            .map_err(failure)?;
-        if let Some(folder) = SeriesRules::from_rows(&rules).folder(series) {
-            statements.push(statement(
-                "UPDATE sessions SET folder_path=?1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?2 AND EXISTS(SELECT 1 FROM folders WHERE path=?1 AND deleted_at IS NULL)".into(),
-                vec![json!(folder), json!(session_id)],
-                None,
-            ));
-        }
-    }
-    let mut emails = std::collections::HashSet::new();
-    for person in participants {
-        if person["is_current_user"] == true {
-            continue;
-        }
-        let email = person["email"].as_str().unwrap_or("").trim().to_lowercase();
-        if email.is_empty() || !emails.insert(email.clone()) {
-            continue;
-        }
-        let human = uuid::Uuid::new_v4().to_string();
-        let name = person["name"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&email);
-        statements.push(statement(
-            "INSERT INTO humans(id,owner_user_id,name,email) SELECT ?1,owner_user_id,?2,?3 FROM sessions WHERE id=?4 AND NOT EXISTS(SELECT 1 FROM humans WHERE lower(email)=?3 AND deleted_at IS NULL)".into(),
-            vec![json!(human), json!(name), json!(email), json!(session_id)],
-            None,
-        ));
-        statements.push(statement(
-            "INSERT INTO session_participants(id,owner_user_id,session_id,human_id,display_name,email,source)
-                SELECT ?1,s.owner_user_id,s.id,h.id,?2,?3,'auto' FROM sessions s JOIN humans h ON lower(h.email)=?3 AND h.deleted_at IS NULL
-                WHERE s.id=?4 AND h.id IS NOT s.owner_user_id
-                AND NOT EXISTS(SELECT 1 FROM humans owner WHERE owner.id=s.owner_user_id AND lower(owner.email)=?3 AND owner.deleted_at IS NULL)
-                AND NOT EXISTS(SELECT 1 FROM session_participants p WHERE p.session_id=s.id AND p.deleted_at IS NULL AND (p.human_id=h.id OR lower(p.email)=?3))
-                ORDER BY h.id LIMIT 1".into(),
-            vec![
-                json!(uuid::Uuid::new_v4().to_string()),
-                json!(name),
-                json!(email),
-                json!(session_id),
-            ],
-            None,
-        ));
-    }
-    Ok(statements)
-}
-
+/// Finds the event's note, or makes it.
 pub fn open_event(
     runtime: &RuntimeHandle,
     event_id: Arc<str>,
     viewer: Option<Arc<str>>,
 ) -> Result<Reply<SessionId>> {
     runtime.submit(move |services| async move {
-        let executor = &services.executor;
-        let rows = executor
-            .execute(
-                "SELECT e.*, COALESCE(c.tracking_id_calendar, '') AS calendar_tracking_id FROM events e LEFT JOIN calendars c ON c.id = e.calendar_id WHERE e.id=? AND e.deleted_at IS NULL".into(),
-                vec![json!(event_id)],
-            )
-            .await
-            .map_err(failure)?;
-        let event = rows.first().ok_or(ServiceError::Conflict)?;
-        let participants: Value = serde_json::from_str(event["participants_json"].as_str().unwrap_or("[]")).map_err(failure)?;
-        let participants = participants.as_array().ok_or_else(|| failure("Invalid event participants"))?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let tracking = event["tracking_id_event"].as_str().unwrap_or("");
-        let provider = event["provider"].as_str().unwrap_or("");
-        let calendar_id = event["calendar_id"].as_str().unwrap_or("");
-        let calendar_tracking_id = event["calendar_tracking_id"].as_str().unwrap_or("");
-        let event_json = build_event_json(event, tracking, calendar_id, calendar_tracking_id);
-        transaction(
-            executor,
-            vec![
-                event_session_insert_statement(
-                    &id,
-                    &event_json,
-                    &event_id,
-                    tracking,
-                    provider,
-                    viewer.as_deref(),
-                    calendar_id,
-                    calendar_tracking_id,
-                    None,
-                    None,
-                ),
-                statement("INSERT INTO session_documents(id,session_id,kind,body_format,body,created_by,updated_by) SELECT id,id,'note','prosemirror_json','{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}',owner_user_id,owner_user_id FROM sessions WHERE id=?".into(), vec![json!(id)], None),
-            ],
-        )
-        .await?;
-        let created = id;
-        let id = resolve_event_session(
-            executor,
-            &event_id,
-            tracking,
-            provider,
-            calendar_id,
-            calendar_tracking_id,
-        )
-        .await?
-        .ok_or(ServiceError::Conflict)?
-        .0
-        .to_string();
-        // A new note of a recurring meeting goes into the series' auto-add folder, if it exists.
-        if id == created {
+        takeaway_db_app::open_event_note(&services.executor, &event_id, viewer.as_deref(), || {
             crate::telemetry::track("note_created", &[("has_event_id", json!(true))]);
-        }
-        let statements = event_session_follow_up_statements(
-            executor,
-            &id,
-            event,
-            participants,
-            id == created,
-        )
-        .await?;
-        transaction(executor, statements).await?;
-        Ok(id.into())
+        })
+        .await
+        .map(|id| SessionId(id.into()))
+        .map_err(|error| match error {
+            takeaway_db_app::EventNoteError::Conflict => ServiceError::Conflict,
+            error => failure(error),
+        })
     })
 }
 
@@ -2456,7 +2173,7 @@ impl CalendarView {
         };
         let divider = || div().w(px(1.)).h_full().bg(colors.accent);
         div()
-            .h(px(crate::zoom::TOP_BAR))
+            .h(crate::zoom::top_bar_height(cx))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -2897,6 +2614,7 @@ impl Render for CalendarView {
 
 #[cfg(test)]
 mod tests {
+    use super::super::mutations::{statement, transaction};
     use super::*;
 
     #[test]

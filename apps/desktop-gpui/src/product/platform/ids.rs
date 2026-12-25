@@ -10,12 +10,14 @@ const TRIAL_DEVICE_SALT: &str = "takeaway-trial-v1:";
 /// never stored, logged or sent.
 pub(super) fn trial_device(machine_uid: &str) -> Option<String> {
     let machine_uid = machine_uid.trim();
-    (!machine_uid.is_empty()).then(|| {
-        Sha256::digest(format!("{TRIAL_DEVICE_SALT}{machine_uid}"))
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    })
+    (!machine_uid.is_empty()).then(|| sha256_hex(&format!("{TRIAL_DEVICE_SALT}{machine_uid}")))
+}
+
+pub(super) fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The PKCE pair: a random verifier and its SHA-256 challenge, both base64url.

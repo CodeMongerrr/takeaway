@@ -45,9 +45,15 @@ impl Written {
 
     /// Never goes back: a later piece transcribed first would otherwise shorten the recording.
     pub fn after(self, before: Option<Self>) -> Self {
-        before.map_or(self, |before| Self {
-            done_ms: self.done_ms.max(before.done_ms),
-            total_ms: self.total_ms.max(before.total_ms),
+        before.map_or(self, |before| {
+            // The folder alone may see a shorter recording once its last piece is gone, so
+            // what is done is the kept length less what still waits.
+            let total_ms = self.total_ms.max(before.total_ms);
+            let left_ms = self.total_ms - self.done_ms;
+            Self {
+                done_ms: before.done_ms.max(total_ms - left_ms),
+                total_ms,
+            }
         })
     }
 
@@ -98,6 +104,6 @@ mod tests {
         let before = Written::read(folder(&[minute(5), minute(9)]).path()).unwrap();
         // The last piece went first: the folder alone now says a shorter recording.
         let now = Written::read(folder(&[minute(5)]).path()).unwrap();
-        assert_eq!(now.after(Some(before)).minutes(), Some((8, 10)));
+        assert_eq!(now.after(Some(before)).minutes(), Some((9, 10)));
     }
 }

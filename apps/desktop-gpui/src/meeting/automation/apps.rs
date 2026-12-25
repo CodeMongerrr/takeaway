@@ -270,6 +270,17 @@ pub fn is_call_app(app: &MicApp) -> bool {
     find_override(app).is_some()
 }
 
+/// Chat apps whose voice messages hold the microphone just as their calls do. Slack is left
+/// out: missing a huddle is worse than asking about a clip.
+pub fn has_voice_notes(app: &MicApp) -> bool {
+    find_override(app).is_some_and(|entry| {
+        matches!(
+            entry.name,
+            "Discord" | "KakaoTalk" | "LINE" | "Messenger" | "Signal" | "Telegram" | "WhatsApp"
+        )
+    })
+}
+
 pub fn is_browser(app: &MicApp) -> bool {
     BROWSER_APP_IDS.contains(&app.id.as_str())
 }

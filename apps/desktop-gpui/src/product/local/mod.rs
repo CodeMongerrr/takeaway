@@ -1,4 +1,6 @@
 pub mod calendar;
+pub mod connections;
+pub mod connections_view;
 pub mod data;
 pub mod developers;
 pub mod developers_view;
@@ -12,6 +14,13 @@ mod tests;
 mod transcript;
 pub mod view;
 pub mod webhooks;
+
+/// Hands the secure store to the pages that keep a secret of their own.
+#[cfg(not(test))]
+pub fn use_secure_store(store: std::sync::Arc<dyn crate::product::secure_store::SecureStore>) {
+    webhooks::use_secure_store(store.clone());
+    connections::use_secure_store(store);
+}
 
 use std::{path::PathBuf, sync::Arc};
 

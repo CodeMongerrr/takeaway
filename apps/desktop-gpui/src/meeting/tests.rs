@@ -206,6 +206,7 @@ async fn provider_fixture() -> NetworkFixture {
     NetworkFixture { url, task }
 }
 mod account_audio;
+mod dictionary;
 mod long_meeting;
 mod stop_path;
 #[tokio::test]

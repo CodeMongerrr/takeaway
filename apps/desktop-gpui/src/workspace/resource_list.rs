@@ -202,8 +202,7 @@ pub fn sidebar_header(
     cx: &gpui::App,
 ) -> gpui::Div {
     let go_home = crate::i18n::t_resolved("Go home", cx);
-    div()
-        .h(px(crate::zoom::TOP_BAR))
+    crate::zoom::top_bar(div(), cx)
         .flex_shrink_0()
         .flex()
         .items_start()

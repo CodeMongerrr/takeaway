@@ -157,6 +157,10 @@ pub trait Platform: Send + Sync {
     fn leaves_asking_to_another(&self) -> bool {
         false
     }
+    /// Apps with sound output open. `None` where that can't be read.
+    fn playing_sound(&self) -> Option<Vec<MicApp>> {
+        None
+    }
     fn play(&self, sound: &'static str);
     /// Requests user attention informationally (a single Dock bounce).
     fn request_attention(&self);
@@ -456,6 +460,18 @@ impl MeetingAutomation {
             let respect = this
                 .update(cx, |this, _| this.prefs().detection().respect_dnd)
                 .unwrap_or(false);
+            let listen = this
+                .update(cx, |this, _| {
+                    this.detection.needs_sound_check(Instant::now())
+                })
+                .unwrap_or(false);
+            let playing = match platform.clone().filter(|_| listen) {
+                Some(platform) => {
+                    cx.background_spawn(async move { platform.playing_sound() })
+                        .await
+                }
+                None => None,
+            };
             let dnd = match platform.filter(|_| respect) {
                 Some(platform) => {
                     cx.background_spawn(async move { platform.do_not_disturb() })
@@ -465,7 +481,11 @@ impl MeetingAutomation {
             };
             let _ = this.update(cx, |this, cx| {
                 let policy = this.prefs().detection();
-                let mut due = this.detection.due(Instant::now(), &policy, || dnd);
+                let now = Instant::now();
+                if let Some(playing) = &playing {
+                    this.detection.wait_for_sound(now, playing);
+                }
+                let mut due = this.detection.due(now, &policy, || dnd);
                 // One prompt at a time, so a call app goes before a browser still to be checked.
                 due.sort_by_key(apps::is_browser);
                 for app in due {
@@ -511,11 +531,20 @@ impl MeetingAutomation {
             apps: detected.clone(),
         });
         let ignorable = apps::ignorable(&detected);
-        if self.capturing(cx) {
+        let skipped = if self.capturing(cx) {
             self.capture_triggers(&ignorable, cx);
-            return;
-        }
-        if !self.prefs().allows("notification_detect") || self.prompting {
+            Some("already_recording")
+        } else if !self.prefs().allows("notification_detect") {
+            Some("alerts_off")
+        } else if self.prompting {
+            Some("another_prompt_open")
+        } else {
+            None
+        };
+        if let Some(reason) = skipped {
+            for app in &detected {
+                detect::decided(&app.id, reason);
+            }
             return;
         }
         self.prompting = true;
@@ -534,12 +563,23 @@ impl MeetingAutomation {
                 .background_spawn(async move {
                     platform
                         .filter(|platform| {
-                            !platform.leaves_asking_to_another()
+                            let other = platform.leaves_asking_to_another();
+                            let ask = !other
                                 && detected.iter().any(|app| {
                                     detect::asks(app, &policy, nearby.as_ref(), || {
                                         platform.meeting_page(&app.id)
                                     })
-                                })
+                                });
+                            let reason = match (other, ask) {
+                                (true, _) => "another_takeaway_asks",
+                                (false, true) => "asked",
+                                (false, false) => "not_a_meeting",
+                            };
+                            let playing = platform.playing_sound();
+                            for app in &detected {
+                                detect::decided_with_sound(&app.id, reason, playing.as_deref());
+                            }
+                            ask
                         })
                         .map(|_| {
                             notify::mic_detected(
@@ -1109,6 +1149,14 @@ impl Platform for NativePlatform {
                 seen.app.id == app_id && seen.platform != takeaway_detect::MeetingPlatform::Unknown
             });
         Some(open)
+    }
+
+    fn playing_sound(&self) -> Option<Vec<MicApp>> {
+        takeaway_detect::list_sound_playing_apps().map(|apps| {
+            apps.into_iter()
+                .map(|app| MicApp::new(app.id, app.name))
+                .collect()
+        })
     }
 
     fn leaves_asking_to_another(&self) -> bool {

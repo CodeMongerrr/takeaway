@@ -1052,6 +1052,36 @@ fn event_command_reuses_a_note_for_the_same_event() {
             .len(),
             1
         );
+        let count = |sql: &'static str| execute(&runtime, sql, vec![]);
+        assert_eq!(
+            count("SELECT id FROM humans WHERE email='person@example.com'")
+                .await
+                .len(),
+            1
+        );
+
+        // Opening the event of a deleted note makes a new one; the deleted note stays deleted.
+        execute(
+            &runtime,
+            "UPDATE sessions SET deleted_at='2026-09-22T00:00:00Z'",
+            vec![],
+        )
+        .await;
+        let after_delete =
+            super::calendar::open_event(&runtime, "event".into(), Some("owner".into()))
+                .unwrap()
+                .receive()
+                .await
+                .unwrap();
+        assert_ne!(after_delete, first);
+        let live = count("SELECT id FROM sessions WHERE deleted_at IS NULL").await;
+        assert_eq!(live, [json!({"id": after_delete.0})]);
+        assert_eq!(
+            count("SELECT id FROM humans WHERE email='person@example.com'")
+                .await
+                .len(),
+            1
+        );
         runtime.shutdown().await.unwrap();
     });
 }

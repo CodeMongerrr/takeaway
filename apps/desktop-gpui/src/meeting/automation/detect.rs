@@ -10,6 +10,7 @@ use super::apps::{self, MicApp, NearbyEvent};
 
 const COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_THRESHOLD_SECS: u64 = 15;
+const SOUND_RECHECK: Duration = Duration::from_secs(1);
 
 /// Apps never treated as meetings unless the user includes them.
 pub const DEFAULT_IGNORED: &[&str] = &[
@@ -140,6 +141,8 @@ pub fn asks(
 pub struct Detection {
     timers: HashMap<String, (Instant, MicApp)>,
     cooldowns: HashMap<String, Instant>,
+    /// Chat apps past their delay that hold the microphone but play nothing yet.
+    silent: HashSet<String>,
 }
 
 impl Detection {
@@ -151,10 +154,11 @@ impl Detection {
         self.cooldowns
             .retain(|_, fired| now.saturating_duration_since(*fired) < COOLDOWN);
         for app in apps {
-            if policy.tracks(&app.id)
-                && !self.timers.contains_key(&app.id)
-                && !self.cooldowns.contains_key(&app.id)
-            {
+            if !policy.tracks(&app.id) {
+                decided(&app.id, "excluded");
+            } else if self.cooldowns.contains_key(&app.id) {
+                decided(&app.id, "asked_recently");
+            } else if !self.timers.contains_key(&app.id) {
                 self.timers
                     .insert(app.id.clone(), (now + policy.threshold, app.clone()));
             }
@@ -169,11 +173,36 @@ impl Detection {
     pub fn mic_stopped(&mut self, apps: &[MicApp]) {
         for app in apps {
             self.timers.remove(&app.id);
+            self.silent.remove(&app.id);
         }
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
         self.timers.values().map(|(deadline, _)| *deadline).min()
+    }
+
+    /// Whether an app due now can only be told from a voice message by its sound.
+    pub fn needs_sound_check(&self, now: Instant) -> bool {
+        self.timers
+            .values()
+            .any(|(deadline, app)| *deadline <= now && apps::has_voice_notes(app))
+    }
+
+    /// A chat app also holds the microphone for voice messages, but only a call opens sound
+    /// output too. A silent one is looked at again for as long as it keeps the microphone, so
+    /// a huddle that is quiet until somebody joins still asks.
+    pub fn wait_for_sound(&mut self, now: Instant, playing: &[MicApp]) {
+        for (id, (deadline, app)) in &mut self.timers {
+            if *deadline <= now
+                && apps::has_voice_notes(app)
+                && !playing.iter().any(|playing| playing.id == *id)
+            {
+                *deadline = now + SOUND_RECHECK;
+                if self.silent.insert(id.clone()) {
+                    decided(id, "no_sound_output");
+                }
+            }
+        }
     }
 
     /// Apps whose delay elapsed. Each starts its cooldown even when the policy then
@@ -195,13 +224,33 @@ impl Detection {
             let Some((_, app)) = self.timers.remove(&id) else {
                 continue;
             };
+            self.silent.remove(&id);
             self.cooldowns.insert(id, now);
-            if policy.enabled && !(policy.respect_dnd && do_not_disturb()) {
+            if !policy.enabled {
+                decided(&app.id, "alerts_off");
+            } else if policy.respect_dnd && do_not_disturb() {
+                decided(&app.id, "do_not_disturb");
+            } else {
                 detected.push(app);
             }
         }
         detected
     }
+}
+
+/// One local line for every time we ask or decide not to: the app's id and why, never a title.
+pub fn decided(app: &str, reason: &'static str) {
+    tracing::info!(app, reason, "meeting_prompt");
+}
+
+/// The same line with whether the app had sound output open, to check the sign on real calls.
+pub fn decided_with_sound(app: &str, reason: &'static str, playing: Option<&[MicApp]>) {
+    let sound_output = match playing {
+        Some(playing) if playing.iter().any(|playing| playing.id == app) => "open",
+        Some(_) => "closed",
+        None => "unknown",
+    };
+    tracing::info!(app, reason, sound_output, "meeting_prompt");
 }
 
 /// A stored JSON list of app ids such as `ignored_platforms`.
@@ -487,5 +536,67 @@ mod tests {
         detection.forget_cooldowns();
         detection.mic_started(&[zoom()], &policy, fired);
         assert_eq!(detection.next_deadline(), Some(fired + policy.threshold));
+    }
+
+    /// Runs `seconds` of one app holding the microphone, playing sound from `sound_at`, and
+    /// returns the second it was asked about.
+    fn asked_at(app: &MicApp, seconds: u64, sound_at: Option<u64>) -> Option<u64> {
+        let (policy, start) = (Policy::default(), Instant::now());
+        let mut detection = Detection::default();
+        detection.mic_started(std::slice::from_ref(app), &policy, start);
+        for second in 0..=seconds {
+            let now = start + Duration::from_secs(second);
+            let playing = sound_at.is_some_and(|at| second >= at);
+            detection.wait_for_sound(
+                now,
+                if playing {
+                    std::slice::from_ref(app)
+                } else {
+                    &[]
+                },
+            );
+            if !detection.due(now, &policy, || false).is_empty() {
+                return Some(second);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_voice_message_in_a_chat_app_never_asks_and_a_call_does() {
+        for id in [
+            "net.whatsapp.WhatsApp",
+            "ru.keepcoder.Telegram",
+            "org.whispersystems.signal-desktop",
+            "com.facebook.archon",
+            "com.hnc.Discord",
+            "jp.naver.line.mac",
+            "com.kakao.KakaoTalkMac",
+        ] {
+            let app = MicApp::new(id, "");
+            assert_eq!(asked_at(&app, 60, None), None, "{id}");
+            assert_eq!(asked_at(&app, 60, Some(0)), Some(15), "{id}");
+            // Quiet until somebody joins.
+            assert_eq!(asked_at(&app, 60, Some(40)), Some(40), "{id}");
+        }
+    }
+
+    /// Slack keeps asking: its sound has not been checked against a real huddle, and missing
+    /// one is worse than one question too many.
+    #[test]
+    fn a_slack_huddle_asks_even_when_quiet_or_unmuted_later() {
+        let slack = MicApp::new("com.tinyspeck.slackmacgap", "Slack");
+        assert_eq!(asked_at(&slack, 60, None), Some(15));
+        let policy = Policy::default();
+        let start = Instant::now();
+        let mut detection = Detection::default();
+        detection.mic_started(std::slice::from_ref(&slack), &policy, start);
+        detection.mic_stopped(std::slice::from_ref(&slack));
+        let unmuted = start + Duration::from_secs(90);
+        detection.mic_started(std::slice::from_ref(&slack), &policy, unmuted);
+        assert_eq!(
+            detection.due(unmuted + policy.threshold, &policy, || false),
+            vec![slack]
+        );
     }
 }

@@ -246,7 +246,7 @@ pub async fn transcribe(
     };
     // A long dictation outlives one token: its segments and checks ask for fresh ones.
     let run = takeaway_listener2_core::FRESH_TOKEN.scope(
-        crate::meeting::hosted::fresh_tokens(services.clone()).await,
+        crate::meeting::hosted::fresh_tokens(services.clone(), &params.provider).await,
         run_batch(Arc::new(Batch(cancellation.clone())), params),
     );
     let output = tokio::select! {

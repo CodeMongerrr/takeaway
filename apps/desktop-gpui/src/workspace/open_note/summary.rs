@@ -717,23 +717,17 @@ impl NoteView {
         template: Option<Option<String>>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = self
-            .current
-            .as_ref()
-            .map(|session| session.summary.id.clone())
+        if let Some(session) = self.session_id().cloned()
+            && !self.waits_offline(cx)
         {
-            self.generate_summary_for(session, target, template, cx);
+            self.generate_summary_with_trigger(
+                session,
+                target,
+                template,
+                SummaryTrigger::Manual,
+                cx,
+            );
         }
-    }
-
-    fn generate_summary_for(
-        &mut self,
-        session: SessionId,
-        target: Option<DocumentId>,
-        template: Option<Option<String>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.generate_summary_with_trigger(session, target, template, SummaryTrigger::Manual, cx);
     }
 
     fn generate_summary_with_trigger(
@@ -860,9 +854,9 @@ impl NoteView {
             .model
             .is_some_and(|model| !model.configured || (model.hosted && !hosted_access));
         match document {
-            None if config_error => Some(self.config_error(colors, cx)),
             // Nothing to clean up until the recording is transcribed.
-            None if self.waiting_to_transcribe(cx).is_some() => None,
+            _ if self.waiting_to_transcribe(cx).is_some() => None,
+            None if config_error => Some(self.config_error(colors, cx)),
             None => Some(self.generate_screen(colors, cx)),
             Some(_) if config_error && !has_content => Some(self.config_error(colors, cx)),
             Some(_) => None,
@@ -1505,6 +1499,9 @@ fn first_heading(body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod markdown_tests;
+mod offline;
+#[cfg(test)]
+mod offline_tests;
 
 #[cfg(test)]
 mod tests {

@@ -18,6 +18,7 @@ pub enum Surface {
     Models,
     Calendar,
     Developers,
+    Connections,
     Onboarding,
     Storage,
 }
@@ -32,6 +33,7 @@ impl Surface {
             Self::Models => "Local models",
             Self::Calendar => "Calendar",
             Self::Developers => "Developers",
+            Self::Connections => "Connections",
             Self::Onboarding => "Welcome to Takeaway",
             Self::Storage => "Storage",
         }
@@ -60,6 +62,7 @@ impl Surface {
             Self::Developers => {
                 "Installed CLI/MCP paths, agent skill installation, and webhook services are not connected."
             }
+            Self::Connections => "Connecting other services is not available.",
             Self::Onboarding => {
                 "Welcome-session reuse, durable onboarding completion, analytics, and relaunch services are not connected. Setup has not been marked complete."
             }
