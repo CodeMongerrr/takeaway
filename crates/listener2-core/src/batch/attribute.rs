@@ -94,10 +94,11 @@ fn side_energy(path: &str) -> Result<[Vec<f64>; 2], String> {
     Ok(energy)
 }
 
-/// How much louder than the call's own sound its echo is on the mic, in dB: the middle value
-/// while the other side talks. `None` until there is enough of that to tell.
-// shortcut: a user who talks over most of what the other side says raises this; a lower
-// percentile is the fix if real recordings show it.
+/// How much louder than the call's own sound its echo is on the mic, in dB: a low value (the
+/// 20th percentile) while the other side talks, so the user's own talking barely raises it.
+/// `None` until there is enough of that to tell, or when it says the mic is the louder one:
+/// that is not known to be echo, and no word moves unsure.
+// shortcut: echo louder on the mic than in the call's own sound stays with the user.
 fn echo_gain(energy: &[Vec<f64>; 2]) -> Option<f64> {
     let speech = FRAME_SAMPLES as f64 * 10f64.powf(SPEECH_DB / 10.0);
     let mut gains: Vec<f64> = energy[0]
@@ -109,8 +110,9 @@ fn echo_gain(energy: &[Vec<f64>; 2]) -> Option<f64> {
     if gains.len() < ECHO_FRAMES {
         return None;
     }
-    let middle = gains.len() / 2;
-    Some(*gains.select_nth_unstable_by(middle, f64::total_cmp).1)
+    let low = gains.len() / 5;
+    let gain = *gains.select_nth_unstable_by(low, f64::total_cmp).1;
+    (gain <= 0.0).then_some(gain)
 }
 
 fn attribute_words(
@@ -138,7 +140,7 @@ fn attribute_words(
         .map(|word| {
             let mic = db(window(&energy[0], word.start, word.end));
             let system = db(window(&energy[1], word.start, word.end));
-            // Speakers: a mic no louder than the usual echo holds only the other side.
+            // Speakers: a mic no louder than the echo to expect holds only the other side.
             let echo = system >= SPEECH_DB
                 && echo_gain.is_some_and(|gain| mic - system < gain + MARGIN_DB);
             let louder_system = echo || system - mic >= MARGIN_DB;
@@ -436,6 +438,19 @@ mod tests {
         ]);
         assert!(attribute_words(&mut hosted, &energy, true));
         assert_eq!(channels(&hosted), [1, 0, 0]);
+    }
+
+    #[test]
+    fn a_far_hum_under_a_talking_user_takes_none_of_their_words() {
+        // Headphones: the call sends only a hum, and the user talks for more than half of it,
+        // then for nearly all of it.
+        for talking in [900, 1400] {
+            let mut energy = [vec![level(-70.0); 1500], vec![level(-40.0); 1500]];
+            energy[0][0..talking].fill(level(-25.0));
+            let mut hosted = response(vec![said("budget", 2.0, 0)]);
+            attribute_words(&mut hosted, &energy, false);
+            assert_eq!(channels(&hosted), [0], "talking for {talking} frames");
+        }
     }
 
     #[test]
