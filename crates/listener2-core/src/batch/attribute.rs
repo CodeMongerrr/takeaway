@@ -14,8 +14,8 @@ use crate::batch::TARGET_SAMPLE_RATE;
 const FRAMES_PER_SECOND: usize = 100;
 const FRAME_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / FRAMES_PER_SECOND;
 /// Double-talk, or speaker echo with echo cancellation off, puts one voice on
-/// both sides; a word only moves to the system side when it is clearly louder
-/// there, and anything closer stays on the mic.
+/// both sides. A word moves to the system side when it is this much louder there,
+/// or when the mic is no more than this above the echo to expect.
 const MARGIN_DB: f64 = 6.0;
 /// A mic quieter than this holds nobody's voice, so it never wins a word of a call.
 const SILENT_DB: f64 = -60.0;
