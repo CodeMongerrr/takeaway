@@ -1633,7 +1633,14 @@ impl Render for ActionItemsView {
 
 #[cfg(test)]
 mod tests {
-    use super::lookup_matches_selected_session;
+    use std::sync::{Arc, Mutex};
+
+    use desktop_runtime::RuntimeHandle;
+    use gpui::{Role, px};
+
+    use super::{ActionItemsView, lookup_matches_selected_session};
+    use crate::ui::a11y::TestA11yWindow;
+    use crate::workspace::reminders::{Reminders, RemindersOverride, SETTING, SendError};
 
     #[test]
     fn stale_assignee_lookup_is_ignored_after_selection_changes() {
@@ -1644,89 +1651,160 @@ mod tests {
         assert!(lookup_matches_selected_session(Some("current"), "current"));
     }
 
-    #[test]
-    fn send_to_reminders_sends_the_item_with_its_meeting() {
-        use std::sync::{Arc, Mutex};
+    /// Answers every send with `reply`, keeping what it was asked to send.
+    struct Scripted {
+        reply: Result<(), SendError>,
+        asked: Mutex<Vec<(String, String)>>,
+    }
 
-        use desktop_runtime::RuntimeHandle;
-        use gpui::{Role, px};
-
-        use super::ActionItemsView;
-        use crate::workspace::reminders::{Reminders, RemindersOverride, SendError};
-
-        #[derive(Default)]
-        struct Recorded(Mutex<Vec<(String, String)>>);
-
-        impl Reminders for Recorded {
-            fn send(&self, title: &str, notes: &str) -> Result<(), SendError> {
-                self.0.lock().unwrap().push((title.into(), notes.into()));
-                Ok(())
-            }
+    impl Reminders for Scripted {
+        fn send(&self, title: &str, notes: &str) -> Result<(), SendError> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((title.into(), notes.into()));
+            self.reply.clone()
         }
+    }
 
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("reminders.sqlite"),
-        })
-        .unwrap();
-        futures::executor::block_on(ready.receive()).unwrap();
-        let seed = runtime
-            .submit(|services| async move {
-                sqlx::raw_sql(
-                    "INSERT INTO sessions (id, title) VALUES ('launch', 'Launch review');
-                     INSERT INTO action_items (id, source_type, source_id, text) VALUES
-                     ('a', 'session_raw_note', 'launch', 'Send the deck');
-                     INSERT INTO app_settings (id, value_json) VALUES ('todo_apple_reminders', 'true');",
-                )
-                .execute(services.db.pool())
-                .await
-                .map(|_| ())
-                .map_err(crate::meeting::model::failure)
+    struct Inbox {
+        window: TestA11yWindow<ActionItemsView>,
+        reminders: Arc<Scripted>,
+        runtime: RuntimeHandle,
+        _directory: tempfile::TempDir,
+    }
+
+    impl Inbox {
+        /// One action item from one meeting, loaded and selected.
+        fn open(switch_on: bool, reply: Result<(), SendError>) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+                database: directory.path().join("reminders.sqlite"),
             })
             .unwrap();
-        futures::executor::block_on(seed.receive()).unwrap();
+            futures::executor::block_on(ready.receive()).unwrap();
+            let seed = runtime
+                .submit(move |services| async move {
+                    sqlx::raw_sql(
+                        "INSERT INTO sessions (id, title) VALUES ('launch', 'Launch review');
+                         INSERT INTO action_items (id, source_type, source_id, text) VALUES
+                         ('a', 'session_raw_note', 'launch', 'Send the deck');",
+                    )
+                    .execute(services.db.pool())
+                    .await
+                    .map_err(crate::meeting::model::failure)?;
+                    sqlx::query("INSERT INTO app_settings (id, value_json) VALUES (?1, ?2)")
+                        .bind(SETTING)
+                        .bind(switch_on.to_string())
+                        .execute(services.db.pool())
+                        .await
+                        .map(|_| ())
+                        .map_err(crate::meeting::model::failure)
+                })
+                .unwrap();
+            futures::executor::block_on(seed.receive()).unwrap();
 
-        let recorded = Arc::new(Recorded::default());
-        let installed = recorded.clone();
-        let view_runtime = runtime.clone();
-        let window = crate::ui::a11y::TestA11yWindow::open(
-            gpui::size(px(900.), px(600.)),
-            move |cx| {
-                cx.set_global(crate::i18n::LocaleState::new("en"));
-                cx.set_global(RemindersOverride(installed));
-            },
-            move |_, cx| {
-                let mut view = ActionItemsView::new(view_runtime, cx);
-                view.activate(cx);
-                view
-            },
-        );
-        let settle = |done: &dyn Fn(&ActionItemsView) -> bool| {
+            let reminders = Arc::new(Scripted {
+                reply,
+                asked: Mutex::default(),
+            });
+            let installed = reminders.clone();
+            let view_runtime = runtime.clone();
+            let window = TestA11yWindow::open(
+                gpui::size(px(900.), px(600.)),
+                move |cx| {
+                    cx.set_global(crate::i18n::LocaleState::new("en"));
+                    cx.set_global(RemindersOverride(installed));
+                },
+                move |_, cx| {
+                    let mut view = ActionItemsView::new(view_runtime, cx);
+                    view.activate(cx);
+                    view
+                },
+            );
+            let inbox = Self {
+                window,
+                reminders,
+                runtime,
+                _directory: directory,
+            };
+            inbox.settle(|view| view.loaded_item_ids().is_some());
+            inbox
+                .window
+                .update_view(|view, _, cx| view.select("a".into(), cx));
+            inbox
+        }
+
+        fn settle(&self, done: impl Fn(&ActionItemsView) -> bool) {
             for _ in 0..12_000 {
-                window.platform.dispatcher.run_until_parked();
-                if window.update_view(|view, _, _| done(view)) {
+                self.window.platform.dispatcher.run_until_parked();
+                if self.window.update_view(|view, _, _| done(view)) {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             panic!("the action items view did not settle");
-        };
+        }
 
-        settle(&|view| view.loaded_item_ids().is_some());
-        window.update_view(|view, _, cx| view.select("a".into(), cx));
-        let send = window
-            .draw_tree()
-            .find(Role::Button, "Send to Reminders")
-            .id;
-        window.press(send);
-        settle(&|view| !view.sending);
+        fn press_send(&self) {
+            let send = self
+                .window
+                .draw_tree()
+                .find(Role::Button, "Send to Reminders")
+                .id;
+            self.window.press(send);
+            self.settle(|view| !view.sending);
+        }
+
+        fn alerts(&self) -> usize {
+            self.window.draw_tree().root().items(Role::Alert).len()
+        }
+
+        fn close(self) {
+            futures::executor::block_on(self.runtime.shutdown()).unwrap();
+        }
+    }
+
+    #[test]
+    fn send_to_reminders_sends_the_item_with_its_meeting() {
+        let inbox = Inbox::open(true, Ok(()));
+        inbox.press_send();
 
         assert_eq!(
-            *recorded.0.lock().unwrap(),
+            *inbox.reminders.asked.lock().unwrap(),
             [("Send the deck".to_owned(), "Launch review".to_owned())]
         );
-        window.draw_tree().find(Role::Button, "Sent to Reminders");
+        inbox
+            .window
+            .draw_tree()
+            .find(Role::Button, "Sent to Reminders");
+        inbox.close();
+    }
 
-        futures::executor::block_on(runtime.shutdown()).unwrap();
+    #[test]
+    fn the_send_button_is_absent_while_the_reminders_switch_is_off() {
+        let inbox = Inbox::open(false, Ok(()));
+
+        let tree = inbox.window.draw_tree();
+        tree.find(Role::Button, "Open meeting");
+        assert!(
+            tree.try_find(Role::Button, "Send to Reminders").is_none(),
+            "{}",
+            tree.outline()
+        );
+        inbox.close();
+    }
+
+    #[test]
+    fn refused_reminders_access_is_reported_and_the_item_stays_unsent() {
+        let inbox = Inbox::open(true, Err(SendError::Denied));
+        assert_eq!(inbox.alerts(), 0);
+        inbox.press_send();
+
+        assert_eq!(inbox.alerts(), 1);
+        let tree = inbox.window.draw_tree();
+        assert!(tree.try_find(Role::Button, "Sent to Reminders").is_none());
+        assert!(!tree.find(Role::Button, "Send to Reminders").disabled());
+        inbox.close();
     }
 }

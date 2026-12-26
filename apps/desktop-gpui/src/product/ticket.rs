@@ -1,4 +1,4 @@
-//! Settings › Ticket: the GitHub repository filter and the Apple Reminders switch.
+//! Settings › Ticket: the Apple Reminders switch. The GitHub repository filter stays hidden.
 
 use std::time::Duration;
 
@@ -19,6 +19,9 @@ use crate::ui::{
 };
 
 const REPOSITORY: &str = "todo_github_repository";
+
+// Nothing reads the repository yet: the section returns with the feature that does.
+const GITHUB_SHOWN: bool = false;
 
 pub fn is_repository(value: &str) -> bool {
     let valid = |part: &str| {
@@ -124,16 +127,19 @@ impl PreferencesView {
 
     pub(super) fn ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
-        let mut providers = vec![(
-            "GitHub",
-            // Drawn as a mask in the text colour, so the mark reads in Paper and Night.
-            gpui::svg()
-                .path("product/brands/github-icon.svg")
-                .size(px(20.))
-                .text_color(colors.foreground)
-                .into_any_element(),
-            self.github(&colors, cx).into_any_element(),
-        )];
+        let mut providers = Vec::new();
+        if GITHUB_SHOWN {
+            providers.push((
+                "GitHub",
+                // Drawn as a mask in the text colour, so the mark reads in Paper and Night.
+                gpui::svg()
+                    .path("product/brands/github-icon.svg")
+                    .size(px(20.))
+                    .text_color(colors.foreground)
+                    .into_any_element(),
+                self.github(&colors, cx).into_any_element(),
+            ));
+        }
         if cfg!(target_os = "macos") {
             providers.push((
                 "Apple Reminders",
