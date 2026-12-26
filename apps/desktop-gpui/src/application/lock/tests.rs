@@ -96,6 +96,57 @@ fn hiding_the_main_window_relocks_and_a_stale_prompt_cannot_unlock(cx: &mut Test
     cx.read(|cx| assert!(!app_locked(cx)));
 }
 
+/// The system check failing with `.1`, mapped the way the Mac maps it.
+struct FailedCheck(FakeAuth, isize);
+
+impl device_auth::DeviceAuth for FailedCheck {
+    fn available(&self) -> bool {
+        device_auth::offered(false, Some(self.1))
+    }
+
+    fn authenticate(&self, reason: &str) -> oneshot::Receiver<bool> {
+        self.0.authenticate(reason)
+    }
+}
+
+#[gpui::test]
+fn only_a_missing_password_turns_the_app_lock_off(cx: &mut TestAppContext) {
+    for code in [-1, -2, -4, -5, -6, -8, -9, -10, -1004] {
+        let locks = code != -5;
+        let auth = FakeAuth::default();
+        cx.update(|cx| {
+            let check = FailedCheck(auth.clone(), code);
+            cx.set_global(device_auth::Installed(Arc::new(check)));
+            // At launch.
+            cx.set_global(AppLock {
+                available: device_auth::available(cx),
+                locked_notes: Some(Default::default()),
+                ..Default::default()
+            });
+            set_enabled(Some(true), cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(app_locked(cx), locks, "launch {code}"));
+        // Back from sleep or a closed window.
+        cx.update(main_hidden);
+        cx.read(|cx| assert_eq!(app_locked(cx), locks, "wake {code}"));
+        // Opening Privacy asks again.
+        assert_eq!(cx.update(refresh_availability), locks, "Privacy {code}");
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(app_locked(cx), locks, "Privacy {code}"));
+        if locks {
+            // The password prompt is the way back in; drop the ones raised above first.
+            while auth.prompts() > 0 {
+                auth.answer(false, cx);
+            }
+            let unlocked = cx.update(unlock_app);
+            auth.answer(true, cx);
+            assert!(futures::executor::block_on(unlocked), "unlock {code}");
+            cx.read(|cx| assert!(!app_locked(cx), "unlock {code}"));
+        }
+    }
+}
+
 #[gpui::test]
 fn locked_notes_stay_hidden_until_the_owner_authenticates(cx: &mut TestAppContext) {
     let auth = install_fake(false, &["s-locked"], cx);

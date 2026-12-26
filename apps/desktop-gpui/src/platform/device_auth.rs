@@ -36,6 +36,13 @@ pub fn authenticate(reason: &str, cx: &gpui::App) -> oneshot::Receiver<bool> {
     }
 }
 
+/// Whether device authentication counts as available after the system's check. Only a clear
+/// "no password set" (`LAErrorPasscodeNotSet`) says no; any other failure may pass next time.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn offered(can_evaluate: bool, error: Option<isize>) -> bool {
+    can_evaluate || error != Some(-5)
+}
+
 pub struct NativeDeviceAuth;
 
 #[cfg(target_os = "macos")]
@@ -57,9 +64,13 @@ mod macos {
         unsafe { msg_send![class!(LAContext), new] }
     }
 
-    pub fn can_evaluate(context: &AnyObject) -> bool {
+    /// The system's answer, with the error code when it says no.
+    pub fn can_evaluate(context: &AnyObject) -> (bool, Option<isize>) {
         let mut error: *mut AnyObject = std::ptr::null_mut();
-        unsafe { msg_send![context, canEvaluatePolicy: DEVICE_OWNER, error: &mut error] }
+        let can: bool =
+            unsafe { msg_send![context, canEvaluatePolicy: DEVICE_OWNER, error: &mut error] };
+        let code = (!error.is_null()).then(|| unsafe { msg_send![error, code] });
+        (can, code)
     }
 
     pub fn evaluate(context: &AnyObject, reason: &str, reply: impl Fn(bool) + 'static) {
@@ -85,7 +96,10 @@ impl DeviceAuth for NativeDeviceAuth {
     fn available(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            macos::context().is_some_and(|context| macos::can_evaluate(&context))
+            macos::context().is_none_or(|context| {
+                let (can, error) = macos::can_evaluate(&context);
+                offered(can, error)
+            })
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -104,7 +118,8 @@ impl DeviceAuth for NativeDeviceAuth {
                 }
             };
             match macos::context() {
-                Some(context) if macos::can_evaluate(&context) => {
+                // Ask even after a failed check: the system prompt reports its own failure.
+                Some(context) => {
                     // The context must outlive the evaluation; the reply block keeps it.
                     let keep = context.clone();
                     macos::evaluate(&context, reason.trim(), move |success| {
@@ -112,7 +127,7 @@ impl DeviceAuth for NativeDeviceAuth {
                         reply(success)
                     });
                 }
-                _ => reply(false),
+                None => reply(false),
             }
         }
         #[cfg(not(target_os = "macos"))]
