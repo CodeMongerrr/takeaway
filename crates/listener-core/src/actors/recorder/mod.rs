@@ -311,6 +311,14 @@ fn session_dir_name(id: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The id a session folder belongs to: `session_dir_name` the other way round.
+fn session_id_for_dir(name: String) -> String {
+    match name.strip_prefix("meeting-import-") {
+        Some(rest) if cfg!(windows) => format!("meeting-import:{rest}"),
+        _ => name,
+    }
+}
+
 fn actor_error(error: impl Into<String>) -> ActorProcessingErr {
     into_actor_err(std::io::Error::other(error.into()))
 }

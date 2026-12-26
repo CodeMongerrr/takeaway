@@ -232,7 +232,13 @@ pub async fn run(args: &Args, id: &str, expected: &str, json: bool) -> Result<()
         }
         let mut paths = vec!["search_index".to_string()];
         let mut sessions = Vec::new();
-        find_sessions(&base.join("sessions"), id, &mut sessions)?;
+        // Windows allows no ':' in a folder name, so the folder carries '-' there.
+        let name = if cfg!(windows) {
+            id.replace(':', "-")
+        } else {
+            id.to_string()
+        };
+        find_sessions(&base.join("sessions"), &name, &mut sessions)?;
         for session in sessions {
             paths.push(
                 session

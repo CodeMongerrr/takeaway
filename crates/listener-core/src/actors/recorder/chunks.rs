@@ -1209,7 +1209,7 @@ pub(crate) fn recover_interrupted_captures_except(
                 return Ok(());
             }
             let dir = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = super::session_id_for_dir(entry.file_name().to_string_lossy().into_owned());
             if active_sessions.contains(&name) {
                 deferred |= dir.join(DELETE_ON_STOP).try_exists()?;
                 return Ok(());
@@ -1261,6 +1261,7 @@ pub(crate) fn recover_interrupted_captures_except(
 
 #[cfg(test)]
 mod tests {
+    mod imported;
     mod second_take;
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
