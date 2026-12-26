@@ -489,7 +489,7 @@ impl PreferencesView {
             self.set_shortcut_capture(None, cx);
         }
         if section == "privacy" {
-            self.lock_available = crate::platform::device_auth::available(cx);
+            self.lock_available = crate::application::lock::refresh_availability(cx);
         }
         if matches!(section, "meetings" | "dictation") && self.section != section {
             self.load_microphones(cx);

@@ -11,6 +11,7 @@ coreml = ["takeaway-pyannote-local/coreml", "takeaway-embedding/coreml"]
 directml = ["takeaway-pyannote-local/directml", "takeaway-embedding/directml"]
 
 [dependencies]
+takeaway-asset-download = { workspace = true }
 takeaway-audio-chunking = { workspace = true }
 takeaway-audio-utils = { workspace = true }
 takeaway-embedding = { workspace = true }

@@ -658,8 +658,7 @@ impl FoldersView {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .h(px(crate::zoom::TOP_BAR))
+                crate::zoom::top_bar(div(), cx)
                     .flex_shrink_0()
                     .flex()
                     .items_center()

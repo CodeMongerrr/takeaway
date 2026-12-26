@@ -178,6 +178,7 @@ impl ApplicationView {
         // Created here so uploads exist before any note asks for them.
         let _ = crate::meeting::upload::Uploads::global(cx);
         let summary_jobs = crate::workspace::SummaryJobs::global(cx);
+        summary_jobs.update(cx, |jobs, cx| jobs.follow_uploads(runtime.clone(), cx));
         crate::meeting::recording_import::start(runtime.clone(), cx);
         let mut subscriptions = vec![
             cx.observe(&live, |this, _, cx| this.live_changed(cx)),
@@ -478,10 +479,7 @@ impl ApplicationView {
                     cx.set_global(services.clone());
                     cx.set_global(ai);
                     cx.set_global(native.providers.clone());
-                    cx.set_global(crate::product::local::developers_view::Developers {
-                        runtime: native.local.runtime.clone(),
-                        tools: native.local.developers.clone(),
-                    });
+                    crate::product::local::developers_view::install(&native.local, cx);
                     if cx.has_global::<lifecycle::ChannelRun>() {
                         let tools = native.local.developers.clone();
                         cx.background_executor()
@@ -1189,6 +1187,8 @@ impl ApplicationView {
                             retry::kick("account_changed", cx);
                         }
                         crate::product::account::set(current, cx);
+                        // Signing out, or in as someone else, takes the connected links.
+                        crate::product::local::connections::refresh(cx);
                         this.workspace
                             .update(cx, |view, cx| view.set_viewer(viewer, cx));
                         cx.notify();

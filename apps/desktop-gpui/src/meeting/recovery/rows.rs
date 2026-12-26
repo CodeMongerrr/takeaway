@@ -274,3 +274,80 @@ pub(super) async fn catch_up(
         }
     }
 }
+
+/// Recovery returns nothing when another run holds the note or it is locked: no words were
+/// added, so that is never "done".
+pub fn recovered_result(recovered: Option<InterruptedCapture>) -> Result<()> {
+    recovered.ok_or(ServiceError::Busy)?.result
+}
+
+const NOT_CATALOGUED: &str =
+    "The recording is saved, but Takeaway couldn't add it to this note. It will try again.";
+const CATALOG_ATTEMPTS: u32 = 3;
+
+/// Adds the finished recording to its note. The caller keeps the capture's marker on failure.
+pub(crate) async fn catalog_recorded(
+    runtime: &RuntimeHandle,
+    path: Option<PathBuf>,
+    session: SessionId,
+) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    retried(|| {
+        crate::meeting::upload::catalog_session_audio_file(runtime, path.clone(), session.clone())
+    })
+    .await
+    .map_err(|error| {
+        tracing::warn!(session_id = %session.0, %error, "failed to catalog audio");
+        failure(NOT_CATALOGUED)
+    })
+}
+
+async fn retried<F>(mut attempt: impl FnMut() -> F) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    for tries in 1..CATALOG_ATTEMPTS {
+        if attempt().await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500) * tries).await;
+    }
+    attempt().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_catalogue_entry_is_tried_again_and_then_reported() {
+        let mut calls = 0;
+        let second = retried(|| {
+            calls += 1;
+            std::future::ready(if calls < 2 {
+                Err(ServiceError::Busy)
+            } else {
+                Ok(())
+            })
+        })
+        .await;
+        assert!(second.is_ok());
+        assert_eq!(calls, 2);
+
+        let mut calls = 0;
+        let never = retried(|| {
+            calls += 1;
+            std::future::ready(Err(ServiceError::Busy))
+        })
+        .await;
+        assert!(never.is_err());
+        assert_eq!(calls, CATALOG_ATTEMPTS);
+    }
+
+    #[test]
+    fn a_retry_that_found_the_note_busy_is_not_done() {
+        assert!(matches!(recovered_result(None), Err(ServiceError::Busy)));
+    }
+}

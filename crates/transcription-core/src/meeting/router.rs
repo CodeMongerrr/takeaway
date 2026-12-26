@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, MutexGuard, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use futures_util::future::BoxFuture;
@@ -15,7 +15,8 @@ use futures_util::{FutureExt, StreamExt};
 use takeaway_audio::meeting::{
     CaptureEndReason, CaptureEngine, CaptureIdentity, CaptureInstant, CaptureProvenance,
     CaptureScope, EngineAvailability, MeetingCaptureControl, MeetingCaptureEngine,
-    MeetingCaptureEvent, MeetingCaptureRequest, MeetingEventStream, ScopeRequest,
+    MeetingCaptureEvent, MeetingCaptureRequest, MeetingEventStream, NATIVE_SAMPLE_RATE,
+    ScopeRequest,
 };
 use takeaway_audio::{
     AudioProvider, CaptureConfig, CaptureEvent, CaptureFrame, CaptureStream, Error,
@@ -40,9 +41,20 @@ struct Route {
     controls: Vec<Arc<dyn MeetingCaptureControl>>,
     /// The newest helper did not take the pause it was opened under.
     pause_refused: Arc<AtomicBool>,
+    /// The first helper's clock, which later helpers of this capture are placed on.
+    clock: Option<Arc<HelperClock>>,
     /// Shared by every in-process stream of this capture, including a device-driven reopen.
     in_process_paused: Arc<AtomicBool>,
     order: u64,
+}
+
+/// A longer gap than this is a wrong clock, not an outage.
+const MAX_GAP_SECONDS: f64 = 3600.0;
+
+struct HelperClock {
+    origin: f64,
+    /// Live-rate samples handed to the listener so far, silence included.
+    sent: AtomicU64,
 }
 
 type HelperEndHandler = Arc<dyn Fn(&CaptureIdentity, CaptureEndReason) + Send + Sync>;
@@ -248,6 +260,7 @@ impl MeetingAudioRouter {
                 scope: None,
                 controls: Vec::new(),
                 pause_refused: Arc::default(),
+                clock: None,
                 in_process_paused: Arc::new(AtomicBool::new(false)),
                 order: *counter,
             },
@@ -273,7 +286,8 @@ impl MeetingAudioRouter {
             .map_or(ScopeRequest::Discover, ScopeRequest::Exactly);
         // Each helper counts frames from its own start. A reopened helper's instants are shifted
         // to where it joined this capture's timeline.
-        let base = match previous {
+        let (sample_rate, chunk_size) = (config.sample_rate, config.chunk_size);
+        let wall_base = match previous {
             Some(_) => self
                 .runtime
                 .instant_from_wall_ms(&capture, super::now_ms())
@@ -315,12 +329,11 @@ impl MeetingAudioRouter {
         }
         // A new helper starts recording: one replacing a paused capture's helper pauses again,
         // and nothing it hears is kept until the user resumes.
-        let mut stream = opened.stream;
-        if self
+        let reopened_paused = self
             .runtime
             .active()
-            .is_some_and(|active| active.identity == capture && active.paused)
-        {
+            .is_some_and(|active| active.identity == capture && active.paused);
+        if reopened_paused {
             let refused = self
                 .routes()
                 .1
@@ -331,6 +344,46 @@ impl MeetingAudioRouter {
                 })
                 .unwrap_or_default();
             spawn_pause(opened.control.clone(), refused);
+        }
+        // A restarted helper counts from zero: silence fills what nobody recorded meanwhile.
+        let clock = opened.clock_origin.map(|origin| {
+            let mut routes = self.routes();
+            let first = routes.1.get_mut(&capture.capture_id).map(|route| {
+                route
+                    .clock
+                    .get_or_insert_with(|| {
+                        Arc::new(HelperClock {
+                            origin,
+                            sent: AtomicU64::new(0),
+                        })
+                    })
+                    .clone()
+            });
+            (origin, first)
+        });
+        let mut stream = opened.stream;
+        let mut base = wall_base;
+        if let Some((origin, Some(clock))) = clock {
+            let since_first = (origin - clock.origin).max(0.0);
+            base = CaptureInstant((since_first * f64::from(NATIVE_SAMPLE_RATE)) as u64);
+            let due = (since_first * f64::from(sample_rate)) as u64;
+            let missing = due
+                .saturating_sub(clock.sent.load(Ordering::Acquire))
+                .min((MAX_GAP_SECONDS * f64::from(sample_rate)) as u64);
+            let chunks = (missing as usize + chunk_size / 2) / chunk_size.max(1);
+            stream = stream
+                .after_silence(chunks, chunk_size)
+                .map_events(move |event| {
+                    if let CaptureEvent::Frame(frame) | CaptureEvent::Gap(frame) = &event {
+                        clock
+                            .sent
+                            .fetch_add(frame.raw_mic.len() as u64, Ordering::AcqRel);
+                    }
+                    event
+                })
+                .with_own_clock();
+        }
+        if reopened_paused {
             stream = silent_until_resumed(stream, self.runtime.clone(), capture.clone());
         }
         forward_events(self.this.clone(), capture, base, opened.events);

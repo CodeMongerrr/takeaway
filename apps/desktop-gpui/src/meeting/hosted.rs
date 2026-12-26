@@ -7,9 +7,14 @@ use desktop_runtime::ServiceError;
 /// Where a hosted run gets a fresh access token: the selected provider's connection, asked again.
 /// Tokens live minutes; a long run's segments and checks ask this rather than reuse the first.
 /// Bound to the account that started the run: after a switch its audio gets no token.
+/// An own-key or on-device run needs no token, so the account isn't asked about it.
 pub(crate) async fn fresh_tokens(
     services: super::config::ProviderServices,
+    provider: &takeaway_listener2_core::BatchProvider,
 ) -> takeaway_listener2_core::TokenSource {
+    if !matches!(provider, takeaway_listener2_core::BatchProvider::Takeaway) {
+        return std::sync::Arc::new(|_| Box::pin(async { speech_client::Renewal::Unavailable }));
+    }
     let started = account(&services).await;
     std::sync::Arc::new(move |refused: Option<String>| {
         let (services, started) = (services.clone(), started.clone());
@@ -195,11 +200,12 @@ mod account_tests {
     use super::super::config::{CloudAccess, ProviderServices};
     use std::sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     #[test]
     fn a_run_gets_no_token_once_another_account_is_signed_in() {
+        use takeaway_listener2_core::BatchProvider;
         futures::executor::block_on(async {
             let dir = tempfile::tempdir().unwrap();
             let (runtime, ready) =
@@ -210,10 +216,13 @@ mod account_tests {
             ready.receive().await.unwrap();
             let switched = Arc::new(AtomicBool::new(false));
             let now = switched.clone();
+            let asks = Arc::new(AtomicUsize::new(0));
+            let asked = asks.clone();
             let services = ProviderServices {
                 runtime: runtime.clone(),
                 api_url: "http://127.0.0.1:9".into(),
                 cloud: Arc::new(move || {
+                    asked.fetch_add(1, Ordering::SeqCst);
                     let user = if now.load(Ordering::SeqCst) { "b" } else { "a" };
                     Box::pin(async move {
                         Ok(CloudAccess {
@@ -229,7 +238,9 @@ mod account_tests {
                 secret: Arc::new(|_, _| Box::pin(async { Ok(None) })),
                 secret_write: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
             };
-            let source = super::fresh_tokens(services).await;
+            super::fresh_tokens(services.clone(), &BatchProvider::Soniqo).await;
+            assert_eq!(asks.load(Ordering::SeqCst), 0);
+            let source = super::fresh_tokens(services, &BatchProvider::Takeaway).await;
             assert!(matches!(
                 source(None).await,
                 speech_client::Renewal::Token(_)

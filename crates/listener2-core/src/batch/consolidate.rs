@@ -248,7 +248,7 @@ fn consolidate_channels(
     Ok(relabels)
 }
 
-fn span_words(words: &[Vec<(f64, f64, Option<usize>)>]) -> Vec<SpanWord> {
+pub(super) fn span_words(words: &[Vec<(f64, f64, Option<usize>)>]) -> Vec<SpanWord> {
     // Spans are selected on the first alternative; the others share its
     // timing closely enough that its clean stretches serve every alternative.
     words
@@ -266,7 +266,7 @@ fn span_words(words: &[Vec<(f64, f64, Option<usize>)>]) -> Vec<SpanWord> {
         .collect()
 }
 
-fn speaker_profiles(words: &[Vec<(f64, f64, Option<usize>)>]) -> Vec<SpeakerProfile> {
+pub(super) fn speaker_profiles(words: &[Vec<(f64, f64, Option<usize>)>]) -> Vec<SpeakerProfile> {
     let mut profiles: Vec<SpeakerProfile> = Vec::new();
     for (start, _, speaker) in words.iter().flatten() {
         let Some(label) = speaker else {
@@ -285,7 +285,7 @@ fn speaker_profiles(words: &[Vec<(f64, f64, Option<usize>)>]) -> Vec<SpeakerProf
     profiles
 }
 
-fn embed_profiles(
+pub(super) fn embed_profiles(
     profiles: &mut [SpeakerProfile],
     spans: &[SelectedSpan],
     audio: &mut MixedAudioSource,

@@ -70,6 +70,14 @@ fn is_self_app(app: &InstalledApp) -> bool {
             .any(|segment| id.contains(segment))
 }
 
+/// Apps with sound output open. Only macOS can say.
+pub fn list_sound_playing_apps() -> Option<Vec<InstalledApp>> {
+    #[cfg(target_os = "macos")]
+    return macos::list_sound_playing_apps();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 pub fn list_mic_using_apps() -> Result<Vec<InstalledApp>, crate::Error> {
     let apps = {
         #[cfg(target_os = "macos")]

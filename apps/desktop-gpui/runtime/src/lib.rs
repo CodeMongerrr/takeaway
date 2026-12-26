@@ -44,7 +44,7 @@ pub const DATABASE_POOL_SIZE: u32 = 1;
 pub const READ_POOL_SIZE: u32 = 4;
 pub const SERVICE_CAPACITY: usize = 16;
 pub const MAX_WATCHES: usize = 32;
-pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+pub use takeaway_db_app::MAX_DOCUMENT_BYTES;
 
 #[derive(Clone, Debug)]
 pub struct Profile {

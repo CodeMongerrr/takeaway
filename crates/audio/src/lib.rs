@@ -92,6 +92,7 @@ pub struct CaptureStream {
     inner: Pin<Box<dyn Stream<Item = Result<CaptureEvent, Error>> + Send>>,
     retry: Option<Box<CaptureRetry>>,
     output_changed: Option<Box<dyn Fn(bool) + Send + Sync>>,
+    keeps_clock: bool,
 }
 
 impl CaptureStream {
@@ -106,7 +107,43 @@ impl CaptureStream {
             inner: Box::pin(stream),
             retry: None,
             output_changed: None,
+            keeps_clock: false,
         }
+    }
+
+    /// This engine puts every sample on its own clock, silence included, so the listener must
+    /// not pad its gaps a second time.
+    pub fn with_own_clock(mut self) -> Self {
+        self.keeps_clock = true;
+        self
+    }
+
+    pub fn keeps_own_clock(&self) -> bool {
+        self.keeps_clock
+    }
+
+    /// Puts `chunks` of silence on both tracks just before the first audio, after any
+    /// ready events so the listener already counts it as a live capture.
+    pub fn after_silence(mut self, chunks: usize, chunk_size: usize) -> Self {
+        let silence: Arc<[f32]> = vec![0.0; chunk_size].into();
+        let mut pending = chunks;
+        self.inner = Box::pin(self.inner.flat_map(move |item| {
+            let audio = matches!(item, Ok(CaptureEvent::Frame(_) | CaptureEvent::Gap(_)));
+            let count = if audio {
+                std::mem::take(&mut pending)
+            } else {
+                0
+            };
+            let gap = CaptureFrame {
+                raw_mic: silence.clone(),
+                raw_speaker: silence.clone(),
+                aec_mic: None,
+            };
+            futures_util::stream::iter(std::iter::repeat_n(gap, count))
+                .map(|frame| Ok(CaptureEvent::Gap(frame)))
+                .chain(futures_util::stream::iter([item]))
+        }));
+        self
     }
 
     pub fn with_retry(
@@ -148,11 +185,13 @@ impl CaptureStream {
             inner,
             retry,
             output_changed,
+            keeps_clock,
         } = self;
         Self {
             inner: Box::pin(inner.map(move |item| item.map(&mut map))),
             retry,
             output_changed,
+            keeps_clock,
         }
     }
 }

@@ -5,7 +5,9 @@ use gpui::{Context, Entity, EventEmitter, Render, Subscription, Window, div, pre
 use crate::contracts::ProductEvent;
 
 use super::{
-    local::{developers_view::DevelopersView, view::LocalSettingsView},
+    local::{
+        connections_view::ConnectionsView, developers_view::DevelopersView, view::LocalSettingsView,
+    },
     service_view::ServiceView,
     services::{ProductServices, Scope, Surface},
 };
@@ -13,6 +15,7 @@ use super::{
 enum Mounted {
     Local(Entity<LocalSettingsView>),
     Developers(Entity<DevelopersView>),
+    Connections(Entity<ConnectionsView>),
     Generic(Entity<ServiceView>),
 }
 
@@ -34,6 +37,8 @@ impl SurfaceView {
     ) -> Self {
         let (mounted, subscriptions) = if surface == Surface::Developers {
             (Mounted::Developers(cx.new(DevelopersView::new)), vec![])
+        } else if surface == Surface::Connections {
+            (Mounted::Connections(cx.new(ConnectionsView::new)), vec![])
         } else if matches!(
             surface,
             Surface::Onboarding
@@ -73,7 +78,7 @@ impl SurfaceView {
     pub fn has_unsaved(&self, cx: &gpui::App) -> bool {
         match &self.mounted {
             Mounted::Local(view) => view.read(cx).has_unsaved(),
-            Mounted::Developers(_) => false,
+            Mounted::Developers(_) | Mounted::Connections(_) => false,
             Mounted::Generic(view) => view.read(cx).has_unsaved(),
         }
     }
@@ -81,7 +86,7 @@ impl SurfaceView {
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         match &self.mounted {
             Mounted::Local(view) => view.update(cx, |view, _| view.suspend()),
-            Mounted::Developers(_) => {}
+            Mounted::Developers(_) | Mounted::Connections(_) => {}
             Mounted::Generic(view) => view.update(cx, |view, _| view.suspend()),
         }
     }
@@ -90,7 +95,7 @@ impl SurfaceView {
         match &self.mounted {
             Mounted::Local(view) => view.update(cx, |view, cx| view.change_scope(scope, cx)),
             // The page follows the app-wide account itself.
-            Mounted::Developers(_) => {}
+            Mounted::Developers(_) | Mounted::Connections(_) => {}
             Mounted::Generic(view) => view.update(cx, |view, cx| view.change_scope(scope, cx)),
         }
     }
@@ -101,6 +106,7 @@ impl Render for SurfaceView {
         match &self.mounted {
             Mounted::Local(view) => div().child(view.clone()),
             Mounted::Developers(view) => div().child(view.clone()),
+            Mounted::Connections(view) => div().child(view.clone()),
             Mounted::Generic(view) => div().child(view.clone()),
         }
     }

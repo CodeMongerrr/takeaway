@@ -65,6 +65,7 @@ impl MeetingCaptureEngine for Helpers {
             aec_mic: None,
         };
         Ok(MeetingCapture {
+            clock_origin: None,
             stream: CaptureStream::with_events(stream::iter([Ok(CaptureEvent::Frame(audio))])),
             scope: CaptureScope::System,
             provenance: CaptureProvenance {

@@ -25,6 +25,7 @@ import {
   verifyAccessToken,
   type Refused,
 } from "./platform";
+import { pieceOf } from "./pieces";
 import { recordRoute, viewPiece } from "./recordings";
 import {
   dropReports,
@@ -33,6 +34,12 @@ import {
   MAX_REPORT_BYTES,
   sweepReports,
 } from "./reports";
+import {
+  SLACK_CALLBACK_PATH,
+  slackCallback,
+  slackClaim,
+  slackConnect,
+} from "./slack";
 import { sonioxCallback, sweepSoniox } from "./soniox";
 import { user } from "./user-state";
 
@@ -271,6 +278,16 @@ const ROUTES: Record<string, Route> = {
     limiter: (env) => env.POLL_LIMITER,
     run: (c) => viewPiece(c.env, c.claims.sub, c.jobId!),
   },
+  // The app has the transcript on disk, so it leaves the transcription service now.
+  "DELETE /stt/jobs/:id": {
+    scope: "takeaway:record",
+    check: "kv",
+    limiter: (env) => env.POLL_LIMITER,
+    run: async (c) => {
+      await user(c.env, c.claims.sub).saved(pieceOf(c.jobId!));
+      return new Response(null, { status: 204 });
+    },
+  },
   // Live, since the app asks right after a purchase.
   "GET /allowance": {
     scope: "takeaway:read",
@@ -363,6 +380,19 @@ const ROUTES: Record<string, Route> = {
         await platform(c.env).invite(c.claims.sub, emails, name || undefined),
       );
     },
+  },
+  // "Add to Slack" (slack.ts): start, then claim the channel's link once.
+  "POST /slack/connect": {
+    scope: "takeaway:write",
+    check: "live",
+    limiter: (env) => env.SLACK_LIMITER,
+    run: (c) => slackConnect(c.req, c.env, c.claims.sub),
+  },
+  "POST /slack/claim": {
+    scope: "takeaway:write",
+    check: "live",
+    limiter: (env) => env.SLACK_LIMITER,
+    run: (c) => slackClaim(c.req, c.env, c.claims.sub),
   },
   "POST /signout-everywhere": {
     scope: "takeaway:write",
@@ -484,6 +514,13 @@ export default alertOnErrors({
     // Soniox's callback carries its own secret, not a person's token.
     if (req.method === "POST" && path === "/soniox/webhook")
       return sonioxCallback(req, env, ctx);
+    // Slack's redirect arrives in the person's browser, with no token: its state is checked there.
+    if (req.method === "GET" && path === SLACK_CALLBACK_PATH) {
+      const ip = `callback:${req.headers.get("CF-Connecting-IP")}`;
+      if (env.SLACK_LIMITER && !(await withinLimit(env.SLACK_LIMITER, ip)))
+        return tooMany();
+      return slackCallback(req, env);
+    }
     let claims: AccessClaims;
     let token: string;
     try {

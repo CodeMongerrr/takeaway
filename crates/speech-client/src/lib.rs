@@ -36,6 +36,7 @@ pub use adapter::{
 };
 pub use adapter::{StreamingBatchEvent, StreamingBatchStream};
 
+pub use adapter::takeaway_transcript_saved;
 pub use batch::{BatchClient, BatchClientBuilder};
 pub use error::Error;
 pub use fresh_token::{FRESH_TOKEN, Renewal, TokenSource};

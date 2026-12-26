@@ -206,9 +206,8 @@ impl WorkspaceView {
             .flex()
             .flex_col()
             .child(
-                div()
+                crate::zoom::top_bar(div(), cx)
                     .flex_none()
-                    .h(px(crate::zoom::TOP_BAR))
                     .px_4()
                     .flex()
                     .items_center()

@@ -5,6 +5,8 @@
 //! fillers already gone; request them for meetings only (dictation shares the adapters) when the
 //! full transcript has to be verbatim.
 
+use crate::RenderedTranscriptSegment;
+
 const TERMINATORS: [char; 8] = ['.', '?', '!', '。', '？', '！', '।', '॥'];
 const PUNCTUATION: [char; 17] = [
     ',', '.', '?', '!', ';', ':', '…', '-', '–', '—', '。', '，', '？', '！', '、', '।', '॥',
@@ -126,9 +128,66 @@ fn is_filler(core: &str, english: bool) -> bool {
     }
 }
 
+/// The clean copy: filler sounds removed and each speaker's turn joined into one paragraph. A
+/// turn that was only fillers drops out.
+pub fn clean_paragraphs(segments: &[RenderedTranscriptSegment]) -> Vec<(String, String)> {
+    let english = reads_as_english(segments.iter().map(|segment| segment.text.as_str()));
+    let mut paragraphs: Vec<(String, String)> = Vec::new();
+    for segment in segments {
+        let text = remove_filler_text(&segment.text, english);
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        match paragraphs.last_mut() {
+            Some((speaker, paragraph)) if *speaker == segment.speaker_label => {
+                paragraph.push(' ');
+                paragraph.push_str(text);
+            }
+            _ => paragraphs.push((segment.speaker_label.clone(), text.to_owned())),
+        }
+    }
+    paragraphs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ChannelProfile, SegmentKey};
+
+    #[test]
+    fn clean_copy_drops_fillers_and_joins_a_speakers_turn() {
+        let segment = |speaker: &str, text: &str| RenderedTranscriptSegment {
+            provisional_speaker: None,
+            id: text.into(),
+            key: SegmentKey {
+                channel: ChannelProfile::DirectMic,
+                speaker_index: None,
+                speaker_human_id: None,
+            },
+            speaker_label: speaker.into(),
+            start_ms: 0,
+            end_ms: 0,
+            text: text.into(),
+            words: Vec::new(),
+        };
+        let paragraphs = clean_paragraphs(&[
+            segment("You", "Um, so the release went out."),
+            segment("You", "And the docs are live."),
+            segment("Speaker 1", "Uh."),
+            segment("Speaker 1", "Great, thanks."),
+        ]);
+        assert_eq!(
+            paragraphs,
+            vec![
+                (
+                    "You".to_owned(),
+                    "So the release went out. And the docs are live.".to_owned()
+                ),
+                ("Speaker 1".to_owned(), "Great, thanks.".to_owned()),
+            ]
+        );
+    }
 
     #[test]
     fn removes_filler_sounds_and_tidies_their_punctuation() {

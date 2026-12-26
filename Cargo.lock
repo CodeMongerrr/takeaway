@@ -2319,8 +2319,11 @@ checksum = "c286de4e81ea2590afc24d754e0f83810c566f50a1388fa75ebd57928c0d9745"
 name = "db-app"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "db-core",
+ "db-execute",
  "db-migrate",
+ "fs-format",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -5080,6 +5083,7 @@ name = "listener2-core"
 version = "0.1.0"
 dependencies = [
  "aspasia",
+ "asset-download",
  "async-stream",
  "audio-chunking",
  "audio-utils",

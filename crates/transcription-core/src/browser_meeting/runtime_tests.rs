@@ -121,6 +121,7 @@ impl MeetingCaptureEngine for Engine {
                 received.recv().await.map(|event| (event, received))
             })),
             control: Arc::new(Control(self.0.clone())),
+            clock_origin: None,
         })
     }
 }

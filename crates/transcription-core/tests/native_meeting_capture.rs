@@ -127,6 +127,7 @@ impl MeetingCaptureEngine for SyntheticEngine {
             },
             events: Box::pin(events),
             control,
+            clock_origin: None,
         })
     }
 }

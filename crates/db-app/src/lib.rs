@@ -8,7 +8,10 @@ mod calendar_types;
 mod capture_lifecycle_ops;
 mod capture_usage_ops;
 mod chat_purge;
+mod coming_events;
 mod contact_ops;
+mod document_ops;
+mod event_note;
 mod event_ops;
 mod event_types;
 mod folder_catalog_ops;
@@ -40,7 +43,10 @@ pub use calendar_sync_ops::*;
 pub use calendar_types::*;
 pub use capture_lifecycle_ops::*;
 pub use capture_usage_ops::*;
+pub use coming_events::*;
 pub use contact_ops::*;
+pub use document_ops::*;
+pub use event_note::*;
 pub use event_ops::*;
 pub use event_types::*;
 pub use folder_catalog_ops::*;
@@ -88,6 +94,10 @@ pub const APP_MIGRATION_STEPS: &[takeaway_db_migrate::MigrationStep] = &[
     takeaway_db_migrate::MigrationStep {
         id: "20261212000100_sentence_case_templates",
         sql: include_str!("../migrations/20261212000100_sentence_case_templates.sql"),
+    },
+    takeaway_db_migrate::MigrationStep {
+        id: "20261224000000_permanent_deletes",
+        sql: include_str!("../migrations/20261224000000_permanent_deletes.sql"),
     },
 ];
 

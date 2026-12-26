@@ -403,26 +403,67 @@ fn nest_headings(markdown: &str, section: usize) -> String {
         .collect()
 }
 
-fn markdown_to_text(markdown: &str) -> String {
+pub(crate) fn markdown_to_text(markdown: &str) -> String {
     let mut output = markdown.to_owned();
     for (pattern, replacement) in [
         (r"(?m)^#{1,6}\s+", ""),
         (r"\[([^\]]+)\]\(([^)]+)\)", "$1 ($2)"),
         (r"(?m)^\s*[-*+]\s+", "• "),
         (r"(?m)^\s*\d+\.\s+", ""),
-        (r"\*\*(.*?)\*\*", "$1"),
-        (r"\*(.*?)\*", "$1"),
-        (r"__(.*?)__", "$1"),
-        (r"_(.*?)_", "$1"),
-        (r"`([^`]+)`", "$1"),
-        (r"\n{3,}", "\n\n"),
     ] {
         output = regex::Regex::new(pattern)
             .expect("constant expression")
             .replace_all(&output, replacement)
             .into_owned();
     }
+    for marker in ["**", "*", "__", "_"] {
+        output = strip_emphasis(&output, marker);
+    }
+    for (pattern, replacement) in [(r"`([^`]+)`", "$1"), (r"\n{3,}", "\n\n")] {
+        output = regex::Regex::new(pattern)
+            .expect("constant expression")
+            .replace_all(&output, replacement)
+            .into_owned();
+    }
     output.trim().into()
+}
+
+/// Drops the `marker` pairs that wrap words. One inside a word, a link or an address is text.
+fn strip_emphasis(text: &str, marker: &str) -> String {
+    let edge = |next: Option<char>, punctuation: &str| {
+        next.is_none_or(|c| !marker.contains(c) && (c.is_whitespace() || punctuation.contains(c)))
+    };
+    let strip = |line: &str| {
+        let mut line = line.to_owned();
+        let mut from = 0;
+        while let Some(open) = line[from..].find(marker).map(|at| at + from) {
+            let inside = open + marker.len();
+            let opens = edge(line[..open].chars().next_back(), "([{\"'“‘—–*_•>")
+                && line[inside..].starts_with(|c: char| !c.is_whitespace());
+            let close = line[inside..]
+                .char_indices()
+                .skip(1)
+                .map(|(at, _)| inside + at)
+                .find(|&at| {
+                    line[at..].starts_with(marker)
+                        && !line[..at].ends_with(char::is_whitespace)
+                        && edge(
+                            line[at + marker.len()..].chars().next(),
+                            ")]}\"'”’.,;:!?…—–।*_",
+                        )
+                });
+            match close.filter(|_| opens) {
+                Some(close) => {
+                    line.replace_range(close..close + marker.len(), "");
+                    line.replace_range(open..inside, "");
+                    from = close - marker.len();
+                }
+                None => from = open + 1,
+            }
+        }
+        line
+    };
+    text.split('\n').map(strip).collect::<Vec<_>>().join("\n")
 }
 
 fn markdown_to_org(markdown: &str) -> String {
@@ -465,6 +506,32 @@ mod tests {
             participants: Vec::new(),
             humans: Vec::new(),
             self_human_id: None,
+        }
+    }
+
+    #[test]
+    fn plain_text_drops_emphasis_and_keeps_names_links_and_addresses_whole() {
+        for whole in [
+            "Rename user_account_id and old_id",
+            "https://docs.example.com/a/Q3_launch_plan",
+            "https://example.com/_next_/a_b",
+            "anna_maria_k@example.com",
+            "5*4*3 grid, a ** b",
+        ] {
+            assert_eq!(markdown_to_text(whole), whole);
+        }
+        for (marked, plain) in [
+            (
+                "**bold** and *soft*, __also__ _this_.",
+                "bold and soft, also this.",
+            ),
+            ("***both*** (_see_) **user_id**'s", "both (see) user_id's"),
+            (
+                "[the *plan*](https://example.com/Q3_launch_plan)",
+                "the plan (https://example.com/Q3_launch_plan)",
+            ),
+        ] {
+            assert_eq!(markdown_to_text(marked), plain);
         }
     }
 

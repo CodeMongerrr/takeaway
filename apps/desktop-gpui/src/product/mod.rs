@@ -390,6 +390,7 @@ impl ProductPane {
         let surface = match page.id {
             "permissions" => Some(Surface::Permissions),
             "developers" => Some(Surface::Developers),
+            "connections" => Some(Surface::Connections),
             _ if navigation::opens_workspace(page) => {
                 cx.emit(OpenWorkspaceSection(page.id));
                 cx.notify();
@@ -430,8 +431,7 @@ impl ProductPane {
         let clear_search = crate::i18n::t_resolved("Clear search", cx);
         let no_results = crate::i18n::t_resolved("No results found.", cx);
         let settings_nav_label = crate::i18n::t_resolved("Settings", cx);
-        let header = div()
-            .h(px(crate::zoom::TOP_BAR))
+        let header = crate::zoom::top_bar(div(), cx)
             .flex_shrink_0()
             .pt(crate::zoom::window_controls_top(cx))
             .pl(crate::zoom::window_controls_gutter(cx))
@@ -650,7 +650,10 @@ impl ProductPane {
             cx,
         );
         // These surfaces lay out their own title row.
-        let titled = matches!(surface, Some(Surface::Permissions | Surface::Developers));
+        let titled = matches!(
+            surface,
+            Some(Surface::Permissions | Surface::Developers | Surface::Connections)
+        );
         div()
             .flex()
             .flex_col()

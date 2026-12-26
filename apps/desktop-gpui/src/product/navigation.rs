@@ -108,6 +108,13 @@ pub const PAGES: &[Page] = &[
         ],
     ),
     page_entry(
+        "connections",
+        "App",
+        "Connections",
+        "product/ExternalLinkIcon.svg",
+        &["Slack", "Zapier"],
+    ),
+    page_entry(
         "transcription",
         "AI",
         "Transcription",

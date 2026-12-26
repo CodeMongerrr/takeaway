@@ -9,6 +9,38 @@ use takeaway_audio_utils::chunk_size_for_stt;
 use super::{SourceFrame, SourceMsg, SourceState};
 
 const CAPTURE_FRAME_QUEUE_CAPACITY: usize = 32;
+/// Silence from the capture's clock this long is reported as an outage.
+const STALL_REPORT: std::time::Duration = std::time::Duration::from_secs(5);
+/// And this much longer without audio, the capture is closed and opened again.
+const STALL_REOPEN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Chunks of silence that keep the recording on time after a stall this long; none for less.
+fn missed_chunks(since: std::time::Duration) -> usize {
+    if since < STALL_REPORT {
+        return 0;
+    }
+    let rate = crate::actors::SAMPLE_RATE;
+    let samples = since.as_secs_f64() * f64::from(rate);
+    (samples as usize / chunk_size_for_stt(rate)).saturating_sub(1)
+}
+
+/// Feeds the silence through the same queue as captured audio.
+async fn pad_stall(ctx: &StreamContext, since: std::time::Duration) -> StreamResult {
+    let size = chunk_size_for_stt(crate::actors::SAMPLE_RATE);
+    let silence: std::sync::Arc<[f32]> = vec![0.0; size].into();
+    for _ in 0..missed_chunks(since) {
+        let frame = takeaway_audio::CaptureFrame {
+            raw_mic: silence.clone(),
+            raw_speaker: silence.clone(),
+            aec_mic: None,
+        };
+        let gap = Some(Ok(CaptureEvent::Gap(frame)));
+        if matches!(handle_capture_item(ctx, gap).await, StreamResult::Stop) {
+            return StreamResult::Stop;
+        }
+    }
+    StreamResult::Continue
+}
 
 /// Returns the settings the streams opened with so the routing watcher can start from the same
 /// verdict instead of sampling its own.
@@ -148,6 +180,26 @@ async fn start_streams(
     Ok(())
 }
 
+impl StreamContext {
+    fn open(&self, mode: ChannelMode) -> Result<CaptureStream, takeaway_audio::Error> {
+        let sample_rate = crate::actors::SAMPLE_RATE;
+        let chunk_size = chunk_size_for_stt(sample_rate);
+        match mode {
+            ChannelMode::MicAndSpeaker => self.audio.open_capture(CaptureConfig {
+                sample_rate,
+                chunk_size,
+                mic_device: self.mic_device.clone(),
+                enable_aec: self.enable_aec,
+            }),
+            ChannelMode::SpeakerOnly => self.audio.open_speaker_capture(sample_rate, chunk_size),
+            ChannelMode::MicOnly => {
+                self.audio
+                    .open_mic_capture(self.mic_device.clone(), sample_rate, chunk_size)
+            }
+        }
+    }
+}
+
 struct StreamContext {
     actor: ActorRef<SourceMsg>,
     cancel_token: CancellationToken,
@@ -182,27 +234,7 @@ async fn run_stream_loop(mut ctx: StreamContext, mode: ChannelMode) {
         return;
     }
 
-    let sample_rate = crate::actors::SAMPLE_RATE;
-    let chunk_size = chunk_size_for_stt(sample_rate);
-
-    let capture_result: Result<CaptureStream, _> = match mode {
-        ChannelMode::MicAndSpeaker => {
-            let config = CaptureConfig {
-                sample_rate,
-                chunk_size,
-                mic_device: ctx.mic_device.clone(),
-                enable_aec: ctx.enable_aec,
-            };
-            ctx.audio.open_capture(config)
-        }
-        ChannelMode::SpeakerOnly => ctx.audio.open_speaker_capture(sample_rate, chunk_size),
-        ChannelMode::MicOnly => {
-            ctx.audio
-                .open_mic_capture(ctx.mic_device.clone(), sample_rate, chunk_size)
-        }
-    };
-
-    let mut capture_stream = match capture_result {
+    let mut capture_stream = match ctx.open(mode) {
         Ok(stream) => stream,
         Err(error) => {
             ctx.report_failure(error.to_string());
@@ -210,39 +242,76 @@ async fn run_stream_loop(mut ctx: StreamContext, mode: ChannelMode) {
         }
     };
 
-    let watchdog = tokio::time::sleep(std::time::Duration::from_secs(5));
+    let watchdog = tokio::time::sleep(STALL_REPORT);
     tokio::pin!(watchdog);
     let mut unavailable = false;
     let mut ready = false;
+    let mut last_audio: Option<tokio::time::Instant> = None;
     let mut channels = ReadyChannels::default();
     loop {
         let result = tokio::select! {
             _ = ctx.cancel_token.cancelled() => StreamResult::Stop,
             request = ctx.retry_rx.recv() => {
                 let Some((device, force_mic)) = request else { return; };
+                // A reopen must land on the device in use now, not the one first opened.
+                ctx.mic_device = device.clone();
                 capture_stream.retry(device, force_mic);
                 StreamResult::Continue
             }
             output = ctx.output_rx.recv() => {
                 let Some(enable_aec) = output else { return; };
+                ctx.enable_aec = enable_aec;
                 capture_stream.update_output(enable_aec);
                 StreamResult::Continue
             }
-            _ = &mut watchdog, if !unavailable => {
-                unavailable = true;
-                let _ = ctx.actor.cast(SourceMsg::CaptureUnavailable);
+            _ = &mut watchdog => {
+                if unavailable {
+                    // Still nothing: the stream is stuck. The recorder stays as it is, so what
+                    // was heard before the gap and after it are both kept.
+                    tracing::warn!("capture_stalled_reopening");
+                    drop(capture_stream);
+                    channels = ReadyChannels::default();
+                    capture_stream = match ctx.open(mode) {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            ctx.report_failure(error.to_string());
+                            return;
+                        }
+                    };
+                } else {
+                    unavailable = true;
+                    let _ = ctx.actor.cast(SourceMsg::CaptureUnavailable);
+                }
+                watchdog.as_mut().reset(tokio::time::Instant::now() + STALL_REOPEN);
                 StreamResult::Continue
             }
             item = capture_stream.next_event() => {
                 if channels.observe(&item) {
-                    watchdog.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+                    watchdog.as_mut().reset(tokio::time::Instant::now() + STALL_REPORT);
                 }
                 if matches!(&item, Some(Ok(CaptureEvent::Frame(_)))) && (!ready || unavailable) {
                     let _ = ctx.actor.cast(SourceMsg::CaptureReady);
                     ready = true;
                     unavailable = false;
                 }
-                handle_capture_item(&ctx, item).await
+                let audio = matches!(&item, Some(Ok(CaptureEvent::Frame(_) | CaptureEvent::Gap(_))));
+                let mut padded = StreamResult::Continue;
+                // An engine with its own clock has already filled its gaps.
+                if audio
+                    && !capture_stream.keeps_own_clock()
+                    && let Some(last) = last_audio
+                {
+                    padded = pad_stall(&ctx, last.elapsed()).await;
+                }
+                let result = match padded {
+                    StreamResult::Stop => StreamResult::Stop,
+                    StreamResult::Continue => handle_capture_item(&ctx, item).await,
+                };
+                // Read after the send: time spent waiting on the app is not missed audio.
+                if audio {
+                    last_audio = Some(tokio::time::Instant::now());
+                }
+                result
             }
         };
         if matches!(result, StreamResult::Stop) {
@@ -341,7 +410,15 @@ async fn handle_capture_item(
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureSettings, resolve_capture_settings};
+    use super::{CaptureSettings, missed_chunks, resolve_capture_settings};
+
+    #[test]
+    fn a_stall_is_padded_and_ordinary_jitter_is_not() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(missed_chunks(secs(4)), 0);
+        // 15 s of 120 ms chunks, less the one that just arrived.
+        assert_eq!(missed_chunks(secs(15)), 124);
+    }
 
     #[test]
     fn resolve_capture_settings_by_output_route() {

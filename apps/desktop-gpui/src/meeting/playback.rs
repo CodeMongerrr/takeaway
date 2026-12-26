@@ -148,27 +148,7 @@ impl Playback {
                                 player.stop();
                             }
                             device = None;
-                            {
-                                let mut state =
-                                    shared.lock().unwrap_or_else(|poison| poison.into_inner());
-                                *state = Snapshot {
-                                    rate: 1.,
-                                    revision: state.revision + 1,
-                                    ..Snapshot::default()
-                                };
-                            }
-                            decode_waveform(&path).map(|(waveform, decoded)| {
-                                let duration = shown_duration(decoded, || {
-                                    source_from_path(&path).ok()?.total_duration()
-                                });
-                                let mut state =
-                                    shared.lock().unwrap_or_else(|poison| poison.into_inner());
-                                state.path = Some(path);
-                                state.duration = duration;
-                                state.waveform = waveform;
-                                state.error = None;
-                                state.revision += 1;
-                            })
+                            load(&shared, path, decode_waveform)
                         }
                         Ok(Command::Play) => connect(&mut player).and_then(|()| {
                             let Some(sink) = &player else {
@@ -282,6 +262,45 @@ impl Playback {
         }));
         (Self { commands, state }, receiver)
     }
+}
+
+/// Reads a recording into `shared`.
+fn load(
+    shared: &Mutex<Snapshot>,
+    path: PathBuf,
+    decode: impl FnOnce(&std::path::Path) -> Result<(Arc<[[f32; 2]]>, Duration)>,
+) -> Result<()> {
+    let lock = || shared.lock().unwrap_or_else(|poison| poison.into_inner());
+    {
+        let mut state = lock();
+        *state = Snapshot {
+            rate: 1.,
+            revision: state.revision + 1,
+            ..Snapshot::default()
+        };
+    }
+    // Reading a long recording through takes a while: show the length it states until then.
+    let header = source_from_path(&path)
+        .ok()
+        .and_then(|source| source.total_duration());
+    {
+        let mut state = lock();
+        state.duration = header.unwrap_or_default();
+        state.revision += 1;
+    }
+    let (waveform, decoded) = decode(&path).inspect_err(|_| {
+        let mut state = lock();
+        state.duration = Duration::ZERO;
+        state.revision += 1;
+    })?;
+    let duration = shown_duration(decoded, || header);
+    let mut state = lock();
+    state.duration = duration;
+    state.waveform = waveform;
+    state.path = Some(path.clone());
+    state.error = None;
+    state.revision += 1;
+    Ok(())
 }
 
 pub fn decode_waveform(path: &std::path::Path) -> Result<(Arc<[[f32; 2]]>, Duration)> {
@@ -410,6 +429,49 @@ mod tests {
             wait_for_revision(&playback, previous);
             assert!(sent.elapsed() < Duration::from_millis(500));
         }
+    }
+
+    #[test]
+    fn a_recording_shows_its_length_before_it_has_been_read_through() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("audio.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for sample in 0..3 * 16_000 {
+            writer.write_sample((sample % 100) as i16).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let shared = Mutex::new(Snapshot::default());
+        let length = || shared.lock().unwrap().duration;
+        load(&shared, path.clone(), |path| {
+            assert_eq!(length(), Duration::from_secs(3));
+            decode_waveform(path)
+        })
+        .unwrap();
+        assert_eq!(length(), Duration::from_secs(3));
+        assert!(!shared.lock().unwrap().waveform.is_empty());
+
+        // One that can't be read after all shows no length.
+        load(&shared, path, |_| Err(failure("unreadable"))).unwrap_err();
+        assert_eq!(length(), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_mp3_states_its_length_without_being_read_through() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/data/src/english_1/audio.mp3");
+        let stated = source_from_path(&path).unwrap().total_duration().unwrap();
+        let (_, read) = decode_waveform(&path).unwrap();
+        assert!(
+            stated.abs_diff(read) < Duration::from_secs(1),
+            "{stated:?} {read:?}"
+        );
     }
 
     #[test]

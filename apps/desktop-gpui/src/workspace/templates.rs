@@ -2,10 +2,11 @@
 //! live library, its sidebar ordering and the writes behind create, edit, favorite, default,
 //! duplicate and delete.
 
-use std::{cmp::Ordering, sync::Arc};
+use std::sync::Arc;
 
 use desktop_runtime::{Reply, Result, RuntimeHandle};
 use serde_json::{Value, json};
+use takeaway_db_app::{TemplateOrderKey, template_order};
 use uuid::Uuid;
 
 use super::{
@@ -131,6 +132,14 @@ pub struct Template {
 }
 
 impl Template {
+    fn order_key(&self) -> TemplateOrderKey<'_> {
+        TemplateOrderKey {
+            title: &self.title,
+            pinned: self.pinned,
+            pin_order: self.pin_order,
+        }
+    }
+
     pub fn display_title(&self) -> &str {
         match self.title.trim() {
             "" => "Untitled",
@@ -297,13 +306,6 @@ pub fn save_auto_format(runtime: &RuntimeHandle, stored: String) -> Result<Reply
     })
 }
 
-/// Orders titles case-insensitively first, lowercase before uppercase on ties.
-fn locale_cmp(a: &str, b: &str) -> Ordering {
-    a.to_lowercase()
-        .cmp(&b.to_lowercase())
-        .then_with(|| b.cmp(a))
-}
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Sort {
     #[default]
@@ -319,26 +321,8 @@ pub enum Selection {
 
 /// The sidebar list: Auto, favorites by pin order, then the rest by title, filtered by search.
 pub fn visible(library: &Library, search: &str, sort: Sort) -> Vec<Selection> {
-    let mut favorites = library
-        .templates
-        .iter()
-        .filter(|template| template.pinned)
-        .collect::<Vec<_>>();
-    favorites.sort_by(|a, b| {
-        let order = |template: &Template| template.pin_order.unwrap_or(i64::MAX);
-        order(a)
-            .cmp(&order(b))
-            .then_with(|| locale_cmp(&a.title, &b.title))
-    });
-    let mut others = library
-        .templates
-        .iter()
-        .filter(|template| !template.pinned)
-        .collect::<Vec<_>>();
-    others.sort_by(|a, b| match sort {
-        Sort::AToZ => locale_cmp(&a.title, &b.title),
-        Sort::ZToA => locale_cmp(&b.title, &a.title),
-    });
+    let mut templates = library.templates.iter().collect::<Vec<_>>();
+    templates.sort_by(|a, b| template_order(a.order_key(), b.order_key(), sort == Sort::ZToA));
     let trimmed = search.trim().to_lowercase();
     // The app lowercases but does not trim the query for the user's templates.
     let query = search.to_lowercase();
@@ -355,9 +339,8 @@ pub fn visible(library: &Library, search: &str, sort: Sort) -> Vec<Selection> {
     let auto = (trimmed.is_empty() || "auto".contains(&trimmed)).then_some(Selection::Auto);
     auto.into_iter()
         .chain(
-            favorites
+            templates
                 .into_iter()
-                .chain(others)
                 .filter(|template| matches(template))
                 .map(|template| Selection::Mine(template.id.clone())),
         )
@@ -673,6 +656,31 @@ mod tests {
             Selection::Mine("a".into())
         );
         assert_eq!(resolve(&Library::default(), None), Selection::Auto);
+    }
+
+    #[test]
+    fn the_order_of_ties_and_favorites_without_a_place_is_kept() {
+        let mut unplaced = template("e", "alpha", None);
+        unplaced["pinned"] = json!(1);
+        let library = decode_library(&[
+            template("a", "beta", None),
+            template("b", "Beta", None),
+            template("c", "Zulu", Some(1)),
+            template("d", "Echo", Some(1)),
+            unplaced,
+            template("f", "beta", None),
+        ]);
+        let ids = |sort| {
+            visible(&library, "", sort)
+                .into_iter()
+                .filter_map(|item| match item {
+                    Selection::Auto => None,
+                    Selection::Mine(id) => Some(id.to_string()),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Sort::AToZ), ["d", "c", "e", "a", "f", "b"]);
+        assert_eq!(ids(Sort::ZToA), ["d", "c", "e", "b", "a", "f"]);
     }
 
     #[test]

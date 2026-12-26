@@ -10,6 +10,7 @@
 // with `rerun`, and bills nothing; if it fails, the piece is lost again, with nothing used up.
 // Every write re-reads the record and bumps its version, so nothing read before network I/O is
 // ever written back over a newer state.
+import { alarmBy } from "./alarm";
 import { alert, recordedMessages, twice, zeroReport } from "./metering";
 import { SONIOX, SONIOX_CALL_MS, removeAtSoniox } from "./soniox";
 
@@ -69,6 +70,8 @@ export interface PieceRecord {
   at: number;
   doneAt?: number;
   deliveredAt?: number;
+  /** The app said it has the transcript on disk, so it needn't wait out DELIVERED_KEEP_MS. */
+  saved?: boolean;
 }
 
 export type Claim =
@@ -157,8 +160,7 @@ async function owe(ctx: Ctx, zero: OwedZero) {
   if (await accountGone(ctx)) return;
   zero = { ...zero, at: zero.at ?? Date.now() };
   await ctx.storage.put(ZERO + zero.id, zero);
-  if ((await ctx.storage.getAlarm()) === null)
-    await ctx.storage.setAlarm(Date.now() + SETTLE_EVERY_MS);
+  await alarmBy(ctx.storage, Date.now() + SETTLE_EVERY_MS);
   await sendOwed(ctx, zero);
 }
 
@@ -191,8 +193,7 @@ async function save(ctx: Ctx, record: Omit<PieceRecord, "v"> & { v?: number }) {
   const next = { ...record, v: (stored?.v ?? 0) + 1 } as PieceRecord;
   await ctx.storage.put(name(record.key), next);
   await markBusy(ctx, record.key, busy(next));
-  if (busy(next) && (await ctx.storage.getAlarm()) === null)
-    await ctx.storage.setAlarm(Date.now() + SETTLE_EVERY_MS);
+  if (busy(next)) await alarmBy(ctx.storage, Date.now() + SETTLE_EVERY_MS);
   return next;
 }
 
@@ -461,6 +462,14 @@ export async function delivered(ctx: Ctx, id: string) {
     await save(ctx, { ...record, state: "delivered", deliveredAt: Date.now() });
 }
 
+/** The app saved the transcript it was given: settle() drops it now, billing first if it must. */
+export async function saved(ctx: Ctx, key: string) {
+  const record = await ctx.storage.get<PieceRecord>(name(key));
+  // Only one that reached a request: an unread transcript is never dropped on an app's word.
+  if (record?.state === "delivered")
+    await save(ctx, { ...record, saved: true });
+}
+
 /** Where a billed try whose transcript is gone ends: spent once read, lost if never. */
 const gone = (
   record: PieceRecord,
@@ -647,7 +656,7 @@ async function settleNow(
     now - record.at > SONIOX_KEEP_MS;
   const stale =
     record.state === "delivered" &&
-    now - (record.deliveredAt ?? now) > DELIVERED_KEEP_MS;
+    (record.saved || now - (record.deliveredAt ?? now) > DELIVERED_KEEP_MS);
   if ((expired || stale) && record.soniox && (expired || record.billed)) {
     // Past the bound it goes, billed or not: the bill needs only the seconds, sent from the record
     // until it goes through, and then the piece is marked gone.

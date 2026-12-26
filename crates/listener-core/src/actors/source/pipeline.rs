@@ -17,6 +17,8 @@ const AUDIO_AMPLITUDE_THROTTLE: Duration = Duration::from_millis(100);
 const RECORDER_DISPATCH_CAPACITY: usize = 32;
 const RECORDER_RPC_TIMEOUT: Duration = Duration::from_millis(100);
 const RECORDER_BACKPRESSURE_TIMEOUT: Duration = Duration::from_secs(2);
+/// The longest a stop waits to record the frames capture had queued.
+const DRAIN_LIMIT: Duration = Duration::from_secs(3);
 const RECORDER_BACKPRESSURE_RETRY_DELAY: Duration = Duration::from_millis(25);
 const DROPOUT_WINDOW_SAMPLES: usize = SAMPLE_RATE as usize * 5;
 const DROPOUT_RATIO_THRESHOLD: f32 = 0.15;
@@ -70,6 +72,26 @@ impl Pipeline {
         recorder: Option<&ActorRef<RecMsg>>,
     ) -> Result<DispatchFrameResult, String> {
         self.dispatch(frame, mode, recorder).await
+    }
+
+    /// Sends what capture had queued when it stopped, giving up after `DRAIN_LIMIT`.
+    pub(super) async fn drain(
+        &mut self,
+        mut frames: tokio::sync::mpsc::Receiver<SourceFrame>,
+        mode: ChannelMode,
+        recorder: Option<&ActorRef<RecMsg>>,
+    ) {
+        let queued = async {
+            while let Ok(frame) = frames.try_recv() {
+                if let Err(error) = self.dispatch_frame(frame, mode, recorder).await {
+                    tracing::warn!(%error, "queued_capture_frames_lost");
+                    break;
+                }
+            }
+        };
+        if tokio::time::timeout(DRAIN_LIMIT, queued).await.is_err() {
+            tracing::warn!("queued_capture_frames_timed_out");
+        }
     }
 
     pub(super) async fn flush_recorder(&mut self) {
@@ -609,6 +631,29 @@ mod tests {
         }
         assert!(rx.try_recv().is_err());
         assert!(!task.is_finished());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn frames_still_queued_at_stop_reach_the_recorder() {
+        let mut pipeline = test_pipeline();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (recorder, task) = Actor::spawn(None, TransientRecorderProbe(tx), ())
+            .await
+            .unwrap();
+        let (queue, frames) = tokio::sync::mpsc::channel(8);
+        for value in [1.0, 2.0, 3.0] {
+            queue
+                .try_send(source_frame_with_speaker_value(value))
+                .unwrap();
+        }
+        pipeline
+            .drain(frames, ChannelMode::SpeakerOnly, Some(&recorder))
+            .await;
+        pipeline.flush_recorder().await;
+        for value in [1.0, 2.0, 3.0] {
+            assert_eq!(rx.try_recv().unwrap(), vec![value; 4]);
+        }
         task.abort();
     }
 

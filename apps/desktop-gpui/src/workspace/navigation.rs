@@ -32,10 +32,9 @@ impl Route {
             "personalization" => Self::Settings("dictionary".into()),
             "data" => Self::Settings("imports".into()),
             "account" | "billing" | "stats" | "insights" | "app" | "meetings" | "appearance"
-            | "notifications" | "imports" | "developers" | "privacy" | "permissions"
-            | "dictionary" | "dictation" | "transcription" | "intelligence" | "todo" => {
-                Self::Settings(section.into())
-            }
+            | "notifications" | "imports" | "developers" | "connections" | "privacy"
+            | "permissions" | "dictionary" | "dictation" | "transcription" | "intelligence"
+            | "todo" => Self::Settings(section.into()),
             _ => Self::Settings("app".into()),
         }
     }

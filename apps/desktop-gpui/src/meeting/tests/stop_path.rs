@@ -144,3 +144,25 @@ async fn a_slow_first_meeting_and_an_immediate_second_are_both_complete_and_sent
     drop(capture);
     fixture.close().await;
 }
+
+#[tokio::test]
+async fn remove_delete_on_stop_clears_the_marker() {
+    let fixture = Fixture::new().await;
+    let directory =
+        super::super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let stop = directory.join(".delete-audio-on-stop");
+    std::fs::write(&stop, b"").unwrap();
+    assert!(
+        super::super::recovery::remove_delete_on_stop(directory.clone())
+            .await
+            .unwrap()
+    );
+    assert!(!stop.exists());
+    assert!(
+        !super::super::recovery::remove_delete_on_stop(directory)
+            .await
+            .unwrap()
+    );
+    fixture.close().await;
+}

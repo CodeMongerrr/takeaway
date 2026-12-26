@@ -31,6 +31,8 @@ const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(4),
 ];
+/// The microphone is the user's own voice, so after those it keeps being tried this often.
+const MIC_SLOW_RETRY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
 pub(super) struct OpenedChannel {
     pub stream: ChunkStream,
@@ -168,13 +170,21 @@ pub(super) async fn run_channel(
             }
             Err(error) => error,
         };
-        if !startup_reported && tx.send(ChannelItem::Failed(channel, error)).await.is_err() {
+        // Slow retries stay quiet: the outage has been reported.
+        if !startup_reported
+            && failures <= RETRY_DELAYS.len()
+            && tx.send(ChannelItem::Failed(channel, error)).await.is_err()
+        {
             return;
         }
         if manual_retry {
             continue;
         }
-        let delay = RETRY_DELAYS.get(failures).copied();
+        let mut delay = RETRY_DELAYS.get(failures).copied();
+        if delay.is_none() && channel == CaptureChannel::Mic {
+            delay = Some(MIC_SLOW_RETRY);
+            excluded.clear();
+        }
         failures += 1;
         if let Some(delay) = delay {
             tokio::select! {
@@ -282,6 +292,46 @@ mod tests {
             rx.recv().await,
             Some(ChannelItem::Chunk(CaptureChannel::Mic, _))
         ));
+        cancel.cancel();
+        task.await.unwrap();
+    }
+
+    // Real time: the device opens on its own thread, which a paused clock would outrun.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_dead_microphone_is_still_tried_after_the_quick_retries() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = attempts.clone();
+        let open: OpenChannel = Arc::new(move |_, _| {
+            if counter.fetch_add(1, Ordering::Relaxed) < 5 {
+                return Err(Error::MicOpenFailed);
+            }
+            Ok(OpenedChannel {
+                stream: Box::pin(stream::iter([Ok(vec![0.0; 32])]).chain(stream::pending())),
+                device: None,
+            })
+        });
+        let (_retry, retry_rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(32);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(run_channel(
+            CaptureChannel::Mic,
+            open,
+            None,
+            retry_rx,
+            tx,
+            cancel.clone(),
+        ));
+        let mut failed = 0;
+        loop {
+            match rx.recv().await.unwrap() {
+                ChannelItem::Failed(..) => failed += 1,
+                ChannelItem::Ready(..) => break,
+                ChannelItem::Chunk(..) => {}
+            }
+        }
+        // The first attempt and three quick retries are reported; the slow ones are not.
+        assert_eq!(failed, 4);
         cancel.cancel();
         task.await.unwrap();
     }

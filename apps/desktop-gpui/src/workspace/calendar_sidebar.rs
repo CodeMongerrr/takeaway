@@ -1316,8 +1316,7 @@ impl Render for CalendarSidebar {
             .overflow_hidden()
             .pb_2()
             .child(
-                div()
-                    .h(px(crate::zoom::TOP_BAR))
+                crate::zoom::top_bar(div(), cx)
                     .flex_shrink_0()
                     .flex()
                     .items_start()

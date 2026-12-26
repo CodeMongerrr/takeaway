@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { alarmBy } from "./alarm";
 import { monthly, platform, type Pool, spent } from "./metering";
 import * as pieces from "./pieces";
 import { type Ctx } from "./pieces";
@@ -10,6 +11,7 @@ import {
   type Revocation,
   REVOCATION_TTL_SECONDS,
 } from "./platform";
+import { SLACK_TTL_MS, type SlackPending } from "./slack";
 import { ORPHAN_AGE_MS } from "./soniox";
 
 const ALLOWANCE_CACHE_MS = 5 * 60_000;
@@ -43,7 +45,7 @@ export class UserState extends DurableObject<Env> {
     // Last call wins. Tokens live 10 minutes, so after 15 the record has nothing left to refuse.
     const until = Date.now() + REVOCATION_TTL_SECONDS * 1000;
     await this.ctx.storage.put({ revocation: r, revocationUntil: until });
-    await this.ctx.storage.setAlarm(until);
+    await alarmBy(this.ctx.storage, until);
   }
 
   /** Expires the sign-out record, and settles pieces still under way. The tombstone stays. */
@@ -53,12 +55,66 @@ export class UserState extends DurableObject<Env> {
     // A record from before revocationUntil was kept expires on its first alarm, as it always did.
     if (!until || until <= now)
       await this.ctx.storage.delete(["revocation", "revocationUntil"]);
+    const slack = await this.slack();
+    if (!slack) await this.ctx.storage.delete("slack");
     const active = await pieces.settleAll(this.pieces);
     const next = Math.min(
       until && until > now ? until : Infinity,
+      slack?.until ?? Infinity,
       active ? Date.now() + pieces.SETTLE_EVERY_MS : Infinity,
     );
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
+  }
+
+  /** The connect under way, if it hasn't run out. */
+  private async slack(nonce?: string) {
+    const pending = await this.ctx.storage.get<SlackPending>("slack");
+    return pending &&
+      pending.until > Date.now() &&
+      (nonce === undefined || pending.nonce === nonce)
+      ? pending
+      : undefined;
+  }
+
+  /** A new connect replaces the one before it. */
+  async slackStart(nonce: string, claimHash: string, port: number) {
+    if (await this.ctx.storage.get("deleted")) return false;
+    const until = Date.now() + SLACK_TTL_MS;
+    await this.ctx.storage.put("slack", { nonce, claimHash, port, until });
+    await alarmBy(this.ctx.storage, until);
+    return true;
+  }
+
+  /** Slack came back with this state: its port, once. */
+  async slackTake(nonce: string) {
+    const pending = await this.slack(nonce);
+    if (!pending || pending.used) return null;
+    await this.ctx.storage.put("slack", { ...pending, used: true });
+    return pending.port;
+  }
+
+  async slackStore(nonce: string, url: string, channel: string, ticket: string) {
+    const pending = await this.slack(nonce);
+    if (!pending) return false;
+    await this.ctx.storage.put("slack", { ...pending, url, channel, ticket });
+    return true;
+  }
+
+  async slackDrop(nonce: string) {
+    if (await this.slack(nonce)) await this.ctx.storage.delete("slack");
+  }
+
+  /** The link, once, to whoever holds both the secret and the ticket. */
+  async slackClaim(secretHash: string, ticket: string) {
+    const pending = await this.slack();
+    if (
+      !pending?.url ||
+      pending.claimHash !== secretHash ||
+      pending.ticket !== ticket
+    )
+      return null;
+    await this.ctx.storage.delete("slack");
+    return { url: pending.url, channel: pending.channel ?? "" };
   }
 
   private pieces: Ctx = {
@@ -100,6 +156,10 @@ export class UserState extends DurableObject<Env> {
   }
   delivered(id: string) {
     return pieces.delivered(this.pieces, id);
+  }
+  async saved(key: string) {
+    await pieces.saved(this.pieces, key);
+    await pieces.settle(this.pieces, key);
   }
   lost(id: string) {
     return pieces.lost(this.pieces, id);
@@ -235,6 +295,6 @@ export class UserState extends DurableObject<Env> {
     await this.ctx.storage.put("deleted", true);
     this.cached = undefined;
     await pieces.forgetAll(this.pieces);
-    await this.ctx.storage.delete(["holds", "unnamed"]);
+    await this.ctx.storage.delete(["holds", "unnamed", "slack"]);
   }
 }

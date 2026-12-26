@@ -13,6 +13,8 @@ export const platform = (env: Env) => env.PLATFORM as unknown as AppApiRpc;
 export type AlertKind =
   /** A recording didn't transcribe: Soniox refused the upload or the job, the job failed, or the transcript couldn't be read. */
   | "soniox_failed"
+  /** A limit on the Soniox account is full, so it refuses new recordings. Raise it in its console. */
+  | "soniox_full"
   /** A job wasn't finished in time, Soniox slow or every poll failing. */
   | "soniox_timeout"
   /** The sweep found recordings or jobs a request never deleted. */

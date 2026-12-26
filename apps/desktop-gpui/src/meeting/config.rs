@@ -327,7 +327,11 @@ impl ProviderServices {
             .await?
             .human_id
             .or(connection.self_human_id);
-        keywords.extend(preferences.strings("personalization_dictionary_terms")?);
+        // First, so a long invite list cannot push them past the cap.
+        keywords.splice(
+            0..0,
+            preferences.strings("personalization_dictionary_terms")?,
+        );
         normalize_keywords(&mut keywords);
         let retention = Retention::from_setting(preferences.value("audio_retention"))?;
         let languages = preferences.languages()?;
@@ -384,7 +388,10 @@ impl ProviderServices {
             return Err(desktop_runtime::ServiceError::Busy);
         }
         let (_, _, mut keywords) = self.session_hints(session.clone()).await?;
-        keywords.extend(preferences.strings("personalization_dictionary_terms")?);
+        keywords.splice(
+            0..0,
+            preferences.strings("personalization_dictionary_terms")?,
+        );
         normalize_keywords(&mut keywords);
         let provider = batch_provider(&connection.provider, &connection.model)?;
         let languages = preferences.languages()?;

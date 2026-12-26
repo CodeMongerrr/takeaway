@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use sqlx::SqlitePool;
 
 use crate::{TemplateRow, UpsertTemplate};
@@ -78,4 +80,34 @@ pub async fn delete_template(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Er
         .await?;
 
     Ok(())
+}
+
+/// Orders titles case-insensitively first, lowercase before uppercase on ties.
+fn locale_cmp(a: &str, b: &str) -> Ordering {
+    a.to_lowercase()
+        .cmp(&b.to_lowercase())
+        .then_with(|| b.cmp(a))
+}
+
+#[derive(Clone, Copy)]
+pub struct TemplateOrderKey<'a> {
+    pub title: &'a str,
+    pub pinned: bool,
+    pub pin_order: Option<i64>,
+}
+
+/// Favorites by pin order and then title, then the rest by title. `z_to_a` turns only the rest
+/// around.
+pub fn template_order(a: TemplateOrderKey, b: TemplateOrderKey, z_to_a: bool) -> Ordering {
+    let titles = locale_cmp(a.title, b.title);
+    b.pinned.cmp(&a.pinned).then_with(|| {
+        if a.pinned {
+            let place = |key: TemplateOrderKey| key.pin_order.unwrap_or(i64::MAX);
+            place(a).cmp(&place(b)).then(titles)
+        } else if z_to_a {
+            titles.reverse()
+        } else {
+            titles
+        }
+    })
 }

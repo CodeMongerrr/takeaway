@@ -35,14 +35,6 @@ pub struct PendingEdit {
     pub source: Arc<str>,
 }
 
-/// The first waiting edit, as the meeting pane's AI panel shows it.
-#[derive(Clone)]
-pub struct Proposal {
-    pub id: Arc<str>,
-    pub before: Arc<str>,
-    pub after: Arc<str>,
-}
-
 struct Waiting {
     edit: PendingEdit,
     reply: oneshot::Sender<bool>,
@@ -79,14 +71,6 @@ impl Approvals {
         };
         let _ = waiting.remove(index).reply.send(approved);
         true
-    }
-
-    pub fn pending(&self) -> Option<Proposal> {
-        self.waiting().first().map(|waiting| Proposal {
-            id: waiting.edit.id.clone(),
-            before: waiting.edit.current.clone(),
-            after: waiting.edit.proposed.clone(),
-        })
     }
 
     /// Registers the edit, opens its review and waits. A stopped chat forgets the edit; its

@@ -15,6 +15,7 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("icons/ArrowDown02Icon.svg"),
     ),
     ("ArrowUp02Icon", include_bytes!("icons/ArrowUp02Icon.svg")),
+    ("SentIcon", include_bytes!("icons/SentIcon.svg")),
     (
         "CheckmarkCircle02Icon",
         include_bytes!("icons/CheckmarkCircle02Icon.svg"),

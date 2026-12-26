@@ -1505,6 +1505,8 @@ fn first_heading(body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod markdown_tests;
+#[cfg(test)]
+mod setup_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1906,8 +1908,7 @@ mod tests {
             cx.read(|cx| jobs.read(cx).job(&session).is_some_and(SummaryJob::running))
         });
 
-        // While the auto-summary job waits behind the gate in the AI queue, the user saves
-        // their own summary content to the previously empty document.
+        // While the auto job waits in the AI queue, the user saves a summary into the empty document.
         let user_body = json!({
             "type": "doc",
             "content": [{
@@ -2253,8 +2254,7 @@ mod tests {
         assert_eq!(first_doc["template_id"], "tpl-series");
         assert_eq!(first_doc["title"], "Weekly Standup");
 
-        // After the saved series template is deleted, auto-summary falls back seamlessly to the
-        // standard global default without erroring.
+        // With the series template deleted, auto-summary falls back to the default without error.
         sql("DELETE FROM templates WHERE id = 'tpl-series'", vec![]);
         let second = SessionId("s-deleted-tpl".into());
         run_auto(cx, &second);

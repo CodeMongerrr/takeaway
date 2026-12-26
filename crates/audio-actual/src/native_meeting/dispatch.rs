@@ -20,6 +20,7 @@ const QUIET_FRAMES: u64 = 3 * NATIVE_SAMPLE_RATE as u64;
 pub(crate) struct Started {
     pub scope: CaptureScope,
     pub mic: MicProcessing,
+    pub clock_origin: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub(crate) struct Dispatcher {
     mic: TrackState,
     remote: TrackState,
     microphone_name: Option<String>,
+    clock_origin: Option<f64>,
     voice_processed: bool,
     started: bool,
     paused: bool,
@@ -72,6 +74,7 @@ impl Dispatcher {
             mic: TrackState::default(),
             remote: TrackState::default(),
             microphone_name: None,
+            clock_origin: None,
             voice_processed: true,
             started: false,
             paused: false,
@@ -127,6 +130,12 @@ impl Dispatcher {
 
     fn event(&mut self, line: &EventLine, out: &mut Vec<Output>) {
         match line.event() {
+            "prepared" => {
+                self.clock_origin = line
+                    .get("originHostSeconds")
+                    .and_then(|seconds| seconds.parse().ok())
+                    .filter(|seconds: &f64| seconds.is_finite());
+            }
             "started" => {
                 let started = self.started(line);
                 self.started = started.is_ok();
@@ -369,7 +378,11 @@ impl Dispatcher {
                 ));
             }
         };
-        Ok(Started { scope, mic })
+        Ok(Started {
+            scope,
+            mic,
+            clock_origin: self.clock_origin,
+        })
     }
 
     fn observation(&self, line: &EventLine) -> Option<SpeakerObservation> {

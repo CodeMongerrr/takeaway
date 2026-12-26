@@ -201,6 +201,7 @@ pub struct Allowance {
 }
 
 mod ids;
+mod slack;
 mod switch;
 use ids::{pkce, trial_device};
 
@@ -860,6 +861,13 @@ impl Platform {
             self.api::<Allowance>(reqwest::Method::GET, "/allowance"),
         );
         let me = me?;
+        // Before the account is shown, so the other account is never offered these links.
+        if asked == self.session_number()
+            && let Err(error) =
+                crate::product::local::connections::keep_for(self.store.as_ref(), &me.id).await
+        {
+            tracing::warn!(%error, "could not check who the connected links belong to");
+        }
         let mut allowance = allowance?;
         // Unknown counts as available: an older service only says by starting it or not.
         if allowance.plan == NO_PLAN
@@ -980,6 +988,8 @@ impl Platform {
         // Waits out a refresh in flight, so it can't write the session back after we forget it.
         let _refreshing = self.refreshing.lock().await;
         let _session = self.session_lock().await;
+        // First, so a store that refuses leaves the person signed in and able to try again.
+        crate::product::local::connections::forget(self.store.as_ref()).await?;
         let refresh = self
             .tokens
             .lock()
@@ -1104,7 +1114,6 @@ impl Platform {
     }
 }
 
-/// Serves the loopback redirect until the browser returns with our state.
 /// `GET /referrals`: the link to share and what it has earned so far.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1173,6 +1182,8 @@ mod refused_tests;
 
 #[cfg(test)]
 mod tests {
+    mod calendar_tokens;
+    mod links;
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1194,18 +1205,27 @@ mod tests {
     );
 
     impl SecureStore for MemoryStore {
-        fn read(&self, _: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
-            let value = self.0.lock().unwrap().clone().map(Zeroizing::new);
+        fn read(&self, key: String) -> BoxFuture<'static, Result<Option<Zeroizing<String>>>> {
+            let value = (key == TOKENS_KEY)
+                .then(|| self.0.lock().unwrap().clone())
+                .flatten()
+                .map(Zeroizing::new);
             Box::pin(async move { Ok(value) })
         }
-        fn write(&self, _: String, value: Zeroizing<String>) -> BoxFuture<'static, Result<()>> {
+        fn write(&self, key: String, value: Zeroizing<String>) -> BoxFuture<'static, Result<()>> {
+            if key != TOKENS_KEY {
+                return Box::pin(async { Ok(()) });
+            }
             if self.1.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(failure("locked")) });
             }
             *self.0.lock().unwrap() = Some(value.to_string());
             Box::pin(async { Ok(()) })
         }
-        fn remove(&self, _: String) -> BoxFuture<'static, Result<()>> {
+        fn remove(&self, key: String) -> BoxFuture<'static, Result<()>> {
+            if key != TOKENS_KEY {
+                return Box::pin(async { Ok(()) });
+            }
             *self.0.lock().unwrap() = None;
             self.2.store(true, Ordering::SeqCst);
             Box::pin(async { Ok(()) })
@@ -2743,143 +2763,6 @@ mod tests {
                 .contains("refresh-1"),
             "the sign-in is kept"
         );
-    }
-
-    #[tokio::test]
-    async fn the_google_calendar_token_is_cached_and_refusals_say_what_to_do() {
-        let server = MockServer::start().await;
-        let store = Arc::new(MemoryStore::default());
-        *store.0.lock().unwrap() = Some(
-            serde_json::json!({ "access_token": "ours", "expires_at": now() + 3600 }).to_string(),
-        );
-        let platform = platform(&server, store).await;
-        let granted = Mock::given(method("POST"))
-            .and(path("/google/calendar-token"))
-            .and(header("authorization", "Bearer ours"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({ "access_token": "google", "expires_at": now() + 3600 }),
-            ))
-            .expect(1)
-            .mount_as_scoped(&server)
-            .await;
-        for _ in 0..2 {
-            assert_eq!(
-                platform.google_calendar().await.unwrap(),
-                GoogleCalendar::Token("google".into())
-            );
-        }
-        drop(granted);
-
-        // Google refused the token, so the next call asks the platform, which says it's gone.
-        platform.forget_google_calendar().await;
-        let gone = Mock::given(method("POST"))
-            .and(path("/google/calendar-token"))
-            .respond_with(ResponseTemplate::new(409))
-            .mount_as_scoped(&server)
-            .await;
-        assert_eq!(
-            platform.google_calendar().await.unwrap(),
-            GoogleCalendar::NotConnected
-        );
-        drop(gone);
-        // Google calendars switched off in this environment: the button hides.
-        let off = Mock::given(method("POST"))
-            .and(path("/google/calendar-token"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount_as_scoped(&server)
-            .await;
-        assert_eq!(
-            platform.google_calendar().await.unwrap(),
-            GoogleCalendar::Unavailable
-        );
-        drop(off);
-        // A token from before Takeaway asked for calendar access means signing in again.
-        Mock::given(method("POST"))
-            .and(path("/google/calendar-token"))
-            .respond_with(ResponseTemplate::new(403))
-            .mount(&server)
-            .await;
-        assert_eq!(
-            platform.google_calendar().await.unwrap(),
-            GoogleCalendar::SignIn
-        );
-    }
-
-    #[tokio::test]
-    async fn a_refused_refresh_during_a_calendar_token_signs_out_instead_of_hanging() {
-        let server = MockServer::start().await;
-        let store = Arc::new(MemoryStore::default());
-        *store.0.lock().unwrap() = Some(
-            serde_json::json!({ "access_token": "old", "refresh_token": "refresh-1", "expires_at": 1 })
-                .to_string(),
-        );
-        Mock::given(method("POST"))
-            .and(path("/oauth/token"))
-            .respond_with(ResponseTemplate::new(400))
-            .mount(&server)
-            .await;
-        let platform = platform(&server, store.clone()).await;
-        let calendar = tokio::time::timeout(Duration::from_secs(5), platform.google_calendar())
-            .await
-            .expect("the calendar token must not wait on itself");
-        assert_eq!(calendar.unwrap(), GoogleCalendar::SignIn);
-        // Every hosted request, recording start included, waits on this lock.
-        tokio::time::timeout(Duration::from_secs(5), platform.access_token())
-            .await
-            .expect("the refresh lock is released")
-            .unwrap_err();
-        assert!(
-            store.0.lock().unwrap().is_none(),
-            "the sign-in is forgotten"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_outlook_calendar_token_is_cached_and_refusals_say_what_to_do() {
-        let server = MockServer::start().await;
-        let store = Arc::new(MemoryStore::default());
-        *store.0.lock().unwrap() = Some(
-            serde_json::json!({ "access_token": "ours", "expires_at": now() + 3600 }).to_string(),
-        );
-        let platform = platform(&server, store).await;
-        let granted = Mock::given(method("POST"))
-            .and(path("/microsoft/calendar-token"))
-            .and(header("authorization", "Bearer ours"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({ "access_token": "graph", "expires_at": now() + 3600 }),
-            ))
-            .expect(1)
-            .mount_as_scoped(&server)
-            .await;
-        for _ in 0..2 {
-            assert_eq!(
-                platform.outlook_calendar().await.unwrap(),
-                OutlookCalendar::Token("graph".into())
-            );
-        }
-        drop(granted);
-
-        platform.forget_outlook_calendar().await;
-        for (status, expected) in [
-            (409, OutlookCalendar::NotConnected),
-            (401, OutlookCalendar::SignIn),
-            (403, OutlookCalendar::SignIn),
-            (404, OutlookCalendar::Unavailable),
-        ] {
-            let refused = Mock::given(method("POST"))
-                .and(path("/microsoft/calendar-token"))
-                .respond_with(ResponseTemplate::new(status))
-                .mount_as_scoped(&server)
-                .await;
-            assert_eq!(platform.outlook_calendar().await.unwrap(), expected);
-            drop(refused);
-        }
-        Mock::given(method("POST"))
-            .and(path("/microsoft/calendar-token"))
-            .respond_with(ResponseTemplate::new(502))
-            .mount(&server)
-            .await;
-        assert!(platform.outlook_calendar().await.is_err());
     }
 
     #[tokio::test]

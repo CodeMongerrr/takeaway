@@ -533,7 +533,12 @@ impl Actor for SourceActor {
         if let Some(cancel_token) = st.stream_cancel_token.take() {
             cancel_token.cancel();
         }
-        st.capture_frames.take();
+        // Frames still queued are the meeting's last seconds: record them before closing.
+        if let Some(frames) = st.capture_frames.take() {
+            st.pipeline
+                .drain(frames, st.current_mode, st.recorder.as_ref())
+                .await;
+        }
         st.capture_retry.take();
         st.capture_output.take();
         st.pipeline.flush_recorder().await;
@@ -888,6 +893,55 @@ mod tests {
             let SessionErrorEvent::AudioError { error, .. } = event;
             assert_ne!(error, "audio_capture_unavailable");
         }
+        actor.stop(None);
+        handle.await.unwrap();
+    }
+
+    /// A stall is forced by a stream that gives one frame and then never wakes, on a paused clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_capture_is_opened_again() {
+        let (progress_tx, _progress_rx) = mpsc::unbounded_channel();
+        let (error_tx, mut error_rx) = mpsc::unbounded_channel();
+        let (capture_tx, mut opened) = mpsc::unbounded_channel();
+        let (actor, handle) = Actor::spawn(
+            None,
+            SourceActor,
+            SourceArgs {
+                mic_device: None,
+                onboarding: false,
+                runtime: Arc::new(TestRuntime {
+                    progress_tx,
+                    error_tx: Some(error_tx),
+                }),
+                audio: Arc::new(TestAudio {
+                    capture_tx,
+                    default_device_name_calls: AtomicUsize::new(0),
+                    end_immediately: false,
+                    emit_frame: true,
+                    partial_audio: false,
+                    gap_only: false,
+                    paused_after_ready: false,
+                    output_tx: None,
+                }),
+                session_id: "stalled".into(),
+                recorder: None,
+            },
+        )
+        .await
+        .unwrap();
+        opened.recv().await.expect("the capture opened");
+        tokio::time::timeout(Duration::from_secs(30), opened.recv())
+            .await
+            .expect("the stalled capture was not opened again");
+        let mut reported = false;
+        while let Ok(SessionErrorEvent::AudioError {
+            error, is_fatal, ..
+        }) = error_rx.try_recv()
+        {
+            assert!(!is_fatal, "{error}");
+            reported |= error == "audio_capture_unavailable";
+        }
+        assert!(reported);
         actor.stop(None);
         handle.await.unwrap();
     }

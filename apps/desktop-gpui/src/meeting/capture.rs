@@ -2930,7 +2930,7 @@ pub(super) mod callback_tests {
         let storage: Arc<dyn StorageRuntime> = Arc::new(DirStorage(dir.path().to_path_buf()));
         let capture = CaptureService::spawn(
             runtime.clone(),
-            Arc::new(takeaway_audio_mock::MockAudio::new(0)),
+            Arc::new(takeaway_audio_mock::NoAudio),
             storage.clone(),
             Arc::new(move |session| {
                 let recovery = unused_recovery.clone();
@@ -6155,17 +6155,9 @@ async fn finish_inner(
     } else {
         None
     };
-    if let Some(validated_path) = validated_audio.clone()
-        && let Err(catalog_error) =
-            super::upload::catalog_session_audio_file(runtime, validated_path, session.clone())
-                .await
-    {
-        tracing::warn!(
-            session_id = %session.0,
-            %catalog_error,
-            "failed to catalog recorded audio"
-        );
-    }
+    // Held to the end: a failure keeps the capture's marker, so recovery catalogs it again.
+    let catalogued =
+        super::recovery::catalog_recorded(runtime, validated_audio.clone(), session.clone()).await;
     if let Some(error) = error {
         emit_capture_finish_events(
             snapshot.duration_seconds,
@@ -6262,6 +6254,7 @@ async fn finish_inner(
     if (validated_audio.is_some() || settles_retained_inherited) && !unresolved {
         super::upload::mark_session_audio_transcription_complete(runtime, session.clone()).await?;
     }
+    catalogued?;
     let transcript = snapshot.transcript.clone();
     let session_for_db = session_id.clone();
     runtime.submit(move |services| async move {

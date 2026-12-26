@@ -131,8 +131,7 @@ fn decode_with_rodio<W: Write>(
     output: W,
     on_progress: Option<&mut dyn FnMut(f64)>,
 ) -> Result<usize> {
-    let file = File::open(path)?;
-    match rodio::Decoder::try_from(file) {
+    match takeaway_audio_utils::whole_source_from_path(path) {
         Ok(decoder) => encode::encode_source_to_mp3(decoder, max_duration, output, on_progress),
         Err(error) => match opus::OpusSource::open(path) {
             opus::OpusOpen::Opened(source) => {
@@ -158,6 +157,31 @@ mod tests {
     use super::*;
 
     const MIN_MP3_BYTES: u64 = 1024;
+
+    /// Made with `ffmpeg -c:a libmp3lame -q:a 7 -write_xing 0`: variable bit rate and no stated
+    /// length, so the decoder guesses 8 seconds as far less for one and far more for the other.
+    #[test]
+    fn an_mp3_that_only_guesses_its_length_is_imported_in_full() {
+        for name in ["quiet-then-loud", "loud-then-quiet"] {
+            let source =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/{name}.mp3"));
+            let temp = TempDir::new().unwrap();
+            let target = temp.path().join("target.mp3");
+            normalize_file(
+                &source,
+                &temp.path().join("tmp.mp3"),
+                &target,
+                None,
+                None::<fn(f64)>,
+            )
+            .unwrap();
+
+            let decoded = takeaway_audio_utils::source_from_path(&target).unwrap();
+            let rate = u32::from(decoded.sample_rate()) * u32::from(u16::from(decoded.channels()));
+            let seconds = decoded.count() as f64 / f64::from(rate);
+            assert!((seconds - 8.0).abs() < 0.3, "{name}: {seconds}");
+        }
+    }
 
     #[test]
     fn normalize_file_imports_supported_formats() {

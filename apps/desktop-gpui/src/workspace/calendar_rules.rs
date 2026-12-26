@@ -8,11 +8,13 @@ use std::{
 
 use desktop_runtime::{Reply, Result, RuntimeHandle};
 use serde_json::{Value, json};
+pub use takeaway_db_app::{
+    SERIES_FOLDER_RULES_ID as RULES_ID, parse_series_folder_rules as parse_rules,
+};
 use takeaway_db_execute::TransactionStatement;
 
 use super::mutations::failure;
 
-pub const RULES_ID: &str = "auto_add_series_folders";
 pub const DECLINED_ID: &str = "auto_add_series_folders_declined";
 pub const TEMPLATES_ID: &str = "recurring_series_templates";
 pub const QUERY: &str = "SELECT id, value_json FROM app_settings WHERE id IN ('auto_add_series_folders','auto_add_series_folders_declined','recurring_series_templates')";
@@ -62,23 +64,6 @@ impl SeriesRules {
 /// Normalizes a folder path; invalid and empty paths are `None`.
 fn normalize(path: &str) -> Option<String> {
     Some(super::timeline::folder_label(path)).filter(|path| !path.is_empty())
-}
-
-/// Valid `{series_id, folder_path}` entries with normalized paths, in stored order.
-pub fn parse_rules(value: Option<&str>) -> Vec<(String, String)> {
-    let Some(Ok(Value::Array(entries))) = value.map(serde_json::from_str::<Value>) else {
-        return vec![];
-    };
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let series = entry["series_id"].as_str().filter(|id| !id.is_empty())?;
-            Some((
-                series.to_owned(),
-                normalize(entry["folder_path"].as_str()?)?,
-            ))
-        })
-        .collect()
 }
 
 pub fn parse_declined(value: Option<&str>) -> Vec<String> {
