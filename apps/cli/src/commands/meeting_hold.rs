@@ -15,6 +15,15 @@ fn failure(error: impl std::fmt::Display) -> Error {
     Error::operation("preserve local meeting", error.to_string())
 }
 
+/// The meeting a recording folder belongs to. Windows allows no ':' in a folder name, so there
+/// the folder carries '-' where the id has ':'.
+fn meeting_id(folder: &str) -> String {
+    match folder.strip_prefix("meeting-import-") {
+        Some(rest) if cfg!(windows) => format!("meeting-import:{rest}"),
+        _ => folder.to_string(),
+    }
+}
+
 /// The recorder can retain files after every corresponding SQLite row is gone.
 /// Read only its sessions tree; never follow links or silently truncate inventory.
 fn recording_locations(db: &takeaway_db_core::Db) -> Result<BTreeMap<String, Vec<String>>> {
@@ -114,7 +123,7 @@ fn recording_locations(db: &takeaway_db_core::Db) -> Result<BTreeMap<String, Vec
             if path.len() > 4096 {
                 return Err(failure("recording path exceeds preservation bounds"));
             }
-            locations.entry(id.into()).or_default().push(path);
+            locations.entry(meeting_id(id)).or_default().push(path);
         }
     }
     for paths in locations.values_mut() {
@@ -297,6 +306,27 @@ impl<W: Write> Stream<W> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn an_imported_meetings_recording_is_listed_under_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = takeaway_db_core::Db::connect_local_plain(&dir.path().join("app.db"))
+            .await
+            .unwrap();
+        let on_disk = if cfg!(windows) {
+            "meeting-import-ab12"
+        } else {
+            "meeting-import:ab12"
+        };
+        let folder = dir.path().join("sessions").join(on_disk);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("audio.wav"), b"audio").unwrap();
+        let locations = super::recording_locations(&db).unwrap();
+        assert_eq!(
+            locations.get("meeting-import:ab12"),
+            Some(&vec![on_disk.to_string()])
+        );
+    }
+
     #[tokio::test]
     async fn a_locked_meeting_is_not_exported() {
         let db = takeaway_db_core::Db::connect_memory_plain().await.unwrap();

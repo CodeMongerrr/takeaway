@@ -1,0 +1,35 @@
+# Runs the recording crates' tests on Windows with made-up audio streams (issues 80 and 81). A real
+# microphone and speaker need a PC. Not a required check yet.
+name: Windows capture
+
+on:
+  pull_request:
+    branches: [staging]
+    paths:
+      - .github/workflows/windows-capture.yml
+      - crates/audio*/**
+      - crates/listener-core/**
+      - Cargo.toml
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo test --config .github/ci-rust.toml --locked --no-fail-fast -p audio-actual -p audio-device -p audio-mock -p listener-core

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::path::{is_safe_session_id, is_uuid};
+use crate::path::{is_safe_session_id, is_uuid, session_dir_name};
 use crate::{Error, Result};
 
 pub fn find_session_dir(sessions_base: &Path, session_id: &str) -> Result<PathBuf> {
@@ -12,10 +12,11 @@ pub fn find_session_dir(sessions_base: &Path, session_id: &str) -> Result<PathBu
         return Err(Error::Path("session_id_invalid".into()));
     }
 
-    if let Some(found) = find_session_dir_recursive(sessions_base, session_id)? {
+    let name = session_dir_name(session_id);
+    if let Some(found) = find_session_dir_recursive(sessions_base, &name)? {
         return Ok(found);
     }
-    Ok(sessions_base.join(session_id))
+    Ok(sessions_base.join(name.as_ref()))
 }
 
 fn find_session_dir_recursive(dir: &Path, session_id: &str) -> std::io::Result<Option<PathBuf>> {
@@ -149,7 +150,7 @@ mod tests {
 
         let result = find_session_dir(sessions.path(), id).unwrap();
 
-        assert_eq!(result, sessions.path().join(id));
+        assert_eq!(result, sessions.path().join(session_dir_name(id).as_ref()));
     }
 
     #[test]

@@ -155,14 +155,14 @@ impl TargetState {
 
     fn open(&mut self) -> std::io::Result<&mut File> {
         if self.file.is_none() {
-            let file = OpenOptions::new()
+            // Not append mode: Windows then refuses `set_len`, which a retry needs.
+            let mut file = OpenOptions::new()
                 .create(true)
                 .write(true)
-                .append(self.append)
                 .truncate(!self.append)
                 .open(&self.path)?;
             if self.append {
-                self.synced_len = file.metadata()?.len();
+                self.synced_len = file.seek(SeekFrom::End(0))?;
             }
             self.file = Some(file);
         }
@@ -1209,7 +1209,7 @@ pub(crate) fn recover_interrupted_captures_except(
                 return Ok(());
             }
             let dir = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = super::session_id_for_dir(entry.file_name().to_string_lossy().into_owned());
             if active_sessions.contains(&name) {
                 deferred |= dir.join(DELETE_ON_STOP).try_exists()?;
                 return Ok(());
@@ -1261,6 +1261,8 @@ pub(crate) fn recover_interrupted_captures_except(
 
 #[cfg(test)]
 mod tests {
+    mod imported;
+    mod second_take;
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1875,9 +1877,10 @@ mod tests {
     #[test]
     fn startup_recovers_a_playable_partial_chunk_with_its_overlap_offset() {
         let uuid = uuid::Uuid::new_v4().to_string();
-        for name in [uuid.as_str(), "Clients/meeting-import:abc"] {
-            recovers_a_partial_chunk(name);
-        }
+        recovers_a_partial_chunk(&uuid);
+        let imported =
+            crate::actors::recorder::find_session_dir(Path::new("Clients"), "meeting-import:abc");
+        recovers_a_partial_chunk(imported.to_str().unwrap());
     }
 
     fn recovers_a_partial_chunk(name: &str) {

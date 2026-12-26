@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
 use uuid::Uuid;
@@ -22,6 +23,16 @@ pub fn is_safe_session_id(id: &str) -> bool {
     matches!(components.next(), Some(Component::Normal(_)))
         && components.next().is_none()
         && !id.contains(['/', '\\'])
+}
+
+/// The folder name for a session id. Windows allows no `:`, which imported ids carry; elsewhere
+/// the name is the id, so existing folders still open. `listener-core` names them the same way.
+pub fn session_dir_name(id: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        id.replace(':', "-").into()
+    } else {
+        id.into()
+    }
 }
 
 pub fn get_parent_folder_path(path: &str) -> Option<String> {
@@ -100,10 +111,12 @@ pub fn build_session_dir(
     let folder_path = normalize_folder_path(folder_path)?;
 
     if folder_path.is_empty() {
-        return Ok(sessions_base.join(session_id));
+        return Ok(sessions_base.join(session_dir_name(session_id).as_ref()));
     }
 
-    Ok(sessions_base.join(folder_path).join(session_id))
+    Ok(sessions_base
+        .join(folder_path)
+        .join(session_dir_name(session_id).as_ref()))
 }
 
 #[cfg(test)]
