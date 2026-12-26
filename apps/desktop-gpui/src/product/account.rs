@@ -91,7 +91,7 @@ fn unreached(message: &'static str, routed: bool) -> ServiceError {
 /// Whether this Mac has a route out. Connecting a UDP socket asks the routing table: nothing is
 /// sent. shortcut: a VPN, or Wi-Fi with no internet behind it, reads as online; use a path monitor
 /// if the app gains one.
-fn routed() -> bool {
+pub(crate) fn routed() -> bool {
     // Documentation addresses (RFC 5737, RFC 3849): routed like any other, and nobody's.
     [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")]
         .iter()

@@ -856,13 +856,15 @@ impl NoteView {
             });
         }
         let hosted_access = crate::product::account::has(crate::product::account::LANGUAGE, cx);
-        let config_error = self
-            .model
-            .is_some_and(|model| !model.configured || (model.hosted && !hosted_access));
+        // Offline or signed out, no plan can be read: the waiting line says what to do.
+        let config_error = !crate::application::retry::Waiting::offline_or_signed_out(&session, cx)
+            && self
+                .model
+                .is_some_and(|model| !model.configured || (model.hosted && !hosted_access));
         match document {
-            // Nothing to clean up until the recording is transcribed.
-            _ if self.waiting_to_transcribe(cx).is_some() => None,
             None if config_error => Some(self.config_error(colors, cx)),
+            // Nothing to clean up until the recording is transcribed.
+            None if self.waiting_to_transcribe(cx).is_some() => None,
             None => Some(self.generate_screen(colors, cx)),
             Some(_) if config_error && !has_content => Some(self.config_error(colors, cx)),
             Some(_) => None,
@@ -1041,17 +1043,7 @@ impl NoteView {
                         colors.primary_foreground,
                     ))
                     .flex_row_reverse()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        // Checked first: taking the error's target forgets the failed run.
-                        let session = this.session_id().filter(|_| !this.waits_offline(cx));
-                        let Some(session) = session.cloned() else {
-                            return;
-                        };
-                        let (target, trigger) = SummaryJobs::global(cx)
-                            .update(cx, |jobs, cx| jobs.take_error_target(&session, cx))
-                            .unwrap_or((None, SummaryTrigger::Manual));
-                        this.generate_summary_with_trigger(session, target, None, trigger, cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_failed(cx))),
             )
             .into_any_element()
     }
