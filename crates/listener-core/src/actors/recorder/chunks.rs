@@ -1877,10 +1877,9 @@ mod tests {
     fn startup_recovers_a_playable_partial_chunk_with_its_overlap_offset() {
         let uuid = uuid::Uuid::new_v4().to_string();
         recovers_a_partial_chunk(&uuid);
-        // Windows allows no ':' in a folder name, so an imported note's id can't be one there yet.
-        if cfg!(not(windows)) {
-            recovers_a_partial_chunk("Clients/meeting-import:abc");
-        }
+        let imported =
+            crate::actors::recorder::find_session_dir(Path::new("Clients"), "meeting-import:abc");
+        recovers_a_partial_chunk(imported.to_str().unwrap());
     }
 
     fn recovers_a_partial_chunk(name: &str) {

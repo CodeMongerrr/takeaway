@@ -302,15 +302,25 @@ fn run_writer(
     }
 }
 
+/// Same rule as `fs-sync-core`: Windows allows no `:` in a folder name.
+fn session_dir_name(id: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) {
+        id.replace(':', "-").into()
+    } else {
+        id.into()
+    }
+}
+
 fn actor_error(error: impl Into<String>) -> ActorProcessingErr {
     into_actor_err(std::io::Error::other(error.into()))
 }
 
 pub fn find_session_dir(sessions_base: &Path, session_id: &str) -> PathBuf {
-    if let Some(found) = find_session_dir_recursive(sessions_base, session_id) {
+    let name = session_dir_name(session_id);
+    if let Some(found) = find_session_dir_recursive(sessions_base, &name) {
         return found;
     }
-    sessions_base.join(session_id)
+    sessions_base.join(name.as_ref())
 }
 
 pub fn resolve_final_audio_path(sessions_base: &Path, session_id: &str) -> Option<PathBuf> {
