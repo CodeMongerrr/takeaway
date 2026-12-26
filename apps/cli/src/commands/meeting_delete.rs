@@ -53,6 +53,15 @@ fn contained(base: &Path, relative: &str) -> Result<PathBuf> {
     }
     Ok(path)
 }
+/// Windows allows no ':' in a folder name, so a note's folder carries '-' there.
+fn folder_name(id: &str) -> String {
+    if cfg!(windows) {
+        id.replace(':', "-")
+    } else {
+        id.to_string()
+    }
+}
+
 fn find_sessions(base: &Path, id: &str, found: &mut Vec<PathBuf>) -> Result<()> {
     let entries = match std::fs::read_dir(base) {
         Ok(e) => e,
@@ -232,13 +241,7 @@ pub async fn run(args: &Args, id: &str, expected: &str, json: bool) -> Result<()
         }
         let mut paths = vec!["search_index".to_string()];
         let mut sessions = Vec::new();
-        // Windows allows no ':' in a folder name, so the folder carries '-' there.
-        let name = if cfg!(windows) {
-            id.replace(':', "-")
-        } else {
-            id.to_string()
-        };
-        find_sessions(&base.join("sessions"), &name, &mut sessions)?;
+        find_sessions(&base.join("sessions"), &folder_name(id), &mut sessions)?;
         for session in sessions {
             paths.push(
                 session
@@ -394,6 +397,20 @@ mod tests {
         assert!(confirm(true, &mut "no\n".as_bytes(), "meeting-1").is_err());
         assert!(confirm(true, &mut "".as_bytes(), "meeting-1").is_err());
         confirm(true, &mut "yes\n".as_bytes(), "meeting-1").unwrap();
+    }
+
+    #[test]
+    fn an_imported_meetings_recording_folder_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_disk = if cfg!(windows) {
+            "meeting-import-ab12"
+        } else {
+            "meeting-import:ab12"
+        };
+        std::fs::create_dir_all(dir.path().join("project").join(on_disk)).unwrap();
+        let mut found = Vec::new();
+        find_sessions(dir.path(), &folder_name("meeting-import:ab12"), &mut found).unwrap();
+        assert_eq!(found, [dir.path().join("project").join(on_disk)]);
     }
 
     #[test]
